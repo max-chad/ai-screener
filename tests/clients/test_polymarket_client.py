@@ -1,0 +1,62 @@
+import pytest
+
+from src.clients.polymarket_client import PolymarketClient
+
+
+def test_parse_market_handles_double_encoded_fields() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+    parsed = client.parse_market({
+        "id": "m1",
+        "outcomes": '["Yes", "No"]',
+        "outcomePrices": '["0.52", "0.48"]',
+        "clobTokenIds": '["t_yes", "t_no"]',
+    })
+    assert parsed["outcomes"] == ["Yes", "No"]
+    assert parsed["outcome_prices"] == ["0.52", "0.48"]
+    assert parsed["clob_token_ids"] == ["t_yes", "t_no"]
+
+
+def test_client_endpoints_and_retry() -> None:
+    calls = {"n": 0}
+
+    def requester(url: str, _timeout: float):
+        calls["n"] += 1
+        if "midpoint" in url and calls["n"] < 2:
+            raise TimeoutError("temp")
+        if "/markets" in url:
+            return [{"id": "m1"}]
+        if "/events" in url:
+            return [{"markets": [{"id": "m2"}]}]
+        if "/book" in url:
+            return {"bids": []}
+        if "/midpoint" in url:
+            return {"mid": "0.5"}
+        if "/price" in url:
+            return {"price": "0.6"}
+        if "/spread" in url:
+            return {"spread": "0.02"}
+        if "/trades" in url:
+            return {"trades": []}
+        return {}
+
+    client = PolymarketClient(requester=requester, max_attempts=2)
+    assert client.get_markets()
+    assert client.get_events()
+    assert client.get_book("t") == {"bids": []}
+    assert client.get_midpoint("t") == 0.5
+    assert client.get_price("t") == 0.6
+    assert client.get_spread("t") == 0.02
+    assert client.get_trades("c1") == []
+
+
+def test_non_transient_http_error_no_retry() -> None:
+    class E(Exception):
+        pass
+    n = {"n": 0}
+    def requester(_u, _t):
+        n["n"] += 1
+        raise ValueError("bad")
+    client = PolymarketClient(requester=requester, max_attempts=3)
+    with pytest.raises(ValueError):
+        client.get_markets()
+    assert n["n"] == 1

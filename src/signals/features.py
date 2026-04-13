@@ -1,0 +1,14 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(slots=True, frozen=True)
+class MarketFeature:
+    market_id: str
+    oracle_lag_seconds: float | None = None
+    dislocation_bps: float | None = None
+    spread_bps: float | None = None
+    cross_market_gap_bps: float | None = None
+    catalyst_lag_seconds: float | None = None
+    catalyst_price_move_bps: float | None = None
