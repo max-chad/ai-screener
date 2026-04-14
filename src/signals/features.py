@@ -12,3 +12,8 @@ class MarketFeature:
     cross_market_gap_bps: float | None = None
     catalyst_lag_seconds: float | None = None
     catalyst_price_move_bps: float | None = None
+    orderbook_imbalance_ratio: float | None = None
+    liquidity_score: float | None = None
+    trade_pressure_ratio: float | None = None
+    short_term_momentum_bps: float | None = None
+    outcome_parity_gap_bps: float | None = None

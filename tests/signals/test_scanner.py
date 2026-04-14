@@ -1,0 +1,39 @@
+from dataclasses import dataclass
+
+from src.signals.scanner import InefficiencyScanner
+
+
+@dataclass(slots=True)
+class DummyIngestor:
+    bundles: list[dict]
+
+    def ingest(self, limit: int = 50) -> list[dict]:
+        return self.bundles[:limit]
+
+
+def test_scanner_builds_hypotheses_from_bundles() -> None:
+    bundles = [
+        {
+            "market": {"id": "m-scan", "outcome_prices": ["0.53", "0.49"]},
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "book": {
+                "bids": [[0.50, 900], [0.49, 700]],
+                "asks": [[0.51, 100], [0.52, 90]],
+            },
+            "trades": [
+                {"side": "buy", "price": 0.48, "size": 60},
+                {"side": "buy", "price": 0.50, "size": 40},
+                {"side": "sell", "price": 0.51, "size": 5},
+            ],
+        }
+    ]
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles))
+    hypotheses = scanner.scan(limit=10)
+
+    families = {h["family"] for h in hypotheses}
+    assert "orderbook_imbalance_reversion" in families
+    assert "liquidity_vacuum_dislocation" in families or "spread_dislocation_mean_reversion" in families
+    assert "momentum_exhaustion_reversal" in families
+    assert "outcome_parity_mispricing" in families
