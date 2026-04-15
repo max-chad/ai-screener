@@ -8,6 +8,7 @@ from src.reporting.metrics import (
     HypothesisMetric,
     detect_edge_decay_alerts,
     rank_hypotheses_by_robustness,
+    risk_adjusted_score,
 )
 
 
@@ -16,6 +17,7 @@ class ExplainedHypothesis:
     hypothesis_id: str
     robustness: float
     score: float
+    risk_adjusted_score: float
     decision: ValidationDecision
     why: str
 
@@ -61,6 +63,7 @@ def build_daily_operator_report(
             hypothesis_id=m.hypothesis_id,
             robustness=m.robustness,
             score=m.score,
+            risk_adjusted_score=risk_adjusted_score(m),
             decision=m.decision,
             why=_why_text(m.decision, m.reason),
         )

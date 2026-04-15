@@ -30,3 +30,36 @@ def test_unknown_decision_fails_fast() -> None:
     bad = [HypothesisMetric("h3", robustness=0.1, score=0.1, decision="monitor", edge=0.1, reason="ok")]
     report = build_daily_operator_report(bad)
     assert report.to_dict()["top_hypotheses"][0]["decision"] == "monitor"
+
+
+def test_risk_adjusted_score_penalizes_uncertainty_and_drawdown() -> None:
+    rows = [
+        HypothesisMetric(
+            "h-low-risk",
+            robustness=0.7,
+            score=0.8,
+            decision="promote",
+            edge=0.18,
+            reason="stable edge",
+            uncertainty=0.05,
+            max_drawdown=0.04,
+            market_id="m1",
+        ),
+        HypothesisMetric(
+            "h-high-risk",
+            robustness=0.85,
+            score=0.9,
+            decision="promote",
+            edge=0.24,
+            reason="high edge but unstable",
+            uncertainty=0.35,
+            max_drawdown=0.25,
+            market_id="m2",
+        ),
+    ]
+
+    report = build_daily_operator_report(rows, top_n=2)
+    payload = report.to_dict()
+
+    assert payload["top_hypotheses"][0]["hypothesis_id"] == "h-low-risk"
+    assert payload["top_hypotheses"][0]["risk_adjusted_score"] > payload["top_hypotheses"][1]["risk_adjusted_score"]
