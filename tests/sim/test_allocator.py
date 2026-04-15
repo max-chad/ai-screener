@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from src.reporting.metrics import HypothesisMetric
 from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
+from src.sim.stress import build_market_tail_penalties
 
 
 def test_allocator_enforces_market_and_family_caps_with_correlation_penalty() -> None:
@@ -82,3 +83,25 @@ def test_allocator_rejects_invalid_configuration() -> None:
         assert False, "expected ValueError for invalid correlation_penalty"
     except ValueError as exc:
         assert "correlation_penalty" in str(exc)
+
+
+def test_allocator_penalizes_tail_risk_markets_in_ranking() -> None:
+    metrics = [
+        HypothesisMetric("safe", robustness=0.9, score=0.9, decision="promote", edge=0.08, reason="", market_id="m-safe", family="f"),
+        HypothesisMetric("risky", robustness=0.9, score=0.9, decision="promote", edge=0.08, reason="", market_id="m-risk", family="f"),
+    ]
+    penalties = build_market_tail_penalties(
+        [
+            {"m-safe": -0.03, "m-risk": -0.25},
+            {"m-safe": -0.02, "m-risk": -0.10},
+        ]
+    )
+
+    allocations = allocate_notional_by_risk(
+        metrics=metrics,
+        bankroll=100.0,
+        config=AllocationConfig(max_notional_per_market=100.0, max_notional_per_family=100.0, correlation_penalty=1.0),
+        market_tail_penalties=penalties,
+    )
+
+    assert allocations["safe"] > allocations["risky"]

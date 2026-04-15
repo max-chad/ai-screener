@@ -25,6 +25,7 @@ def allocate_notional_by_risk(
     metrics: list[HypothesisMetric],
     bankroll: float,
     config: AllocationConfig,
+    market_tail_penalties: dict[str, float] | None = None,
 ) -> dict[str, float]:
     if bankroll <= 0:
         return {}
@@ -52,7 +53,12 @@ def allocate_notional_by_risk(
 
         raw_budget = bankroll * max(0.0, risk_adjusted_score(row)) / total_score
         penalty_multiplier = config.correlation_penalty ** family_counts.get(family, 0)
-        candidate = raw_budget * penalty_multiplier
+
+        tail_penalty = 0.0
+        if market_tail_penalties is not None:
+            tail_penalty = max(0.0, min(1.0, float(market_tail_penalties.get(market_id, 0.0))))
+
+        candidate = raw_budget * penalty_multiplier * (1.0 - tail_penalty)
 
         market_left = config.max_notional_per_market - market_used.get(market_id, 0.0)
         family_left = config.max_notional_per_family - family_used.get(family, 0.0)

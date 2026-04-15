@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Mapping
 
 from src.reporting.metrics import HypothesisMetric
 
@@ -24,6 +25,15 @@ class StressTestReport:
     worst_scenario: str
     worst_loss_notional: float
     total_allocated_notional: float
+
+
+def build_market_tail_penalties(scenario_shocks: list[Mapping[str, float]]) -> dict[str, float]:
+    penalties: dict[str, float] = {}
+    for scenario in scenario_shocks:
+        for market_id, shock in scenario.items():
+            downside = max(0.0, -float(shock))
+            penalties[market_id] = max(penalties.get(market_id, 0.0), min(1.0, downside))
+    return penalties
 
 
 def run_portfolio_stress_test(
