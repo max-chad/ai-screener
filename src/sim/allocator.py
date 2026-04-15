@@ -26,6 +26,7 @@ def allocate_notional_by_risk(
     bankroll: float,
     config: AllocationConfig,
     market_tail_penalties: dict[str, float] | None = None,
+    confidence_aware_bankroll: bool = False,
 ) -> dict[str, float]:
     if bankroll <= 0:
         return {}
@@ -38,7 +39,13 @@ def allocate_notional_by_risk(
     if total_score <= 0:
         return {}
 
-    remaining_cash = bankroll
+    effective_bankroll = bankroll
+    if confidence_aware_bankroll:
+        avg_confidence = sum(max(0.0, min(1.0, row.score)) for row in eligible) / len(eligible)
+        bankroll_scale = 0.35 + 0.65 * avg_confidence
+        effective_bankroll = bankroll * bankroll_scale
+
+    remaining_cash = effective_bankroll
     market_used: dict[str, float] = {}
     family_used: dict[str, float] = {}
     family_counts: dict[str, int] = {}
@@ -51,7 +58,7 @@ def allocate_notional_by_risk(
         market_id = row.market_id.strip() or "unknown"
         family = row.family.strip() or "unknown"
 
-        raw_budget = bankroll * max(0.0, risk_adjusted_score(row)) / total_score
+        raw_budget = effective_bankroll * max(0.0, risk_adjusted_score(row)) / total_score
         penalty_multiplier = config.correlation_penalty ** family_counts.get(family, 0)
 
         tail_penalty = 0.0

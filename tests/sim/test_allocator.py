@@ -105,3 +105,20 @@ def test_allocator_penalizes_tail_risk_markets_in_ranking() -> None:
     )
 
     assert allocations["safe"] > allocations["risky"]
+
+
+def test_allocator_scales_total_allocation_by_confidence_regime() -> None:
+    high_conf = [
+        HypothesisMetric("h1", robustness=0.9, score=0.95, decision="promote", edge=0.08, reason="", market_id="m1", family="f1"),
+        HypothesisMetric("h2", robustness=0.9, score=0.90, decision="promote", edge=0.07, reason="", market_id="m2", family="f2"),
+    ]
+    low_conf = [
+        HypothesisMetric("l1", robustness=0.9, score=0.35, decision="monitor", edge=0.08, reason="", market_id="m1", family="f1"),
+        HypothesisMetric("l2", robustness=0.9, score=0.30, decision="monitor", edge=0.07, reason="", market_id="m2", family="f2"),
+    ]
+
+    cfg = AllocationConfig(max_notional_per_market=100.0, max_notional_per_family=100.0, correlation_penalty=1.0)
+    high_alloc = allocate_notional_by_risk(metrics=high_conf, bankroll=100.0, config=cfg, confidence_aware_bankroll=True)
+    low_alloc = allocate_notional_by_risk(metrics=low_conf, bankroll=100.0, config=cfg, confidence_aware_bankroll=True)
+
+    assert sum(high_alloc.values()) > sum(low_alloc.values())
