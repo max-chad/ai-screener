@@ -58,6 +58,65 @@ def test_parse_scenario_snapshot_derives_lag_and_catalyst_move_from_timestamps()
     assert snap.cross_market_gap_bps == pytest.approx(400.0)
 
 
+def test_parse_scenario_snapshot_falls_back_to_token_data_when_top_level_missing() -> None:
+    bundle = {
+        "market": {"id": "m3", "outcome_prices": ["0.50", "0.50"]},
+        "midpoint": 0.0,
+        "spread": 0.0,
+        "book": {},
+        "trades": [],
+        "token_data": {
+            "yes": {
+                "midpoint": 0.52,
+                "spread": 0.01,
+                "book": {"bids": [[0.52, 400]], "asks": [[0.53, 100]]},
+                "trades": [
+                    {"side": "buy", "price": 0.50, "size": 20},
+                    {"side": "sell", "price": 0.52, "size": 5},
+                ],
+            },
+            "no": {
+                "midpoint": 0.48,
+                "spread": 0.02,
+                "book": {"bids": [[0.48, 200]], "asks": [[0.49, 50]]},
+                "trades": [{"side": "buy", "price": 0.49, "size": 10}],
+            },
+        },
+    }
+
+    snap = parse_scenario_snapshot(bundle)
+
+    assert snap.market_id == "m3"
+    assert snap.spread_bps > 0
+    assert snap.orderbook_imbalance_ratio > 0
+    assert snap.trade_pressure_ratio > 0
+    assert snap.short_term_momentum_bps != 0
+
+
+def test_parse_scenario_snapshot_sanitizes_non_finite_numeric_values() -> None:
+    bundle = {
+        "market": {"id": "m4", "outcome_prices": ["0.5", "0.5"]},
+        "midpoint": "nan",
+        "spread": "inf",
+        "book": {
+            "bids": [{"price": "inf", "size": 100}],
+            "asks": [{"price": 0.5, "size": "nan"}],
+        },
+        "trades": [
+            {"side": "buy", "price": "nan", "size": 10},
+            {"side": "sell", "price": 0.5, "size": "inf"},
+        ],
+    }
+
+    snap = parse_scenario_snapshot(bundle)
+
+    assert snap.spread_bps == 0
+    assert -1.0 <= snap.orderbook_imbalance_ratio <= 1.0
+    assert 0.0 <= snap.liquidity_score <= 1.0
+    assert -1.0 <= snap.trade_pressure_ratio <= 1.0
+    assert snap.short_term_momentum_bps == 0
+
+
 def test_parse_market_features_skips_empty_market_ids() -> None:
     bundles = [
         {"market": {"id": "m-good", "outcome_prices": ["0.5", "0.5"]}, "midpoint": 0.5, "spread": 0.01},

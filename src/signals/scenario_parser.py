@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,9 +26,93 @@ class ScenarioSnapshot:
 
 def _to_float(value: Any, default: float = 0.0) -> float:
     try:
-        return float(value)
+        parsed = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(parsed):
+        return default
+    return parsed
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return min(high, max(low, value))
+
+
+def _extract_token_entries(bundle: dict[str, Any]) -> list[dict[str, Any]]:
+    token_data = bundle.get("token_data")
+    if not isinstance(token_data, dict):
+        return []
+    return [entry for entry in token_data.values() if isinstance(entry, dict)]
+
+
+def _extract_midpoint(bundle: dict[str, Any]) -> float:
+    midpoint = _to_float(bundle.get("midpoint"), 0.0)
+    if midpoint > 0:
+        return midpoint
+
+    candidates: list[float] = []
+    for entry in _extract_token_entries(bundle):
+        entry_midpoint = _to_float(entry.get("midpoint"), 0.0)
+        if entry_midpoint > 0:
+            candidates.append(entry_midpoint)
+            continue
+        entry_price = _to_float(entry.get("price"), 0.0)
+        if entry_price > 0:
+            candidates.append(entry_price)
+
+    if not candidates:
+        return 0.0
+    return sum(candidates) / len(candidates)
+
+
+def _extract_spread(bundle: dict[str, Any]) -> float:
+    spread = _to_float(bundle.get("spread"), 0.0)
+    if spread > 0:
+        return spread
+
+    spreads = [_to_float(entry.get("spread"), 0.0) for entry in _extract_token_entries(bundle)]
+    positive = [x for x in spreads if x > 0]
+    if not positive:
+        return 0.0
+    return sum(positive) / len(positive)
+
+
+def _extract_book(bundle: dict[str, Any]) -> dict[str, Any]:
+    direct = bundle.get("book")
+    if isinstance(direct, dict):
+        bids = direct.get("bids", [])
+        asks = direct.get("asks", [])
+        bids_list = bids if isinstance(bids, list) else []
+        asks_list = asks if isinstance(asks, list) else []
+        if bids_list or asks_list:
+            return {"bids": bids_list, "asks": asks_list}
+
+    bids_agg: list[Any] = []
+    asks_agg: list[Any] = []
+    for entry in _extract_token_entries(bundle):
+        book = entry.get("book")
+        if not isinstance(book, dict):
+            continue
+        bids = book.get("bids")
+        asks = book.get("asks")
+        if isinstance(bids, list):
+            bids_agg.extend(bids)
+        if isinstance(asks, list):
+            asks_agg.extend(asks)
+    return {"bids": bids_agg, "asks": asks_agg}
+
+
+def _extract_trades(bundle: dict[str, Any]) -> list[dict[str, Any]]:
+    direct = bundle.get("trades", [])
+    if isinstance(direct, list) and any(isinstance(x, dict) for x in direct):
+        return [x for x in direct if isinstance(x, dict)]
+
+    trades: list[dict[str, Any]] = []
+    for entry in _extract_token_entries(bundle):
+        token_trades = entry.get("trades")
+        if isinstance(token_trades, list):
+            trades.extend(x for x in token_trades if isinstance(x, dict))
+    return trades
 
 
 def _level_notional(level: Any) -> float:
@@ -186,8 +271,8 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
     market = bundle.get("market", {}) if isinstance(bundle.get("market"), dict) else {}
     market_id = str(market.get("id", ""))
 
-    midpoint = _to_float(bundle.get("midpoint"), 0.0)
-    spread = _to_float(bundle.get("spread"), 0.0)
+    midpoint = _extract_midpoint(bundle)
+    spread = _extract_spread(bundle)
     spread_bps = _spread_to_bps(spread=spread, reference_price=midpoint)
     oracle_lag_seconds = _extract_oracle_lag_seconds(bundle=bundle, market=market)
     cross_market_gap_bps = _extract_cross_market_gap_bps(bundle=bundle, midpoint=midpoint)
@@ -204,14 +289,15 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
     parity_sum = sum(_to_float(p, 0.0) for p in outcome_prices) if isinstance(outcome_prices, list) else 0.0
     outcome_parity_gap_bps = (parity_sum - 1.0) * 10_000 if parity_sum > 0 else 0.0
 
-    book = bundle.get("book", {}) if isinstance(bundle.get("book"), dict) else {}
+    book = _extract_book(bundle)
     bids_depth = _sum_depth(book.get("bids", []), depth=5)
     asks_depth = _sum_depth(book.get("asks", []), depth=5)
     depth_total = bids_depth + asks_depth
-    orderbook_imbalance_ratio = (bids_depth - asks_depth) / depth_total if depth_total > 0 else 0.0
-    liquidity_score = min(1.0, depth_total / 1_000.0)
+    raw_imbalance = (bids_depth - asks_depth) / depth_total if depth_total > 0 else 0.0
+    orderbook_imbalance_ratio = _clamp(raw_imbalance, -1.0, 1.0)
+    liquidity_score = _clamp(depth_total / 1_000.0, 0.0, 1.0)
 
-    trades = [x for x in bundle.get("trades", []) if isinstance(x, dict)]
+    trades = _extract_trades(bundle)
     buy_notional = 0.0
     sell_notional = 0.0
     trade_prices: list[float] = []
@@ -227,10 +313,13 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
         elif side == "sell":
             sell_notional += notional
     flow_total = buy_notional + sell_notional
-    trade_pressure_ratio = (buy_notional - sell_notional) / flow_total if flow_total > 0 else 0.0
+    raw_trade_pressure = (buy_notional - sell_notional) / flow_total if flow_total > 0 else 0.0
+    trade_pressure_ratio = _clamp(raw_trade_pressure, -1.0, 1.0)
     if len(trade_prices) >= 2 and trade_prices[0] > 0:
         short_term_momentum_bps = (trade_prices[-1] - trade_prices[0]) / trade_prices[0] * 10_000
     else:
+        short_term_momentum_bps = 0.0
+    if not math.isfinite(short_term_momentum_bps):
         short_term_momentum_bps = 0.0
 
     return ScenarioSnapshot(
