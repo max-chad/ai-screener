@@ -1,0 +1,17 @@
+[Unit]
+Description=AI Screener cycle runner (Polymarket)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ai-screener
+Group=ai-screener
+WorkingDirectory=/opt/ai-screener
+EnvironmentFile=-/etc/ai-screener/runner.env
+ExecStart=/opt/ai-screener/.venv/bin/python -m src.run_cycle
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

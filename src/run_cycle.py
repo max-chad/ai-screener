@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from src.agents.coordinator import Coordinator
+from src.agents.discovery_agent import DiscoveryAgent, Hypothesis
+from src.agents.governance import GovernancePolicy
+from src.agents.validation_agent import ValidationAgent, ValidationPolicy
+from src.clients.polymarket_client import PolymarketClient
+from src.ingest.polymarket_ingestor import PolymarketIngestor
+from src.live.safe_adapter import LiveSafetyConfig
+from src.reporting.daily_report import build_daily_operator_report
+from src.signals.scanner import InefficiencyScanner
+from src.storage import JsonlStorage
+
+
+@dataclass(slots=True, frozen=True)
+class CycleRunnerConfig:
+    storage_dir: Path
+    artifacts_dir: Path
+    market_limit: int = 50
+    cycle_id: int | None = None
+    enable_live: bool = False
+    kill_switch: bool = True
+    max_order_notional: float = 2.0
+    allowed_markets: tuple[str, ...] = ()
+    promote_threshold: float = 0.8
+    monitor_threshold: float = 0.5
+    max_daily_drawdown_bps: float = 200.0
+
+
+_FAMILY_CONFIDENCE = {
+    "oracle_lag_update_lag": 0.86,
+    "spread_dislocation_mean_reversion": 0.84,
+    "cross_market_coupling_divergence": 0.83,
+    "catalyst_to_price_lag_window": 0.82,
+    "orderbook_imbalance_reversion": 0.78,
+    "liquidity_vacuum_recovery": 0.77,
+    "short_term_momentum_exhaustion": 0.76,
+    "outcome_parity_gap_rebalance": 0.75,
+}
+
+
+def _parse_bool(raw: str | None, default: bool) -> bool:
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_markets(raw: str | None) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    return tuple(token.strip() for token in raw.split(",") if token.strip())
+
+
+def _int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _float_env(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def load_config_from_env() -> CycleRunnerConfig:
+    storage_dir = Path(os.getenv("AI_SCREENER_STORAGE_DIR", "/var/lib/ai-screener"))
+    artifacts_dir = Path(os.getenv("AI_SCREENER_ARTIFACTS_DIR", str(storage_dir / "artifacts")))
+    cycle_id_raw = os.getenv("AI_SCREENER_CYCLE_ID")
+    cycle_id = int(cycle_id_raw) if cycle_id_raw and cycle_id_raw.isdigit() else None
+    return CycleRunnerConfig(
+        storage_dir=storage_dir,
+        artifacts_dir=artifacts_dir,
+        market_limit=_int_env("AI_SCREENER_MARKET_LIMIT", 50),
+        cycle_id=cycle_id,
+        enable_live=_parse_bool(os.getenv("AI_SCREENER_LIVE_ENABLED"), False),
+        kill_switch=_parse_bool(os.getenv("AI_SCREENER_KILL_SWITCH"), True),
+        max_order_notional=_float_env("AI_SCREENER_MAX_ORDER_NOTIONAL", 2.0),
+        allowed_markets=_parse_markets(os.getenv("AI_SCREENER_ALLOWED_MARKETS")),
+        promote_threshold=_float_env("AI_SCREENER_PROMOTE_THRESHOLD", 0.8),
+        monitor_threshold=_float_env("AI_SCREENER_MONITOR_THRESHOLD", 0.5),
+        max_daily_drawdown_bps=_float_env("AI_SCREENER_MAX_DAILY_DRAWDOWN_BPS", 200.0),
+    )
+
+
+def _build_hypotheses(scan_rows: list[dict[str, Any]]) -> tuple[Hypothesis, ...]:
+    seed: list[Hypothesis] = []
+    for idx, row in enumerate(scan_rows):
+        market_id = str(row.get("market_id", "")).strip()
+        family = str(row.get("family", "unknown")).strip() or "unknown"
+        hypothesis_id = str(row.get("id", "")).strip() or f"detected-{idx}"
+        confidence = _FAMILY_CONFIDENCE.get(family, 0.7)
+        seed.append(
+            Hypothesis(
+                hypothesis_id=hypothesis_id,
+                title=f"{family} on {market_id or 'unknown-market'}",
+                rationale=f"scanner family={family}",
+                confidence=confidence,
+                metadata={
+                    "market_id": market_id,
+                    "family": family,
+                    "order_notional": "2",
+                },
+            )
+        )
+    return tuple(seed)
+
+
+def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
+    config.storage_dir.mkdir(parents=True, exist_ok=True)
+    config.artifacts_dir.mkdir(parents=True, exist_ok=True)
+
+    storage = JsonlStorage(root_dir=config.storage_dir)
+    scanner = InefficiencyScanner(ingestor=PolymarketIngestor(client=PolymarketClient()))
+    scanned = scanner.scan(limit=config.market_limit)
+    hypotheses = _build_hypotheses(scanned)
+
+    promote_threshold = max(0.0, min(1.0, config.promote_threshold))
+    monitor_threshold = max(0.0, min(1.0, config.monitor_threshold))
+    if monitor_threshold > promote_threshold:
+        monitor_threshold = promote_threshold
+
+    coordinator = Coordinator(
+        discovery_agent=DiscoveryAgent(seed_hypotheses=hypotheses),
+        validation_agent=ValidationAgent(
+            policy=ValidationPolicy(
+                promote_threshold=promote_threshold,
+                monitor_threshold=monitor_threshold,
+            )
+        ),
+        governance_policy=GovernancePolicy(max_daily_drawdown_bps=config.max_daily_drawdown_bps),
+        live_safety_config=LiveSafetyConfig(
+            enabled=config.enable_live,
+            kill_switch=config.kill_switch,
+            allowed_markets=config.allowed_markets,
+            max_order_notional=config.max_order_notional,
+        ),
+        storage=storage,
+    )
+
+    cycle_id = config.cycle_id or int(dt.datetime.now(tz=dt.timezone.utc).timestamp())
+    record = coordinator.run_cycle(cycle_id=cycle_id)
+
+    report = build_daily_operator_report(
+        metrics=[],
+        decision_journal_entries=storage.list_decision_journal(),
+        current_cycles=(record.cycle_id,),
+        previous_cycles=(),
+    )
+
+    summary = {
+        "cycle_id": record.cycle_id,
+        "scanned_hypotheses": len(scanned),
+        "proposed": len(record.proposed),
+        "decisions": len(record.decisions),
+        "promoted": len(record.promoted),
+        "monitored": len(record.monitored),
+        "rejected": len(record.rejected),
+        "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
+        "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
+        "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
+        "decision_traces": len(record.decision_traces),
+        "journal_entries": len(storage.list_decision_journal(cycle_id=record.cycle_id)),
+        "degradation_triggers": list(report.degradation_triggers),
+    }
+
+    artifact_path = config.artifacts_dir / f"cycle-{record.cycle_id}.json"
+    artifact_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return summary
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run one ai-screener cycle against live market data.")
+    parser.add_argument("--storage-dir", type=Path, default=None)
+    parser.add_argument("--artifacts-dir", type=Path, default=None)
+    parser.add_argument("--market-limit", type=int, default=None)
+    parser.add_argument("--cycle-id", type=int, default=None)
+    parser.add_argument("--live-enabled", action="store_true")
+    parser.add_argument("--disable-kill-switch", action="store_true")
+    parser.add_argument("--max-order-notional", type=float, default=None)
+    parser.add_argument("--allowed-markets", type=str, default=None)
+    return parser.parse_args()
+
+
+def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> CycleRunnerConfig:
+    return CycleRunnerConfig(
+        storage_dir=args.storage_dir or base.storage_dir,
+        artifacts_dir=args.artifacts_dir or base.artifacts_dir,
+        market_limit=args.market_limit if args.market_limit is not None else base.market_limit,
+        cycle_id=args.cycle_id if args.cycle_id is not None else base.cycle_id,
+        enable_live=True if args.live_enabled else base.enable_live,
+        kill_switch=False if args.disable_kill_switch else base.kill_switch,
+        max_order_notional=args.max_order_notional if args.max_order_notional is not None else base.max_order_notional,
+        allowed_markets=_parse_markets(args.allowed_markets) if args.allowed_markets is not None else base.allowed_markets,
+        promote_threshold=base.promote_threshold,
+        monitor_threshold=base.monitor_threshold,
+        max_daily_drawdown_bps=base.max_daily_drawdown_bps,
+    )
+
+
+def main() -> None:
+    config = apply_cli_overrides(load_config_from_env(), parse_args())
+    payload = run_single_cycle(config)
+    print(json.dumps(payload, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
