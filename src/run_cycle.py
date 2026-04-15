@@ -273,6 +273,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         ),
         "guard_tripped": guard_state.tripped,
         "guard_error_streak": guard_state.error_streak,
+        "guard_submit_error_streak": guard_state.submit_error_streak,
+        "guard_reconcile_error_streak": guard_state.reconcile_error_streak,
         "guard_cooldown_until": guard_state.cooldown_until,
         "execution_status_counts": {
             status: sum(1 for row in execution_results if row.status == status)

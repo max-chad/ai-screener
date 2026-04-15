@@ -35,6 +35,8 @@ class PolymarketExecutionConfig:
 @dataclass(slots=True)
 class ExecutionBurstGuardState:
     error_streak: int = 0
+    submit_error_streak: int = 0
+    reconcile_error_streak: int = 0
     tripped: bool = False
     cooldown_until: float | None = None
 
@@ -60,17 +62,27 @@ class ExecutionResult:
 def _guard_register(
     guard_state: ExecutionBurstGuardState | None,
     *,
-    healthy: bool,
+    outcome: Literal["healthy", "submit_error", "reconcile_error"],
     limit: int,
     now_ts: float,
     cooldown_seconds: float,
 ) -> None:
     if guard_state is None:
         return
-    if healthy:
+    if outcome == "healthy":
         guard_state.error_streak = 0
+        guard_state.submit_error_streak = 0
+        guard_state.reconcile_error_streak = 0
         return
+
     guard_state.error_streak += 1
+    if outcome == "submit_error":
+        guard_state.submit_error_streak += 1
+        guard_state.reconcile_error_streak = 0
+    elif outcome == "reconcile_error":
+        guard_state.reconcile_error_streak += 1
+        guard_state.submit_error_streak = 0
+
     if guard_state.error_streak >= max(1, limit):
         guard_state.tripped = True
         guard_state.cooldown_until = now_ts + max(0.0, cooldown_seconds)
@@ -103,6 +115,8 @@ def execute_live_order(
             return ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_burst",))
         guard_state.tripped = False
         guard_state.error_streak = 0
+        guard_state.submit_error_streak = 0
+        guard_state.reconcile_error_streak = 0
         guard_state.cooldown_until = None
 
     if not config.enabled:
@@ -156,7 +170,7 @@ def execute_live_order(
     except Exception as exc:
         _guard_register(
             guard_state,
-            healthy=False,
+            outcome="submit_error",
             limit=config.error_burst_limit,
             now_ts=ts,
             cooldown_seconds=config.error_cooldown_seconds,
@@ -167,7 +181,7 @@ def execute_live_order(
     if not order_id:
         _guard_register(
             guard_state,
-            healthy=False,
+            outcome="submit_error",
             limit=config.error_burst_limit,
             now_ts=ts,
             cooldown_seconds=config.error_cooldown_seconds,
@@ -179,7 +193,7 @@ def execute_live_order(
     except Exception as exc:
         _guard_register(
             guard_state,
-            healthy=False,
+            outcome="reconcile_error",
             limit=config.error_burst_limit,
             now_ts=ts,
             cooldown_seconds=config.error_cooldown_seconds,
@@ -199,7 +213,7 @@ def execute_live_order(
     if not reconciliation_status:
         _guard_register(
             guard_state,
-            healthy=False,
+            outcome="reconcile_error",
             limit=config.error_burst_limit,
             now_ts=ts,
             cooldown_seconds=config.error_cooldown_seconds,
@@ -214,7 +228,7 @@ def execute_live_order(
 
     _guard_register(
         guard_state,
-        healthy=True,
+        outcome="healthy",
         limit=config.error_burst_limit,
         now_ts=ts,
         cooldown_seconds=config.error_cooldown_seconds,

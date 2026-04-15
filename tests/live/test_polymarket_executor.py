@@ -419,3 +419,58 @@ def test_executor_force_block_overrides_other_modes() -> None:
     assert result.submitted is False
     assert result.status == "blocked"
     assert result.reasons == ("execution_kill_switch_forced",)
+
+
+def test_executor_tracks_submit_and_reconcile_streaks_separately() -> None:
+    guard = ExecutionBurstGuardState()
+    config = PolymarketExecutionConfig(
+        enabled=True,
+        mode="live_canary",
+        dry_run=False,
+        api_key="k",
+        private_key="p",
+        error_burst_limit=5,
+    )
+
+    def _submit_fails(payload: dict[str, object]) -> dict[str, object]:
+        raise RuntimeError("submit down")
+
+    first = execute_live_order(_request(), config=config, submitter=_submit_fails, guard_state=guard)
+    assert first.status == "error"
+    assert guard.error_streak == 1
+    assert guard.submit_error_streak == 1
+    assert guard.reconcile_error_streak == 0
+
+    def _submit_ok(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-1"}
+
+    def _reconcile_fails(order_id: str) -> dict[str, object]:
+        raise RuntimeError("reconcile down")
+
+    second = execute_live_order(
+        _request(),
+        config=config,
+        submitter=_submit_ok,
+        reconciler=_reconcile_fails,
+        guard_state=guard,
+    )
+    assert second.status == "submitted"
+    assert "reconcile_error" in second.reasons
+    assert guard.error_streak == 2
+    assert guard.submit_error_streak == 0
+    assert guard.reconcile_error_streak == 1
+
+    def _reconcile_ok(order_id: str) -> dict[str, object]:
+        return {"status": "open"}
+
+    third = execute_live_order(
+        _request(),
+        config=config,
+        submitter=_submit_ok,
+        reconciler=_reconcile_ok,
+        guard_state=guard,
+    )
+    assert third.status == "submitted"
+    assert guard.error_streak == 0
+    assert guard.submit_error_streak == 0
+    assert guard.reconcile_error_streak == 0

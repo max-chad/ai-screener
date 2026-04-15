@@ -40,6 +40,8 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert summary["executions_reconciled"] == 0
     assert summary["executions_unreconciled"] == 0
     assert summary["executions_kill_switched"] == 0
+    assert summary["guard_submit_error_streak"] == 0
+    assert summary["guard_reconcile_error_streak"] == 0
     assert "execution_reason_counts" in summary
 
     artifact_path = config.artifacts_dir / "cycle-42.json"
