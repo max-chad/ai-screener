@@ -72,6 +72,8 @@ Systemd unit names and log paths are deployment-specific examples.
    - `AI_SCREENER_EXECUTOR_DRY_RUN=true`
    - `AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT=3`
    - `AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS=60`
+   - `AI_SCREENER_EXECUTOR_FORCE_BLOCK=false`
+   - `AI_SCREENER_EXECUTOR_MANUAL_RESET=false`
    - `AI_SCREENER_SUBMIT_MAX_ATTEMPTS=3`
    - `AI_SCREENER_SUBMIT_BACKOFF_SECONDS=0.1`
    - `AI_SCREENER_RECONCILE_MAX_ATTEMPTS=3`
@@ -86,10 +88,11 @@ Systemd unit names and log paths are deployment-specific examples.
    - `systemctl status ai-screener-cycle.timer`
    - `journalctl -u ai-screener-cycle.service -n 50 --no-pager`
    - check artifacts under `/var/lib/ai-screener/artifacts/cycle-*.json`
-   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`
+   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `guard_tripped`
 
 Execution modes:
 - `AI_SCREENER_EXECUTION_MODE=paper`: never submits orders.
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=true`: simulates submit path with safety checks.
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: performs real submit attempts to `clob.polymarket.com/orders` with idempotency key `client_order_id`, signed auth headers (`POLYMARKET-TIMESTAMP` + `POLYMARKET-SIGNATURE`), and immediate order-status reconciliation.
 - Error handling: submit/reconcile use separate retry/backoff policies, and burst failures trip `execution_kill_switch_burst` until cooldown elapses.
+- Manual operator controls: `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true` hard-blocks all execution attempts; `AI_SCREENER_EXECUTOR_MANUAL_RESET=true` clears persisted guard state on next cycle.
