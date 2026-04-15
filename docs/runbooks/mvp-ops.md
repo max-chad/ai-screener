@@ -70,8 +70,10 @@ Systemd unit names and log paths are deployment-specific examples.
    - `AI_SCREENER_ALLOWED_MARKETS=`
    - `AI_SCREENER_EXECUTION_MODE=paper`
    - `AI_SCREENER_EXECUTOR_DRY_RUN=true`
-   - `POLYMARKET_API_KEY=`
-   - `POLYMARKET_PRIVATE_KEY=`
+   - `AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT=3`
+   - `POLYMARKET_API_KEY=***`
+   - `POLYMARKET_PRIVATE_KEY=***`
+
 4. Reload and enable timer:
    - `sudo systemctl daemon-reload`
    - `sudo systemctl enable --now ai-screener-cycle.timer`
@@ -79,7 +81,7 @@ Systemd unit names and log paths are deployment-specific examples.
    - `systemctl status ai-screener-cycle.timer`
    - `journalctl -u ai-screener-cycle.service -n 50 --no-pager`
    - check artifacts under `/var/lib/ai-screener/artifacts/cycle-*.json`
-   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`
+   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`
 
 Execution modes:
 - `AI_SCREENER_EXECUTION_MODE=paper`: never submits orders.
