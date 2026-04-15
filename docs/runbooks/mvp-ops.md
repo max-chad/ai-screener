@@ -27,5 +27,13 @@ Expected:
 - rotate app logs daily, keep 7 compressed files minimum
 - prune simulation artifacts older than 14 days
 
+## Wave #4 operations (calibration, stress, post-mortem)
+- Calibration preview from journal:
+  - `PYTHONPATH=. python -c "from src.agents.validation_agent import ValidationPolicy; from src.storage import InMemoryStorage; from src.validation.calibration import CalibrationConfig, calibrate_validation_policy; s=InMemoryStorage(); p=ValidationPolicy(); tuned, report = calibrate_validation_policy(entries=s.list_decision_journal(), current_policy=p, config=CalibrationConfig(min_samples=5)); print(tuned, report)"`
+- Portfolio stress test preview:
+  - `PYTHONPATH=. python -c "from src.reporting.metrics import HypothesisMetric; from src.sim.stress import StressScenario, run_portfolio_stress_test; rows=[HypothesisMetric('h1',0.9,0.9,'promote',0.08,'',market_id='m1',family='f1')]; print(run_portfolio_stress_test(allocations={'h1':50.0}, metrics=rows, scenarios=[StressScenario('shock', {'m1':-0.1})]))"`
+- Post-mortem summary from decision journal:
+  - `PYTHONPATH=. python -c "from src.reporting.post_mortem import summarize_decision_journal; from src.storage import InMemoryStorage; s=InMemoryStorage(); print(summarize_decision_journal(s.list_decision_journal()))"`
+
 ## Deployment-specific assumptions
 Systemd unit names and log paths are deployment-specific examples.
