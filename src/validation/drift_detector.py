@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 
@@ -21,9 +22,20 @@ class DriftDecision:
 
 
 def _safe_ratio_change(baseline: float, observed: float) -> float:
-    if baseline <= 0:
+    if not math.isfinite(baseline) or not math.isfinite(observed):
+        return 1.0
+
+    delta = abs(observed - baseline)
+    if not math.isfinite(delta):
+        return 1.0
+    if delta == 0:
         return 0.0
-    return min(1.0, abs(observed - baseline) / baseline)
+
+    baseline_scale = abs(baseline)
+    if baseline_scale <= 1e-9:
+        baseline_scale = max(abs(observed), 1e-9)
+
+    return min(1.0, delta / baseline_scale)
 
 
 def evaluate_online_drift(inputs: DriftInputs) -> DriftDecision:
@@ -43,6 +55,8 @@ def evaluate_online_drift(inputs: DriftInputs) -> DriftDecision:
     if drift_score >= 0.7:
         confidence_multiplier = 0.35
     elif drift_score >= 0.4:
+        confidence_multiplier = 0.7
+    elif reasons:
         confidence_multiplier = 0.7
     else:
         confidence_multiplier = 1.0

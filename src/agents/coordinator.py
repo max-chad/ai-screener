@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Mapping, Protocol
 
@@ -53,9 +54,16 @@ class CycleRecord:
 
 def _to_float(value: object, default: float = 0.0) -> float:
     try:
-        return float(value)
+        parsed = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(parsed):
+        return default
+    return parsed
+
+
+def _clamp_unit(value: object) -> float:
+    return max(0.0, min(1.0, _to_float(value, 0.0)))
 
 
 def _build_regime_inputs(regime_metrics: Mapping[str, float] | None) -> RegimeInputs:
@@ -71,14 +79,25 @@ def _build_regime_inputs(regime_metrics: Mapping[str, float] | None) -> RegimeIn
 
 def _build_drift_decision(drift_metrics: Mapping[str, float] | None) -> DriftDecision:
     payload = drift_metrics or {}
+
+    def _metric(key: str, default: float) -> float:
+        raw = payload.get(key, default)
+        parsed = _to_float(raw, default)
+        try:
+            if not math.isfinite(float(raw)):
+                return math.nan
+        except (TypeError, ValueError):
+            return parsed
+        return parsed
+
     return evaluate_online_drift(
         DriftInputs(
-            baseline_edge_bps=_to_float(payload.get("baseline_edge_bps", 20.0)),
-            realized_edge_bps=_to_float(payload.get("realized_edge_bps", 20.0)),
-            baseline_fill_rate=_to_float(payload.get("baseline_fill_rate", 0.8)),
-            realized_fill_rate=_to_float(payload.get("realized_fill_rate", 0.8)),
-            baseline_volatility=_to_float(payload.get("baseline_volatility", 0.3)),
-            realized_volatility=_to_float(payload.get("realized_volatility", 0.3)),
+            baseline_edge_bps=_metric("baseline_edge_bps", 20.0),
+            realized_edge_bps=_metric("realized_edge_bps", 20.0),
+            baseline_fill_rate=_metric("baseline_fill_rate", 0.8),
+            realized_fill_rate=_metric("realized_fill_rate", 0.8),
+            baseline_volatility=_metric("baseline_volatility", 0.3),
+            realized_volatility=_metric("realized_volatility", 0.3),
         )
     )
 
@@ -166,22 +185,46 @@ class Coordinator:
         calibration_report = self._maybe_apply_auto_calibration(cycle_id)
 
         proposed = tuple(self.discovery_agent.propose(cycle_id=cycle_id))
+        proposed_by_id = {row.hypothesis_id: row for row in proposed}
         raw_decisions = tuple(self.validation_agent.evaluate(list(proposed)))
+
+        raw_validation_by_id: dict[str, ValidationResult] = {}
+        for row in raw_decisions:
+            hypothesis_id = row.hypothesis.hypothesis_id
+            if hypothesis_id not in proposed_by_id:
+                continue
+            raw_validation_by_id[hypothesis_id] = ValidationResult(
+                hypothesis=row.hypothesis,
+                score=_clamp_unit(row.score),
+                decision=row.decision,
+                reason=row.reason,
+            )
+
+        for hypothesis in proposed:
+            if hypothesis.hypothesis_id not in raw_validation_by_id:
+                raw_validation_by_id[hypothesis.hypothesis_id] = ValidationResult(
+                    hypothesis=hypothesis,
+                    score=0.0,
+                    decision="reject",
+                    reason="validation_missing",
+                )
+
+        ordered_raw_decisions = tuple(raw_validation_by_id[hypothesis.hypothesis_id] for hypothesis in proposed)
 
         drift_decision = _build_drift_decision(drift_metrics)
         decisions = tuple(
             ValidationResult(
                 hypothesis=row.hypothesis,
-                score=max(0.0, min(1.0, row.score * drift_decision.confidence_multiplier)),
+                score=_clamp_unit(row.score * drift_decision.confidence_multiplier),
                 decision=_decision_for_score(
-                    max(0.0, min(1.0, row.score * drift_decision.confidence_multiplier)),
+                    _clamp_unit(row.score * drift_decision.confidence_multiplier),
                     self.validation_agent,
                 ),
                 reason=row.reason
                 if drift_decision.confidence_multiplier == 1.0
                 else f"{row.reason}; drift_throttle={drift_decision.confidence_multiplier:.2f}",
             )
-            for row in raw_decisions
+            for row in ordered_raw_decisions
         )
 
         regime_decision = evaluate_regime_state(_build_regime_inputs(regime_metrics))
@@ -191,7 +234,6 @@ class Coordinator:
         monitored: list[Hypothesis] = []
         rejected: list[Hypothesis] = []
         validation_by_id = {row.hypothesis.hypothesis_id: row for row in decisions}
-        raw_validation_by_id = {row.hypothesis.hypothesis_id: row for row in raw_decisions}
         governance_by_id: dict[str, GovernanceDecision] = {}
 
         for validation_result in decisions:
@@ -224,7 +266,7 @@ class Coordinator:
         if self.live_safety_config is not None:
             for hypothesis in promoted:
                 market_id = str(hypothesis.metadata.get("market_id", hypothesis.hypothesis_id))
-                notional = _to_float(hypothesis.metadata.get("order_notional", 10.0), 10.0)
+                notional = _to_float(hypothesis.metadata.get("order_notional", math.nan), math.nan)
                 live_decision = evaluate_live_order(
                     request=LiveOrderRequest(market_id=market_id, side="buy", notional=notional),
                     config=self.live_safety_config,

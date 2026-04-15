@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -40,5 +41,7 @@ def evaluate_live_order(request: LiveOrderRequest, config: LiveSafetyConfig) -> 
         reasons.append("order_notional_too_large")
     if request.notional <= 0:
         reasons.append("order_notional_non_positive")
+    if not math.isfinite(request.notional):
+        reasons.append("order_notional_not_finite")
 
     return LiveOrderDecision(allowed=not reasons, reasons=tuple(reasons))
