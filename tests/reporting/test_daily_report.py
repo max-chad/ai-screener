@@ -87,3 +87,21 @@ def test_daily_report_includes_current_vs_previous_comparison_when_journal_provi
     assert payload["window_comparison"] is not None
     assert payload["window_comparison"]["promote_rate_delta"] > 0
     assert payload["window_comparison"]["mean_adjusted_score_delta"] > 0
+
+
+def test_daily_report_includes_degradation_trigger_summary() -> None:
+    journal = _journal_entries() + [
+        DecisionJournalEntry(5, "h5", "m3", "reject", "drawdown_limit,edge_drift_high", 0.4, 0.2, "monitor", False),
+        DecisionJournalEntry(6, "h6", "m4", "reject", "drawdown_limit", 0.3, 0.1, "monitor", False),
+    ]
+    report = build_daily_operator_report(
+        _rows(),
+        decision_journal_entries=journal,
+        current_cycles=(5, 6),
+        previous_cycles=(3, 4),
+    )
+    payload = report.to_dict()
+
+    assert payload["degradation_triggers"] is not None
+    assert payload["degradation_triggers"][0]["reason"] == "drawdown_limit"
+    assert payload["degradation_triggers"][0]["count"] == 2
