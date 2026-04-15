@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Mapping
+from typing import Mapping, Protocol
 
 from src.agents.discovery_agent import DiscoveryAgentProtocol, Hypothesis
 from src.agents.governance import (
@@ -12,6 +12,8 @@ from src.agents.governance import (
 )
 from src.agents.validation_agent import ValidationAgentProtocol, ValidationDecision, ValidationResult
 from src.live.safe_adapter import LiveOrderDecision, LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
+from src.storage import DecisionJournalEntry
+from src.validation.drift_detector import DriftDecision, DriftInputs, evaluate_online_drift
 from src.validation.regime_guardrails import RegimeDecision, RegimeInputs, evaluate_regime_state
 
 
@@ -20,11 +22,15 @@ class DecisionTrace:
     hypothesis_id: str
     market_id: str
     validation_score: float
+    adjusted_validation_score: float
     validation_decision: ValidationDecision
     validation_reason: str
     governance_decision: ValidationDecision
     governance_reasons: tuple[str, ...]
     regime_state: str
+    drift_score: float
+    confidence_multiplier: float
+    drift_reasons: tuple[str, ...]
     live_allowed: bool
     live_reasons: tuple[str, ...]
 
@@ -61,12 +67,43 @@ def _build_regime_inputs(regime_metrics: Mapping[str, float] | None) -> RegimeIn
     )
 
 
+def _build_drift_decision(drift_metrics: Mapping[str, float] | None) -> DriftDecision:
+    payload = drift_metrics or {}
+    return evaluate_online_drift(
+        DriftInputs(
+            baseline_edge_bps=_to_float(payload.get("baseline_edge_bps", 20.0)),
+            realized_edge_bps=_to_float(payload.get("realized_edge_bps", 20.0)),
+            baseline_fill_rate=_to_float(payload.get("baseline_fill_rate", 0.8)),
+            realized_fill_rate=_to_float(payload.get("realized_fill_rate", 0.8)),
+            baseline_volatility=_to_float(payload.get("baseline_volatility", 0.3)),
+            realized_volatility=_to_float(payload.get("realized_volatility", 0.3)),
+        )
+    )
+
+
+def _decision_for_score(score: float, validation_agent: ValidationAgentProtocol) -> ValidationDecision:
+    policy = getattr(validation_agent, "policy", None)
+    promote_threshold = _to_float(getattr(policy, "promote_threshold", 0.8), 0.8)
+    monitor_threshold = _to_float(getattr(policy, "monitor_threshold", 0.5), 0.5)
+    if score >= promote_threshold:
+        return "promote"
+    if score >= monitor_threshold:
+        return "monitor"
+    return "reject"
+
+
+class DecisionJournalStorageProtocol(Protocol):
+    def save_decision_journal(self, entries: list[DecisionJournalEntry]) -> None:
+        ...
+
+
 @dataclass(slots=True)
 class Coordinator:
     discovery_agent: DiscoveryAgentProtocol
     validation_agent: ValidationAgentProtocol
     governance_policy: GovernancePolicy | None = None
     live_safety_config: LiveSafetyConfig | None = None
+    storage: DecisionJournalStorageProtocol | None = None
     _history: list[CycleRecord] = field(default_factory=list, init=False, repr=False)
 
     @property
@@ -77,6 +114,7 @@ class Coordinator:
         self,
         cycle_id: int,
         regime_metrics: Mapping[str, float] | None = None,
+        drift_metrics: Mapping[str, float] | None = None,
         daily_drawdown_bps: float = 0.0,
     ) -> CycleRecord:
         if cycle_id <= 0:
@@ -85,7 +123,23 @@ class Coordinator:
             raise ValueError(f"cycle_id {cycle_id} already exists")
 
         proposed = tuple(self.discovery_agent.propose(cycle_id=cycle_id))
-        decisions = tuple(self.validation_agent.evaluate(list(proposed)))
+        raw_decisions = tuple(self.validation_agent.evaluate(list(proposed)))
+
+        drift_decision = _build_drift_decision(drift_metrics)
+        decisions = tuple(
+            ValidationResult(
+                hypothesis=row.hypothesis,
+                score=max(0.0, min(1.0, row.score * drift_decision.confidence_multiplier)),
+                decision=_decision_for_score(
+                    max(0.0, min(1.0, row.score * drift_decision.confidence_multiplier)),
+                    self.validation_agent,
+                ),
+                reason=row.reason
+                if drift_decision.confidence_multiplier == 1.0
+                else f"{row.reason}; drift_throttle={drift_decision.confidence_multiplier:.2f}",
+            )
+            for row in raw_decisions
+        )
 
         regime_decision = evaluate_regime_state(_build_regime_inputs(regime_metrics))
 
@@ -94,6 +148,7 @@ class Coordinator:
         monitored: list[Hypothesis] = []
         rejected: list[Hypothesis] = []
         validation_by_id = {row.hypothesis.hypothesis_id: row for row in decisions}
+        raw_validation_by_id = {row.hypothesis.hypothesis_id: row for row in raw_decisions}
         governance_by_id: dict[str, GovernanceDecision] = {}
 
         for validation_result in decisions:
@@ -151,16 +206,21 @@ class Coordinator:
                 live_allowed = live_result.allowed
                 live_reasons = live_result.reasons
 
+            raw_validation = raw_validation_by_id[hypothesis_id]
             decision_traces.append(
                 DecisionTrace(
                     hypothesis_id=hypothesis_id,
                     market_id=str(hypothesis.metadata.get("market_id", hypothesis_id)),
-                    validation_score=validation_result.score,
+                    validation_score=raw_validation.score,
+                    adjusted_validation_score=validation_result.score,
                     validation_decision=validation_result.decision,
                     validation_reason=validation_result.reason,
                     governance_decision=governance_result.decision,
                     governance_reasons=governance_result.reasons,
                     regime_state=regime_decision.state,
+                    drift_score=drift_decision.drift_score,
+                    confidence_multiplier=drift_decision.confidence_multiplier,
+                    drift_reasons=drift_decision.reasons,
                     live_allowed=live_allowed,
                     live_reasons=live_reasons,
                 )
@@ -178,6 +238,24 @@ class Coordinator:
             live_decisions=tuple(live_decisions),
             decision_traces=tuple(decision_traces),
         )
+
+        if self.storage is not None:
+            self.storage.save_decision_journal(
+                [
+                    DecisionJournalEntry(
+                        cycle_id=cycle_id,
+                        hypothesis_id=trace.hypothesis_id,
+                        market_id=trace.market_id,
+                        decision=trace.governance_decision,
+                        decision_reason=",".join(trace.governance_reasons) if trace.governance_reasons else trace.validation_reason,
+                        validation_score=trace.validation_score,
+                        adjusted_score=trace.adjusted_validation_score,
+                        regime_state=trace.regime_state,
+                        live_allowed=trace.live_allowed,
+                    )
+                    for trace in decision_traces
+                ]
+            )
 
         self._history.append(record)
         return record
