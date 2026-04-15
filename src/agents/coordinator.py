@@ -1,9 +1,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Mapping
 
 from src.agents.discovery_agent import DiscoveryAgentProtocol, Hypothesis
+from src.agents.governance import (
+    GovernanceDecision,
+    GovernanceInputs,
+    GovernancePolicy,
+    apply_governance,
+)
 from src.agents.validation_agent import ValidationAgentProtocol, ValidationResult
+from src.live.safe_adapter import LiveOrderDecision, LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
+from src.validation.regime_guardrails import RegimeDecision, RegimeInputs, evaluate_regime_state
 
 
 @dataclass(slots=True)
@@ -14,19 +23,47 @@ class CycleRecord:
     promoted: tuple[Hypothesis, ...]
     monitored: tuple[Hypothesis, ...]
     rejected: tuple[Hypothesis, ...]
+    regime_decision: RegimeDecision | None = None
+    governance_decisions: tuple[GovernanceDecision, ...] = ()
+    live_decisions: tuple[LiveOrderDecision, ...] = ()
+
+
+def _to_float(value: object, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _build_regime_inputs(regime_metrics: Mapping[str, float] | None) -> RegimeInputs:
+    payload = regime_metrics or {}
+    return RegimeInputs(
+        volatility=_to_float(payload.get("volatility", 0.3)),
+        spread_bps=_to_float(payload.get("spread_bps", 30.0)),
+        depth_score=_to_float(payload.get("depth_score", 0.7)),
+        fill_rate=_to_float(payload.get("fill_rate", 0.75)),
+        edge_decay_bps=_to_float(payload.get("edge_decay_bps", 15.0)),
+    )
 
 
 @dataclass(slots=True)
 class Coordinator:
     discovery_agent: DiscoveryAgentProtocol
     validation_agent: ValidationAgentProtocol
+    governance_policy: GovernancePolicy | None = None
+    live_safety_config: LiveSafetyConfig | None = None
     _history: list[CycleRecord] = field(default_factory=list, init=False, repr=False)
 
     @property
     def history(self) -> tuple[CycleRecord, ...]:
         return tuple(self._history)
 
-    def run_cycle(self, cycle_id: int) -> CycleRecord:
+    def run_cycle(
+        self,
+        cycle_id: int,
+        regime_metrics: Mapping[str, float] | None = None,
+        daily_drawdown_bps: float = 0.0,
+    ) -> CycleRecord:
         if cycle_id <= 0:
             raise ValueError("cycle_id must be positive")
         if any(record.cycle_id == cycle_id for record in self._history):
@@ -35,17 +72,59 @@ class Coordinator:
         proposed = tuple(self.discovery_agent.propose(cycle_id=cycle_id))
         decisions = tuple(self.validation_agent.evaluate(list(proposed)))
 
-        promoted = tuple(result.hypothesis for result in decisions if result.decision == "promote")
-        monitored = tuple(result.hypothesis for result in decisions if result.decision == "monitor")
-        rejected = tuple(result.hypothesis for result in decisions if result.decision == "reject")
+        regime_decision = evaluate_regime_state(_build_regime_inputs(regime_metrics))
+
+        governance_decisions: list[GovernanceDecision] = []
+        promoted: list[Hypothesis] = []
+        monitored: list[Hypothesis] = []
+        rejected: list[Hypothesis] = []
+
+        for validation_result in decisions:
+            requested = validation_result.decision
+            if self.governance_policy is None:
+                governance = GovernanceDecision(decision=requested, reasons=())
+            else:
+                governance = apply_governance(
+                    requested_decision=requested,
+                    inputs=GovernanceInputs(
+                        confidence=validation_result.score,
+                        robustness_accepted=regime_decision.state != "halt",
+                        regime_state=regime_decision.state,
+                        daily_drawdown_bps=daily_drawdown_bps,
+                    ),
+                    policy=self.governance_policy,
+                )
+            governance_decisions.append(governance)
+
+            if governance.decision == "promote":
+                promoted.append(validation_result.hypothesis)
+            elif governance.decision == "monitor":
+                monitored.append(validation_result.hypothesis)
+            else:
+                rejected.append(validation_result.hypothesis)
+
+        live_decisions: list[LiveOrderDecision] = []
+        if self.live_safety_config is not None:
+            for hypothesis in promoted:
+                market_id = str(hypothesis.metadata.get("market_id", hypothesis.hypothesis_id))
+                notional = _to_float(hypothesis.metadata.get("order_notional", 10.0), 10.0)
+                live_decisions.append(
+                    evaluate_live_order(
+                        request=LiveOrderRequest(market_id=market_id, side="buy", notional=notional),
+                        config=self.live_safety_config,
+                    )
+                )
 
         record = CycleRecord(
             cycle_id=cycle_id,
             proposed=proposed,
             decisions=decisions,
-            promoted=promoted,
-            monitored=monitored,
-            rejected=rejected,
+            promoted=tuple(promoted),
+            monitored=tuple(monitored),
+            rejected=tuple(rejected),
+            regime_decision=regime_decision,
+            governance_decisions=tuple(governance_decisions),
+            live_decisions=tuple(live_decisions),
         )
 
         self._history.append(record)
