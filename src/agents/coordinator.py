@@ -1,9 +1,40 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from typing import Mapping, Protocol
 
 from src.agents.discovery_agent import DiscoveryAgentProtocol, Hypothesis
-from src.agents.validation_agent import ValidationAgentProtocol, ValidationResult
+from src.agents.governance import (
+    GovernanceDecision,
+    GovernanceInputs,
+    GovernancePolicy,
+    apply_governance,
+)
+from src.agents.validation_agent import ValidationAgentProtocol, ValidationDecision, ValidationResult
+from src.live.safe_adapter import LiveOrderDecision, LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
+from src.storage import DecisionJournalEntry
+from src.validation.calibration import CalibrationConfig, CalibrationReport, calibrate_validation_policy
+from src.validation.drift_detector import DriftDecision, DriftInputs, evaluate_online_drift
+from src.validation.regime_guardrails import RegimeDecision, RegimeInputs, evaluate_regime_state
+
+
+@dataclass(slots=True)
+class DecisionTrace:
+    hypothesis_id: str
+    market_id: str
+    validation_score: float
+    adjusted_validation_score: float
+    validation_decision: ValidationDecision
+    validation_reason: str
+    governance_decision: ValidationDecision
+    governance_reasons: tuple[str, ...]
+    regime_state: str
+    drift_score: float
+    confidence_multiplier: float
+    drift_reasons: tuple[str, ...]
+    live_allowed: bool
+    live_reasons: tuple[str, ...]
 
 
 @dataclass(slots=True)
@@ -14,39 +45,303 @@ class CycleRecord:
     promoted: tuple[Hypothesis, ...]
     monitored: tuple[Hypothesis, ...]
     rejected: tuple[Hypothesis, ...]
+    regime_decision: RegimeDecision | None = None
+    governance_decisions: tuple[GovernanceDecision, ...] = ()
+    live_decisions: tuple[LiveOrderDecision, ...] = ()
+    decision_traces: tuple[DecisionTrace, ...] = ()
+    calibration_report: CalibrationReport | None = None
+
+
+def _to_float(value: object, default: float = 0.0) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(parsed):
+        return default
+    return parsed
+
+
+def _clamp_unit(value: object) -> float:
+    return max(0.0, min(1.0, _to_float(value, 0.0)))
+
+
+def _build_regime_inputs(regime_metrics: Mapping[str, float] | None) -> RegimeInputs:
+    payload = regime_metrics or {}
+    return RegimeInputs(
+        volatility=_to_float(payload.get("volatility", 0.3)),
+        spread_bps=_to_float(payload.get("spread_bps", 30.0)),
+        depth_score=_to_float(payload.get("depth_score", 0.7)),
+        fill_rate=_to_float(payload.get("fill_rate", 0.75)),
+        edge_decay_bps=_to_float(payload.get("edge_decay_bps", 15.0)),
+    )
+
+
+def _build_drift_decision(drift_metrics: Mapping[str, float] | None) -> DriftDecision:
+    payload = drift_metrics or {}
+
+    def _metric(key: str, default: float) -> float:
+        raw = payload.get(key, default)
+        parsed = _to_float(raw, default)
+        try:
+            if not math.isfinite(float(raw)):
+                return math.nan
+        except (TypeError, ValueError):
+            return parsed
+        return parsed
+
+    return evaluate_online_drift(
+        DriftInputs(
+            baseline_edge_bps=_metric("baseline_edge_bps", 20.0),
+            realized_edge_bps=_metric("realized_edge_bps", 20.0),
+            baseline_fill_rate=_metric("baseline_fill_rate", 0.8),
+            realized_fill_rate=_metric("realized_fill_rate", 0.8),
+            baseline_volatility=_metric("baseline_volatility", 0.3),
+            realized_volatility=_metric("realized_volatility", 0.3),
+        )
+    )
+
+
+def _decision_for_score(score: float, validation_agent: ValidationAgentProtocol) -> ValidationDecision:
+    policy = getattr(validation_agent, "policy", None)
+    promote_threshold = _to_float(getattr(policy, "promote_threshold", 0.8), 0.8)
+    monitor_threshold = _to_float(getattr(policy, "monitor_threshold", 0.5), 0.5)
+    if score >= promote_threshold:
+        return "promote"
+    if score >= monitor_threshold:
+        return "monitor"
+    return "reject"
+
+
+class DecisionJournalStorageProtocol(Protocol):
+    def save_decision_journal(self, entries: list[DecisionJournalEntry]) -> None:
+        ...
+
+    def list_decision_journal(self, cycle_id: int | None = None) -> list[DecisionJournalEntry]:
+        ...
 
 
 @dataclass(slots=True)
 class Coordinator:
     discovery_agent: DiscoveryAgentProtocol
     validation_agent: ValidationAgentProtocol
+    governance_policy: GovernancePolicy | None = None
+    live_safety_config: LiveSafetyConfig | None = None
+    storage: DecisionJournalStorageProtocol | None = None
+    auto_calibration_config: CalibrationConfig | None = None
+    auto_calibration_every_n_cycles: int = 0
+    auto_calibration_window_cycles: int = 30
     _history: list[CycleRecord] = field(default_factory=list, init=False, repr=False)
 
     @property
     def history(self) -> tuple[CycleRecord, ...]:
         return tuple(self._history)
 
-    def run_cycle(self, cycle_id: int) -> CycleRecord:
+    def _maybe_apply_auto_calibration(self, cycle_id: int) -> CalibrationReport | None:
+        if self.auto_calibration_config is None:
+            return None
+        if self.auto_calibration_every_n_cycles <= 0:
+            return None
+        if cycle_id % self.auto_calibration_every_n_cycles != 0:
+            return None
+        if self.storage is None:
+            return None
+
+        policy = getattr(self.validation_agent, "policy", None)
+        if policy is None:
+            return None
+
+        entries = self.storage.list_decision_journal()
+        min_cycle = max(1, cycle_id - self.auto_calibration_window_cycles)
+        window_entries = [row for row in entries if row.cycle_id >= min_cycle and row.cycle_id < cycle_id]
+
+        prior_reports = [
+            row.calibration_report
+            for row in self._history
+            if row.calibration_report is not None and row.cycle_id >= min_cycle
+        ]
+
+        tuned_policy, report = calibrate_validation_policy(
+            entries=window_entries,
+            current_policy=policy,
+            config=self.auto_calibration_config,
+            previous_reports=prior_reports,
+        )
+        self.validation_agent.policy = tuned_policy  # type: ignore[attr-defined]
+        return report
+
+    def run_cycle(
+        self,
+        cycle_id: int,
+        regime_metrics: Mapping[str, float] | None = None,
+        drift_metrics: Mapping[str, float] | None = None,
+        daily_drawdown_bps: float = 0.0,
+    ) -> CycleRecord:
         if cycle_id <= 0:
             raise ValueError("cycle_id must be positive")
         if any(record.cycle_id == cycle_id for record in self._history):
             raise ValueError(f"cycle_id {cycle_id} already exists")
 
-        proposed = tuple(self.discovery_agent.propose(cycle_id=cycle_id))
-        decisions = tuple(self.validation_agent.evaluate(list(proposed)))
+        calibration_report = self._maybe_apply_auto_calibration(cycle_id)
 
-        promoted = tuple(result.hypothesis for result in decisions if result.decision == "promote")
-        monitored = tuple(result.hypothesis for result in decisions if result.decision == "monitor")
-        rejected = tuple(result.hypothesis for result in decisions if result.decision == "reject")
+        proposed = tuple(self.discovery_agent.propose(cycle_id=cycle_id))
+        proposed_by_id = {row.hypothesis_id: row for row in proposed}
+        raw_decisions = tuple(self.validation_agent.evaluate(list(proposed)))
+
+        raw_validation_by_id: dict[str, ValidationResult] = {}
+        for row in raw_decisions:
+            hypothesis_id = row.hypothesis.hypothesis_id
+            if hypothesis_id not in proposed_by_id:
+                continue
+            raw_validation_by_id[hypothesis_id] = ValidationResult(
+                hypothesis=row.hypothesis,
+                score=_clamp_unit(row.score),
+                decision=row.decision,
+                reason=row.reason,
+            )
+
+        for hypothesis in proposed:
+            if hypothesis.hypothesis_id not in raw_validation_by_id:
+                raw_validation_by_id[hypothesis.hypothesis_id] = ValidationResult(
+                    hypothesis=hypothesis,
+                    score=0.0,
+                    decision="reject",
+                    reason="validation_missing",
+                )
+
+        ordered_raw_decisions = tuple(raw_validation_by_id[hypothesis.hypothesis_id] for hypothesis in proposed)
+
+        drift_decision = _build_drift_decision(drift_metrics)
+        decisions = tuple(
+            ValidationResult(
+                hypothesis=row.hypothesis,
+                score=_clamp_unit(row.score * drift_decision.confidence_multiplier),
+                decision=_decision_for_score(
+                    _clamp_unit(row.score * drift_decision.confidence_multiplier),
+                    self.validation_agent,
+                ),
+                reason=row.reason
+                if drift_decision.confidence_multiplier == 1.0
+                else f"{row.reason}; drift_throttle={drift_decision.confidence_multiplier:.2f}",
+            )
+            for row in ordered_raw_decisions
+        )
+
+        regime_decision = evaluate_regime_state(_build_regime_inputs(regime_metrics))
+
+        governance_decisions: list[GovernanceDecision] = []
+        promoted: list[Hypothesis] = []
+        monitored: list[Hypothesis] = []
+        rejected: list[Hypothesis] = []
+        validation_by_id = {row.hypothesis.hypothesis_id: row for row in decisions}
+        governance_by_id: dict[str, GovernanceDecision] = {}
+
+        for validation_result in decisions:
+            requested = validation_result.decision
+            if self.governance_policy is None:
+                governance = GovernanceDecision(decision=requested, reasons=())
+            else:
+                governance = apply_governance(
+                    requested_decision=requested,
+                    inputs=GovernanceInputs(
+                        confidence=validation_result.score,
+                        robustness_accepted=regime_decision.state != "halt",
+                        regime_state=regime_decision.state,
+                        daily_drawdown_bps=daily_drawdown_bps,
+                    ),
+                    policy=self.governance_policy,
+                )
+            governance_decisions.append(governance)
+            governance_by_id[validation_result.hypothesis.hypothesis_id] = governance
+
+            if governance.decision == "promote":
+                promoted.append(validation_result.hypothesis)
+            elif governance.decision == "monitor":
+                monitored.append(validation_result.hypothesis)
+            else:
+                rejected.append(validation_result.hypothesis)
+
+        live_decisions: list[LiveOrderDecision] = []
+        live_by_id: dict[str, LiveOrderDecision] = {}
+        if self.live_safety_config is not None:
+            for hypothesis in promoted:
+                market_id = str(hypothesis.metadata.get("market_id", hypothesis.hypothesis_id))
+                notional = _to_float(hypothesis.metadata.get("order_notional", math.nan), math.nan)
+                live_decision = evaluate_live_order(
+                    request=LiveOrderRequest(market_id=market_id, side="buy", notional=notional),
+                    config=self.live_safety_config,
+                )
+                live_decisions.append(live_decision)
+                live_by_id[hypothesis.hypothesis_id] = live_decision
+
+        decision_traces: list[DecisionTrace] = []
+        for hypothesis in proposed:
+            hypothesis_id = hypothesis.hypothesis_id
+            validation_result = validation_by_id[hypothesis_id]
+            governance_result = governance_by_id[hypothesis_id]
+            live_result = live_by_id.get(hypothesis_id)
+
+            if live_result is None:
+                live_allowed = False
+                if governance_result.decision != "promote":
+                    live_reasons = ("not_promoted_for_live",)
+                else:
+                    live_reasons = ("live_safety_not_configured",)
+            else:
+                live_allowed = live_result.allowed
+                live_reasons = live_result.reasons
+
+            raw_validation = raw_validation_by_id[hypothesis_id]
+            decision_traces.append(
+                DecisionTrace(
+                    hypothesis_id=hypothesis_id,
+                    market_id=str(hypothesis.metadata.get("market_id", hypothesis_id)),
+                    validation_score=raw_validation.score,
+                    adjusted_validation_score=validation_result.score,
+                    validation_decision=validation_result.decision,
+                    validation_reason=validation_result.reason,
+                    governance_decision=governance_result.decision,
+                    governance_reasons=governance_result.reasons,
+                    regime_state=regime_decision.state,
+                    drift_score=drift_decision.drift_score,
+                    confidence_multiplier=drift_decision.confidence_multiplier,
+                    drift_reasons=drift_decision.reasons,
+                    live_allowed=live_allowed,
+                    live_reasons=live_reasons,
+                )
+            )
 
         record = CycleRecord(
             cycle_id=cycle_id,
             proposed=proposed,
             decisions=decisions,
-            promoted=promoted,
-            monitored=monitored,
-            rejected=rejected,
+            promoted=tuple(promoted),
+            monitored=tuple(monitored),
+            rejected=tuple(rejected),
+            regime_decision=regime_decision,
+            governance_decisions=tuple(governance_decisions),
+            live_decisions=tuple(live_decisions),
+            decision_traces=tuple(decision_traces),
+            calibration_report=calibration_report,
         )
+
+        if self.storage is not None:
+            self.storage.save_decision_journal(
+                [
+                    DecisionJournalEntry(
+                        cycle_id=cycle_id,
+                        hypothesis_id=trace.hypothesis_id,
+                        market_id=trace.market_id,
+                        decision=trace.governance_decision,
+                        decision_reason=",".join(trace.governance_reasons) if trace.governance_reasons else trace.validation_reason,
+                        validation_score=trace.validation_score,
+                        adjusted_score=trace.adjusted_validation_score,
+                        regime_state=trace.regime_state,
+                        live_allowed=trace.live_allowed,
+                    )
+                    for trace in decision_traces
+                ]
+            )
 
         self._history.append(record)
         return record

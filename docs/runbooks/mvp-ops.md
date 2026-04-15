@@ -3,13 +3,37 @@
 ## Single command simulation run
 Use this command exactly (kept in sync with tests/e2e/test_pipeline_e2e.py):
 
-`PYTHONPATH=. python -c "import json; from src.agents.coordinator import Coordinator; from src.agents.discovery_agent import DiscoveryAgent, Hypothesis; from src.agents.validation_agent import ValidationAgent, ValidationPolicy; seed=(Hypothesis(hypothesis_id='h1', title='Smoke', rationale='E2E smoke', confidence=0.9),); record=Coordinator(discovery_agent=DiscoveryAgent(seed_hypotheses=seed), validation_agent=ValidationAgent(policy=ValidationPolicy())).run_cycle(cycle_id=1); print(json.dumps({'cycle_id': record.cycle_id, 'decisions': len(record.decisions)}))"`
+`PYTHONPATH=. python -c "import json; from src.agents.coordinator import Coordinator; from src.agents.discovery_agent import DiscoveryAgent, Hypothesis; from src.agents.governance import GovernancePolicy; from src.agents.validation_agent import ValidationAgent, ValidationPolicy; from src.live.safe_adapter import LiveSafetyConfig; from src.storage import InMemoryStorage; seed=(Hypothesis(hypothesis_id='h1', title='Smoke', rationale='E2E smoke', confidence=0.9, metadata={'market_id':'m-safe','order_notional':'25','family':'mean_reversion'}),); storage=InMemoryStorage(); record=Coordinator(discovery_agent=DiscoveryAgent(seed_hypotheses=seed), validation_agent=ValidationAgent(policy=ValidationPolicy()), governance_policy=GovernancePolicy(), live_safety_config=LiveSafetyConfig(enabled=True, kill_switch=False, allowed_markets=('m-safe',), max_order_notional=100.0), storage=storage).run_cycle(cycle_id=1, drift_metrics={'baseline_edge_bps':20,'realized_edge_bps':18,'baseline_fill_rate':0.8,'realized_fill_rate':0.79,'baseline_volatility':0.3,'realized_volatility':0.31}); print(json.dumps({'cycle_id': record.cycle_id, 'decisions': len(record.decisions), 'governance_decisions': len(record.governance_decisions), 'live_allowed': sum(1 for d in record.live_decisions if d.allowed), 'regime_state': record.regime_decision.state if record.regime_decision else 'unknown', 'decision_traces': len(record.decision_traces), 'trace_has_market': bool(record.decision_traces and record.decision_traces[0].market_id), 'confidence_multiplier': record.decision_traces[0].confidence_multiplier if record.decision_traces else 0.0, 'journal_entries': len(storage.list_decision_journal())}))"`
 
-Expected: cycle_id == 1 and decisions > 0.
+Expected:
+- cycle_id == 1
+- decisions > 0
+- governance_decisions > 0
+- regime_state in {ok, monitor, halt}
+- decision_traces == decisions
+- trace_has_market == true
+- confidence_multiplier in (0, 1]
+- journal_entries == decisions
 
 ## Health checks
 - `pytest -q`
 - verify smoke command exits 0 and returns JSON
+- verify final hardening pack exits 0:
+  - `pytest tests/agents/test_coordinator_wave3.py tests/live/test_safe_adapter.py tests/validation/test_drift_detector.py -q`
+
+## Final pre-live checklist (must pass)
+- Live adapter fail-closed invariants:
+  - `enabled=true` and `kill_switch=false`
+  - market in allowlist
+  - `order_notional` finite and within `(0, max_order_notional]`
+- Coordinator invariants:
+  - `decision_traces == proposed hypotheses` even if validator returns partial output
+  - missing validator rows are converted to `reject` with reason `validation_missing`
+- Drift invariants:
+  - zero/near-zero baselines with non-zero observed metrics are treated as drift (not silently ignored)
+- Reporting invariants:
+  - daily report includes `window_comparison` (when cycle windows are provided)
+  - daily report includes ranked `degradation_triggers` from journal reasons (excluding `ok`)
 
 ## Restart guidance
 - restart process manager/systemd unit for ai-screener service
@@ -18,6 +42,14 @@ Expected: cycle_id == 1 and decisions > 0.
 ## Log rotation and storage retention
 - rotate app logs daily, keep 7 compressed files minimum
 - prune simulation artifacts older than 14 days
+
+## Wave #4 operations (calibration, stress, post-mortem)
+- Calibration preview from journal:
+  - `PYTHONPATH=. python -c "from src.agents.validation_agent import ValidationPolicy; from src.storage import InMemoryStorage; from src.validation.calibration import CalibrationConfig, calibrate_validation_policy; s=InMemoryStorage(); p=ValidationPolicy(); tuned, report = calibrate_validation_policy(entries=s.list_decision_journal(), current_policy=p, config=CalibrationConfig(min_samples=5)); print(tuned, report)"`
+- Portfolio stress test preview:
+  - `PYTHONPATH=. python -c "from src.reporting.metrics import HypothesisMetric; from src.sim.stress import StressScenario, run_portfolio_stress_test; rows=[HypothesisMetric('h1',0.9,0.9,'promote',0.08,'',market_id='m1',family='f1')]; print(run_portfolio_stress_test(allocations={'h1':50.0}, metrics=rows, scenarios=[StressScenario('shock', {'m1':-0.1})]))"`
+- Post-mortem summary from decision journal:
+  - `PYTHONPATH=. python -c "from src.reporting.post_mortem import summarize_decision_journal; from src.storage import InMemoryStorage; s=InMemoryStorage(); print(summarize_decision_journal(s.list_decision_journal()))"`
 
 ## Deployment-specific assumptions
 Systemd unit names and log paths are deployment-specific examples.

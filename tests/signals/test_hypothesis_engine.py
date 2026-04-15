@@ -39,3 +39,38 @@ def test_generate_extended_market_microstructure_families() -> None:
         "momentum_exhaustion_reversal",
         "outcome_parity_mispricing",
     }.issubset(families)
+
+
+def test_liquidity_bucket_scales_thresholds_to_reduce_thin_book_false_positives() -> None:
+    out = generate_hypotheses([
+        MarketFeature(
+            market_id="thin",
+            spread_bps=5,
+            dislocation_bps=80,
+            liquidity_score=0.1,
+            orderbook_imbalance_ratio=0.6,
+            trade_pressure_ratio=0.6,
+            short_term_momentum_bps=40,
+        ),
+        MarketFeature(
+            market_id="deep",
+            spread_bps=5,
+            dislocation_bps=80,
+            liquidity_score=0.8,
+            orderbook_imbalance_ratio=0.6,
+            trade_pressure_ratio=0.6,
+            short_term_momentum_bps=40,
+        ),
+    ])
+
+    families_by_market: dict[str, set[str]] = {}
+    for row in out:
+        families_by_market.setdefault(row["market_id"], set()).add(row["family"])
+
+    assert "spread_dislocation_mean_reversion" in families_by_market["deep"]
+    assert "orderbook_imbalance_reversion" in families_by_market["deep"]
+    assert "momentum_exhaustion_reversal" in families_by_market["deep"]
+
+    assert "spread_dislocation_mean_reversion" not in families_by_market.get("thin", set())
+    assert "orderbook_imbalance_reversion" not in families_by_market.get("thin", set())
+    assert "momentum_exhaustion_reversal" not in families_by_market.get("thin", set())
