@@ -1,3 +1,5 @@
+import pytest
+
 from src.signals.scenario_parser import parse_market_features, parse_scenario_snapshot
 
 
@@ -6,6 +8,9 @@ def test_parse_scenario_snapshot_extracts_microstructure_metrics() -> None:
         "market": {"id": "m1", "outcome_prices": ["0.53", "0.49"]},
         "midpoint": 0.50,
         "spread": 0.01,
+        "oracle_lag_seconds": 145,
+        "reference_midpoint": 0.495,
+        "catalyst": {"lag_seconds": 12, "price_move_bps": 22},
         "book": {
             "bids": [[0.50, 900], [0.49, 800]],
             "asks": [[0.51, 100], [0.52, 80]],
@@ -21,12 +26,36 @@ def test_parse_scenario_snapshot_extracts_microstructure_metrics() -> None:
 
     assert snap.market_id == "m1"
     assert snap.spread_bps == 200.0
+    assert snap.oracle_lag_seconds == 145
+    assert snap.cross_market_gap_bps > 0
+    assert snap.catalyst_lag_seconds == 12
+    assert snap.catalyst_price_move_bps == 22
     assert snap.dislocation_bps < 0
     assert snap.orderbook_imbalance_ratio > 0.7
     assert 0.9 <= snap.liquidity_score <= 1.0
     assert snap.trade_pressure_ratio > 0
     assert snap.short_term_momentum_bps > 0
     assert snap.outcome_parity_gap_bps > 0
+
+
+def test_parse_scenario_snapshot_derives_lag_and_catalyst_move_from_timestamps() -> None:
+    bundle = {
+        "market": {"id": "m2", "outcome_prices": ["0.51", "0.47"]},
+        "midpoint": 0.52,
+        "spread": 0.004,
+        "oracle_timestamp": "2026-04-14T19:00:00Z",
+        "market_timestamp": "2026-04-14T19:03:30Z",
+        "catalyst_timestamp": "2026-04-14T19:02:00Z",
+        "catalyst_baseline_price": 0.50,
+        "related_midpoint": 0.50,
+    }
+
+    snap = parse_scenario_snapshot(bundle)
+
+    assert snap.oracle_lag_seconds == 210.0
+    assert snap.catalyst_lag_seconds == 90.0
+    assert snap.catalyst_price_move_bps == pytest.approx(400.0)
+    assert snap.cross_market_gap_bps == pytest.approx(400.0)
 
 
 def test_parse_market_features_skips_empty_market_ids() -> None:
