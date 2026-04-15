@@ -18,6 +18,22 @@ Expected:
 ## Health checks
 - `pytest -q`
 - verify smoke command exits 0 and returns JSON
+- verify final hardening pack exits 0:
+  - `pytest tests/agents/test_coordinator_wave3.py tests/live/test_safe_adapter.py tests/validation/test_drift_detector.py -q`
+
+## Final pre-live checklist (must pass)
+- Live adapter fail-closed invariants:
+  - `enabled=true` and `kill_switch=false`
+  - market in allowlist
+  - `order_notional` finite and within `(0, max_order_notional]`
+- Coordinator invariants:
+  - `decision_traces == proposed hypotheses` even if validator returns partial output
+  - missing validator rows are converted to `reject` with reason `validation_missing`
+- Drift invariants:
+  - zero/near-zero baselines with non-zero observed metrics are treated as drift (not silently ignored)
+- Reporting invariants:
+  - daily report includes `window_comparison` (when cycle windows are provided)
+  - daily report includes ranked `degradation_triggers` from journal reasons (excluding `ok`)
 
 ## Restart guidance
 - restart process manager/systemd unit for ai-screener service
