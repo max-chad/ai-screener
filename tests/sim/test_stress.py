@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from src.reporting.metrics import HypothesisMetric
-from src.sim.stress import StressScenario, run_portfolio_stress_test
+from src.sim.stress import StressScenario, build_market_tail_penalties, run_portfolio_stress_test
 
 
 def test_stress_report_computes_worst_case_loss() -> None:
@@ -52,3 +52,27 @@ def test_stress_report_ignores_unknown_hypothesis_allocations() -> None:
     )
 
     assert report.worst_loss_notional == 0.0
+
+
+def test_stress_penalty_builder_supports_percentile_tail() -> None:
+    penalties_p50 = build_market_tail_penalties(
+        [
+            {"m1": -0.40},
+            {"m1": -0.20},
+            {"m1": -0.10},
+            {"m1": -0.05},
+        ],
+        tail_quantile=0.5,
+    )
+    penalties_max = build_market_tail_penalties(
+        [
+            {"m1": -0.40},
+            {"m1": -0.20},
+            {"m1": -0.10},
+            {"m1": -0.05},
+        ],
+        tail_quantile=1.0,
+    )
+
+    assert penalties_p50["m1"] == 0.10
+    assert penalties_max["m1"] == 0.40

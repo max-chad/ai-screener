@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import ceil
 from typing import Mapping
 
 from src.reporting.metrics import HypothesisMetric
@@ -27,12 +28,25 @@ class StressTestReport:
     total_allocated_notional: float
 
 
-def build_market_tail_penalties(scenario_shocks: list[Mapping[str, float]]) -> dict[str, float]:
-    penalties: dict[str, float] = {}
+def build_market_tail_penalties(
+    scenario_shocks: list[Mapping[str, float]],
+    *,
+    tail_quantile: float = 1.0,
+) -> dict[str, float]:
+    if not 0.0 < float(tail_quantile) <= 1.0:
+        raise ValueError("tail_quantile must be within (0,1]")
+
+    downside_by_market: dict[str, list[float]] = {}
     for scenario in scenario_shocks:
         for market_id, shock in scenario.items():
             downside = max(0.0, -float(shock))
-            penalties[market_id] = max(penalties.get(market_id, 0.0), min(1.0, downside))
+            downside_by_market.setdefault(market_id, []).append(min(1.0, downside))
+
+    penalties: dict[str, float] = {}
+    for market_id, downsides in downside_by_market.items():
+        ordered = sorted(downsides)
+        idx = max(0, min(len(ordered) - 1, ceil(tail_quantile * len(ordered)) - 1))
+        penalties[market_id] = ordered[idx]
     return penalties
 
 
