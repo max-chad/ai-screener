@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import pytest
+
 from src.agents.validation_agent import ValidationPolicy
 from src.storage import DecisionJournalEntry
-from src.validation.calibration import CalibrationConfig, calibrate_validation_policy
+from src.validation.calibration import CalibrationConfig, CalibrationReport, calibrate_validation_policy
 
 
 def _journal(promotes: int, monitors: int, rejects: int) -> list[DecisionJournalEntry]:
@@ -92,3 +94,29 @@ def test_calibration_keeps_policy_when_sample_too_small() -> None:
     assert tuned == base
     assert report.action == "keep"
     assert report.sample_size == 2
+
+
+def test_calibration_guardrail_prevents_flip_flop_oscillation() -> None:
+    base = ValidationPolicy(promote_threshold=0.8, monitor_threshold=0.5)
+    tuned, report = calibrate_validation_policy(
+        entries=_journal(promotes=1, monitors=1, rejects=8),
+        current_policy=base,
+        config=CalibrationConfig(target_promote_rate=0.5, tolerance=0.05, threshold_step=0.05, min_samples=5, anti_oscillation_guard=True),
+        previous_reports=[CalibrationReport(sample_size=20, promote_rate=0.8, target_rate=0.5, action="tighten", note="promote_rate_above_target", applied_step=0.05)],
+    )
+
+    assert tuned == base
+    assert report.action == "keep"
+    assert report.note == "anti_oscillation_guard"
+
+
+def test_calibration_respects_max_step_budget() -> None:
+    base = ValidationPolicy(promote_threshold=0.8, monitor_threshold=0.5)
+    tuned, report = calibrate_validation_policy(
+        entries=_journal(promotes=8, monitors=1, rejects=1),
+        current_policy=base,
+        config=CalibrationConfig(target_promote_rate=0.4, tolerance=0.05, threshold_step=0.20, max_step_budget=0.03, min_samples=5),
+    )
+
+    assert tuned.promote_threshold == pytest.approx(0.83)
+    assert report.applied_step == pytest.approx(0.03)

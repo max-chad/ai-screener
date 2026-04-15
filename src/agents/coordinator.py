@@ -136,10 +136,17 @@ class Coordinator:
         min_cycle = max(1, cycle_id - self.auto_calibration_window_cycles)
         window_entries = [row for row in entries if row.cycle_id >= min_cycle and row.cycle_id < cycle_id]
 
+        prior_reports = [
+            row.calibration_report
+            for row in self._history
+            if row.calibration_report is not None and row.cycle_id >= min_cycle
+        ]
+
         tuned_policy, report = calibrate_validation_policy(
             entries=window_entries,
             current_policy=policy,
             config=self.auto_calibration_config,
+            previous_reports=prior_reports,
         )
         self.validation_agent.policy = tuned_policy  # type: ignore[attr-defined]
         return report
