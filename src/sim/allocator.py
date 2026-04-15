@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from src.reporting.metrics import HypothesisMetric, rank_hypotheses_by_robustness, risk_adjusted_score
+
+
+@dataclass(slots=True, frozen=True)
+class AllocationConfig:
+    max_notional_per_market: float = 50.0
+    max_notional_per_family: float = 70.0
+    correlation_penalty: float = 0.8
+
+    def __post_init__(self) -> None:
+        if self.max_notional_per_market <= 0:
+            raise ValueError("max_notional_per_market must be positive")
+        if self.max_notional_per_family <= 0:
+            raise ValueError("max_notional_per_family must be positive")
+        if not 0.0 < self.correlation_penalty <= 1.0:
+            raise ValueError("correlation_penalty must be within (0, 1]")
+
+
+def allocate_notional_by_risk(
+    *,
+    metrics: list[HypothesisMetric],
+    bankroll: float,
+    config: AllocationConfig,
+) -> dict[str, float]:
+    if bankroll <= 0:
+        return {}
+
+    eligible = [row for row in rank_hypotheses_by_robustness(metrics) if row.decision != "reject"]
+    if not eligible:
+        return {}
+
+    total_score = sum(max(0.0, risk_adjusted_score(row)) for row in eligible)
+    if total_score <= 0:
+        return {}
+
+    remaining_cash = bankroll
+    market_used: dict[str, float] = {}
+    family_used: dict[str, float] = {}
+    family_counts: dict[str, int] = {}
+    allocations: dict[str, float] = {}
+
+    for row in eligible:
+        if remaining_cash <= 0:
+            break
+
+        market_id = row.market_id.strip() or "unknown"
+        family = row.family.strip() or "unknown"
+
+        raw_budget = bankroll * max(0.0, risk_adjusted_score(row)) / total_score
+        penalty_multiplier = config.correlation_penalty ** family_counts.get(family, 0)
+        candidate = raw_budget * penalty_multiplier
+
+        market_left = config.max_notional_per_market - market_used.get(market_id, 0.0)
+        family_left = config.max_notional_per_family - family_used.get(family, 0.0)
+        approved = max(0.0, min(candidate, market_left, family_left, remaining_cash))
+        if approved <= 0.0:
+            continue
+
+        allocations[row.hypothesis_id] = approved
+        remaining_cash -= approved
+        market_used[market_id] = market_used.get(market_id, 0.0) + approved
+        family_used[family] = family_used.get(family, 0.0) + approved
+        family_counts[family] = family_counts.get(family, 0) + 1
+
+    return allocations

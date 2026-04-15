@@ -16,6 +16,7 @@ class HypothesisMetric:
     uncertainty: float = 0.0
     max_drawdown: float = 0.0
     market_id: str = ""
+    family: str = ""
 
 
 @dataclass(slots=True, frozen=True)
