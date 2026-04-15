@@ -1,6 +1,7 @@
 import pytest
 
 from src.reporting.daily_report import build_daily_operator_report
+from src.storage import DecisionJournalEntry
 from src.reporting.metrics import HypothesisMetric
 
 
@@ -8,6 +9,15 @@ def _rows() -> list[HypothesisMetric]:
     return [
         HypothesisMetric("h1", robustness=0.9, score=0.9, decision="promote", edge=0.02, reason="strong"),
         HypothesisMetric("h2", robustness=0.5, score=0.6, decision="reject", edge=0.20, reason="weak"),
+    ]
+
+
+def _journal_entries() -> list[DecisionJournalEntry]:
+    return [
+        DecisionJournalEntry(1, "h1", "m1", "reject", "edge_drift_high", 0.6, 0.4, "monitor", False),
+        DecisionJournalEntry(2, "h2", "m1", "monitor", "edge_drift_high", 0.7, 0.5, "monitor", False),
+        DecisionJournalEntry(3, "h3", "m1", "promote", "ok", 0.85, 0.8, "ok", True),
+        DecisionJournalEntry(4, "h4", "m2", "promote", "ok", 0.9, 0.85, "ok", True),
     ]
 
 
@@ -63,3 +73,17 @@ def test_risk_adjusted_score_penalizes_uncertainty_and_drawdown() -> None:
 
     assert payload["top_hypotheses"][0]["hypothesis_id"] == "h-low-risk"
     assert payload["top_hypotheses"][0]["risk_adjusted_score"] > payload["top_hypotheses"][1]["risk_adjusted_score"]
+
+
+def test_daily_report_includes_current_vs_previous_comparison_when_journal_provided() -> None:
+    report = build_daily_operator_report(
+        _rows(),
+        decision_journal_entries=_journal_entries(),
+        current_cycles=(3, 4),
+        previous_cycles=(1, 2),
+    )
+    payload = report.to_dict()
+
+    assert payload["window_comparison"] is not None
+    assert payload["window_comparison"]["promote_rate_delta"] > 0
+    assert payload["window_comparison"]["mean_adjusted_score_delta"] > 0

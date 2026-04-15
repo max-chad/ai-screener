@@ -10,6 +10,8 @@ from src.reporting.metrics import (
     rank_hypotheses_by_robustness,
     risk_adjusted_score,
 )
+from src.reporting.post_mortem import PostMortemWindowComparison, compare_post_mortem_windows
+from src.storage import DecisionJournalEntry
 
 
 @dataclass(slots=True, frozen=True)
@@ -26,11 +28,13 @@ class ExplainedHypothesis:
 class DailyOperatorReport:
     top_hypotheses: tuple[ExplainedHypothesis, ...]
     alerts: tuple[EdgeDecayAlert, ...]
+    window_comparison: PostMortemWindowComparison | None = None
 
-    def to_dict(self) -> dict[str, list[dict[str, object]]]:
+    def to_dict(self) -> dict[str, object]:
         return {
             "top_hypotheses": [asdict(x) for x in self.top_hypotheses],
             "alerts": [asdict(x) for x in self.alerts],
+            "window_comparison": asdict(self.window_comparison) if self.window_comparison is not None else None,
         }
 
 
@@ -49,6 +53,9 @@ def build_daily_operator_report(
     *,
     top_n: int = 5,
     edge_decay_threshold: float = 0.05,
+    decision_journal_entries: list[DecisionJournalEntry] | None = None,
+    current_cycles: tuple[int, ...] | None = None,
+    previous_cycles: tuple[int, ...] | None = None,
 ) -> DailyOperatorReport:
     if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n <= 0:
         raise ValueError("top_n must be a positive integer")
@@ -70,4 +77,13 @@ def build_daily_operator_report(
         for m in ranked
     )
     alerts = tuple(detect_edge_decay_alerts(metrics, threshold=float(edge_decay_threshold)))
-    return DailyOperatorReport(top_hypotheses=explained, alerts=alerts)
+
+    window_comparison: PostMortemWindowComparison | None = None
+    if decision_journal_entries is not None and current_cycles is not None and previous_cycles is not None:
+        window_comparison = compare_post_mortem_windows(
+            decision_journal_entries,
+            current_cycles=current_cycles,
+            previous_cycles=previous_cycles,
+        )
+
+    return DailyOperatorReport(top_hypotheses=explained, alerts=alerts, window_comparison=window_comparison)
