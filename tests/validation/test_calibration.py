@@ -4,7 +4,12 @@ import pytest
 
 from src.agents.validation_agent import ValidationPolicy
 from src.storage import DecisionJournalEntry
-from src.validation.calibration import CalibrationConfig, CalibrationReport, calibrate_validation_policy
+from src.validation.calibration import (
+    CalibrationConfig,
+    CalibrationReport,
+    calibrate_validation_policy,
+    evaluate_calibration_stability,
+)
 
 
 def _journal(promotes: int, monitors: int, rejects: int) -> list[DecisionJournalEntry]:
@@ -120,3 +125,18 @@ def test_calibration_respects_max_step_budget() -> None:
 
     assert tuned.promote_threshold == pytest.approx(0.83)
     assert report.applied_step == pytest.approx(0.03)
+
+
+def test_calibration_stability_flags_stuck_keep_alarm() -> None:
+    stability = evaluate_calibration_stability(
+        [
+            CalibrationReport(20, 0.45, 0.4, "keep", "within_target_band", 0.0),
+            CalibrationReport(20, 0.44, 0.4, "keep", "within_target_band", 0.0),
+            CalibrationReport(20, 0.43, 0.4, "keep", "within_target_band", 0.0),
+            CalibrationReport(20, 0.42, 0.4, "keep", "within_target_band", 0.0),
+        ],
+        stuck_keep_threshold=3,
+    )
+
+    assert stability.keep_streak == 4
+    assert stability.stuck_keep_alarm is True

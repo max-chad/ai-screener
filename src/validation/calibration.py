@@ -38,6 +38,13 @@ class CalibrationReport:
     applied_step: float = 0.0
 
 
+@dataclass(slots=True, frozen=True)
+class CalibrationStability:
+    keep_streak: int
+    oscillation_count: int
+    stuck_keep_alarm: bool
+
+
 def _clamp01(value: float) -> float:
     return max(0.0, min(1.0, value))
 
@@ -124,4 +131,29 @@ def calibrate_validation_policy(
         action=action,
         note=note,
         applied_step=abs(tuned.promote_threshold - current_policy.promote_threshold),
+    )
+
+
+def evaluate_calibration_stability(
+    reports: list[CalibrationReport],
+    *,
+    stuck_keep_threshold: int = 3,
+) -> CalibrationStability:
+    keep_streak = 0
+    for report in reversed(reports):
+        if report.action == "keep":
+            keep_streak += 1
+        else:
+            break
+
+    directions = [row.action for row in reports if row.action in {"tighten", "relax"}]
+    oscillation_count = 0
+    for prev, curr in zip(directions, directions[1:], strict=False):
+        if prev != curr:
+            oscillation_count += 1
+
+    return CalibrationStability(
+        keep_streak=keep_streak,
+        oscillation_count=oscillation_count,
+        stuck_keep_alarm=keep_streak >= stuck_keep_threshold,
     )
