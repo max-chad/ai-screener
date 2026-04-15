@@ -1,0 +1,22 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
+
+from src.signals.hypothesis_engine import generate_hypotheses
+from src.signals.scenario_parser import parse_market_features
+
+
+class IngestorProtocol(Protocol):
+    def ingest(self, limit: int = 50) -> list[dict]:
+        ...
+
+
+@dataclass(slots=True)
+class InefficiencyScanner:
+    ingestor: IngestorProtocol
+
+    def scan(self, limit: int = 50) -> list[dict]:
+        bundles = self.ingestor.ingest(limit=limit)
+        features = parse_market_features(bundles)
+        return generate_hypotheses(features)
