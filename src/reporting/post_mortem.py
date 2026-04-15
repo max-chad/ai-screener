@@ -16,6 +16,14 @@ class PostMortemReport:
     top_reasons: tuple[tuple[str, int], ...]
 
 
+@dataclass(slots=True, frozen=True)
+class PostMortemWindowComparison:
+    current: PostMortemReport
+    previous: PostMortemReport
+    promote_rate_delta: float
+    mean_adjusted_score_delta: float
+
+
 def summarize_decision_journal(entries: list[DecisionJournalEntry], top_n_reasons: int = 5) -> PostMortemReport:
     total_entries = len(entries)
     if total_entries == 0:
@@ -49,4 +57,30 @@ def summarize_decision_journal(entries: list[DecisionJournalEntry], top_n_reason
         mean_validation_score=mean_validation_score,
         mean_adjusted_score=mean_adjusted_score,
         top_reasons=tuple(ranked_reasons),
+    )
+
+
+def _promote_rate(report: PostMortemReport) -> float:
+    if report.total_entries <= 0:
+        return 0.0
+    return report.decision_counts.get("promote", 0) / report.total_entries
+
+
+def compare_post_mortem_windows(
+    entries: list[DecisionJournalEntry],
+    *,
+    current_cycles: tuple[int, ...],
+    previous_cycles: tuple[int, ...],
+) -> PostMortemWindowComparison:
+    current_set = set(current_cycles)
+    previous_set = set(previous_cycles)
+
+    current_report = summarize_decision_journal([row for row in entries if row.cycle_id in current_set])
+    previous_report = summarize_decision_journal([row for row in entries if row.cycle_id in previous_set])
+
+    return PostMortemWindowComparison(
+        current=current_report,
+        previous=previous_report,
+        promote_rate_delta=_promote_rate(current_report) - _promote_rate(previous_report),
+        mean_adjusted_score_delta=current_report.mean_adjusted_score - previous_report.mean_adjusted_score,
     )
