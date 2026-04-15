@@ -53,3 +53,25 @@ Expected:
 
 ## Deployment-specific assumptions
 Systemd unit names and log paths are deployment-specific examples.
+
+## Phase-1 deployment quickstart (production paper mode)
+1. Create service user and directories:
+   - `sudo useradd --system --create-home --shell /usr/sbin/nologin ai-screener || true`
+   - `sudo mkdir -p /opt/ai-screener /var/lib/ai-screener /etc/ai-screener`
+   - `sudo chown -R ai-screener:ai-screener /opt/ai-screener /var/lib/ai-screener /etc/ai-screener`
+2. Put systemd units from `deploy/systemd/` into `/etc/systemd/system/`.
+3. Create `/etc/ai-screener/runner.env` (paper-safe defaults):
+   - `AI_SCREENER_STORAGE_DIR=/var/lib/ai-screener`
+   - `AI_SCREENER_ARTIFACTS_DIR=/var/lib/ai-screener/artifacts`
+   - `AI_SCREENER_MARKET_LIMIT=50`
+   - `AI_SCREENER_LIVE_ENABLED=false`
+   - `AI_SCREENER_KILL_SWITCH=true`
+   - `AI_SCREENER_MAX_ORDER_NOTIONAL=2`
+   - `AI_SCREENER_ALLOWED_MARKETS=`
+4. Reload and enable timer:
+   - `sudo systemctl daemon-reload`
+   - `sudo systemctl enable --now ai-screener-cycle.timer`
+5. Verify:
+   - `systemctl status ai-screener-cycle.timer`
+   - `journalctl -u ai-screener-cycle.service -n 50 --no-pager`
+   - check artifacts under `/var/lib/ai-screener/artifacts/cycle-*.json`
