@@ -71,6 +71,11 @@ Systemd unit names and log paths are deployment-specific examples.
    - `AI_SCREENER_EXECUTION_MODE=paper`
    - `AI_SCREENER_EXECUTOR_DRY_RUN=true`
    - `AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT=3`
+   - `AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS=60`
+   - `AI_SCREENER_SUBMIT_MAX_ATTEMPTS=3`
+   - `AI_SCREENER_SUBMIT_BACKOFF_SECONDS=0.1`
+   - `AI_SCREENER_RECONCILE_MAX_ATTEMPTS=3`
+   - `AI_SCREENER_RECONCILE_BACKOFF_SECONDS=0.1`
    - `POLYMARKET_API_KEY=***`
    - `POLYMARKET_PRIVATE_KEY=***`
 
@@ -86,4 +91,5 @@ Systemd unit names and log paths are deployment-specific examples.
 Execution modes:
 - `AI_SCREENER_EXECUTION_MODE=paper`: never submits orders.
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=true`: simulates submit path with safety checks.
-- `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: performs real submit attempts to `clob.polymarket.com/orders` with idempotency key `client_order_id`, then tries immediate order-status reconciliation.
+- `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: performs real submit attempts to `clob.polymarket.com/orders` with idempotency key `client_order_id`, signed auth headers (`POLYMARKET-TIMESTAMP` + `POLYMARKET-SIGNATURE`), and immediate order-status reconciliation.
+- Error handling: submit/reconcile use separate retry/backoff policies, and burst failures trip `execution_kill_switch_burst` until cooldown elapses.
