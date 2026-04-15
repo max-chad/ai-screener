@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 
+from src.agents.discovery_agent import Hypothesis
 from src.run_cycle import CycleRunnerConfig, run_single_cycle
 
 
@@ -35,9 +36,46 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert summary["proposed"] >= 1
     assert summary["decisions"] == summary["decision_traces"]
     assert summary["journal_entries"] == summary["decisions"]
+    assert summary["execution_mode"] == "paper"
 
     artifact_path = config.artifacts_dir / "cycle-42.json"
     assert artifact_path.exists()
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["cycle_id"] == 42
     assert "regime_state" in payload
+
+
+def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict]) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={"market_id": "m-safe", "token_id": "tok-1", "order_notional": "2"},
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=43,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["execution_mode"] == "live_canary"
+    assert summary["executor_dry_run"] is True
+    assert summary["executions_dry_run"] >= 1

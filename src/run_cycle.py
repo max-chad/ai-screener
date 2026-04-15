@@ -14,6 +14,11 @@ from src.agents.governance import GovernancePolicy
 from src.agents.validation_agent import ValidationAgent, ValidationPolicy
 from src.clients.polymarket_client import PolymarketClient
 from src.ingest.polymarket_ingestor import PolymarketIngestor
+from src.live.polymarket_executor import (
+    ExecutionRequest,
+    PolymarketExecutionConfig,
+    execute_live_order,
+)
 from src.live.safe_adapter import LiveSafetyConfig
 from src.reporting.daily_report import build_daily_operator_report
 from src.signals.scanner import InefficiencyScanner
@@ -33,6 +38,10 @@ class CycleRunnerConfig:
     promote_threshold: float = 0.8
     monitor_threshold: float = 0.5
     max_daily_drawdown_bps: float = 200.0
+    execution_mode: str = "paper"
+    executor_dry_run: bool = True
+    polymarket_api_key: str = ""
+    polymarket_private_key: str = ""
 
 
 _FAMILY_CONFIDENCE = {
@@ -96,6 +105,10 @@ def load_config_from_env() -> CycleRunnerConfig:
         promote_threshold=_float_env("AI_SCREENER_PROMOTE_THRESHOLD", 0.8),
         monitor_threshold=_float_env("AI_SCREENER_MONITOR_THRESHOLD", 0.5),
         max_daily_drawdown_bps=_float_env("AI_SCREENER_MAX_DAILY_DRAWDOWN_BPS", 200.0),
+        execution_mode=str(os.getenv("AI_SCREENER_EXECUTION_MODE", "paper") or "paper").strip(),
+        executor_dry_run=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True),
+        polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
+        polymarket_private_key=str(os.getenv("POLYMARKET_PRIVATE_KEY", "") or ""),
     )
 
 
@@ -157,6 +170,32 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     cycle_id = config.cycle_id or int(dt.datetime.now(tz=dt.timezone.utc).timestamp())
     record = coordinator.run_cycle(cycle_id=cycle_id)
 
+    execution_config = PolymarketExecutionConfig(
+        enabled=config.enable_live,
+        mode=config.execution_mode if config.execution_mode in {"paper", "live_canary"} else "paper",
+        dry_run=config.executor_dry_run,
+        api_key=config.polymarket_api_key,
+        private_key=config.polymarket_private_key,
+    )
+    execution_results = []
+    for idx, hypothesis in enumerate(record.promoted):
+        metadata = dict(hypothesis.metadata)
+        market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
+        token_id = str(metadata.get("token_id", ""))
+        notional_raw = metadata.get("order_notional", config.max_order_notional)
+        try:
+            notional = float(notional_raw)
+        except (TypeError, ValueError):
+            notional = float("nan")
+        request = ExecutionRequest(
+            market_id=market_id,
+            token_id=token_id,
+            side="buy",
+            notional=notional,
+            client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
+        )
+        execution_results.append(execute_live_order(request, config=execution_config))
+
     report = build_daily_operator_report(
         metrics=[],
         decision_journal_entries=storage.list_decision_journal(),
@@ -174,6 +213,15 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "rejected": len(record.rejected),
         "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
         "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
+        "execution_mode": execution_config.mode,
+        "executor_dry_run": execution_config.dry_run,
+        "executions_submitted": sum(1 for row in execution_results if row.submitted),
+        "executions_dry_run": sum(1 for row in execution_results if row.status == "dry_run"),
+        "executions_blocked": sum(1 for row in execution_results if row.status == "blocked"),
+        "execution_status_counts": {
+            status: sum(1 for row in execution_results if row.status == status)
+            for status in sorted({row.status for row in execution_results})
+        },
         "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
         "decision_traces": len(record.decision_traces),
         "journal_entries": len(storage.list_decision_journal(cycle_id=record.cycle_id)),
@@ -195,6 +243,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--disable-kill-switch", action="store_true")
     parser.add_argument("--max-order-notional", type=float, default=None)
     parser.add_argument("--allowed-markets", type=str, default=None)
+    parser.add_argument("--execution-mode", choices=("paper", "live_canary"), default=None)
+    parser.add_argument("--executor-no-dry-run", action="store_true")
     return parser.parse_args()
 
 
@@ -211,6 +261,10 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         promote_threshold=base.promote_threshold,
         monitor_threshold=base.monitor_threshold,
         max_daily_drawdown_bps=base.max_daily_drawdown_bps,
+        execution_mode=args.execution_mode or base.execution_mode,
+        executor_dry_run=False if args.executor_no_dry_run else base.executor_dry_run,
+        polymarket_api_key=base.polymarket_api_key,
+        polymarket_private_key=base.polymarket_private_key,
     )
 
 
