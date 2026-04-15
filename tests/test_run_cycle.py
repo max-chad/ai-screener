@@ -86,3 +86,41 @@ def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeyp
     assert summary["executions_kill_switched"] == 0
     assert summary["execution_reconciliation_status_counts"] == {}
     assert summary["execution_reason_counts"].get("dry_run", 0) >= 1
+
+
+def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict]) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={"market_id": "m-safe", "token_id": "tok-1", "order_notional": "2"},
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=44,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        polymarket_api_key="k",
+        polymarket_private_key="p",
+        executor_force_block=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["executions_force_blocked"] >= 1
+    assert summary["execution_reason_counts"].get("execution_kill_switch_forced", 0) >= 1

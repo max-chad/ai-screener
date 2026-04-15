@@ -90,9 +90,13 @@ def execute_live_order(
     reconciler: Reconciler | None = None,
     guard_state: ExecutionBurstGuardState | None = None,
     now_ts: float | None = None,
+    force_block: bool = False,
 ) -> ExecutionResult:
     reasons: list[str] = []
     ts = float(now_ts) if now_ts is not None else time.monotonic()
+
+    if force_block:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_forced",))
 
     if guard_state is not None and guard_state.tripped:
         if guard_state.cooldown_until is None or ts < guard_state.cooldown_until:

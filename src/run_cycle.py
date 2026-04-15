@@ -14,8 +14,13 @@ from src.agents.governance import GovernancePolicy
 from src.agents.validation_agent import ValidationAgent, ValidationPolicy
 from src.clients.polymarket_client import PolymarketClient
 from src.ingest.polymarket_ingestor import PolymarketIngestor
+from src.live.execution_guard import (
+    ExecutionGuardControl,
+    apply_guard_control,
+    load_guard_state,
+    save_guard_state,
+)
 from src.live.polymarket_executor import (
-    ExecutionBurstGuardState,
     ExecutionRequest,
     PolymarketExecutionConfig,
     execute_live_order,
@@ -43,6 +48,8 @@ class CycleRunnerConfig:
     executor_dry_run: bool = True
     executor_error_burst_limit: int = 3
     executor_error_cooldown_seconds: float = 60.0
+    executor_force_block: bool = False
+    executor_manual_reset: bool = False
     submit_max_attempts: int = 3
     reconcile_max_attempts: int = 3
     submit_backoff_seconds: float = 0.1
@@ -116,6 +123,8 @@ def load_config_from_env() -> CycleRunnerConfig:
         executor_dry_run=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True),
         executor_error_burst_limit=_int_env("AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT", 3),
         executor_error_cooldown_seconds=_float_env("AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS", 60.0),
+        executor_force_block=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_FORCE_BLOCK"), False),
+        executor_manual_reset=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_MANUAL_RESET"), False),
         submit_max_attempts=_int_env("AI_SCREENER_SUBMIT_MAX_ATTEMPTS", 3),
         reconcile_max_attempts=_int_env("AI_SCREENER_RECONCILE_MAX_ATTEMPTS", 3),
         submit_backoff_seconds=_float_env("AI_SCREENER_SUBMIT_BACKOFF_SECONDS", 0.1),
@@ -197,7 +206,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
     )
     execution_results = []
-    guard_state = ExecutionBurstGuardState()
+    guard_path = config.storage_dir / "execution_guard.json"
+    loaded_guard = load_guard_state(guard_path)
+    guard_control = ExecutionGuardControl(
+        force_block=config.executor_force_block,
+        manual_reset=config.executor_manual_reset,
+    )
+    guard_state = apply_guard_control(loaded_guard, guard_control)
+
     for idx, hypothesis in enumerate(record.promoted):
         metadata = dict(hypothesis.metadata)
         market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
@@ -219,8 +235,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 request,
                 config=execution_config,
                 guard_state=guard_state,
+                force_block=config.executor_force_block,
             )
         )
+
+    save_guard_state(guard_path, guard_state)
 
     report = build_daily_operator_report(
         metrics=[],
@@ -249,6 +268,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "executions_kill_switched": sum(
             1 for row in execution_results if "execution_kill_switch_burst" in row.reasons
         ),
+        "executions_force_blocked": sum(
+            1 for row in execution_results if "execution_kill_switch_forced" in row.reasons
+        ),
+        "guard_tripped": guard_state.tripped,
+        "guard_error_streak": guard_state.error_streak,
+        "guard_cooldown_until": guard_state.cooldown_until,
         "execution_status_counts": {
             status: sum(1 for row in execution_results if row.status == status)
             for status in sorted({row.status for row in execution_results})
@@ -304,6 +329,8 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         executor_dry_run=False if args.executor_no_dry_run else base.executor_dry_run,
         executor_error_burst_limit=base.executor_error_burst_limit,
         executor_error_cooldown_seconds=base.executor_error_cooldown_seconds,
+        executor_force_block=base.executor_force_block,
+        executor_manual_reset=base.executor_manual_reset,
         submit_max_attempts=base.submit_max_attempts,
         reconcile_max_attempts=base.reconcile_max_attempts,
         submit_backoff_seconds=base.submit_backoff_seconds,

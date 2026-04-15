@@ -1,3 +1,9 @@
+from src.live.execution_guard import (
+    ExecutionGuardControl,
+    apply_guard_control,
+    load_guard_state,
+    save_guard_state,
+)
 from src.live.polymarket_executor import (
     ExecutionBurstGuardState,
     ExecutionRequest,
@@ -14,6 +20,10 @@ from src.live.polymarket_submitter import (
 from src.live.safe_adapter import LiveOrderDecision, LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 
 __all__ = [
+    "ExecutionGuardControl",
+    "load_guard_state",
+    "save_guard_state",
+    "apply_guard_control",
     "ExecutionBurstGuardState",
     "ExecutionRequest",
     "ExecutionResult",

@@ -407,3 +407,15 @@ def test_executor_auto_cooldown_untrips_after_window() -> None:
     assert "execution_kill_switch_burst" in blocked.reasons
     assert recovered.status == "submitted"
     assert recovered.submitted is True
+
+
+def test_executor_force_block_overrides_other_modes() -> None:
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=True, api_key="k", private_key="p"),
+        force_block=True,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("execution_kill_switch_forced",)
