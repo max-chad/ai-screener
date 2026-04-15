@@ -13,6 +13,7 @@ from src.agents.governance import (
 from src.agents.validation_agent import ValidationAgentProtocol, ValidationDecision, ValidationResult
 from src.live.safe_adapter import LiveOrderDecision, LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 from src.storage import DecisionJournalEntry
+from src.validation.calibration import CalibrationConfig, CalibrationReport, calibrate_validation_policy
 from src.validation.drift_detector import DriftDecision, DriftInputs, evaluate_online_drift
 from src.validation.regime_guardrails import RegimeDecision, RegimeInputs, evaluate_regime_state
 
@@ -47,6 +48,7 @@ class CycleRecord:
     governance_decisions: tuple[GovernanceDecision, ...] = ()
     live_decisions: tuple[LiveOrderDecision, ...] = ()
     decision_traces: tuple[DecisionTrace, ...] = ()
+    calibration_report: CalibrationReport | None = None
 
 
 def _to_float(value: object, default: float = 0.0) -> float:
@@ -96,6 +98,9 @@ class DecisionJournalStorageProtocol(Protocol):
     def save_decision_journal(self, entries: list[DecisionJournalEntry]) -> None:
         ...
 
+    def list_decision_journal(self, cycle_id: int | None = None) -> list[DecisionJournalEntry]:
+        ...
+
 
 @dataclass(slots=True)
 class Coordinator:
@@ -104,11 +109,40 @@ class Coordinator:
     governance_policy: GovernancePolicy | None = None
     live_safety_config: LiveSafetyConfig | None = None
     storage: DecisionJournalStorageProtocol | None = None
+    auto_calibration_config: CalibrationConfig | None = None
+    auto_calibration_every_n_cycles: int = 0
+    auto_calibration_window_cycles: int = 30
     _history: list[CycleRecord] = field(default_factory=list, init=False, repr=False)
 
     @property
     def history(self) -> tuple[CycleRecord, ...]:
         return tuple(self._history)
+
+    def _maybe_apply_auto_calibration(self, cycle_id: int) -> CalibrationReport | None:
+        if self.auto_calibration_config is None:
+            return None
+        if self.auto_calibration_every_n_cycles <= 0:
+            return None
+        if cycle_id % self.auto_calibration_every_n_cycles != 0:
+            return None
+        if self.storage is None:
+            return None
+
+        policy = getattr(self.validation_agent, "policy", None)
+        if policy is None:
+            return None
+
+        entries = self.storage.list_decision_journal()
+        min_cycle = max(1, cycle_id - self.auto_calibration_window_cycles)
+        window_entries = [row for row in entries if row.cycle_id >= min_cycle and row.cycle_id < cycle_id]
+
+        tuned_policy, report = calibrate_validation_policy(
+            entries=window_entries,
+            current_policy=policy,
+            config=self.auto_calibration_config,
+        )
+        self.validation_agent.policy = tuned_policy  # type: ignore[attr-defined]
+        return report
 
     def run_cycle(
         self,
@@ -121,6 +155,8 @@ class Coordinator:
             raise ValueError("cycle_id must be positive")
         if any(record.cycle_id == cycle_id for record in self._history):
             raise ValueError(f"cycle_id {cycle_id} already exists")
+
+        calibration_report = self._maybe_apply_auto_calibration(cycle_id)
 
         proposed = tuple(self.discovery_agent.propose(cycle_id=cycle_id))
         raw_decisions = tuple(self.validation_agent.evaluate(list(proposed)))
@@ -237,6 +273,7 @@ class Coordinator:
             governance_decisions=tuple(governance_decisions),
             live_decisions=tuple(live_decisions),
             decision_traces=tuple(decision_traces),
+            calibration_report=calibration_report,
         )
 
         if self.storage is not None:
