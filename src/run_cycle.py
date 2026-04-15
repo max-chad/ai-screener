@@ -15,6 +15,7 @@ from src.agents.validation_agent import ValidationAgent, ValidationPolicy
 from src.clients.polymarket_client import PolymarketClient
 from src.ingest.polymarket_ingestor import PolymarketIngestor
 from src.live.polymarket_executor import (
+    ExecutionBurstGuardState,
     ExecutionRequest,
     PolymarketExecutionConfig,
     execute_live_order,
@@ -40,6 +41,7 @@ class CycleRunnerConfig:
     max_daily_drawdown_bps: float = 200.0
     execution_mode: str = "paper"
     executor_dry_run: bool = True
+    executor_error_burst_limit: int = 3
     polymarket_api_key: str = ""
     polymarket_private_key: str = ""
 
@@ -107,6 +109,7 @@ def load_config_from_env() -> CycleRunnerConfig:
         max_daily_drawdown_bps=_float_env("AI_SCREENER_MAX_DAILY_DRAWDOWN_BPS", 200.0),
         execution_mode=str(os.getenv("AI_SCREENER_EXECUTION_MODE", "paper") or "paper").strip(),
         executor_dry_run=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True),
+        executor_error_burst_limit=_int_env("AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT", 3),
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
         polymarket_private_key=str(os.getenv("POLYMARKET_PRIVATE_KEY", "") or ""),
     )
@@ -176,8 +179,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         dry_run=config.executor_dry_run,
         api_key=config.polymarket_api_key,
         private_key=config.polymarket_private_key,
+        error_burst_limit=max(1, int(config.executor_error_burst_limit)),
     )
     execution_results = []
+    guard_state = ExecutionBurstGuardState()
     for idx, hypothesis in enumerate(record.promoted):
         metadata = dict(hypothesis.metadata)
         market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
@@ -194,7 +199,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             notional=notional,
             client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
         )
-        execution_results.append(execute_live_order(request, config=execution_config))
+        execution_results.append(
+            execute_live_order(
+                request,
+                config=execution_config,
+                guard_state=guard_state,
+            )
+        )
 
     report = build_daily_operator_report(
         metrics=[],
@@ -220,6 +231,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "executions_blocked": sum(1 for row in execution_results if row.status == "blocked"),
         "executions_reconciled": sum(1 for row in execution_results if row.reconciliation_status),
         "executions_unreconciled": sum(1 for row in execution_results if row.submitted and not row.reconciliation_status),
+        "executions_kill_switched": sum(
+            1 for row in execution_results if "execution_kill_switch_burst" in row.reasons
+        ),
         "execution_status_counts": {
             status: sum(1 for row in execution_results if row.status == status)
             for status in sorted({row.status for row in execution_results})
@@ -269,6 +283,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         max_daily_drawdown_bps=base.max_daily_drawdown_bps,
         execution_mode=args.execution_mode or base.execution_mode,
         executor_dry_run=False if args.executor_no_dry_run else base.executor_dry_run,
+        executor_error_burst_limit=base.executor_error_burst_limit,
         polymarket_api_key=base.polymarket_api_key,
         polymarket_private_key=base.polymarket_private_key,
     )

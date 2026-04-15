@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from src.live.polymarket_executor import (
+    ExecutionBurstGuardState,
     ExecutionRequest,
     PolymarketExecutionConfig,
     execute_live_order,
@@ -186,7 +187,9 @@ def test_build_polymarket_submitter_sets_idempotency_header() -> None:
     headers = captured["headers"]
     assert headers["X-Idempotency-Key"] == "cid-xyz"
     assert headers["POLYMARKET-API-KEY"] == "api-k"
-    assert headers["POLYMARKET-PRIVATE-KEY"] == "pk-k"
+    assert headers["POLYMARKET-TIMESTAMP"]
+    assert headers["POLYMARKET-SIGNATURE"]
+    assert "POLYMARKET-PRIVATE-KEY" not in headers
 
 
 def test_executor_keeps_submission_but_marks_reconcile_error() -> None:
@@ -208,3 +211,96 @@ def test_executor_keeps_submission_but_marks_reconcile_error() -> None:
     assert result.order_id == "ord-err"
     assert result.reconciliation_status is None
     assert "reconcile_error" in result.reasons
+
+
+def test_build_polymarket_submitter_retries_transient_failures() -> None:
+    calls = {"n": 0}
+
+    def _flaky_requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise RuntimeError("transient")
+        return {"order_id": "ord-retry"}
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="pk-k",
+            requester=_flaky_requester,
+            max_attempts=3,
+            backoff_seconds=0.0,
+        )
+    )
+
+    payload = {
+        "market_id": "m-safe",
+        "token_id": "tok-1",
+        "side": "buy",
+        "notional": 2.0,
+        "client_order_id": "cid-retry",
+    }
+    response = submitter(payload)
+
+    assert response["order_id"] == "ord-retry"
+    assert calls["n"] == 3
+
+
+def test_build_polymarket_submitter_adds_signature_headers() -> None:
+    captured: dict[str, object] = {}
+
+    def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        captured["headers"] = headers
+        return {"order_id": "ord-signed"}
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="pk-k",
+            requester=_requester,
+            timestamp_provider=lambda: 1700000000,
+        )
+    )
+
+    submitter(
+        {
+            "market_id": "m-safe",
+            "token_id": "tok-1",
+            "side": "buy",
+            "notional": 2.0,
+            "client_order_id": "cid-sign",
+        }
+    )
+
+    headers = captured["headers"]
+    assert headers["POLYMARKET-API-KEY"] == "api-k"
+    assert headers["POLYMARKET-TIMESTAMP"] == "1700000000"
+    assert headers["POLYMARKET-SIGNATURE"]
+    assert "POLYMARKET-PRIVATE-KEY" not in headers
+
+
+def test_executor_trips_burst_kill_switch_after_repeated_errors() -> None:
+    calls = {"n": 0}
+
+    def _always_fail(payload: dict[str, object]) -> dict[str, object]:
+        calls["n"] += 1
+        raise RuntimeError("submit boom")
+
+    guard = ExecutionBurstGuardState()
+    config = PolymarketExecutionConfig(
+        enabled=True,
+        mode="live_canary",
+        dry_run=False,
+        api_key="k",
+        private_key="p",
+        error_burst_limit=2,
+    )
+
+    first = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
+    second = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
+    third = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
+
+    assert first.status == "error"
+    assert second.status == "error"
+    assert third.status == "blocked"
+    assert "execution_kill_switch_burst" in third.reasons
+    assert calls["n"] == 2

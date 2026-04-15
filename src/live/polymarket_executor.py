@@ -22,6 +22,13 @@ class PolymarketExecutionConfig:
     dry_run: bool = True
     api_key: str = ""
     private_key: str = ""
+    error_burst_limit: int = 3
+
+
+@dataclass(slots=True)
+class ExecutionBurstGuardState:
+    error_streak: int = 0
+    tripped: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -42,14 +49,29 @@ class ExecutionResult:
     reconciliation_status: str | None = None
 
 
+def _guard_register(guard_state: ExecutionBurstGuardState | None, *, healthy: bool, limit: int) -> None:
+    if guard_state is None:
+        return
+    if healthy:
+        guard_state.error_streak = 0
+        return
+    guard_state.error_streak += 1
+    if guard_state.error_streak >= max(1, limit):
+        guard_state.tripped = True
+
+
 def execute_live_order(
     request: ExecutionRequest,
     *,
     config: PolymarketExecutionConfig,
     submitter: Submitter | None = None,
     reconciler: Reconciler | None = None,
+    guard_state: ExecutionBurstGuardState | None = None,
 ) -> ExecutionResult:
     reasons: list[str] = []
+
+    if guard_state is not None and guard_state.tripped:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_burst",))
 
     if not config.enabled:
         return ExecutionResult(submitted=False, status="blocked", reasons=("execution_disabled",))
@@ -96,15 +118,18 @@ def execute_live_order(
     try:
         response = active_submitter(payload)
     except Exception:
+        _guard_register(guard_state, healthy=False, limit=config.error_burst_limit)
         return ExecutionResult(submitted=False, status="error", reasons=("submit_error",))
 
     order_id = str(response.get("order_id", "")).strip() if isinstance(response, dict) else ""
     if not order_id:
+        _guard_register(guard_state, healthy=False, limit=config.error_burst_limit)
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
     try:
         reconcile_payload = active_reconciler(order_id)
     except Exception:
+        _guard_register(guard_state, healthy=False, limit=config.error_burst_limit)
         return ExecutionResult(
             submitted=True,
             status="submitted",
@@ -118,6 +143,7 @@ def execute_live_order(
         reconciliation_status = str(reconcile_payload.get("status", "")).strip()
 
     if not reconciliation_status:
+        _guard_register(guard_state, healthy=False, limit=config.error_burst_limit)
         return ExecutionResult(
             submitted=True,
             status="submitted",
@@ -126,6 +152,7 @@ def execute_live_order(
             reconciliation_status=None,
         )
 
+    _guard_register(guard_state, healthy=True, limit=config.error_burst_limit)
     return ExecutionResult(
         submitted=True,
         status="submitted",

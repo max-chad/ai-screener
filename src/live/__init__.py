@@ -1,4 +1,5 @@
 from src.live.polymarket_executor import (
+    ExecutionBurstGuardState,
     ExecutionRequest,
     ExecutionResult,
     PolymarketExecutionConfig,
@@ -12,6 +13,7 @@ from src.live.polymarket_submitter import (
 from src.live.safe_adapter import LiveOrderDecision, LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 
 __all__ = [
+    "ExecutionBurstGuardState",
     "ExecutionRequest",
     "ExecutionResult",
     "PolymarketExecutionConfig",
