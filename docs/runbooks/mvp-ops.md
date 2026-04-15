@@ -79,9 +79,9 @@ Systemd unit names and log paths are deployment-specific examples.
    - `systemctl status ai-screener-cycle.timer`
    - `journalctl -u ai-screener-cycle.service -n 50 --no-pager`
    - check artifacts under `/var/lib/ai-screener/artifacts/cycle-*.json`
-   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`
+   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`
 
 Execution modes:
 - `AI_SCREENER_EXECUTION_MODE=paper`: never submits orders.
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=true`: simulates submit path with safety checks.
-- `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: requires credentials and submitter wiring (fail-closed by default until wired).
+- `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: performs real submit attempts to `clob.polymarket.com/orders` with idempotency key `client_order_id`, then tries immediate order-status reconciliation.
