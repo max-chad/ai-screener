@@ -218,9 +218,15 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "executions_submitted": sum(1 for row in execution_results if row.submitted),
         "executions_dry_run": sum(1 for row in execution_results if row.status == "dry_run"),
         "executions_blocked": sum(1 for row in execution_results if row.status == "blocked"),
+        "executions_reconciled": sum(1 for row in execution_results if row.reconciliation_status),
+        "executions_unreconciled": sum(1 for row in execution_results if row.submitted and not row.reconciliation_status),
         "execution_status_counts": {
             status: sum(1 for row in execution_results if row.status == status)
             for status in sorted({row.status for row in execution_results})
+        },
+        "execution_reconciliation_status_counts": {
+            status: sum(1 for row in execution_results if row.reconciliation_status == status)
+            for status in sorted({row.reconciliation_status for row in execution_results if row.reconciliation_status})
         },
         "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
         "decision_traces": len(record.decision_traces),

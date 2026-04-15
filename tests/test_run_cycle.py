@@ -37,6 +37,8 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert summary["decisions"] == summary["decision_traces"]
     assert summary["journal_entries"] == summary["decisions"]
     assert summary["execution_mode"] == "paper"
+    assert summary["executions_reconciled"] == 0
+    assert summary["executions_unreconciled"] == 0
 
     artifact_path = config.artifacts_dir / "cycle-42.json"
     assert artifact_path.exists()
@@ -79,3 +81,4 @@ def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeyp
     assert summary["execution_mode"] == "live_canary"
     assert summary["executor_dry_run"] is True
     assert summary["executions_dry_run"] >= 1
+    assert summary["execution_reconciliation_status_counts"] == {}

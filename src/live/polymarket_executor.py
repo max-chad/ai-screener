@@ -4,8 +4,15 @@ import math
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
+from src.live.polymarket_submitter import (
+    PolymarketSubmitterConfig,
+    build_polymarket_reconciler,
+    build_polymarket_submitter,
+)
+
 ExecutionMode = Literal["paper", "live_canary"]
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
+Reconciler = Callable[[str], dict[str, Any]]
 
 
 @dataclass(slots=True, frozen=True)
@@ -32,6 +39,7 @@ class ExecutionResult:
     status: str
     reasons: tuple[str, ...]
     order_id: str | None = None
+    reconciliation_status: str | None = None
 
 
 def execute_live_order(
@@ -39,6 +47,7 @@ def execute_live_order(
     *,
     config: PolymarketExecutionConfig,
     submitter: Submitter | None = None,
+    reconciler: Reconciler | None = None,
 ) -> ExecutionResult:
     reasons: list[str] = []
 
@@ -70,8 +79,12 @@ def execute_live_order(
     if not config.api_key or not config.private_key:
         return ExecutionResult(submitted=False, status="blocked", reasons=("credentials_missing",))
 
-    if submitter is None:
-        return ExecutionResult(submitted=False, status="blocked", reasons=("submitter_not_configured",))
+    submitter_config = PolymarketSubmitterConfig(
+        api_key=config.api_key,
+        private_key=config.private_key,
+    )
+    active_submitter = submitter or build_polymarket_submitter(submitter_config)
+    active_reconciler = reconciler or build_polymarket_reconciler(submitter_config)
 
     payload = {
         "market_id": request.market_id,
@@ -81,7 +94,7 @@ def execute_live_order(
         "client_order_id": request.client_order_id,
     }
     try:
-        response = submitter(payload)
+        response = active_submitter(payload)
     except Exception:
         return ExecutionResult(submitted=False, status="error", reasons=("submit_error",))
 
@@ -89,4 +102,34 @@ def execute_live_order(
     if not order_id:
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
-    return ExecutionResult(submitted=True, status="submitted", reasons=(), order_id=order_id)
+    try:
+        reconcile_payload = active_reconciler(order_id)
+    except Exception:
+        return ExecutionResult(
+            submitted=True,
+            status="submitted",
+            reasons=("reconcile_error",),
+            order_id=order_id,
+            reconciliation_status=None,
+        )
+
+    reconciliation_status = ""
+    if isinstance(reconcile_payload, dict):
+        reconciliation_status = str(reconcile_payload.get("status", "")).strip()
+
+    if not reconciliation_status:
+        return ExecutionResult(
+            submitted=True,
+            status="submitted",
+            reasons=("reconcile_status_missing",),
+            order_id=order_id,
+            reconciliation_status=None,
+        )
+
+    return ExecutionResult(
+        submitted=True,
+        status="submitted",
+        reasons=(),
+        order_id=order_id,
+        reconciliation_status=reconciliation_status,
+    )
