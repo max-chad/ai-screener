@@ -55,3 +55,22 @@ def test_coordinator_blocks_live_path_on_halt_regime() -> None:
     assert len(record.governance_decisions) == 1
     assert record.governance_decisions[0].decision == "reject"
     assert record.live_decisions == ()
+
+
+def test_coordinator_emits_decision_trace_for_explainability() -> None:
+    coordinator = Coordinator(
+        discovery_agent=DiscoveryAgent(seed_hypotheses=_seed()),
+        validation_agent=ValidationAgent(policy=ValidationPolicy(promote_threshold=0.8, monitor_threshold=0.5)),
+        governance_policy=GovernancePolicy(max_daily_drawdown_bps=200),
+        live_safety_config=LiveSafetyConfig(enabled=False, kill_switch=True),
+    )
+
+    record = coordinator.run_cycle(cycle_id=1)
+
+    assert len(record.decision_traces) == 1
+    trace = record.decision_traces[0]
+    assert trace.hypothesis_id == "h-live"
+    assert trace.validation_decision in {"promote", "monitor", "reject"}
+    assert trace.governance_decision in {"promote", "monitor", "reject"}
+    assert trace.regime_state in {"ok", "monitor", "halt"}
+    assert "live_trading_disabled" in trace.live_reasons

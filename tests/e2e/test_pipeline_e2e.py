@@ -14,7 +14,7 @@ SIMULATION_RUN_COMMAND = (
     "validation_agent=ValidationAgent(policy=ValidationPolicy()), "
     "governance_policy=GovernancePolicy(), "
     "live_safety_config=LiveSafetyConfig(enabled=True, kill_switch=False, allowed_markets=('m-safe',), max_order_notional=100.0)).run_cycle(cycle_id=1); "
-    "print(json.dumps({'cycle_id': record.cycle_id, 'decisions': len(record.decisions), 'governance_decisions': len(record.governance_decisions), 'live_allowed': sum(1 for d in record.live_decisions if d.allowed), 'regime_state': record.regime_decision.state if record.regime_decision else 'unknown'}))\""
+    "print(json.dumps({'cycle_id': record.cycle_id, 'decisions': len(record.decisions), 'governance_decisions': len(record.governance_decisions), 'live_allowed': sum(1 for d in record.live_decisions if d.allowed), 'regime_state': record.regime_decision.state if record.regime_decision else 'unknown', 'decision_traces': len(record.decision_traces), 'trace_has_market': bool(record.decision_traces and record.decision_traces[0].market_id)}))\""
 )
 
 
@@ -35,3 +35,5 @@ def test_pipeline_e2e_smoke() -> None:
     assert payload["governance_decisions"] > 0
     assert payload["live_allowed"] >= 0
     assert payload["regime_state"] in {"ok", "monitor", "halt"}
+    assert payload["decision_traces"] == payload["decisions"]
+    assert payload["trace_has_market"] is True

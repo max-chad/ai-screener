@@ -10,9 +10,23 @@ from src.agents.governance import (
     GovernancePolicy,
     apply_governance,
 )
-from src.agents.validation_agent import ValidationAgentProtocol, ValidationResult
+from src.agents.validation_agent import ValidationAgentProtocol, ValidationDecision, ValidationResult
 from src.live.safe_adapter import LiveOrderDecision, LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 from src.validation.regime_guardrails import RegimeDecision, RegimeInputs, evaluate_regime_state
+
+
+@dataclass(slots=True)
+class DecisionTrace:
+    hypothesis_id: str
+    market_id: str
+    validation_score: float
+    validation_decision: ValidationDecision
+    validation_reason: str
+    governance_decision: ValidationDecision
+    governance_reasons: tuple[str, ...]
+    regime_state: str
+    live_allowed: bool
+    live_reasons: tuple[str, ...]
 
 
 @dataclass(slots=True)
@@ -26,6 +40,7 @@ class CycleRecord:
     regime_decision: RegimeDecision | None = None
     governance_decisions: tuple[GovernanceDecision, ...] = ()
     live_decisions: tuple[LiveOrderDecision, ...] = ()
+    decision_traces: tuple[DecisionTrace, ...] = ()
 
 
 def _to_float(value: object, default: float = 0.0) -> float:
@@ -78,6 +93,8 @@ class Coordinator:
         promoted: list[Hypothesis] = []
         monitored: list[Hypothesis] = []
         rejected: list[Hypothesis] = []
+        validation_by_id = {row.hypothesis.hypothesis_id: row for row in decisions}
+        governance_by_id: dict[str, GovernanceDecision] = {}
 
         for validation_result in decisions:
             requested = validation_result.decision
@@ -95,6 +112,7 @@ class Coordinator:
                     policy=self.governance_policy,
                 )
             governance_decisions.append(governance)
+            governance_by_id[validation_result.hypothesis.hypothesis_id] = governance
 
             if governance.decision == "promote":
                 promoted.append(validation_result.hypothesis)
@@ -104,16 +122,49 @@ class Coordinator:
                 rejected.append(validation_result.hypothesis)
 
         live_decisions: list[LiveOrderDecision] = []
+        live_by_id: dict[str, LiveOrderDecision] = {}
         if self.live_safety_config is not None:
             for hypothesis in promoted:
                 market_id = str(hypothesis.metadata.get("market_id", hypothesis.hypothesis_id))
                 notional = _to_float(hypothesis.metadata.get("order_notional", 10.0), 10.0)
-                live_decisions.append(
-                    evaluate_live_order(
-                        request=LiveOrderRequest(market_id=market_id, side="buy", notional=notional),
-                        config=self.live_safety_config,
-                    )
+                live_decision = evaluate_live_order(
+                    request=LiveOrderRequest(market_id=market_id, side="buy", notional=notional),
+                    config=self.live_safety_config,
                 )
+                live_decisions.append(live_decision)
+                live_by_id[hypothesis.hypothesis_id] = live_decision
+
+        decision_traces: list[DecisionTrace] = []
+        for hypothesis in proposed:
+            hypothesis_id = hypothesis.hypothesis_id
+            validation_result = validation_by_id[hypothesis_id]
+            governance_result = governance_by_id[hypothesis_id]
+            live_result = live_by_id.get(hypothesis_id)
+
+            if live_result is None:
+                live_allowed = False
+                if governance_result.decision != "promote":
+                    live_reasons = ("not_promoted_for_live",)
+                else:
+                    live_reasons = ("live_safety_not_configured",)
+            else:
+                live_allowed = live_result.allowed
+                live_reasons = live_result.reasons
+
+            decision_traces.append(
+                DecisionTrace(
+                    hypothesis_id=hypothesis_id,
+                    market_id=str(hypothesis.metadata.get("market_id", hypothesis_id)),
+                    validation_score=validation_result.score,
+                    validation_decision=validation_result.decision,
+                    validation_reason=validation_result.reason,
+                    governance_decision=governance_result.decision,
+                    governance_reasons=governance_result.reasons,
+                    regime_state=regime_decision.state,
+                    live_allowed=live_allowed,
+                    live_reasons=live_reasons,
+                )
+            )
 
         record = CycleRecord(
             cycle_id=cycle_id,
@@ -125,6 +176,7 @@ class Coordinator:
             regime_decision=regime_decision,
             governance_decisions=tuple(governance_decisions),
             live_decisions=tuple(live_decisions),
+            decision_traces=tuple(decision_traces),
         )
 
         self._history.append(record)
