@@ -42,6 +42,11 @@ class CycleRunnerConfig:
     execution_mode: str = "paper"
     executor_dry_run: bool = True
     executor_error_burst_limit: int = 3
+    executor_error_cooldown_seconds: float = 60.0
+    submit_max_attempts: int = 3
+    reconcile_max_attempts: int = 3
+    submit_backoff_seconds: float = 0.1
+    reconcile_backoff_seconds: float = 0.1
     polymarket_api_key: str = ""
     polymarket_private_key: str = ""
 
@@ -110,6 +115,11 @@ def load_config_from_env() -> CycleRunnerConfig:
         execution_mode=str(os.getenv("AI_SCREENER_EXECUTION_MODE", "paper") or "paper").strip(),
         executor_dry_run=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True),
         executor_error_burst_limit=_int_env("AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT", 3),
+        executor_error_cooldown_seconds=_float_env("AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS", 60.0),
+        submit_max_attempts=_int_env("AI_SCREENER_SUBMIT_MAX_ATTEMPTS", 3),
+        reconcile_max_attempts=_int_env("AI_SCREENER_RECONCILE_MAX_ATTEMPTS", 3),
+        submit_backoff_seconds=_float_env("AI_SCREENER_SUBMIT_BACKOFF_SECONDS", 0.1),
+        reconcile_backoff_seconds=_float_env("AI_SCREENER_RECONCILE_BACKOFF_SECONDS", 0.1),
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
         polymarket_private_key=str(os.getenv("POLYMARKET_PRIVATE_KEY", "") or ""),
     )
@@ -180,6 +190,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         api_key=config.polymarket_api_key,
         private_key=config.polymarket_private_key,
         error_burst_limit=max(1, int(config.executor_error_burst_limit)),
+        error_cooldown_seconds=max(0.0, float(config.executor_error_cooldown_seconds)),
+        submit_max_attempts=max(1, int(config.submit_max_attempts)),
+        reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
+        submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
+        reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
     )
     execution_results = []
     guard_state = ExecutionBurstGuardState()
@@ -242,6 +257,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             status: sum(1 for row in execution_results if row.reconciliation_status == status)
             for status in sorted({row.reconciliation_status for row in execution_results if row.reconciliation_status})
         },
+        "execution_reason_counts": {
+            reason: sum(1 for row in execution_results if reason in row.reasons)
+            for reason in sorted({reason for row in execution_results for reason in row.reasons})
+        },
         "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
         "decision_traces": len(record.decision_traces),
         "journal_entries": len(storage.list_decision_journal(cycle_id=record.cycle_id)),
@@ -284,6 +303,11 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         execution_mode=args.execution_mode or base.execution_mode,
         executor_dry_run=False if args.executor_no_dry_run else base.executor_dry_run,
         executor_error_burst_limit=base.executor_error_burst_limit,
+        executor_error_cooldown_seconds=base.executor_error_cooldown_seconds,
+        submit_max_attempts=base.submit_max_attempts,
+        reconcile_max_attempts=base.reconcile_max_attempts,
+        submit_backoff_seconds=base.submit_backoff_seconds,
+        reconcile_backoff_seconds=base.reconcile_backoff_seconds,
         polymarket_api_key=base.polymarket_api_key,
         polymarket_private_key=base.polymarket_private_key,
     )

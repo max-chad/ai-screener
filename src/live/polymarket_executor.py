@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
 from src.live.polymarket_submitter import (
     PolymarketSubmitterConfig,
+    SubmitterRequestError,
     build_polymarket_reconciler,
     build_polymarket_submitter,
 )
@@ -23,12 +25,18 @@ class PolymarketExecutionConfig:
     api_key: str = ""
     private_key: str = ""
     error_burst_limit: int = 3
+    error_cooldown_seconds: float = 60.0
+    submit_max_attempts: int = 3
+    reconcile_max_attempts: int = 3
+    submit_backoff_seconds: float = 0.1
+    reconcile_backoff_seconds: float = 0.1
 
 
 @dataclass(slots=True)
 class ExecutionBurstGuardState:
     error_streak: int = 0
     tripped: bool = False
+    cooldown_until: float | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -49,7 +57,14 @@ class ExecutionResult:
     reconciliation_status: str | None = None
 
 
-def _guard_register(guard_state: ExecutionBurstGuardState | None, *, healthy: bool, limit: int) -> None:
+def _guard_register(
+    guard_state: ExecutionBurstGuardState | None,
+    *,
+    healthy: bool,
+    limit: int,
+    now_ts: float,
+    cooldown_seconds: float,
+) -> None:
     if guard_state is None:
         return
     if healthy:
@@ -58,6 +73,13 @@ def _guard_register(guard_state: ExecutionBurstGuardState | None, *, healthy: bo
     guard_state.error_streak += 1
     if guard_state.error_streak >= max(1, limit):
         guard_state.tripped = True
+        guard_state.cooldown_until = now_ts + max(0.0, cooldown_seconds)
+
+
+def _error_reason(prefix: str, exc: Exception, fallback: str) -> tuple[str, ...]:
+    if isinstance(exc, SubmitterRequestError):
+        return (f"{prefix}_{exc.kind}",)
+    return (fallback,)
 
 
 def execute_live_order(
@@ -67,11 +89,17 @@ def execute_live_order(
     submitter: Submitter | None = None,
     reconciler: Reconciler | None = None,
     guard_state: ExecutionBurstGuardState | None = None,
+    now_ts: float | None = None,
 ) -> ExecutionResult:
     reasons: list[str] = []
+    ts = float(now_ts) if now_ts is not None else time.monotonic()
 
     if guard_state is not None and guard_state.tripped:
-        return ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_burst",))
+        if guard_state.cooldown_until is None or ts < guard_state.cooldown_until:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_burst",))
+        guard_state.tripped = False
+        guard_state.error_streak = 0
+        guard_state.cooldown_until = None
 
     if not config.enabled:
         return ExecutionResult(submitted=False, status="blocked", reasons=("execution_disabled",))
@@ -104,6 +132,10 @@ def execute_live_order(
     submitter_config = PolymarketSubmitterConfig(
         api_key=config.api_key,
         private_key=config.private_key,
+        submit_max_attempts=max(1, int(config.submit_max_attempts)),
+        reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
+        submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
+        reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
     )
     active_submitter = submitter or build_polymarket_submitter(submitter_config)
     active_reconciler = reconciler or build_polymarket_reconciler(submitter_config)
@@ -117,23 +149,41 @@ def execute_live_order(
     }
     try:
         response = active_submitter(payload)
-    except Exception:
-        _guard_register(guard_state, healthy=False, limit=config.error_burst_limit)
-        return ExecutionResult(submitted=False, status="error", reasons=("submit_error",))
+    except Exception as exc:
+        _guard_register(
+            guard_state,
+            healthy=False,
+            limit=config.error_burst_limit,
+            now_ts=ts,
+            cooldown_seconds=config.error_cooldown_seconds,
+        )
+        return ExecutionResult(submitted=False, status="error", reasons=_error_reason("submit", exc, "submit_error"))
 
     order_id = str(response.get("order_id", "")).strip() if isinstance(response, dict) else ""
     if not order_id:
-        _guard_register(guard_state, healthy=False, limit=config.error_burst_limit)
+        _guard_register(
+            guard_state,
+            healthy=False,
+            limit=config.error_burst_limit,
+            now_ts=ts,
+            cooldown_seconds=config.error_cooldown_seconds,
+        )
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
     try:
         reconcile_payload = active_reconciler(order_id)
-    except Exception:
-        _guard_register(guard_state, healthy=False, limit=config.error_burst_limit)
+    except Exception as exc:
+        _guard_register(
+            guard_state,
+            healthy=False,
+            limit=config.error_burst_limit,
+            now_ts=ts,
+            cooldown_seconds=config.error_cooldown_seconds,
+        )
         return ExecutionResult(
             submitted=True,
             status="submitted",
-            reasons=("reconcile_error",),
+            reasons=_error_reason("reconcile", exc, "reconcile_error"),
             order_id=order_id,
             reconciliation_status=None,
         )
@@ -143,7 +193,13 @@ def execute_live_order(
         reconciliation_status = str(reconcile_payload.get("status", "")).strip()
 
     if not reconciliation_status:
-        _guard_register(guard_state, healthy=False, limit=config.error_burst_limit)
+        _guard_register(
+            guard_state,
+            healthy=False,
+            limit=config.error_burst_limit,
+            now_ts=ts,
+            cooldown_seconds=config.error_cooldown_seconds,
+        )
         return ExecutionResult(
             submitted=True,
             status="submitted",
@@ -152,7 +208,13 @@ def execute_live_order(
             reconciliation_status=None,
         )
 
-    _guard_register(guard_state, healthy=True, limit=config.error_burst_limit)
+    _guard_register(
+        guard_state,
+        healthy=True,
+        limit=config.error_burst_limit,
+        now_ts=ts,
+        cooldown_seconds=config.error_cooldown_seconds,
+    )
     return ExecutionResult(
         submitted=True,
         status="submitted",

@@ -6,7 +6,12 @@ from src.live.polymarket_executor import (
     PolymarketExecutionConfig,
     execute_live_order,
 )
-from src.live.polymarket_submitter import PolymarketSubmitterConfig, build_polymarket_submitter
+from src.live.polymarket_submitter import (
+    PolymarketSubmitterConfig,
+    SubmitterRequestError,
+    build_polymarket_reconciler,
+    build_polymarket_submitter,
+)
 
 
 def _request() -> ExecutionRequest:
@@ -227,8 +232,8 @@ def test_build_polymarket_submitter_retries_transient_failures() -> None:
             api_key="api-k",
             private_key="pk-k",
             requester=_flaky_requester,
-            max_attempts=3,
-            backoff_seconds=0.0,
+            submit_max_attempts=3,
+            submit_backoff_seconds=0.0,
         )
     )
 
@@ -304,3 +309,101 @@ def test_executor_trips_burst_kill_switch_after_repeated_errors() -> None:
     assert third.status == "blocked"
     assert "execution_kill_switch_burst" in third.reasons
     assert calls["n"] == 2
+
+
+def test_submitter_uses_separate_retry_policies_for_submit_and_reconcile() -> None:
+    submit_calls = {"n": 0}
+    reconcile_calls = {"n": 0}
+
+    def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "POST":
+            submit_calls["n"] += 1
+            return {"order_id": "ord-ok"}
+        reconcile_calls["n"] += 1
+        if reconcile_calls["n"] < 4:
+            raise RuntimeError("reconcile transient")
+        return {"status": "open"}
+
+    cfg = PolymarketSubmitterConfig(
+        api_key="api-k",
+        private_key="pk-k",
+        requester=_requester,
+        submit_max_attempts=1,
+        reconcile_max_attempts=4,
+        submit_backoff_seconds=0.0,
+        reconcile_backoff_seconds=0.0,
+    )
+    submitter = build_polymarket_submitter(cfg)
+    reconciler = build_polymarket_reconciler(cfg)
+
+    submit_resp = submitter(
+        {
+            "market_id": "m-safe",
+            "token_id": "tok-1",
+            "side": "buy",
+            "notional": 2.0,
+            "client_order_id": "cid-split",
+        }
+    )
+    reconcile_resp = reconciler("ord-ok")
+
+    assert submit_resp["order_id"] == "ord-ok"
+    assert reconcile_resp["status"] == "open"
+    assert submit_calls["n"] == 1
+    assert reconcile_calls["n"] == 4
+
+
+def test_executor_surfaces_error_taxonomy_reason_from_submitter() -> None:
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        raise SubmitterRequestError(kind="rate_limited")
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p"),
+        submitter=_submitter,
+    )
+
+    assert result.submitted is False
+    assert result.status == "error"
+    assert "submit_rate_limited" in result.reasons
+
+
+def test_executor_auto_cooldown_untrips_after_window() -> None:
+    guard = ExecutionBurstGuardState()
+    config = PolymarketExecutionConfig(
+        enabled=True,
+        mode="live_canary",
+        dry_run=False,
+        api_key="k",
+        private_key="p",
+        error_burst_limit=2,
+        error_cooldown_seconds=60.0,
+    )
+
+    def _always_fail(payload: dict[str, object]) -> dict[str, object]:
+        raise RuntimeError("submit boom")
+
+    first = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard, now_ts=1000.0)
+    second = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard, now_ts=1001.0)
+    blocked = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard, now_ts=1020.0)
+
+    def _ok_submit(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-ok"}
+
+    def _ok_reconcile(order_id: str) -> dict[str, object]:
+        return {"status": "open"}
+
+    recovered = execute_live_order(
+        _request(),
+        config=config,
+        submitter=_ok_submit,
+        reconciler=_ok_reconcile,
+        guard_state=guard,
+        now_ts=1062.0,
+    )
+
+    assert first.status == "error"
+    assert second.status == "error"
+    assert "execution_kill_switch_burst" in blocked.reasons
+    assert recovered.status == "submitted"
+    assert recovered.submitted is True

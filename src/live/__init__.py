@@ -7,6 +7,7 @@ from src.live.polymarket_executor import (
 )
 from src.live.polymarket_submitter import (
     PolymarketSubmitterConfig,
+    SubmitterRequestError,
     build_polymarket_reconciler,
     build_polymarket_submitter,
 )
@@ -19,6 +20,7 @@ __all__ = [
     "PolymarketExecutionConfig",
     "execute_live_order",
     "PolymarketSubmitterConfig",
+    "SubmitterRequestError",
     "build_polymarket_submitter",
     "build_polymarket_reconciler",
     "LiveOrderDecision",

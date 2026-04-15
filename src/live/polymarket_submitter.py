@@ -3,13 +3,28 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import socket
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 HttpRequester = Callable[[str, str, dict[str, str], bytes | None, float], dict[str, Any]]
 TimestampProvider = Callable[[], int]
+
+
+class SubmitterRequestError(Exception):
+    def __init__(self, kind: str, *, retriable: bool = False):
+        super().__init__(kind)
+        self.kind = kind
+        self.retriable = retriable
+
+
+@dataclass(slots=True, frozen=True)
+class RetryPolicy:
+    max_attempts: int
+    backoff_seconds: float
 
 
 def _default_requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float) -> dict[str, Any]:
@@ -31,8 +46,10 @@ class PolymarketSubmitterConfig:
     api_key: str = ""
     private_key: str = ""
     requester: HttpRequester | None = None
-    max_attempts: int = 3
-    backoff_seconds: float = 0.1
+    submit_max_attempts: int = 3
+    reconcile_max_attempts: int = 3
+    submit_backoff_seconds: float = 0.1
+    reconcile_backoff_seconds: float = 0.1
     timestamp_provider: TimestampProvider | None = None
 
 
@@ -73,6 +90,24 @@ def _auth_headers(
     return headers
 
 
+def _classify_error(exc: Exception) -> SubmitterRequestError:
+    if isinstance(exc, SubmitterRequestError):
+        return exc
+    if isinstance(exc, HTTPError):
+        if exc.code == 429:
+            return SubmitterRequestError("rate_limited", retriable=True)
+        if exc.code >= 500:
+            return SubmitterRequestError("upstream_5xx", retriable=True)
+        if exc.code in {401, 403}:
+            return SubmitterRequestError("auth_rejected", retriable=False)
+        return SubmitterRequestError("upstream_4xx", retriable=False)
+    if isinstance(exc, (TimeoutError, socket.timeout, URLError)):
+        return SubmitterRequestError("network_timeout", retriable=True)
+    if isinstance(exc, json.JSONDecodeError):
+        return SubmitterRequestError("invalid_response", retriable=False)
+    return SubmitterRequestError("unknown", retriable=True)
+
+
 def _request_with_retry(
     requester: HttpRequester,
     *,
@@ -81,24 +116,26 @@ def _request_with_retry(
     url: str,
     headers: dict[str, str],
     body: bytes | None,
+    policy: RetryPolicy,
 ) -> dict[str, Any]:
-    attempts = max(1, int(config.max_attempts))
-    backoff = max(0.0, float(config.backoff_seconds))
-    last_error: Exception | None = None
+    attempts = max(1, int(policy.max_attempts))
+    backoff = max(0.0, float(policy.backoff_seconds))
+    last_error: SubmitterRequestError | None = None
 
     for attempt in range(attempts):
         try:
             return requester(method, url, headers, body, config.timeout_seconds)
         except Exception as exc:
-            last_error = exc
-            if attempt >= attempts - 1:
-                raise
+            classified = _classify_error(exc)
+            last_error = classified
+            if attempt >= attempts - 1 or not classified.retriable:
+                raise classified
             if backoff > 0:
                 time.sleep(backoff * (2**attempt))
 
     if last_error is not None:
         raise last_error
-    raise RuntimeError("request failed without exception")
+    raise SubmitterRequestError("unknown", retriable=False)
 
 
 def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
@@ -122,6 +159,10 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
             url=f"{config.clob_base}{path}",
             headers=headers,
             body=body,
+            policy=RetryPolicy(
+                max_attempts=config.submit_max_attempts,
+                backoff_seconds=config.submit_backoff_seconds,
+            ),
         )
 
     return _submit
@@ -146,6 +187,10 @@ def build_polymarket_reconciler(config: PolymarketSubmitterConfig) -> Reconciler
             url=f"{config.clob_base}{path}",
             headers=headers,
             body=None,
+            policy=RetryPolicy(
+                max_attempts=config.reconcile_max_attempts,
+                backoff_seconds=config.reconcile_backoff_seconds,
+            ),
         )
 
     return _reconcile
