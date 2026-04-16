@@ -10,6 +10,12 @@ from src.clients.polymarket_client import PolymarketClient
 class PolymarketIngestor:
     client: PolymarketClient
 
+    def _safe_call(self, fn, default):
+        try:
+            return fn()
+        except Exception:
+            return default
+
     def discover_markets(self, limit: int = 50) -> list[dict[str, Any]]:
         discovered: dict[str, dict[str, Any]] = {}
         for market in self.client.get_markets(limit=limit):
@@ -27,18 +33,38 @@ class PolymarketIngestor:
         return list(discovered.values())
 
     def collect_market_bundle(self, market: dict[str, Any]) -> dict[str, Any]:
-        tokens = market.get("clob_token_ids", [])
+        raw_tokens = market.get("clob_token_ids", [])
+        tokens: list[str] = []
+        for raw in raw_tokens if isinstance(raw_tokens, list) else []:
+            token_id = str(raw).strip()
+            if token_id and token_id not in tokens:
+                tokens.append(token_id)
+
         condition_id = str(market.get("condition_id", ""))
+        trades = self._safe_call(lambda: self.client.get_trades(condition_id, limit=50), []) if condition_id else []
+
         token_data: dict[str, dict[str, Any]] = {}
         for token_id in tokens:
-            token_data[str(token_id)] = {
-                "book": self.client.get_book(str(token_id)),
-                "midpoint": self.client.get_midpoint(str(token_id)),
-                "price": self.client.get_price(str(token_id), side="buy"),
-                "spread": self.client.get_spread(str(token_id)),
-                "trades": self.client.get_trades(condition_id, limit=50),
+            book = self._safe_call(lambda: self.client.get_book(token_id), None)
+            if not isinstance(book, dict):
+                continue
+
+            midpoint = self._safe_call(lambda: self.client.get_midpoint(token_id), 0.0)
+            price = self._safe_call(lambda: self.client.get_price(token_id, side="buy"), 0.0)
+            spread = self._safe_call(lambda: self.client.get_spread(token_id), 0.0)
+
+            token_data[token_id] = {
+                "book": book,
+                "midpoint": float(midpoint),
+                "price": float(price),
+                "spread": float(spread),
+                "trades": trades if isinstance(trades, list) else [],
             }
-        first = token_data.get(str(tokens[0])) if tokens else None
+
+        first = token_data.get(tokens[0]) if tokens else None
+        if first is None and token_data:
+            first = next(iter(token_data.values()))
+
         return {
             "market": market,
             "token_data": token_data,
@@ -50,4 +76,13 @@ class PolymarketIngestor:
         }
 
     def ingest(self, limit: int = 50) -> list[dict[str, Any]]:
-        return [self.collect_market_bundle(m) for m in self.discover_markets(limit=limit)]
+        bundles: list[dict[str, Any]] = []
+        for market in self.discover_markets(limit=limit):
+            try:
+                bundle = self.collect_market_bundle(market)
+            except Exception:
+                continue
+            if not isinstance(bundle.get("token_data"), dict) or not bundle.get("token_data"):
+                continue
+            bundles.append(bundle)
+        return bundles

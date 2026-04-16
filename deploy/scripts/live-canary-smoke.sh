@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT_DIR"
+
+bash "$ROOT_DIR/deploy/scripts/live-canary-preflight.sh"
+
+RUN_ID="$(date +%s)"
+STORAGE_DIR="${AI_SCREENER_STORAGE_DIR:-/tmp/ai-screener-canary-${RUN_ID}/storage}"
+ARTIFACTS_DIR="${AI_SCREENER_ARTIFACTS_DIR:-/tmp/ai-screener-canary-${RUN_ID}/artifacts}"
+CYCLE_ID="${AI_SCREENER_CYCLE_ID:-$RUN_ID}"
+MARKET_LIMIT="${AI_SCREENER_MARKET_LIMIT:-25}"
+
+export AI_SCREENER_STORAGE_DIR="$STORAGE_DIR"
+export AI_SCREENER_ARTIFACTS_DIR="$ARTIFACTS_DIR"
+export AI_SCREENER_CYCLE_ID="$CYCLE_ID"
+export AI_SCREENER_MARKET_LIMIT="$MARKET_LIMIT"
+
+mkdir -p "$STORAGE_DIR" "$ARTIFACTS_DIR"
+
+echo "[smoke] running one canary cycle"
+RAW_OUTPUT="$(PYTHONPATH=. python -m src.run_cycle)"
+echo "[smoke] cycle output: $RAW_OUTPUT"
+
+python - <<'PY' "$RAW_OUTPUT" "$ARTIFACTS_DIR" "$CYCLE_ID"
+import json
+import sys
+from pathlib import Path
+
+payload = json.loads(sys.argv[1])
+artifacts_dir = Path(sys.argv[2])
+cycle_id = int(sys.argv[3])
+artifact_path = artifacts_dir / f"cycle-{cycle_id}.json"
+
+required = [
+    'execution_mode',
+    'executor_dry_run',
+    'executions_submitted',
+    'executions_dry_run',
+    'executions_blocked',
+    'live_allowed',
+    'live_blocked',
+]
+missing = [k for k in required if k not in payload]
+if missing:
+    raise SystemExit(f"[smoke] missing keys in output: {missing}")
+
+if payload['execution_mode'] != 'live_canary':
+    raise SystemExit(f"[smoke] unexpected execution_mode={payload['execution_mode']}")
+
+if not artifact_path.exists():
+    raise SystemExit(f"[smoke] artifact not found: {artifact_path}")
+
+print(f"[smoke] artifact path: {artifact_path}")
+print("[smoke] smoke passed")
+PY

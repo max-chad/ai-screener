@@ -3,6 +3,36 @@ import pytest
 from src.clients.polymarket_client import PolymarketClient
 
 
+def test_http_get_sets_user_agent_header(monkeypatch) -> None:
+    captured = {}
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def _fake_urlopen(req, timeout=0):
+        captured["user_agent"] = req.headers.get("User-agent")
+        captured["accept"] = req.headers.get("Accept")
+        captured["timeout"] = timeout
+        return _Resp()
+
+    monkeypatch.setattr("src.clients.polymarket_client.urlopen", _fake_urlopen)
+
+    client = PolymarketClient()
+    payload = client._http_get("https://example.com", timeout=3.0)
+
+    assert payload == {}
+    assert captured["user_agent"]
+    assert "hermes-ai-screener" in captured["user_agent"].lower()
+    assert captured["accept"] == "application/json"
+
+
 def test_parse_market_handles_double_encoded_fields() -> None:
     client = PolymarketClient(requester=lambda *_: {})
     parsed = client.parse_market({

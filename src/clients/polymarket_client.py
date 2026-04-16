@@ -33,10 +33,18 @@ class PolymarketClient:
     timeout_seconds: float = 5.0
     max_attempts: int = 3
     backoff_seconds: float = 0.05
+    user_agent: str = "hermes-ai-screener/1.0"
     requester: Callable[[str, float], Json] | None = None
 
     def _http_get(self, url: str, timeout: float) -> Json:
-        req = Request(url, method="GET")
+        req = Request(
+            url,
+            headers={
+                "Accept": "application/json",
+                "User-Agent": self.user_agent,
+            },
+            method="GET",
+        )
         with urlopen(req, timeout=timeout) as resp:  # nosec - public GET API only
             return json.loads(resp.read().decode("utf-8"))
 

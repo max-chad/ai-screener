@@ -90,6 +90,13 @@ Systemd unit names and log paths are deployment-specific examples.
    - check artifacts under `/var/lib/ai-screener/artifacts/cycle-*.json`
    - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`
 
+6. Preflight + one-shot canary smoke (before enabling timer in new env):
+   - `bash deploy/scripts/live-canary-preflight.sh`
+   - `bash deploy/scripts/live-canary-smoke.sh`
+   - preflight validates env toggles, allowlist, credential presence for real-submit mode, and network access to Gamma API.
+   - if you're running outside production networking and only want a local dry check: `AI_SCREENER_SKIP_NETWORK_CHECK=true bash deploy/scripts/live-canary-preflight.sh`
+   - smoke script runs one cycle with current env, checks required summary keys, and verifies artifact creation.
+
 Execution modes:
 - `AI_SCREENER_EXECUTION_MODE=paper`: never submits orders.
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=true`: simulates submit path with safety checks.
