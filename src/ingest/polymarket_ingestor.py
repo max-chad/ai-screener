@@ -61,12 +61,20 @@ class PolymarketIngestor:
                 "trades": trades if isinstance(trades, list) else [],
             }
 
-        first = token_data.get(tokens[0]) if tokens else None
+        primary_token_id = ""
+        first = None
+        if tokens:
+            for token_id in tokens:
+                if token_id in token_data:
+                    primary_token_id = token_id
+                    first = token_data[token_id]
+                    break
         if first is None and token_data:
-            first = next(iter(token_data.values()))
+            primary_token_id, first = next(iter(token_data.items()))
 
         return {
             "market": market,
+            "token_id": primary_token_id,
             "token_data": token_data,
             "book": first["book"] if first else {},
             "midpoint": first["midpoint"] if first else 0.0,
