@@ -70,6 +70,7 @@ Systemd unit names and log paths are deployment-specific examples.
    - `AI_SCREENER_ALLOWED_MARKETS=`
    - `AI_SCREENER_EXECUTION_MODE=paper`
    - `AI_SCREENER_EXECUTOR_DRY_RUN=true`
+   - `AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE=0.82`
    - `AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT=3`
    - `AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS=60`
    - `AI_SCREENER_EXECUTOR_FORCE_BLOCK=false`
@@ -88,7 +89,7 @@ Systemd unit names and log paths are deployment-specific examples.
    - `systemctl status ai-screener-cycle.timer`
    - `journalctl -u ai-screener-cycle.service -n 50 --no-pager`
    - check artifacts under `/var/lib/ai-screener/artifacts/cycle-*.json`
-   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`
+   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_score_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`
 
 6. Preflight + one-shot canary smoke (before enabling timer in new env):
    - `bash deploy/scripts/live-canary-preflight.sh`
@@ -102,6 +103,7 @@ Execution modes:
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=true`: simulates submit path with safety checks.
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: performs real submit attempts to `clob.polymarket.com/orders` with idempotency key `client_order_id`, signed auth headers (`POLYMARKET-TIMESTAMP` + `POLYMARKET-SIGNATURE`), and immediate order-status reconciliation.
 - Error handling: submit/reconcile use separate retry/backoff policies, burst failures trip `execution_kill_switch_burst` until cooldown elapses, and guard telemetry exposes separate `guard_submit_error_streak` / `guard_reconcile_error_streak`.
+- Score gate: execution only runs when `adjusted_validation_score >= AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE` (clamped to `[0,1]`), reported in `executions_score_blocked`.
 - Live-safety gate: execution runs only for promoted hypotheses with `live_allowed=true`; hypotheses blocked by allowlist/kill-switch safety are skipped before executor calls.
 - Token requirement: real canary submit path requires non-empty `token_id`; scanner → parser → hypothesis pipeline now propagates token IDs into cycle execution metadata.
 - Manual operator controls: `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true` hard-blocks all execution attempts; `AI_SCREENER_EXECUTOR_MANUAL_RESET=true` clears persisted guard state on next cycle.
