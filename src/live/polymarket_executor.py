@@ -94,6 +94,15 @@ def _error_reason(prefix: str, exc: Exception, fallback: str) -> tuple[str, ...]
     return (fallback,)
 
 
+def _normalize_token_id(raw_token_id: Any) -> str:
+    token_id = str(raw_token_id).strip()
+    if not token_id:
+        return ""
+    if token_id.lower() in {"none", "null", "nan"}:
+        return ""
+    return token_id
+
+
 def execute_live_order(
     request: ExecutionRequest,
     *,
@@ -138,7 +147,8 @@ def execute_live_order(
     if config.mode == "paper":
         return ExecutionResult(submitted=False, status="paper_mode", reasons=("paper_mode",))
 
-    if not request.token_id:
+    token_id = _normalize_token_id(request.token_id)
+    if not token_id:
         return ExecutionResult(submitted=False, status="blocked", reasons=("token_id_missing",))
 
     if config.dry_run:
@@ -160,7 +170,7 @@ def execute_live_order(
 
     payload = {
         "market_id": request.market_id,
-        "token_id": request.token_id,
+        "token_id": token_id,
         "side": request.side,
         "notional": request.notional,
         "client_order_id": request.client_order_id,

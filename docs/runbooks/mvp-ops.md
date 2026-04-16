@@ -95,4 +95,6 @@ Execution modes:
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=true`: simulates submit path with safety checks.
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: performs real submit attempts to `clob.polymarket.com/orders` with idempotency key `client_order_id`, signed auth headers (`POLYMARKET-TIMESTAMP` + `POLYMARKET-SIGNATURE`), and immediate order-status reconciliation.
 - Error handling: submit/reconcile use separate retry/backoff policies, burst failures trip `execution_kill_switch_burst` until cooldown elapses, and guard telemetry exposes separate `guard_submit_error_streak` / `guard_reconcile_error_streak`.
+- Live-safety gate: execution runs only for promoted hypotheses with `live_allowed=true`; hypotheses blocked by allowlist/kill-switch safety are skipped before executor calls.
+- Token requirement: real canary submit path requires non-empty `token_id`; scanner → parser → hypothesis pipeline now propagates token IDs into cycle execution metadata.
 - Manual operator controls: `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true` hard-blocks all execution attempts; `AI_SCREENER_EXECUTOR_MANUAL_RESET=true` clears persisted guard state on next cycle.

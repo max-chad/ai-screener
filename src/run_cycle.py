@@ -82,6 +82,15 @@ def _parse_markets(raw: str | None) -> tuple[str, ...]:
     return tuple(token.strip() for token in raw.split(",") if token.strip())
 
 
+def _normalize_token_id(raw: Any) -> str:
+    token_id = str(raw).strip()
+    if not token_id:
+        return ""
+    if token_id.lower() in {"none", "null", "nan"}:
+        return ""
+    return token_id
+
+
 def _int_env(name: str, default: int) -> int:
     raw = os.getenv(name)
     if raw is None:
@@ -138,6 +147,7 @@ def _build_hypotheses(scan_rows: list[dict[str, Any]]) -> tuple[Hypothesis, ...]
     seed: list[Hypothesis] = []
     for idx, row in enumerate(scan_rows):
         market_id = str(row.get("market_id", "")).strip()
+        token_id = _normalize_token_id(row.get("token_id", ""))
         family = str(row.get("family", "unknown")).strip() or "unknown"
         hypothesis_id = str(row.get("id", "")).strip() or f"detected-{idx}"
         confidence = _FAMILY_CONFIDENCE.get(family, 0.7)
@@ -149,6 +159,7 @@ def _build_hypotheses(scan_rows: list[dict[str, Any]]) -> tuple[Hypothesis, ...]
                 confidence=confidence,
                 metadata={
                     "market_id": market_id,
+                    "token_id": token_id,
                     "family": family,
                     "order_notional": "2",
                 },
@@ -214,7 +225,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     )
     guard_state = apply_guard_control(loaded_guard, guard_control)
 
+    live_allowed_ids = {trace.hypothesis_id for trace in record.decision_traces if trace.live_allowed}
+
     for idx, hypothesis in enumerate(record.promoted):
+        if hypothesis.hypothesis_id not in live_allowed_ids:
+            continue
+
         metadata = dict(hypothesis.metadata)
         market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
         token_id = str(metadata.get("token_id", ""))

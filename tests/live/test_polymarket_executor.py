@@ -94,20 +94,21 @@ def test_executor_live_canary_submits_via_submitter() -> None:
 
 
 def test_executor_blocks_missing_token_id_in_live_canary() -> None:
-    result = execute_live_order(
-        ExecutionRequest(
-            market_id="m-safe",
-            token_id="",
-            side="buy",
-            notional=2.0,
-            client_order_id="cid-1",
-        ),
-        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p"),
-    )
+    for raw_token in ("", "   ", "none", "None", "NULL", "null", "nan", "NaN"):
+        result = execute_live_order(
+            ExecutionRequest(
+                market_id="m-safe",
+                token_id=raw_token,
+                side="buy",
+                notional=2.0,
+                client_order_id="cid-1",
+            ),
+            config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p"),
+        )
 
-    assert result.submitted is False
-    assert result.status == "blocked"
-    assert "token_id_missing" in result.reasons
+        assert result.submitted is False
+        assert result.status == "blocked"
+        assert "token_id_missing" in result.reasons
 
 
 def test_executor_uses_default_submitter_builder_when_not_injected(monkeypatch) -> None:

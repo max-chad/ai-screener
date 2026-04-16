@@ -11,6 +11,7 @@ from src.signals.features import MarketFeature
 @dataclass(slots=True, frozen=True)
 class ScenarioSnapshot:
     market_id: str
+    token_id: str
     oracle_lag_seconds: float
     spread_bps: float
     dislocation_bps: float
@@ -216,6 +217,42 @@ def _extract_cross_market_gap_bps(bundle: dict[str, Any], midpoint: float) -> fl
     return 0.0
 
 
+def _extract_token_id(bundle: dict[str, Any], market: dict[str, Any]) -> str:
+    def _normalize(raw: Any) -> str:
+        token_id = str(raw).strip()
+        if not token_id:
+            return ""
+        if token_id.lower() in {"none", "null", "nan"}:
+            return ""
+        return token_id
+
+    def _unique_tokens(raw_values: list[Any]) -> list[str]:
+        normalized = [_normalize(raw) for raw in raw_values]
+        return [tok for tok in dict.fromkeys(normalized) if tok]
+
+    explicit_token_id = _normalize(bundle.get("token_id", ""))
+
+    raw_token_ids = market.get("clob_token_ids", market.get("clobTokenIds", []))
+    clob_tokens = _unique_tokens(raw_token_ids) if isinstance(raw_token_ids, list) else []
+
+    token_data = bundle.get("token_data")
+    token_data_tokens = _unique_tokens(list(token_data.keys())) if isinstance(token_data, dict) else []
+
+    source_tokens = clob_tokens if clob_tokens else token_data_tokens
+
+    if explicit_token_id:
+        if not source_tokens:
+            return explicit_token_id
+        if len(source_tokens) == 1:
+            return explicit_token_id if explicit_token_id == source_tokens[0] else ""
+        return explicit_token_id if explicit_token_id in source_tokens else ""
+
+    if len(source_tokens) == 1:
+        return source_tokens[0]
+
+    return ""
+
+
 def _extract_catalyst_metrics(
     bundle: dict[str, Any], market: dict[str, Any], midpoint: float
 ) -> tuple[float, float]:
@@ -270,6 +307,7 @@ def _extract_catalyst_metrics(
 def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
     market = bundle.get("market", {}) if isinstance(bundle.get("market"), dict) else {}
     market_id = str(market.get("id", ""))
+    token_id = _extract_token_id(bundle=bundle, market=market)
 
     midpoint = _extract_midpoint(bundle)
     spread = _extract_spread(bundle)
@@ -324,6 +362,7 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
 
     return ScenarioSnapshot(
         market_id=market_id,
+        token_id=token_id,
         oracle_lag_seconds=oracle_lag_seconds,
         spread_bps=spread_bps,
         dislocation_bps=dislocation_bps,
@@ -347,6 +386,7 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
         features.append(
             MarketFeature(
                 market_id=snap.market_id,
+                token_id=snap.token_id,
                 oracle_lag_seconds=snap.oracle_lag_seconds,
                 spread_bps=snap.spread_bps,
                 dislocation_bps=snap.dislocation_bps,

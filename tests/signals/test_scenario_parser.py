@@ -93,6 +93,67 @@ def test_parse_scenario_snapshot_falls_back_to_token_data_when_top_level_missing
     assert snap.short_term_momentum_bps != 0
 
 
+def test_parse_scenario_snapshot_extracts_token_id_from_market_or_token_data() -> None:
+    with_clob = {
+        "market": {
+            "id": "m-token-a",
+            "outcome_prices": ["0.5", "0.5"],
+            "clob_token_ids": ["tok-a"],
+        },
+        "midpoint": 0.5,
+        "spread": 0.01,
+    }
+    snap_a = parse_scenario_snapshot(with_clob)
+    assert snap_a.token_id == "tok-a"
+
+    with_token_data = {
+        "market": {"id": "m-token-b", "outcome_prices": ["0.5", "0.5"], "clob_token_ids": []},
+        "midpoint": 0.5,
+        "spread": 0.01,
+        "token_data": {
+            "tok-fallback": {"midpoint": 0.5, "spread": 0.01},
+        },
+    }
+    snap_b = parse_scenario_snapshot(with_token_data)
+    assert snap_b.token_id == "tok-fallback"
+
+
+def test_parse_scenario_snapshot_fail_closes_on_ambiguous_token_id() -> None:
+    ambiguous_clob = {
+        "market": {
+            "id": "m-amb-clob",
+            "outcome_prices": ["0.5", "0.5"],
+            "clob_token_ids": ["tok-a", "tok-b"],
+        },
+        "midpoint": 0.5,
+        "spread": 0.01,
+    }
+    assert parse_scenario_snapshot(ambiguous_clob).token_id == ""
+
+    ambiguous_with_explicit_disambiguation = {
+        **ambiguous_clob,
+        "token_id": "tok-b",
+    }
+    assert parse_scenario_snapshot(ambiguous_with_explicit_disambiguation).token_id == "tok-b"
+
+    ambiguous_with_invalid_explicit = {
+        **ambiguous_clob,
+        "token_id": "tok-z",
+    }
+    assert parse_scenario_snapshot(ambiguous_with_invalid_explicit).token_id == ""
+
+    ambiguous_token_data = {
+        "market": {"id": "m-amb-token-data", "outcome_prices": ["0.5", "0.5"]},
+        "midpoint": 0.5,
+        "spread": 0.01,
+        "token_data": {
+            "tok-a": {"midpoint": 0.5, "spread": 0.01},
+            "tok-b": {"midpoint": 0.5, "spread": 0.01},
+        },
+    }
+    assert parse_scenario_snapshot(ambiguous_token_data).token_id == ""
+
+
 def test_parse_scenario_snapshot_sanitizes_non_finite_numeric_values() -> None:
     bundle = {
         "market": {"id": "m4", "outcome_prices": ["0.5", "0.5"]},

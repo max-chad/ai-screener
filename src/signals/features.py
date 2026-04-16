@@ -6,6 +6,7 @@ from dataclasses import dataclass
 @dataclass(slots=True, frozen=True)
 class MarketFeature:
     market_id: str
+    token_id: str = ""
     oracle_lag_seconds: float | None = None
     dislocation_bps: float | None = None
     spread_bps: float | None = None

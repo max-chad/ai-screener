@@ -14,7 +14,7 @@ class DummyIngestor:
 def test_scanner_builds_hypotheses_from_bundles() -> None:
     bundles = [
         {
-            "market": {"id": "m-scan", "outcome_prices": ["0.53", "0.49"]},
+            "market": {"id": "m-scan", "outcome_prices": ["0.53", "0.49"], "clob_token_ids": ["tok-scan"]},
             "midpoint": 0.5,
             "spread": 0.01,
             "oracle_lag_seconds": 180,
@@ -44,6 +44,7 @@ def test_scanner_builds_hypotheses_from_bundles() -> None:
     assert "liquidity_vacuum_dislocation" in families or "spread_dislocation_mean_reversion" in families
     assert "momentum_exhaustion_reversal" in families
     assert "outcome_parity_mispricing" in families
+    assert all(h["token_id"] == "tok-scan" for h in hypotheses)
 
 
 def test_scanner_uses_token_data_fallback_path() -> None:
@@ -80,3 +81,4 @@ def test_scanner_uses_token_data_fallback_path() -> None:
     assert "cross_market_coupling_divergence" in families
     assert "catalyst_to_price_lag_window" in families
     assert "orderbook_imbalance_reversion" in families
+    assert all(h["token_id"] == "yes" for h in hypotheses)
