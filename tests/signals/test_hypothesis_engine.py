@@ -74,3 +74,9 @@ def test_liquidity_bucket_scales_thresholds_to_reduce_thin_book_false_positives(
     assert "spread_dislocation_mean_reversion" not in families_by_market.get("thin", set())
     assert "orderbook_imbalance_reversion" not in families_by_market.get("thin", set())
     assert "momentum_exhaustion_reversal" not in families_by_market.get("thin", set())
+
+
+def test_generate_hypotheses_propagates_token_id() -> None:
+    out = generate_hypotheses([MarketFeature(market_id="m1", token_id="tok-1", oracle_lag_seconds=180)])
+    assert len(out) == 1
+    assert out[0]["token_id"] == "tok-1"

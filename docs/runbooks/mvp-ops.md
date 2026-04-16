@@ -53,3 +53,48 @@ Expected:
 
 ## Deployment-specific assumptions
 Systemd unit names and log paths are deployment-specific examples.
+
+## Phase-1 deployment quickstart (production paper mode)
+1. Create service user and directories:
+   - `sudo useradd --system --create-home --shell /usr/sbin/nologin ai-screener || true`
+   - `sudo mkdir -p /opt/ai-screener /var/lib/ai-screener /etc/ai-screener`
+   - `sudo chown -R ai-screener:ai-screener /opt/ai-screener /var/lib/ai-screener /etc/ai-screener`
+2. Put systemd units from `deploy/systemd/` into `/etc/systemd/system/`.
+3. Create `/etc/ai-screener/runner.env` (paper-safe defaults):
+   - `AI_SCREENER_STORAGE_DIR=/var/lib/ai-screener`
+   - `AI_SCREENER_ARTIFACTS_DIR=/var/lib/ai-screener/artifacts`
+   - `AI_SCREENER_MARKET_LIMIT=50`
+   - `AI_SCREENER_LIVE_ENABLED=false`
+   - `AI_SCREENER_KILL_SWITCH=true`
+   - `AI_SCREENER_MAX_ORDER_NOTIONAL=2`
+   - `AI_SCREENER_ALLOWED_MARKETS=`
+   - `AI_SCREENER_EXECUTION_MODE=paper`
+   - `AI_SCREENER_EXECUTOR_DRY_RUN=true`
+   - `AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT=3`
+   - `AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS=60`
+   - `AI_SCREENER_EXECUTOR_FORCE_BLOCK=false`
+   - `AI_SCREENER_EXECUTOR_MANUAL_RESET=false`
+   - `AI_SCREENER_SUBMIT_MAX_ATTEMPTS=3`
+   - `AI_SCREENER_SUBMIT_BACKOFF_SECONDS=0.1`
+   - `AI_SCREENER_RECONCILE_MAX_ATTEMPTS=3`
+   - `AI_SCREENER_RECONCILE_BACKOFF_SECONDS=0.1`
+   - `POLYMARKET_API_KEY=***`
+   - `POLYMARKET_PRIVATE_KEY=***`
+
+4. Reload and enable timer:
+   - `sudo systemctl daemon-reload`
+   - `sudo systemctl enable --now ai-screener-cycle.timer`
+5. Verify:
+   - `systemctl status ai-screener-cycle.timer`
+   - `journalctl -u ai-screener-cycle.service -n 50 --no-pager`
+   - check artifacts under `/var/lib/ai-screener/artifacts/cycle-*.json`
+   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`
+
+Execution modes:
+- `AI_SCREENER_EXECUTION_MODE=paper`: never submits orders.
+- `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=true`: simulates submit path with safety checks.
+- `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: performs real submit attempts to `clob.polymarket.com/orders` with idempotency key `client_order_id`, signed auth headers (`POLYMARKET-TIMESTAMP` + `POLYMARKET-SIGNATURE`), and immediate order-status reconciliation.
+- Error handling: submit/reconcile use separate retry/backoff policies, burst failures trip `execution_kill_switch_burst` until cooldown elapses, and guard telemetry exposes separate `guard_submit_error_streak` / `guard_reconcile_error_streak`.
+- Live-safety gate: execution runs only for promoted hypotheses with `live_allowed=true`; hypotheses blocked by allowlist/kill-switch safety are skipped before executor calls.
+- Token requirement: real canary submit path requires non-empty `token_id`; scanner → parser → hypothesis pipeline now propagates token IDs into cycle execution metadata.
+- Manual operator controls: `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true` hard-blocks all execution attempts; `AI_SCREENER_EXECUTOR_MANUAL_RESET=true` clears persisted guard state on next cycle.

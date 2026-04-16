@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Literal
+
+from src.live.polymarket_submitter import (
+    PolymarketSubmitterConfig,
+    SubmitterRequestError,
+    build_polymarket_reconciler,
+    build_polymarket_submitter,
+)
+
+ExecutionMode = Literal["paper", "live_canary"]
+Submitter = Callable[[dict[str, Any]], dict[str, Any]]
+Reconciler = Callable[[str], dict[str, Any]]
+
+
+@dataclass(slots=True, frozen=True)
+class PolymarketExecutionConfig:
+    enabled: bool = False
+    mode: ExecutionMode = "paper"
+    dry_run: bool = True
+    api_key: str = ""
+    private_key: str = ""
+    error_burst_limit: int = 3
+    error_cooldown_seconds: float = 60.0
+    submit_max_attempts: int = 3
+    reconcile_max_attempts: int = 3
+    submit_backoff_seconds: float = 0.1
+    reconcile_backoff_seconds: float = 0.1
+
+
+@dataclass(slots=True)
+class ExecutionBurstGuardState:
+    error_streak: int = 0
+    submit_error_streak: int = 0
+    reconcile_error_streak: int = 0
+    tripped: bool = False
+    cooldown_until: float | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class ExecutionRequest:
+    market_id: str
+    token_id: str
+    side: Literal["buy", "sell"]
+    notional: float
+    client_order_id: str
+
+
+@dataclass(slots=True, frozen=True)
+class ExecutionResult:
+    submitted: bool
+    status: str
+    reasons: tuple[str, ...]
+    order_id: str | None = None
+    reconciliation_status: str | None = None
+
+
+def _guard_register(
+    guard_state: ExecutionBurstGuardState | None,
+    *,
+    outcome: Literal["healthy", "submit_error", "reconcile_error"],
+    limit: int,
+    now_ts: float,
+    cooldown_seconds: float,
+) -> None:
+    if guard_state is None:
+        return
+    if outcome == "healthy":
+        guard_state.error_streak = 0
+        guard_state.submit_error_streak = 0
+        guard_state.reconcile_error_streak = 0
+        return
+
+    guard_state.error_streak += 1
+    if outcome == "submit_error":
+        guard_state.submit_error_streak += 1
+        guard_state.reconcile_error_streak = 0
+    elif outcome == "reconcile_error":
+        guard_state.reconcile_error_streak += 1
+        guard_state.submit_error_streak = 0
+
+    if guard_state.error_streak >= max(1, limit):
+        guard_state.tripped = True
+        guard_state.cooldown_until = now_ts + max(0.0, cooldown_seconds)
+
+
+def _error_reason(prefix: str, exc: Exception, fallback: str) -> tuple[str, ...]:
+    if isinstance(exc, SubmitterRequestError):
+        return (f"{prefix}_{exc.kind}",)
+    return (fallback,)
+
+
+def _normalize_token_id(raw_token_id: Any) -> str:
+    token_id = str(raw_token_id).strip()
+    if not token_id:
+        return ""
+    if token_id.lower() in {"none", "null", "nan"}:
+        return ""
+    return token_id
+
+
+def execute_live_order(
+    request: ExecutionRequest,
+    *,
+    config: PolymarketExecutionConfig,
+    submitter: Submitter | None = None,
+    reconciler: Reconciler | None = None,
+    guard_state: ExecutionBurstGuardState | None = None,
+    now_ts: float | None = None,
+    force_block: bool = False,
+) -> ExecutionResult:
+    reasons: list[str] = []
+    ts = float(now_ts) if now_ts is not None else time.monotonic()
+
+    if force_block:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_forced",))
+
+    if guard_state is not None and guard_state.tripped:
+        if guard_state.cooldown_until is None or ts < guard_state.cooldown_until:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_burst",))
+        guard_state.tripped = False
+        guard_state.error_streak = 0
+        guard_state.submit_error_streak = 0
+        guard_state.reconcile_error_streak = 0
+        guard_state.cooldown_until = None
+
+    if not config.enabled:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("execution_disabled",))
+
+    if config.mode not in {"paper", "live_canary"}:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("execution_mode_invalid",))
+
+    if not math.isfinite(request.notional) or request.notional <= 0:
+        reasons.append("order_notional_invalid")
+    if not request.market_id:
+        reasons.append("market_id_missing")
+    if not request.client_order_id:
+        reasons.append("client_order_id_missing")
+
+    if reasons:
+        return ExecutionResult(submitted=False, status="blocked", reasons=tuple(reasons))
+
+    if config.mode == "paper":
+        return ExecutionResult(submitted=False, status="paper_mode", reasons=("paper_mode",))
+
+    token_id = _normalize_token_id(request.token_id)
+    if not token_id:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("token_id_missing",))
+
+    if config.dry_run:
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    if not config.api_key or not config.private_key:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("credentials_missing",))
+
+    submitter_config = PolymarketSubmitterConfig(
+        api_key=config.api_key,
+        private_key=config.private_key,
+        submit_max_attempts=max(1, int(config.submit_max_attempts)),
+        reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
+        submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
+        reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
+    )
+    active_submitter = submitter or build_polymarket_submitter(submitter_config)
+    active_reconciler = reconciler or build_polymarket_reconciler(submitter_config)
+
+    payload = {
+        "market_id": request.market_id,
+        "token_id": token_id,
+        "side": request.side,
+        "notional": request.notional,
+        "client_order_id": request.client_order_id,
+    }
+    try:
+        response = active_submitter(payload)
+    except Exception as exc:
+        _guard_register(
+            guard_state,
+            outcome="submit_error",
+            limit=config.error_burst_limit,
+            now_ts=ts,
+            cooldown_seconds=config.error_cooldown_seconds,
+        )
+        return ExecutionResult(submitted=False, status="error", reasons=_error_reason("submit", exc, "submit_error"))
+
+    order_id = str(response.get("order_id", "")).strip() if isinstance(response, dict) else ""
+    if not order_id:
+        _guard_register(
+            guard_state,
+            outcome="submit_error",
+            limit=config.error_burst_limit,
+            now_ts=ts,
+            cooldown_seconds=config.error_cooldown_seconds,
+        )
+        return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
+
+    try:
+        reconcile_payload = active_reconciler(order_id)
+    except Exception as exc:
+        _guard_register(
+            guard_state,
+            outcome="reconcile_error",
+            limit=config.error_burst_limit,
+            now_ts=ts,
+            cooldown_seconds=config.error_cooldown_seconds,
+        )
+        return ExecutionResult(
+            submitted=True,
+            status="submitted",
+            reasons=_error_reason("reconcile", exc, "reconcile_error"),
+            order_id=order_id,
+            reconciliation_status=None,
+        )
+
+    reconciliation_status = ""
+    if isinstance(reconcile_payload, dict):
+        reconciliation_status = str(reconcile_payload.get("status", "")).strip()
+
+    if not reconciliation_status:
+        _guard_register(
+            guard_state,
+            outcome="reconcile_error",
+            limit=config.error_burst_limit,
+            now_ts=ts,
+            cooldown_seconds=config.error_cooldown_seconds,
+        )
+        return ExecutionResult(
+            submitted=True,
+            status="submitted",
+            reasons=("reconcile_status_missing",),
+            order_id=order_id,
+            reconciliation_status=None,
+        )
+
+    _guard_register(
+        guard_state,
+        outcome="healthy",
+        limit=config.error_burst_limit,
+        now_ts=ts,
+        cooldown_seconds=config.error_cooldown_seconds,
+    )
+    return ExecutionResult(
+        submitted=True,
+        status="submitted",
+        reasons=(),
+        order_id=order_id,
+        reconciliation_status=reconciliation_status,
+    )

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from src.models import Opportunity
 
@@ -36,3 +38,83 @@ class InMemoryStorage:
         if cycle_id is None:
             return list(self._decision_journal)
         return [entry for entry in self._decision_journal if entry.cycle_id == cycle_id]
+
+
+@dataclass(slots=True)
+class JsonlStorage:
+    root_dir: Path | str
+    opportunities_file: str = "opportunities.jsonl"
+    decision_journal_file: str = "decision_journal.jsonl"
+
+    def __post_init__(self) -> None:
+        root = Path(self.root_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        self.root_dir = root
+
+    @property
+    def _opportunities_path(self) -> Path:
+        return Path(self.root_dir) / self.opportunities_file
+
+    @property
+    def _decision_journal_path(self) -> Path:
+        return Path(self.root_dir) / self.decision_journal_file
+
+    def _append_jsonl(self, path: Path, rows: list[dict[str, object]]) -> None:
+        if not rows:
+            return
+        with path.open("a", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def _read_jsonl(self, path: Path) -> list[dict[str, object]]:
+        if not path.exists():
+            return []
+        rows: list[dict[str, object]] = []
+        with path.open("r", encoding="utf-8") as handle:
+            for raw in handle:
+                line = raw.strip()
+                if not line:
+                    continue
+                parsed = json.loads(line)
+                if isinstance(parsed, dict):
+                    rows.append(parsed)
+        return rows
+
+    def save_opportunity(self, opportunity: Opportunity) -> None:
+        self._append_jsonl(self._opportunities_path, [asdict(opportunity)])
+
+    def list_opportunities(self) -> list[Opportunity]:
+        rows = self._read_jsonl(self._opportunities_path)
+        out: list[Opportunity] = []
+        for row in rows:
+            out.append(
+                Opportunity(
+                    opportunity_id=str(row.get("opportunity_id", "")),
+                    market_id=str(row.get("market_id", "")),
+                    score=float(row.get("score", 0.0) or 0.0),
+                )
+            )
+        return out
+
+    def save_decision_journal(self, entries: list[DecisionJournalEntry]) -> None:
+        self._append_jsonl(self._decision_journal_path, [asdict(entry) for entry in entries])
+
+    def list_decision_journal(self, cycle_id: int | None = None) -> list[DecisionJournalEntry]:
+        rows = self._read_jsonl(self._decision_journal_path)
+        out: list[DecisionJournalEntry] = []
+        for row in rows:
+            entry = DecisionJournalEntry(
+                cycle_id=int(row.get("cycle_id", 0) or 0),
+                hypothesis_id=str(row.get("hypothesis_id", "")),
+                market_id=str(row.get("market_id", "")),
+                decision=str(row.get("decision", "reject")),
+                decision_reason=str(row.get("decision_reason", "")),
+                validation_score=float(row.get("validation_score", 0.0) or 0.0),
+                adjusted_score=float(row.get("adjusted_score", 0.0) or 0.0),
+                regime_state=str(row.get("regime_state", "ok")),
+                live_allowed=bool(row.get("live_allowed", False)),
+            )
+            if cycle_id is not None and entry.cycle_id != cycle_id:
+                continue
+            out.append(entry)
+        return out

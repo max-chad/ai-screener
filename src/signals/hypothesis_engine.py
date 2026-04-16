@@ -11,6 +11,7 @@ class HypothesisRule:
     id: str
     family: str
     market_id: str
+    token_id: str
     rule: dict[str, list[dict[str, Any]]]
 
 
@@ -45,6 +46,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
         if f.oracle_lag_seconds is not None and f.oracle_lag_seconds >= 120:
             out.append(HypothesisRule(
                 id=f"oracle-lag:{f.market_id}", family="oracle_lag_update_lag", market_id=f.market_id,
+                token_id=f.token_id,
                 rule={"all": [{"feature": "oracle_lag_seconds", "op": ">=", "value": 120}]},
             ))
         if (
@@ -55,6 +57,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
         ):
             out.append(HypothesisRule(
                 id=f"spread-mr:{f.market_id}", family="spread_dislocation_mean_reversion", market_id=f.market_id,
+                token_id=f.token_id,
                 rule={"all": [
                     {"feature": "spread_bps", "op": ">=", "value": spread_min},
                     {"feature": "abs(dislocation_bps)", "op": ">=", "value": dislocation_min},
@@ -63,11 +66,13 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
         if f.cross_market_gap_bps is not None and abs(f.cross_market_gap_bps) >= 90:
             out.append(HypothesisRule(
                 id=f"cross-div:{f.market_id}", family="cross_market_coupling_divergence", market_id=f.market_id,
+                token_id=f.token_id,
                 rule={"all": [{"feature": "abs(cross_market_gap_bps)", "op": ">=", "value": 90}]},
             ))
         if f.catalyst_lag_seconds is not None and f.catalyst_price_move_bps is not None and 5 <= f.catalyst_lag_seconds <= 90 and abs(f.catalyst_price_move_bps) >= 15:
             out.append(HypothesisRule(
                 id=f"cat-lag:{f.market_id}", family="catalyst_to_price_lag_window", market_id=f.market_id,
+                token_id=f.token_id,
                 rule={"all": [{"feature": "catalyst_lag_seconds", "op": "between", "value": [5, 90]}, {"feature": "abs(catalyst_price_move_bps)", "op": ">=", "value": 15}]},
             ))
         if (
@@ -80,6 +85,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
                 id=f"ob-imbalance:{f.market_id}",
                 family="orderbook_imbalance_reversion",
                 market_id=f.market_id,
+                token_id=f.token_id,
                 rule={"all": [
                     {"feature": "abs(orderbook_imbalance_ratio)", "op": ">=", "value": imbalance_min},
                     {"feature": "spread_bps", "op": ">=", "value": spread_for_imbalance_min},
@@ -95,6 +101,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
                 id=f"liq-vacuum:{f.market_id}",
                 family="liquidity_vacuum_dislocation",
                 market_id=f.market_id,
+                token_id=f.token_id,
                 rule={"all": [
                     {"feature": "liquidity_score", "op": "<=", "value": 0.25},
                     {"feature": "abs(dislocation_bps)", "op": ">=", "value": liquidity_vacuum_dislocation_min},
@@ -110,6 +117,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
                 id=f"momentum-exhaust:{f.market_id}",
                 family="momentum_exhaustion_reversal",
                 market_id=f.market_id,
+                token_id=f.token_id,
                 rule={"all": [
                     {"feature": "abs(short_term_momentum_bps)", "op": ">=", "value": momentum_min},
                     {"feature": "abs(trade_pressure_ratio)", "op": ">=", "value": pressure_min},
@@ -120,6 +128,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
                 id=f"parity-gap:{f.market_id}",
                 family="outcome_parity_mispricing",
                 market_id=f.market_id,
+                token_id=f.token_id,
                 rule={"all": [{"feature": "abs(outcome_parity_gap_bps)", "op": ">=", "value": 30}]},
             ))
 
@@ -134,4 +143,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
         "outcome_parity_mispricing": 7,
     }
     out.sort(key=lambda h: (family_order.get(h.family, 99), h.market_id, h.id))
-    return [{"id": h.id, "family": h.family, "market_id": h.market_id, "rule": h.rule} for h in out]
+    return [
+        {"id": h.id, "family": h.family, "market_id": h.market_id, "token_id": h.token_id, "rule": h.rule}
+        for h in out
+    ]
