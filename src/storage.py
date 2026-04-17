@@ -18,6 +18,7 @@ class DecisionJournalEntry:
     adjusted_score: float
     regime_state: str
     live_allowed: bool
+    live_reason: str = ""
 
 
 @dataclass(slots=True)
@@ -113,6 +114,7 @@ class JsonlStorage:
                 adjusted_score=float(row.get("adjusted_score", 0.0) or 0.0),
                 regime_state=str(row.get("regime_state", "ok")),
                 live_allowed=bool(row.get("live_allowed", False)),
+                live_reason=str(row.get("live_reason", "")),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue
