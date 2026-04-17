@@ -80,3 +80,27 @@ def test_generate_hypotheses_propagates_token_id() -> None:
     out = generate_hypotheses([MarketFeature(market_id="m1", token_id="tok-1", oracle_lag_seconds=180)])
     assert len(out) == 1
     assert out[0]["token_id"] == "tok-1"
+
+
+def test_generate_hypotheses_emits_direction_and_signal_strength_when_inferable() -> None:
+    out = generate_hypotheses(
+        [
+            MarketFeature(
+                market_id="m-dir",
+                token_id="tok-dir",
+                spread_bps=12,
+                dislocation_bps=-120,
+                reference_price=0.41,
+                liquidity_score=0.6,
+                volume=15000,
+            )
+        ]
+    )
+
+    assert len(out) == 1
+    row = out[0]
+    assert row["trade_side"] == "buy"
+    assert row["reference_price"] == 0.41
+    assert row["liquidity_score"] == 0.6
+    assert row["volume"] == 15000
+    assert 0.0 < row["signal_strength"] <= 1.0

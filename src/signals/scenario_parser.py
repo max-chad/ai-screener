@@ -12,6 +12,8 @@ from src.signals.features import MarketFeature
 class ScenarioSnapshot:
     market_id: str
     token_id: str
+    reference_price: float
+    volume: float
     oracle_lag_seconds: float
     spread_bps: float
     dislocation_bps: float
@@ -310,6 +312,7 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
     token_id = _extract_token_id(bundle=bundle, market=market)
 
     midpoint = _extract_midpoint(bundle)
+    volume = _to_float(market.get("volume", 0.0), 0.0)
     spread = _extract_spread(bundle)
     spread_bps = _spread_to_bps(spread=spread, reference_price=midpoint)
     oracle_lag_seconds = _extract_oracle_lag_seconds(bundle=bundle, market=market)
@@ -363,6 +366,8 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
     return ScenarioSnapshot(
         market_id=market_id,
         token_id=token_id,
+        reference_price=midpoint,
+        volume=volume,
         oracle_lag_seconds=oracle_lag_seconds,
         spread_bps=spread_bps,
         dislocation_bps=dislocation_bps,
@@ -387,6 +392,8 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
             MarketFeature(
                 market_id=snap.market_id,
                 token_id=snap.token_id,
+                reference_price=snap.reference_price,
+                volume=snap.volume,
                 oracle_lag_seconds=snap.oracle_lag_seconds,
                 spread_bps=snap.spread_bps,
                 dislocation_bps=snap.dislocation_bps,
