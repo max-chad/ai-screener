@@ -324,6 +324,77 @@ def test_run_single_cycle_uses_dynamic_allowlist_from_feedback_history(tmp_path,
     assert summary["live_allowed"] == 1
 
 
+def test_run_single_cycle_fails_closed_when_dynamic_allowlist_resolves_empty(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "top", "family": "spread_dislocation_mean_reversion", "market_id": "m-top", "token_id": "tok-top", "trade_side": "buy", "reference_price": 0.46, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []}
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=46,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=(),
+        dynamic_allowlist_size=1,
+        dynamic_allowlist_min_score=0.9,
+        feedback_min_samples=3,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["dynamic_allowed_markets"] == []
+    assert summary["effective_allowed_markets"] == []
+    assert summary["dynamic_allowlist_fail_closed"] is True
+    assert summary["live_allowed"] == 0
+    assert summary["live_blocked"] >= 1
+
+
+def test_run_single_cycle_fails_closed_when_static_and_dynamic_allowlists_do_not_overlap(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(1, "h1", "m-top", "promote", "ok", 0.84, 0.84, "ok", True, family="spread_dislocation_mean_reversion", token_id="tok-top", trade_side="buy", reference_price=0.40),
+            DecisionJournalEntry(2, "h2", "m-top", "promote", "ok", 0.84, 0.84, "ok", True, family="spread_dislocation_mean_reversion", token_id="tok-top", trade_side="buy", reference_price=0.42),
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "top", "family": "spread_dislocation_mean_reversion", "market_id": "m-top", "token_id": "tok-top", "trade_side": "buy", "reference_price": 0.47, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []},
+            {"id": "static", "family": "spread_dislocation_mean_reversion", "market_id": "m-static", "token_id": "tok-static", "trade_side": "buy", "reference_price": 0.47, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []},
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=46,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-static",),
+        dynamic_allowlist_size=1,
+        dynamic_allowlist_min_score=0.5,
+        feedback_min_samples=1,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["dynamic_allowed_markets"] == ["m-top"]
+    assert summary["effective_allowed_markets"] == []
+    assert summary["dynamic_allowlist_fail_closed"] is True
+    assert summary["live_allowed"] == 0
+    assert summary["live_blocked"] >= 1
+
+
 def test_run_single_cycle_uses_allocator_notional_and_trade_side(tmp_path, monkeypatch) -> None:
     captured_requests = []
     storage = JsonlStorage(root_dir=tmp_path / "storage")
@@ -371,6 +442,41 @@ def test_run_single_cycle_uses_allocator_notional_and_trade_side(tmp_path, monke
     assert captured_requests[0].notional > 0
 
 
+def test_run_single_cycle_blocks_execution_when_allocator_approves_no_budget(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h-low-budget", "family": "spread_dislocation_mean_reversion", "market_id": "m-low-budget", "token_id": "tok-low-budget", "trade_side": "buy", "reference_price": 0.51, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 15000, "rule": []}
+        ]
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=47,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-low-budget",),
+        allocation_bankroll=0.0,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["allocator_candidates"] == 1
+    assert summary["allocated_notional_total"] == 0
+    assert summary["executions_allocation_blocked"] == 1
+    assert captured_requests == []
+
+
 def test_run_single_cycle_wires_auto_calibration_and_runtime_metrics(tmp_path, monkeypatch) -> None:
     storage = JsonlStorage(root_dir=tmp_path / "storage")
     storage.save_decision_journal(
@@ -410,3 +516,25 @@ def test_run_single_cycle_wires_auto_calibration_and_runtime_metrics(tmp_path, m
     assert summary["calibration_report"]["action"] == "tighten"
     assert summary["runtime_regime_metrics"]["fill_rate"] > 0
     assert summary["runtime_drift_metrics"]["realized_fill_rate"] > 0
+
+
+def test_run_single_cycle_preserves_spread_signal_in_runtime_regime_metrics(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h-wide", "family": "spread_dislocation_mean_reversion", "market_id": "m-wide", "token_id": "tok-wide", "trade_side": "buy", "reference_price": 0.52, "signal_strength": 0.9, "liquidity_score": 0.7, "volume": 9000, "spread_bps": 150, "rule": []}
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=49,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["runtime_regime_metrics"]["spread_bps"] == 150.0
+    assert summary["regime_state"] in {"monitor", "halt"}

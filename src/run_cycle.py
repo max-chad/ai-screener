@@ -226,6 +226,7 @@ def _build_hypotheses(
                     "family": family,
                     "trade_side": trade_side,
                     "reference_price": str(row.get("reference_price", reference_price)),
+                    "spread_bps": str(row.get("spread_bps", 18.0)),
                     "signal_strength": str(row.get("signal_strength", signal_strength)),
                     "liquidity_score": str(row.get("liquidity_score", liquidity_score)),
                     "volume": str(row.get("volume", volume)),
@@ -237,9 +238,10 @@ def _build_hypotheses(
     return tuple(seed)
 
 
-def _resolve_allowed_markets(config: CycleRunnerConfig, summary: FeedbackSummary) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _resolve_allowed_markets(config: CycleRunnerConfig, summary: FeedbackSummary) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
     dynamic_markets: tuple[str, ...] = ()
     effective_markets = config.allowed_markets
+    dynamic_fail_closed = False
     if config.dynamic_allowlist_size > 0:
         dynamic_markets = select_dynamic_allowlist(
             summary,
@@ -250,10 +252,16 @@ def _resolve_allowed_markets(config: CycleRunnerConfig, summary: FeedbackSummary
         if config.allowed_markets:
             allowlist_filter = set(config.allowed_markets)
             filtered = tuple(market_id for market_id in dynamic_markets if market_id in allowlist_filter)
-            effective_markets = filtered or config.allowed_markets
+            if filtered:
+                effective_markets = filtered
+            else:
+                effective_markets = ()
+                dynamic_fail_closed = True
         elif dynamic_markets:
             effective_markets = dynamic_markets
-    return effective_markets, dynamic_markets
+        else:
+            dynamic_fail_closed = True
+    return effective_markets, dynamic_markets, dynamic_fail_closed
 
 
 def _build_allocation_metrics(record, summary: FeedbackSummary) -> list[HypothesisMetric]:
@@ -275,10 +283,10 @@ def _build_allocation_metrics(record, summary: FeedbackSummary) -> list[Hypothes
         mean_edge_bps = max(
             market_stats.mean_markout_bps if market_stats is not None else 0.0,
             family_stats.mean_markout_bps if family_stats is not None else 0.0,
-            0.0,
+            trace.adjusted_validation_score * 10.0,
         )
         evidence_samples = max(family_samples, market_samples)
-        uncertainty = max(0.0, 1.0 - min(1.0, evidence_samples / 8.0))
+        uncertainty = 0.65 if evidence_samples == 0 else max(0.1, 1.0 - min(0.9, evidence_samples / 8.0))
         metrics.append(
             HypothesisMetric(
                 hypothesis_id=hypothesis.hypothesis_id,
@@ -360,7 +368,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         fee_bps=config.feedback_fee_bps,
     )
     hypotheses = _build_hypotheses(scanned, feedback_summary)
-    effective_allowed_markets, dynamic_allowed_markets = _resolve_allowed_markets(config, feedback_summary)
+    effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(config, feedback_summary)
+    live_safety_allowed_markets = effective_allowed_markets
+    if config.enable_live and dynamic_allowlist_fail_closed:
+        live_safety_allowed_markets = ("__dynamic_allowlist_empty__",)
     runtime_regime_metrics = _build_runtime_regime_metrics(hypotheses, feedback_summary)
     runtime_drift_metrics = _build_runtime_drift_metrics(hypotheses, feedback_summary)
     cycle_id = config.cycle_id or int(dt.datetime.now(tz=dt.timezone.utc).timestamp())
@@ -391,7 +402,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         live_safety_config=LiveSafetyConfig(
             enabled=config.enable_live,
             kill_switch=config.kill_switch,
-            allowed_markets=effective_allowed_markets,
+            allowed_markets=live_safety_allowed_markets,
             max_order_notional=config.max_order_notional,
         ),
         storage=storage,
@@ -427,6 +438,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     live_allowed_ids = {trace.hypothesis_id for trace in record.decision_traces if trace.live_allowed}
     min_adjusted_score = max(0.0, min(1.0, float(config.execution_min_adjusted_score)))
     executions_score_blocked = 0
+    executions_allocation_blocked = 0
     allocation_metrics = _build_allocation_metrics(record, feedback_summary)
     allocation_map = allocate_notional_by_risk(
         metrics=allocation_metrics,
@@ -445,6 +457,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         trace = next(trace for trace in record.decision_traces if trace.hypothesis_id == hypothesis.hypothesis_id)
         if trace.adjusted_validation_score < min_adjusted_score:
             executions_score_blocked += 1
+            continue
+
+        if allocation_metrics and hypothesis.hypothesis_id not in allocation_map:
+            executions_allocation_blocked += 1
             continue
 
         metadata = dict(hypothesis.metadata)
@@ -491,6 +507,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "rejected": len(record.rejected),
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
+        "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
         "allocator_candidates": len(allocation_metrics),
         "allocated_notional_total": round(sum(allocation_map.values()), 6),
         "runtime_regime_metrics": runtime_regime_metrics,
@@ -525,6 +542,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             1 for row in execution_results if "execution_kill_switch_forced" in row.reasons
         ),
         "executions_score_blocked": executions_score_blocked,
+        "executions_allocation_blocked": executions_allocation_blocked,
         "guard_tripped": guard_state.tripped,
         "guard_error_streak": guard_state.error_streak,
         "guard_submit_error_streak": guard_state.submit_error_streak,
