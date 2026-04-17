@@ -190,6 +190,52 @@ def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) ->
     assert summary["execution_reason_counts"].get("execution_kill_switch_forced", 0) >= 1
 
 
+def test_run_single_cycle_blocks_execution_below_min_adjusted_score(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=45,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=True,
+        execution_min_adjusted_score=0.95,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["live_allowed"] >= 1
+    assert summary["executions_score_blocked"] >= 1
+    assert summary["executions_dry_run"] == 0
+    assert summary["executions_blocked"] == 0
+
+
 def test_run_single_cycle_skips_execution_when_live_safety_blocks(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-unsafe", "rule": []}]
