@@ -6,6 +6,7 @@ DRY_RUN="${AI_SCREENER_EXECUTOR_DRY_RUN:-true}"
 LIVE_ENABLED="${AI_SCREENER_LIVE_ENABLED:-false}"
 KILL_SWITCH="${AI_SCREENER_KILL_SWITCH:-true}"
 ALLOWED_MARKETS="${AI_SCREENER_ALLOWED_MARKETS:-}"
+DYNAMIC_ALLOWLIST_SIZE="${AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE:-0}"
 
 fail() {
   echo "[preflight] ERROR: $1" >&2
@@ -31,7 +32,10 @@ if [[ "$KILL_SWITCH" != "false" ]]; then
 fi
 
 if [[ -z "${ALLOWED_MARKETS// }" ]]; then
-  fail "AI_SCREENER_ALLOWED_MARKETS must be a non-empty comma-separated allowlist"
+  if ! [[ "$DYNAMIC_ALLOWLIST_SIZE" =~ ^[0-9]+$ ]] || [[ "$DYNAMIC_ALLOWLIST_SIZE" -le 0 ]]; then
+    fail "configure either AI_SCREENER_ALLOWED_MARKETS or AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE>0"
+  fi
+  info "static allowlist empty: dynamic allowlist enabled (size=$DYNAMIC_ALLOWLIST_SIZE)"
 fi
 
 if [[ "$DRY_RUN" != "true" && "$DRY_RUN" != "false" ]]; then
