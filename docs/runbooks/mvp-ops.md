@@ -88,7 +88,7 @@ Systemd unit names and log paths are deployment-specific examples.
    - `systemctl status ai-screener-cycle.timer`
    - `journalctl -u ai-screener-cycle.service -n 50 --no-pager`
    - check artifacts under `/var/lib/ai-screener/artifacts/cycle-*.json`
-   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`
+   - verify artifact fields: `execution_mode`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`, `regime_state`, `regime_reasons`, `regime_reason_counts`, `drift_reason_counts`
 
 6. Preflight + one-shot canary smoke (before enabling timer in new env):
    - `bash deploy/scripts/live-canary-preflight.sh`

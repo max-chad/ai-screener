@@ -305,6 +305,17 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             for reason in sorted({reason for row in execution_results for reason in row.reasons})
         },
         "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
+        "regime_reasons": list(record.regime_decision.reasons) if record.regime_decision else [],
+        "regime_reason_counts": {
+            reason: len(record.decisions)
+            for reason in sorted(set(record.regime_decision.reasons))
+        }
+        if record.regime_decision and record.regime_decision.reasons
+        else {},
+        "drift_reason_counts": {
+            reason: sum(1 for trace in record.decision_traces if reason in trace.drift_reasons)
+            for reason in sorted({reason for trace in record.decision_traces for reason in trace.drift_reasons})
+        },
         "decision_traces": len(record.decision_traces),
         "journal_entries": len(storage.list_decision_journal(cycle_id=record.cycle_id)),
         "degradation_triggers": list(report.degradation_triggers),

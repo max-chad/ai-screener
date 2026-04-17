@@ -66,6 +66,9 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["cycle_id"] == 42
     assert "regime_state" in payload
+    assert "regime_reasons" in payload
+    assert "regime_reason_counts" in payload
+    assert "drift_reason_counts" in payload
 
 
 def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:
