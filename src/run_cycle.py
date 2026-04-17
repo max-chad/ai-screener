@@ -274,6 +274,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "rejected": len(record.rejected),
         "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
         "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
+        "live_block_reason_counts": {
+            reason: sum(1 for row in record.live_decisions if not row.allowed and reason in row.reasons)
+            for reason in sorted({reason for row in record.live_decisions if not row.allowed for reason in row.reasons})
+        },
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
         "executions_submitted": sum(1 for row in execution_results if row.submitted),

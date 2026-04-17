@@ -338,6 +338,7 @@ class Coordinator:
                         adjusted_score=trace.adjusted_validation_score,
                         regime_state=trace.regime_state,
                         live_allowed=trace.live_allowed,
+                        live_reason=",".join(trace.live_reasons),
                     )
                     for trace in decision_traces
                 ]

@@ -75,6 +75,7 @@ def test_coordinator_applies_drift_throttle_and_writes_decision_journal() -> Non
     assert journal[0].cycle_id == 1
     assert journal[0].hypothesis_id == "h-wave3"
     assert journal[0].decision == trace.governance_decision
+    assert journal[0].live_reason == ",".join(trace.live_reasons)
 
 
 def test_coordinator_handles_missing_validation_entries_fail_closed() -> None:
