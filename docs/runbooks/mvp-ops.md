@@ -104,7 +104,7 @@ Systemd unit names and log paths are deployment-specific examples.
    - `systemctl status ai-screener-cycle.timer`
    - `journalctl -u ai-screener-cycle.service -n 50 --no-pager`
    - check artifacts under `/var/lib/ai-screener/artifacts/cycle-*.json`
-   - verify artifact fields: `execution_mode`, `effective_allowed_markets`, `dynamic_allowed_markets`, `allocated_notional_total`, `runtime_regime_metrics`, `runtime_drift_metrics`, `calibration_report`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `executions_score_blocked`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`
+   - verify artifact fields: `execution_mode`, `effective_allowed_markets`, `dynamic_allowed_markets`, `dynamic_allowlist_fail_closed`, `allocated_notional_total`, `runtime_regime_metrics`, `runtime_drift_metrics`, `calibration_report`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `executions_score_blocked`, `executions_allocation_blocked`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`
 
 6. Preflight + one-shot canary smoke (before enabling timer in new env):
    - `bash deploy/scripts/live-canary-preflight.sh`
@@ -120,8 +120,8 @@ Execution modes:
 - Error handling: submit/reconcile use separate retry/backoff policies, burst failures trip `execution_kill_switch_burst` until cooldown elapses, and guard telemetry exposes separate `guard_submit_error_streak` / `guard_reconcile_error_streak`.
 - Live-safety gate: execution runs only for promoted hypotheses with `live_allowed=true`; hypotheses blocked by allowlist/kill-switch safety are skipped before executor calls.
 - Runtime ranking: hypothesis confidence is now feedback-adjusted from trailing markout evidence + signal strength; directionless hypotheses fail closed with `direction_uninferred` before live execution.
-- Dynamic allowlist: set `AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE>0` to derive effective allowlisted markets from trailing paper outcomes; when `AI_SCREENER_ALLOWED_MARKETS` is also set, dynamic picks are intersected with the static list.
-- Allocator: runtime can size dry-run/canary notional via `AI_SCREENER_ALLOCATION_*` controls instead of fixed per-trade sizing.
+- Dynamic allowlist: set `AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE>0` to derive effective allowlisted markets from trailing paper outcomes; when `AI_SCREENER_ALLOWED_MARKETS` is also set, dynamic picks are intersected with the static list. If no dynamic candidates meet the threshold, runtime now fails closed instead of trading with an empty allowlist.
+- Allocator: runtime can size dry-run/canary notional via `AI_SCREENER_ALLOCATION_*` controls instead of fixed per-trade sizing; if bankroll/caps produce no approved allocation, execution is skipped rather than falling back to the default notional.
 - Runtime telemetry: artifacts include `effective_allowed_markets`, `dynamic_allowed_markets`, `allocated_notional_total`, `runtime_regime_metrics`, `runtime_drift_metrics`, and `calibration_report` for operator review.
 - Token requirement: real canary submit path requires non-empty `token_id`; scanner → parser → hypothesis pipeline now propagates token IDs into cycle execution metadata.
 - Manual operator controls: `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true` hard-blocks all execution attempts; `AI_SCREENER_EXECUTOR_MANUAL_RESET=true` clears persisted guard state on next cycle.
