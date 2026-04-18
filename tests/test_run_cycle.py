@@ -15,6 +15,7 @@ from src.run_cycle import (
     _build_runtime_drift_metrics,
     _build_runtime_regime_metrics,
     _safe_float,
+    _select_auto_allowlist_markets,
     apply_cli_overrides,
     run_single_cycle,
 )
@@ -574,6 +575,120 @@ def test_run_single_cycle_fails_closed_when_static_and_dynamic_allowlists_do_not
     assert summary["dynamic_allowlist_fail_closed"] is True
     assert summary["live_allowed"] == 0
     assert summary["live_blocked"] >= 1
+
+
+def test_select_auto_allowlist_markets_prefers_recurrent_recent_promoted_allowlist_blocks() -> None:
+    entries = [
+        DecisionJournalEntry(1, "h-old-1", "m-old", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-old-2", "m-old", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(3, "h-new-1", "m-new", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted,direction_uninferred"),
+        DecisionJournalEntry(4, "h-new-2", "m-new", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="direction_uninferred,market_not_allowlisted"),
+        DecisionJournalEntry(4, "h-ignore-1", "m-ignore", "monitor", "ok", 0.9, 0.9, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(5, "h-ignore-2", "m-ignore", "promote", "ok", 0.9, 0.9, "ok", True, live_reason="market_not_allowlisted"),
+    ]
+
+    selected = _select_auto_allowlist_markets(entries, limit=2, min_block_count=2, window_cycles=0)
+
+    assert selected == ("m-new", "m-old")
+
+
+def test_run_single_cycle_auto_allowlist_expands_static_allowlist_from_recent_promoted_blocks(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(1, "h-a", "m-new", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", token_id="tok-new", trade_side="buy", reference_price=0.45),
+            DecisionJournalEntry(2, "h-b", "m-new", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", token_id="tok-new", trade_side="buy", reference_price=0.46),
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-new",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-new",
+                "token_id": "tok-new",
+                "trade_side": "buy",
+                "reference_price": 0.5,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 10000,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=57,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        auto_allowlist_size=1,
+        auto_allowlist_window_cycles=10,
+        auto_allowlist_min_block_count=2,
+        dynamic_allowlist_size=0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        monitor_threshold=0.4,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["auto_allowlist_markets"] == ["m-new"]
+    assert summary["effective_allowed_markets"] == ["m-safe", "m-new"]
+    assert summary["auto_allowlist_fail_closed"] is False
+    assert summary["live_allowed"] == 1
+
+
+def test_run_single_cycle_auto_allowlist_fails_closed_when_no_candidates_and_no_static_allowlist(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-unsafe",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-unsafe",
+                "token_id": "tok-unsafe",
+                "trade_side": "buy",
+                "reference_price": 0.53,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 5000,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=58,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=(),
+        auto_allowlist_size=2,
+        auto_allowlist_window_cycles=5,
+        auto_allowlist_min_block_count=1,
+        dynamic_allowlist_size=0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        monitor_threshold=0.4,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["auto_allowlist_markets"] == []
+    assert summary["effective_allowed_markets"] == []
+    assert summary["auto_allowlist_fail_closed"] is True
+    assert summary["live_allowed"] == 0
+    assert summary["live_block_reason_counts"].get("market_not_allowlisted", 0) >= 1
 
 
 def test_run_single_cycle_uses_allocator_notional_and_trade_side(tmp_path, monkeypatch) -> None:

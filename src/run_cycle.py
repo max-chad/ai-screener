@@ -6,6 +6,7 @@ import json
 import math
 import os
 import statistics
+from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,9 @@ class CycleRunnerConfig:
     kill_switch: bool = True
     max_order_notional: float = 2.0
     allowed_markets: tuple[str, ...] = ()
+    auto_allowlist_size: int = 0
+    auto_allowlist_window_cycles: int = 24
+    auto_allowlist_min_block_count: int = 2
     dynamic_allowlist_size: int = 0
     dynamic_allowlist_min_score: float = 0.55
     feedback_min_samples: int = 3
@@ -119,6 +123,81 @@ def _parse_markets(raw: str | None) -> tuple[str, ...]:
     return tuple(token.strip() for token in raw.split(",") if token.strip())
 
 
+def _split_reason_tokens(raw: Any) -> tuple[str, ...]:
+    tokens: list[str] = []
+    for token in str(raw or "").split(","):
+        normalized = token.strip()
+        if normalized:
+            tokens.append(normalized)
+    return tuple(tokens)
+
+
+def _merge_allowlists(static_markets: tuple[str, ...], auto_markets: tuple[str, ...]) -> tuple[str, ...]:
+    merged: list[str] = []
+    seen: set[str] = set()
+    for market_id in (*static_markets, *auto_markets):
+        normalized = str(market_id).strip()
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        merged.append(normalized)
+    return tuple(merged)
+
+
+def _select_auto_allowlist_markets(
+    entries: list[Any],
+    *,
+    limit: int,
+    min_block_count: int,
+    window_cycles: int,
+) -> tuple[str, ...]:
+    max_markets = max(0, int(limit))
+    if max_markets <= 0:
+        return ()
+
+    min_hits = max(1, int(min_block_count))
+    trailing_cycles = max(0, int(window_cycles))
+    eligible_cycles: set[int] | None = None
+    if trailing_cycles > 0:
+        cycle_ids = sorted(
+            {
+                int(getattr(entry, "cycle_id", 0) or 0)
+                for entry in entries
+                if int(getattr(entry, "cycle_id", 0) or 0) > 0
+            }
+        )
+        if not cycle_ids:
+            return ()
+        eligible_cycles = set(cycle_ids[-trailing_cycles:])
+
+    block_counts: Counter[str] = Counter()
+    latest_cycle_by_market: dict[str, int] = {}
+    for entry in entries:
+        cycle_id = int(getattr(entry, "cycle_id", 0) or 0)
+        if eligible_cycles is not None and cycle_id not in eligible_cycles:
+            continue
+        if str(getattr(entry, "decision", "")).strip().lower() != "promote":
+            continue
+        if bool(getattr(entry, "live_allowed", False)):
+            continue
+        reasons = set(_split_reason_tokens(getattr(entry, "live_reason", "")))
+        if "market_not_allowlisted" not in reasons:
+            continue
+        market_id = str(getattr(entry, "market_id", "")).strip()
+        if not market_id:
+            continue
+        block_counts[market_id] += 1
+        latest_cycle_by_market[market_id] = max(latest_cycle_by_market.get(market_id, 0), cycle_id)
+
+    ranked = [
+        (market_id, count, latest_cycle_by_market.get(market_id, 0))
+        for market_id, count in block_counts.items()
+        if count >= min_hits
+    ]
+    ranked.sort(key=lambda item: (-item[1], -item[2], item[0]))
+    return tuple(market_id for market_id, _, _ in ranked[:max_markets])
+
+
 def _normalize_token_id(raw: Any) -> str:
     token_id = str(raw).strip()
     if not token_id:
@@ -165,6 +244,9 @@ def load_config_from_env() -> CycleRunnerConfig:
         kill_switch=_parse_bool(os.getenv("AI_SCREENER_KILL_SWITCH"), True),
         max_order_notional=_float_env("AI_SCREENER_MAX_ORDER_NOTIONAL", 2.0),
         allowed_markets=_parse_markets(os.getenv("AI_SCREENER_ALLOWED_MARKETS")),
+        auto_allowlist_size=_int_env("AI_SCREENER_AUTO_ALLOWLIST_SIZE", 0),
+        auto_allowlist_window_cycles=_int_env("AI_SCREENER_AUTO_ALLOWLIST_WINDOW_CYCLES", 24),
+        auto_allowlist_min_block_count=_int_env("AI_SCREENER_AUTO_ALLOWLIST_MIN_BLOCK_COUNT", 2),
         dynamic_allowlist_size=_int_env("AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE", 0),
         dynamic_allowlist_min_score=_float_env("AI_SCREENER_DYNAMIC_ALLOWLIST_MIN_SCORE", 0.55),
         feedback_min_samples=_int_env("AI_SCREENER_FEEDBACK_MIN_SAMPLES", 3),
@@ -343,9 +425,15 @@ def _build_hypotheses(
     return tuple(seed)
 
 
-def _resolve_allowed_markets(config: CycleRunnerConfig, summary: FeedbackSummary) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
+def _resolve_allowed_markets(
+    config: CycleRunnerConfig,
+    summary: FeedbackSummary,
+    *,
+    base_allowed_markets: tuple[str, ...] | None = None,
+) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
     dynamic_markets: tuple[str, ...] = ()
-    effective_markets = config.allowed_markets
+    resolved_base_allowlist = config.allowed_markets if base_allowed_markets is None else base_allowed_markets
+    effective_markets = resolved_base_allowlist
     dynamic_fail_closed = False
     if config.dynamic_allowlist_size > 0:
         dynamic_markets = select_dynamic_allowlist(
@@ -354,8 +442,8 @@ def _resolve_allowed_markets(config: CycleRunnerConfig, summary: FeedbackSummary
             min_score=config.dynamic_allowlist_min_score,
             min_samples=config.feedback_min_samples,
         )
-        if config.allowed_markets:
-            allowlist_filter = set(config.allowed_markets)
+        if resolved_base_allowlist:
+            allowlist_filter = set(resolved_base_allowlist)
             filtered = tuple(market_id for market_id in dynamic_markets if market_id in allowlist_filter)
             if filtered:
                 effective_markets = filtered
@@ -538,16 +626,33 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     storage = JsonlStorage(root_dir=config.storage_dir)
     scanner = InefficiencyScanner(ingestor=PolymarketIngestor(client=PolymarketClient()))
     scanned = scanner.scan(limit=config.market_limit)
+    historical_entries = storage.list_decision_journal()
     feedback_summary = summarize_feedback(
-        storage.list_decision_journal(),
+        historical_entries,
         scanned,
         min_samples=config.feedback_min_samples,
         fee_bps=config.feedback_fee_bps,
     )
+    auto_allowlist_markets = _select_auto_allowlist_markets(
+        historical_entries,
+        limit=config.auto_allowlist_size,
+        min_block_count=config.auto_allowlist_min_block_count,
+        window_cycles=config.auto_allowlist_window_cycles,
+    )
+    base_allowed_markets = _merge_allowlists(config.allowed_markets, auto_allowlist_markets)
+    auto_allowlist_fail_closed = (
+        config.auto_allowlist_size > 0
+        and config.dynamic_allowlist_size <= 0
+        and not base_allowed_markets
+    )
     hypotheses = _build_hypotheses(scanned, feedback_summary)
-    effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(config, feedback_summary)
+    effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(
+        config,
+        feedback_summary,
+        base_allowed_markets=base_allowed_markets,
+    )
     live_safety_allowed_markets = effective_allowed_markets
-    if config.enable_live and dynamic_allowlist_fail_closed:
+    if config.enable_live and (dynamic_allowlist_fail_closed or auto_allowlist_fail_closed):
         live_safety_allowed_markets = ("__dynamic_allowlist_empty__",)
     runtime_regime_metrics = _build_runtime_regime_metrics(
         hypotheses,
@@ -744,6 +849,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "monitored": len(record.monitored),
         "rejected": len(record.rejected),
         "effective_allowed_markets": list(effective_allowed_markets),
+        "configured_allowed_markets": list(config.allowed_markets),
+        "auto_allowlist_markets": list(auto_allowlist_markets),
+        "auto_allowlist_fail_closed": auto_allowlist_fail_closed,
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
         "allocator_candidates": len(allocation_metrics),
@@ -842,6 +950,9 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         kill_switch=False if args.disable_kill_switch else base.kill_switch,
         max_order_notional=max_order_notional,
         allowed_markets=_parse_markets(args.allowed_markets) if args.allowed_markets is not None else base.allowed_markets,
+        auto_allowlist_size=base.auto_allowlist_size,
+        auto_allowlist_window_cycles=base.auto_allowlist_window_cycles,
+        auto_allowlist_min_block_count=base.auto_allowlist_min_block_count,
         dynamic_allowlist_size=base.dynamic_allowlist_size,
         dynamic_allowlist_min_score=base.dynamic_allowlist_min_score,
         feedback_min_samples=base.feedback_min_samples,
