@@ -20,6 +20,7 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 adjusted_score=0.55,
                 regime_state="ok",
                 live_allowed=False,
+                live_reason="market_not_allowlisted",
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -31,6 +32,7 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 adjusted_score=0.1,
                 regime_state="monitor",
                 live_allowed=False,
+                live_reason="not_promoted_for_live",
             ),
         ]
     )
@@ -47,3 +49,4 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     restored_cycle = storage.list_decision_journal(cycle_id=7)
     assert len(restored_cycle) == 1
     assert restored_cycle[0].hypothesis_id == "h1"
+    assert restored_cycle[0].live_reason == "market_not_allowlisted"

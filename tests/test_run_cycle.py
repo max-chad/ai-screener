@@ -60,6 +60,7 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert summary["guard_submit_error_streak"] == 0
     assert summary["guard_reconcile_error_streak"] == 0
     assert "execution_reason_counts" in summary
+    assert "live_block_reason_counts" in summary
 
     artifact_path = config.artifacts_dir / "cycle-42.json"
     assert artifact_path.exists()
@@ -220,3 +221,4 @@ def test_run_single_cycle_skips_execution_when_live_safety_blocks(tmp_path, monk
     assert summary["executions_dry_run"] == 0
     assert summary["executions_blocked"] == 0
     assert summary["execution_reason_counts"] == {}
+    assert summary["live_block_reason_counts"].get("market_not_allowlisted", 0) >= 1
