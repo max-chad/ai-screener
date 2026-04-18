@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from src.storage import DecisionJournalEntry
 from src.validation.feedback import score_hypothesis, select_dynamic_allowlist, summarize_feedback
 
@@ -74,3 +76,61 @@ def test_score_hypothesis_and_dynamic_allowlist_use_feedback_rankings() -> None:
 
     assert allowlist == ("m-top",)
     assert score > 0.7
+
+
+def test_summarize_feedback_ignores_non_finite_scan_prices() -> None:
+    entries = [
+        DecisionJournalEntry(
+            cycle_id=1,
+            hypothesis_id="h1",
+            market_id="m-buy",
+            decision="promote",
+            decision_reason="ok",
+            validation_score=0.84,
+            adjusted_score=0.84,
+            regime_state="ok",
+            live_allowed=True,
+            family="spread_dislocation_mean_reversion",
+            token_id="tok-buy",
+            trade_side="buy",
+            reference_price=0.40,
+        )
+    ]
+
+    summary = summarize_feedback(
+        entries,
+        current_scan_rows=[{"market_id": "m-buy", "token_id": "tok-buy", "reference_price": float("inf")}],
+        min_samples=1,
+    )
+
+    assert "m-buy" not in summary.market
+    assert "spread_dislocation_mean_reversion" not in summary.family
+
+
+def test_summarize_feedback_sanitizes_non_finite_fee_bps() -> None:
+    entries = [
+        DecisionJournalEntry(
+            cycle_id=1,
+            hypothesis_id="h1",
+            market_id="m-buy",
+            decision="promote",
+            decision_reason="ok",
+            validation_score=0.84,
+            adjusted_score=0.84,
+            regime_state="ok",
+            live_allowed=True,
+            family="spread_dislocation_mean_reversion",
+            token_id="tok-buy",
+            trade_side="buy",
+            reference_price=0.40,
+        )
+    ]
+    summary = summarize_feedback(
+        entries,
+        current_scan_rows=[{"market_id": "m-buy", "token_id": "tok-buy", "reference_price": 0.44}],
+        min_samples=1,
+        fee_bps=math.inf,
+    )
+
+    assert "m-buy" in summary.market
+    assert math.isfinite(summary.market["m-buy"].mean_markout_bps)

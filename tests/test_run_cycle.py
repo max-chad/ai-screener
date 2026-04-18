@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 from src.agents.discovery_agent import Hypothesis
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
-from src.run_cycle import CycleRunnerConfig, _build_hypotheses, run_single_cycle
+from src.run_cycle import CycleRunnerConfig, _build_hypotheses, _safe_float, apply_cli_overrides, run_single_cycle
 
 
 def test_build_hypotheses_propagates_token_id_from_scan_rows() -> None:
@@ -426,6 +427,7 @@ def test_run_single_cycle_uses_allocator_notional_and_trade_side(tmp_path, monke
         enable_live=True,
         kill_switch=False,
         allowed_markets=("m-sell",),
+        max_order_notional=3.0,
         allocation_bankroll=6.0,
         allocation_max_notional_per_market=3.0,
         allocation_max_notional_per_family=3.0,
@@ -589,3 +591,104 @@ def test_run_single_cycle_normalizes_low_reference_spread_in_runtime_regime_metr
     # Median of [125, 80] => 102.5 bps.
     assert summary["runtime_regime_metrics"]["spread_bps"] == pytest.approx(102.5)
     assert summary["regime_state"] != "halt"
+
+
+def test_safe_float_returns_default_for_non_finite_values() -> None:
+    assert _safe_float(float("inf"), 7.5) == 7.5
+    assert _safe_float(float("-inf"), 7.5) == 7.5
+
+
+def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        max_order_notional=2.5,
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=float("inf"),
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    overridden = apply_cli_overrides(base, args)
+
+    assert overridden.max_order_notional == 2.5
+
+
+def test_run_single_cycle_blocks_execution_when_allocator_notional_exceeds_live_limit(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-over",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-safe",
+                "token_id": "tok-1",
+                "trade_side": "buy",
+                "reference_price": 0.5,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 10000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h-over",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.9",
+                    "liquidity_score": "0.8",
+                    "volume": "10000",
+                },
+            ),
+        )
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h-over": 9.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=51,
+        enable_live=True,
+        kill_switch=False,
+        max_order_notional=2.0,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=True,
+        execution_min_adjusted_score=0.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert captured_requests == []
+    assert summary["executions_blocked"] >= 1
+    assert summary["execution_reason_counts"].get("order_notional_too_large", 0) >= 1

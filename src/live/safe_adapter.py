@@ -37,7 +37,9 @@ def evaluate_live_order(request: LiveOrderRequest, config: LiveSafetyConfig) -> 
         reasons.append("kill_switch_enabled")
     if config.allowed_markets and request.market_id not in set(config.allowed_markets):
         reasons.append("market_not_allowlisted")
-    if request.notional > config.max_order_notional:
+    if not math.isfinite(config.max_order_notional) or config.max_order_notional <= 0:
+        reasons.append("invalid_max_order_notional_config")
+    elif request.notional > config.max_order_notional:
         reasons.append("order_notional_too_large")
     if request.notional <= 0:
         reasons.append("order_notional_non_positive")

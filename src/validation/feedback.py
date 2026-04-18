@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from types import MappingProxyType
 from typing import Mapping
 
@@ -26,6 +27,8 @@ def _clamp01(value: float) -> float:
 
 
 def _markout_bps(entry_price: float, current_price: float, trade_side: str, fee_bps: float) -> float:
+    if not math.isfinite(entry_price) or not math.isfinite(current_price):
+        return 0.0
     if entry_price <= 0 or current_price <= 0:
         return 0.0
     if trade_side == "buy":
@@ -47,7 +50,7 @@ def _build_current_price_map(current_scan_rows: list[dict[str, object]]) -> dict
             price = float(reference_price)
         except (TypeError, ValueError):
             continue
-        if market_id and price > 0:
+        if market_id and math.isfinite(price) and price > 0:
             prices[(market_id, token_id)] = price
     return prices
 
@@ -76,22 +79,23 @@ def summarize_feedback(
     min_samples: int = 3,
     fee_bps: float = 4.0,
 ) -> FeedbackSummary:
+    effective_fee_bps = fee_bps if math.isfinite(fee_bps) and fee_bps >= 0 else 4.0
     current_prices = _build_current_price_map(current_scan_rows)
     family_markouts: dict[str, list[float]] = {}
     market_markouts: dict[str, list[float]] = {}
     for entry in entries:
         if entry.trade_side not in {"buy", "sell"}:
             continue
-        if entry.reference_price <= 0:
+        if not math.isfinite(entry.reference_price) or entry.reference_price <= 0:
             continue
         key = (entry.market_id, entry.token_id)
         current_price = current_prices.get(key)
         if current_price is None and entry.market_id:
             fallback_key = next((row_key for row_key in current_prices if row_key[0] == entry.market_id), None)
             current_price = current_prices.get(fallback_key) if fallback_key is not None else None
-        if current_price is None or current_price <= 0:
+        if current_price is None or not math.isfinite(current_price) or current_price <= 0:
             continue
-        markout = _markout_bps(entry.reference_price, current_price, entry.trade_side, fee_bps)
+        markout = _markout_bps(entry.reference_price, current_price, entry.trade_side, effective_fee_bps)
         if entry.family:
             family_markouts.setdefault(entry.family, []).append(markout)
         if entry.market_id:

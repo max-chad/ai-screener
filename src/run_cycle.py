@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import statistics
 from dataclasses import asdict, dataclass
@@ -23,10 +24,11 @@ from src.live.execution_guard import (
 )
 from src.live.polymarket_executor import (
     ExecutionRequest,
+    ExecutionResult,
     PolymarketExecutionConfig,
     execute_live_order,
 )
-from src.live.safe_adapter import LiveSafetyConfig
+from src.live.safe_adapter import LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
 from src.signals.scanner import InefficiencyScanner
@@ -135,9 +137,12 @@ def _float_env(name: str, default: float) -> float:
     if raw is None:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return default
+    if not math.isfinite(value):
+        return default
+    return value
 
 
 def load_config_from_env() -> CycleRunnerConfig:
@@ -193,7 +198,7 @@ def _safe_float(raw: Any, default: float = 0.0) -> float:
         value = float(raw)
     except (TypeError, ValueError):
         return default
-    if value != value:
+    if not math.isfinite(value):
         return default
     return value
 
@@ -371,9 +376,9 @@ def _build_runtime_drift_metrics(hypotheses: tuple[Hypothesis, ...], summary: Fe
     for hypothesis in hypotheses:
         market_stats = summary.market.get(str(hypothesis.metadata.get("market_id", "")).strip())
         if market_stats is not None:
-            usable_edges.append(market_stats.mean_markout_bps)
-    raw_realized_edge_bps = sum(usable_edges) / len(usable_edges) if usable_edges else 20.0
-    realized_edge_bps = raw_realized_edge_bps if raw_realized_edge_bps < 20.0 else 20.0
+            usable_edges.append(_safe_float(market_stats.mean_markout_bps, 0.0))
+    raw_realized_edge_bps = _safe_float(sum(usable_edges) / len(usable_edges), 20.0) if usable_edges else 20.0
+    realized_edge_bps = max(0.0, min(20.0, raw_realized_edge_bps))
     return {
         "baseline_edge_bps": 20.0,
         "realized_edge_bps": realized_edge_bps,
@@ -466,7 +471,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     guard_state = apply_guard_control(loaded_guard, guard_control)
 
     live_allowed_ids = {trace.hypothesis_id for trace in record.decision_traces if trace.live_allowed}
-    min_adjusted_score = max(0.0, min(1.0, float(config.execution_min_adjusted_score)))
+    min_adjusted_score = max(0.0, min(1.0, _safe_float(config.execution_min_adjusted_score, 0.82)))
     executions_score_blocked = 0
     executions_allocation_blocked = 0
     allocation_metrics = _build_allocation_metrics(record, feedback_summary)
@@ -497,15 +502,33 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
         token_id = str(metadata.get("token_id", ""))
         trade_side = str(metadata.get("trade_side", "")).strip().lower()
+        side = trade_side if trade_side in {"buy", "sell"} else "buy"
         notional_raw = allocation_map.get(hypothesis.hypothesis_id, metadata.get("order_notional", config.max_order_notional))
-        try:
-            notional = float(notional_raw)
-        except (TypeError, ValueError):
-            notional = float("nan")
+        notional = _safe_float(notional_raw, 0.0)
+
+        runtime_live_decision = evaluate_live_order(
+            request=LiveOrderRequest(market_id=market_id, side=side, notional=notional),
+            config=LiveSafetyConfig(
+                enabled=True,
+                kill_switch=False,
+                allowed_markets=(market_id,),
+                max_order_notional=config.max_order_notional,
+            ),
+        )
+        if not runtime_live_decision.allowed:
+            execution_results.append(
+                ExecutionResult(
+                    submitted=False,
+                    status="blocked",
+                    reasons=runtime_live_decision.reasons,
+                )
+            )
+            continue
+
         request = ExecutionRequest(
             market_id=market_id,
             token_id=token_id,
-            side=trade_side if trade_side in {"buy", "sell"} else "buy",
+            side=side,
             notional=notional,
             client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
         )
@@ -617,6 +640,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> CycleRunnerConfig:
+    max_order_notional = base.max_order_notional
+    if args.max_order_notional is not None:
+        parsed_max_order_notional = _safe_float(args.max_order_notional, base.max_order_notional)
+        if parsed_max_order_notional > 0:
+            max_order_notional = parsed_max_order_notional
+
     return CycleRunnerConfig(
         storage_dir=args.storage_dir or base.storage_dir,
         artifacts_dir=args.artifacts_dir or base.artifacts_dir,
@@ -624,7 +653,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         cycle_id=args.cycle_id if args.cycle_id is not None else base.cycle_id,
         enable_live=True if args.live_enabled else base.enable_live,
         kill_switch=False if args.disable_kill_switch else base.kill_switch,
-        max_order_notional=args.max_order_notional if args.max_order_notional is not None else base.max_order_notional,
+        max_order_notional=max_order_notional,
         allowed_markets=_parse_markets(args.allowed_markets) if args.allowed_markets is not None else base.allowed_markets,
         dynamic_allowlist_size=base.dynamic_allowlist_size,
         dynamic_allowlist_min_score=base.dynamic_allowlist_min_score,
