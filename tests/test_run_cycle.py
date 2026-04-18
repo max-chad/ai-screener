@@ -592,6 +592,38 @@ def test_select_auto_allowlist_markets_prefers_recurrent_recent_promoted_allowli
     assert selected == ("m-new", "m-old")
 
 
+def test_select_auto_allowlist_markets_extends_tie_bucket_with_cap() -> None:
+    entries = [
+        DecisionJournalEntry(1, "h-a1", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-a2", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(3, "h-a3", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(3, "h-b1", "m-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(4, "h-b2", "m-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(5, "h-c1", "m-c", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(6, "h-c2", "m-c", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(7, "h-d1", "m-d", "promote", "ok", 0.85, 0.85, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(8, "h-d2", "m-d", "promote", "ok", 0.85, 0.85, "ok", False, live_reason="market_not_allowlisted"),
+    ]
+
+    selected_without_extension = _select_auto_allowlist_markets(
+        entries,
+        limit=2,
+        min_block_count=2,
+        window_cycles=0,
+        tie_extension_limit=0,
+    )
+    selected_with_extension = _select_auto_allowlist_markets(
+        entries,
+        limit=2,
+        min_block_count=2,
+        window_cycles=0,
+        tie_extension_limit=1,
+    )
+
+    assert selected_without_extension == ("m-a", "m-d")
+    assert selected_with_extension == ("m-a", "m-d", "m-c")
+
+
 def test_run_single_cycle_auto_allowlist_expands_static_allowlist_from_recent_promoted_blocks(tmp_path, monkeypatch) -> None:
     storage = JsonlStorage(root_dir=tmp_path / "storage")
     storage.save_decision_journal(
@@ -642,6 +674,64 @@ def test_run_single_cycle_auto_allowlist_expands_static_allowlist_from_recent_pr
     assert summary["auto_allowlist_markets"] == ["m-new"]
     assert summary["effective_allowed_markets"] == ["m-safe", "m-new"]
     assert summary["auto_allowlist_fail_closed"] is False
+    assert summary["live_allowed"] == 1
+
+
+def test_run_single_cycle_auto_allowlist_applies_tie_extension_limit(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(1, "h-a1", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", token_id="tok-a", trade_side="buy", reference_price=0.45),
+            DecisionJournalEntry(2, "h-a2", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", token_id="tok-a", trade_side="buy", reference_price=0.46),
+            DecisionJournalEntry(3, "h-b1", "m-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", token_id="tok-b", trade_side="buy", reference_price=0.47),
+            DecisionJournalEntry(4, "h-b2", "m-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", token_id="tok-b", trade_side="buy", reference_price=0.48),
+            DecisionJournalEntry(5, "h-c1", "m-c", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted", token_id="tok-c", trade_side="buy", reference_price=0.49),
+            DecisionJournalEntry(6, "h-c2", "m-c", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted", token_id="tok-c", trade_side="buy", reference_price=0.50),
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-b",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-b",
+                "token_id": "tok-b",
+                "trade_side": "buy",
+                "reference_price": 0.5,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 10000,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=58,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=(),
+        auto_allowlist_size=1,
+        auto_allowlist_tie_extension_limit=1,
+        auto_allowlist_window_cycles=10,
+        auto_allowlist_min_block_count=2,
+        dynamic_allowlist_size=0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        monitor_threshold=0.4,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["auto_allowlist_markets"] == ["m-c", "m-b"]
+    assert summary["effective_allowed_markets"] == ["m-c", "m-b"]
+    assert summary["auto_allowlist_tie_extension_limit"] == 1
     assert summary["live_allowed"] == 1
 
 

@@ -52,6 +52,7 @@ class CycleRunnerConfig:
     auto_allowlist_size: int = 0
     auto_allowlist_window_cycles: int = 24
     auto_allowlist_min_block_count: int = 2
+    auto_allowlist_tie_extension_limit: int = 2
     dynamic_allowlist_size: int = 0
     dynamic_allowlist_min_score: float = 0.55
     feedback_min_samples: int = 3
@@ -150,11 +151,13 @@ def _select_auto_allowlist_markets(
     limit: int,
     min_block_count: int,
     window_cycles: int,
+    tie_extension_limit: int = 0,
 ) -> tuple[str, ...]:
     max_markets = max(0, int(limit))
     if max_markets <= 0:
         return ()
 
+    tie_extension = max(0, int(tie_extension_limit))
     min_hits = max(1, int(min_block_count))
     trailing_cycles = max(0, int(window_cycles))
     eligible_cycles: set[int] | None = None
@@ -195,7 +198,19 @@ def _select_auto_allowlist_markets(
         if count >= min_hits
     ]
     ranked.sort(key=lambda item: (-item[1], -item[2], item[0]))
-    return tuple(market_id for market_id, _, _ in ranked[:max_markets])
+    if not ranked:
+        return ()
+
+    base_count = min(max_markets, len(ranked))
+    selected_count = base_count
+    if tie_extension > 0 and base_count < len(ranked):
+        cutoff_count = ranked[base_count - 1][1]
+        idx = base_count
+        while idx < len(ranked) and ranked[idx][1] == cutoff_count and (idx - base_count) < tie_extension:
+            idx += 1
+        selected_count = idx
+
+    return tuple(market_id for market_id, _, _ in ranked[:selected_count])
 
 
 def _normalize_token_id(raw: Any) -> str:
@@ -247,6 +262,7 @@ def load_config_from_env() -> CycleRunnerConfig:
         auto_allowlist_size=_int_env("AI_SCREENER_AUTO_ALLOWLIST_SIZE", 0),
         auto_allowlist_window_cycles=_int_env("AI_SCREENER_AUTO_ALLOWLIST_WINDOW_CYCLES", 24),
         auto_allowlist_min_block_count=_int_env("AI_SCREENER_AUTO_ALLOWLIST_MIN_BLOCK_COUNT", 2),
+        auto_allowlist_tie_extension_limit=_int_env("AI_SCREENER_AUTO_ALLOWLIST_TIE_EXTENSION_LIMIT", 2),
         dynamic_allowlist_size=_int_env("AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE", 0),
         dynamic_allowlist_min_score=_float_env("AI_SCREENER_DYNAMIC_ALLOWLIST_MIN_SCORE", 0.55),
         feedback_min_samples=_int_env("AI_SCREENER_FEEDBACK_MIN_SAMPLES", 3),
@@ -638,6 +654,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         limit=config.auto_allowlist_size,
         min_block_count=config.auto_allowlist_min_block_count,
         window_cycles=config.auto_allowlist_window_cycles,
+        tie_extension_limit=config.auto_allowlist_tie_extension_limit,
     )
     base_allowed_markets = _merge_allowlists(config.allowed_markets, auto_allowlist_markets)
     auto_allowlist_fail_closed = (
@@ -852,6 +869,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "configured_allowed_markets": list(config.allowed_markets),
         "auto_allowlist_markets": list(auto_allowlist_markets),
         "auto_allowlist_fail_closed": auto_allowlist_fail_closed,
+        "auto_allowlist_tie_extension_limit": config.auto_allowlist_tie_extension_limit,
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
         "allocator_candidates": len(allocation_metrics),
@@ -953,6 +971,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         auto_allowlist_size=base.auto_allowlist_size,
         auto_allowlist_window_cycles=base.auto_allowlist_window_cycles,
         auto_allowlist_min_block_count=base.auto_allowlist_min_block_count,
+        auto_allowlist_tie_extension_limit=base.auto_allowlist_tie_extension_limit,
         dynamic_allowlist_size=base.dynamic_allowlist_size,
         dynamic_allowlist_min_score=base.dynamic_allowlist_min_score,
         feedback_min_samples=base.feedback_min_samples,
