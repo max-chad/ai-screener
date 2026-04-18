@@ -627,6 +627,43 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         previous_cycles=(),
     )
 
+    live_allowed = sum(1 for row in record.live_decisions if row.allowed)
+    live_blocked = sum(1 for row in record.live_decisions if not row.allowed)
+    live_block_reasons = sorted(
+        {
+            reason
+            for row in record.live_decisions
+            if not row.allowed
+            for reason in row.reasons
+        }
+    )
+    live_block_reason_counts = {
+        reason: sum(1 for row in record.live_decisions if (not row.allowed and reason in row.reasons))
+        for reason in live_block_reasons
+    }
+
+    allowlist_block_markets = sorted(
+        {
+            trace.market_id
+            for trace in record.decision_traces
+            if trace.market_id and (not trace.live_allowed) and "market_not_allowlisted" in trace.live_reasons
+        }
+    )
+    allowlist_block_market_counts = {
+        market_id: sum(
+            1
+            for trace in record.decision_traces
+            if trace.market_id == market_id and (not trace.live_allowed) and "market_not_allowlisted" in trace.live_reasons
+        )
+        for market_id in allowlist_block_markets
+    }
+    allowlist_block_top_markets = [
+        {"market_id": market_id, "count": count}
+        for market_id, count in sorted(allowlist_block_market_counts.items(), key=lambda item: (-item[1], item[0]))
+    ]
+
+    promoted_live_allow_rate = round(live_allowed / len(record.promoted), 6) if record.promoted else 0.0
+
     summary = {
         "cycle_id": record.cycle_id,
         "scanned_hypotheses": len(scanned),
@@ -643,21 +680,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "runtime_regime_metrics": runtime_regime_metrics,
         "runtime_drift_metrics": runtime_drift_metrics,
         "calibration_report": asdict(record.calibration_report) if record.calibration_report is not None else None,
-        "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
-        "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
-        "live_block_reason_counts": {
-            reason: sum(
-                1 for row in record.live_decisions if (not row.allowed and reason in row.reasons)
-            )
-            for reason in sorted(
-                {
-                    reason
-                    for row in record.live_decisions
-                    if not row.allowed
-                    for reason in row.reasons
-                }
-            )
-        },
+        "live_allowed": live_allowed,
+        "live_blocked": live_blocked,
+        "promoted_live_allow_rate": promoted_live_allow_rate,
+        "live_block_reason_counts": live_block_reason_counts,
+        "allowlist_block_market_counts": allowlist_block_market_counts,
+        "allowlist_block_top_markets": allowlist_block_top_markets,
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
         "executions_submitted": sum(1 for row in execution_results if row.submitted),

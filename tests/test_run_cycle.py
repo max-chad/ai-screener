@@ -288,6 +288,9 @@ def test_run_single_cycle_skips_execution_when_live_safety_blocks(tmp_path, monk
     assert summary["executions_blocked"] == 0
     assert summary["execution_reason_counts"] == {}
     assert summary["live_block_reason_counts"].get("market_not_allowlisted", 0) >= 1
+    assert summary["promoted_live_allow_rate"] == 0.0
+    assert summary["allowlist_block_market_counts"] == {"m-unsafe": 1}
+    assert summary["allowlist_block_top_markets"] == [{"market_id": "m-unsafe", "count": 1}]
 
 
 def test_run_single_cycle_uses_dynamic_allowlist_from_feedback_history(tmp_path, monkeypatch) -> None:

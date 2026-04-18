@@ -41,6 +41,9 @@ required = [
     'executions_blocked',
     'live_allowed',
     'live_blocked',
+    'promoted_live_allow_rate',
+    'allowlist_block_market_counts',
+    'allowlist_block_top_markets',
 ]
 missing = [k for k in required if k not in payload]
 if missing:
