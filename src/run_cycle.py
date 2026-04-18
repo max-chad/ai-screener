@@ -54,6 +54,7 @@ class CycleRunnerConfig:
     reconcile_max_attempts: int = 3
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
+    execution_min_adjusted_score: float = 0.82
     polymarket_api_key: str = ""
     polymarket_private_key: str = ""
 
@@ -138,6 +139,7 @@ def load_config_from_env() -> CycleRunnerConfig:
         reconcile_max_attempts=_int_env("AI_SCREENER_RECONCILE_MAX_ATTEMPTS", 3),
         submit_backoff_seconds=_float_env("AI_SCREENER_SUBMIT_BACKOFF_SECONDS", 0.1),
         reconcile_backoff_seconds=_float_env("AI_SCREENER_RECONCILE_BACKOFF_SECONDS", 0.1),
+        execution_min_adjusted_score=_float_env("AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE", 0.82),
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
         polymarket_private_key=str(os.getenv("POLYMARKET_PRIVATE_KEY", "") or ""),
     )
@@ -225,10 +227,16 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     )
     guard_state = apply_guard_control(loaded_guard, guard_control)
 
-    live_allowed_ids = {trace.hypothesis_id for trace in record.decision_traces if trace.live_allowed}
+    live_allowed_traces = {trace.hypothesis_id: trace for trace in record.decision_traces if trace.live_allowed}
+    min_adjusted_score = max(0.0, min(1.0, float(config.execution_min_adjusted_score)))
+    executions_score_blocked = 0
 
     for idx, hypothesis in enumerate(record.promoted):
-        if hypothesis.hypothesis_id not in live_allowed_ids:
+        trace = live_allowed_traces.get(hypothesis.hypothesis_id)
+        if trace is None:
+            continue
+        if trace.adjusted_validation_score < min_adjusted_score:
+            executions_score_blocked += 1
             continue
 
         metadata = dict(hypothesis.metadata)
@@ -287,6 +295,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "executions_force_blocked": sum(
             1 for row in execution_results if "execution_kill_switch_forced" in row.reasons
         ),
+        "executions_score_blocked": executions_score_blocked,
         "guard_tripped": guard_state.tripped,
         "guard_error_streak": guard_state.error_streak,
         "guard_submit_error_streak": guard_state.submit_error_streak,
