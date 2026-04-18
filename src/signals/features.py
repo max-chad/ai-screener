@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 from dataclasses import dataclass
 
 
@@ -7,6 +6,8 @@ from dataclasses import dataclass
 class MarketFeature:
     market_id: str
     token_id: str = ""
+    reference_price: float | None = None
+    volume: float | None = None
     oracle_lag_seconds: float | None = None
     dislocation_bps: float | None = None
     spread_bps: float | None = None
