@@ -692,3 +692,274 @@ def test_run_single_cycle_blocks_execution_when_allocator_notional_exceeds_live_
     assert captured_requests == []
     assert summary["executions_blocked"] >= 1
     assert summary["execution_reason_counts"].get("order_notional_too_large", 0) >= 1
+
+
+def test_run_single_cycle_regime_fill_rate_not_tied_to_trade_side(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-no-side",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-no-side",
+                "token_id": "tok-no-side",
+                # intentionally no trade_side field
+                "reference_price": 0.53,
+                "signal_strength": 0.88,
+                "liquidity_score": 0.75,
+                "volume": 8000,
+                "spread_bps": 22,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=52,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["runtime_regime_metrics"]["fill_rate"] > 0.6
+
+
+def test_run_single_cycle_uses_cycle_index_when_auto_calibration_enabled_without_cycle_id(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(1, "h1", "m1", "promote", "ok", 0.9, 0.9, "ok", True),
+            DecisionJournalEntry(2, "h2", "m2", "promote", "ok", 0.9, 0.9, "ok", True),
+            # legacy timestamp-style cycle id; should not define next calibration index
+            DecisionJournalEntry(1_710_000_000, "h-ts", "m-ts", "promote", "ok", 0.9, 0.9, "ok", True),
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-auto",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-auto",
+                "token_id": "tok-auto",
+                "trade_side": "buy",
+                "reference_price": 0.52,
+                "signal_strength": 0.8,
+                "liquidity_score": 0.7,
+                "volume": 7000,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=None,
+        enable_live=False,
+        kill_switch=True,
+        auto_calibration_every_n_cycles=3,
+        auto_calibration_window_cycles=30,
+        calibration_min_samples=1,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["cycle_id"] == 3
+
+
+def test_run_single_cycle_uses_artifact_history_for_next_auto_calibration_cycle_id(tmp_path, monkeypatch) -> None:
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    (artifacts_dir / "cycle-3.json").write_text("{}", encoding="utf-8")
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-auto-artifact",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-auto-artifact",
+                "token_id": "tok-auto-artifact",
+                "trade_side": "buy",
+                "reference_price": 0.52,
+                "signal_strength": 0.8,
+                "liquidity_score": 0.7,
+                "volume": 7000,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=artifacts_dir,
+        cycle_id=None,
+        enable_live=False,
+        kill_switch=True,
+        auto_calibration_every_n_cycles=3,
+        auto_calibration_window_cycles=30,
+        calibration_min_samples=1,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["cycle_id"] == 4
+
+
+def test_run_single_cycle_sanitizes_invalid_calibration_inputs(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-cal",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-cal",
+                "token_id": "tok-cal",
+                "trade_side": "buy",
+                "reference_price": 0.52,
+                "signal_strength": 0.8,
+                "liquidity_score": 0.7,
+                "volume": 7000,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=54,
+        enable_live=False,
+        kill_switch=True,
+        auto_calibration_every_n_cycles=1,
+        calibration_target_promote_rate=1.5,
+        calibration_tolerance=1.5,
+        calibration_threshold_step=0.0,
+        calibration_min_samples=0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["calibration_report"] is not None
+
+
+def test_run_single_cycle_sanitizes_invalid_allocator_inputs(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-alloc",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-alloc",
+                "token_id": "tok-alloc",
+                "trade_side": "buy",
+                "reference_price": 0.55,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=55,
+        enable_live=False,
+        kill_switch=True,
+        allocation_max_notional_per_market=0.0,
+        allocation_max_notional_per_family=-1.0,
+        allocation_correlation_penalty=2.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert "allocated_notional_total" in summary
+
+
+def test_run_single_cycle_allocator_excludes_score_blocked_candidates(tmp_path, monkeypatch) -> None:
+    captured_metric_ids: list[str] = []
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h-high", "family": "spread_dislocation_mean_reversion", "market_id": "m-high", "rule": []},
+            {"id": "h-low", "family": "spread_dislocation_mean_reversion", "market_id": "m-low", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h-high",
+                title="high",
+                rationale="r",
+                confidence=0.95,
+                metadata={
+                    "market_id": "m-high",
+                    "token_id": "tok-high",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.55",
+                    "signal_strength": "0.95",
+                    "liquidity_score": "0.8",
+                    "volume": "12000",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h-low",
+                title="low",
+                rationale="r",
+                confidence=0.81,
+                metadata={
+                    "market_id": "m-low",
+                    "token_id": "tok-low",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.55",
+                    "signal_strength": "0.81",
+                    "liquidity_score": "0.8",
+                    "volume": "12000",
+                },
+            ),
+        )
+
+    def _fake_allocate(*, metrics, bankroll, config, confidence_aware_bankroll):
+        captured_metric_ids.extend(metric.hypothesis_id for metric in metrics)
+        return {metric.hypothesis_id: 1.0 for metric in metrics}
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=56,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-high", "m-low"),
+        execution_mode="live_canary",
+        executor_dry_run=True,
+        execution_min_adjusted_score=0.9,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert "h-high" in captured_metric_ids
+    assert "h-low" not in captured_metric_ids
+    assert summary["executions_score_blocked"] >= 1
+    assert len(captured_requests) == 1
+    assert captured_requests[0].market_id == "m-high"
