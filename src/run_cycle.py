@@ -4,6 +4,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import statistics
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -88,6 +89,14 @@ _FAMILY_CONFIDENCE = {
     "momentum_exhaustion_reversal": 0.76,
     "outcome_parity_mispricing": 0.75,
 }
+
+# Raw spread_bps is computed relative to token reference price. For deep ITM/OTM
+# contracts (very low reference price), this ratio can explode and force
+# perpetual regime halts. For runtime regime telemetry only, compress those
+# low-reference spreads by converting back to absolute spread and re-scaling with
+# a bounded reference floor.
+_RUNTIME_SPREAD_REFERENCE_CUTOFF = 0.2
+_RUNTIME_SPREAD_REFERENCE_FLOOR = 0.8
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -187,6 +196,22 @@ def _safe_float(raw: Any, default: float = 0.0) -> float:
     if value != value:
         return default
     return value
+
+
+def _normalize_runtime_spread_bps(raw_spread_bps: Any, reference_price: Any) -> float:
+    spread_bps = max(0.0, _safe_float(raw_spread_bps, 0.0))
+    if spread_bps == 0.0:
+        return 0.0
+
+    ref = _safe_float(reference_price, 0.0)
+    if ref <= 0.0:
+        return spread_bps
+    if ref >= _RUNTIME_SPREAD_REFERENCE_CUTOFF:
+        return spread_bps
+
+    absolute_spread = spread_bps * ref / 10_000.0
+    normalized = absolute_spread / _RUNTIME_SPREAD_REFERENCE_FLOOR * 10_000.0
+    return max(0.0, normalized)
 
 
 def _build_hypotheses(
@@ -314,7 +339,12 @@ def _build_runtime_regime_metrics(hypotheses: tuple[Hypothesis, ...], summary: F
     usable_stats = []
     for hypothesis in hypotheses:
         metadata = dict(hypothesis.metadata)
-        spreads.append(_safe_float(metadata.get("spread_bps", 18.0), 18.0))
+        spreads.append(
+            _normalize_runtime_spread_bps(
+                raw_spread_bps=metadata.get("spread_bps", 18.0),
+                reference_price=metadata.get("reference_price", 0.0),
+            )
+        )
         liquidities.append(_safe_float(metadata.get("liquidity_score", 0.7), 0.7))
         strengths.append(_safe_float(metadata.get("signal_strength", hypothesis.confidence), hypothesis.confidence))
         if str(metadata.get("trade_side", "")).strip().lower() in {"buy", "sell"}:
@@ -324,11 +354,11 @@ def _build_runtime_regime_metrics(hypotheses: tuple[Hypothesis, ...], summary: F
             usable_stats.append(market_stats.mean_markout_bps)
     mean_edge_bps = sum(usable_stats) / len(usable_stats) if usable_stats else 0.0
     avg_strength = sum(strengths) / len(strengths)
-    avg_spread = sum(spreads) / len(spreads) if spreads else 18.0
+    regime_spread = statistics.median(spreads) if spreads else 18.0
     fill_rate = inferable / len(hypotheses)
     return {
-        "volatility": min(1.0, max(0.0, avg_strength * 0.35 + avg_spread / 300.0)),
-        "spread_bps": avg_spread,
+        "volatility": min(1.0, max(0.0, avg_strength * 0.35 + regime_spread / 300.0)),
+        "spread_bps": regime_spread,
         "depth_score": min(1.0, max(0.0, sum(liquidities) / len(liquidities))),
         "fill_rate": fill_rate,
         "edge_decay_bps": max(0.0, 20.0 - max(0.0, mean_edge_bps)),

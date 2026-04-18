@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from src.agents.discovery_agent import Hypothesis
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
@@ -538,3 +540,52 @@ def test_run_single_cycle_preserves_spread_signal_in_runtime_regime_metrics(tmp_
 
     assert summary["runtime_regime_metrics"]["spread_bps"] == 150.0
     assert summary["regime_state"] in {"monitor", "halt"}
+
+
+def test_run_single_cycle_normalizes_low_reference_spread_in_runtime_regime_metrics(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-low-ref",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-low-ref",
+                "token_id": "tok-low-ref",
+                "trade_side": "buy",
+                "reference_price": 0.05,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "spread_bps": 2000,
+                "rule": [],
+            },
+            {
+                "id": "h-mid-ref",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-mid-ref",
+                "token_id": "tok-mid-ref",
+                "trade_side": "buy",
+                "reference_price": 0.6,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "spread_bps": 80,
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=50,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    # h-low-ref spread: 2000 bps @ 0.05 reference becomes 125 bps on 0.8 floor.
+    # Median of [125, 80] => 102.5 bps.
+    assert summary["runtime_regime_metrics"]["spread_bps"] == pytest.approx(102.5)
+    assert summary["regime_state"] != "halt"
