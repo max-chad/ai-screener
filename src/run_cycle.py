@@ -3,8 +3,10 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
-from dataclasses import dataclass
+import statistics
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -22,13 +24,18 @@ from src.live.execution_guard import (
 )
 from src.live.polymarket_executor import (
     ExecutionRequest,
+    ExecutionResult,
     PolymarketExecutionConfig,
     execute_live_order,
 )
-from src.live.safe_adapter import LiveSafetyConfig
+from src.live.safe_adapter import LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 from src.reporting.daily_report import build_daily_operator_report
+from src.reporting.metrics import HypothesisMetric
 from src.signals.scanner import InefficiencyScanner
+from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
+from src.validation.calibration import CalibrationConfig
+from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
 
 
 @dataclass(slots=True, frozen=True)
@@ -41,6 +48,21 @@ class CycleRunnerConfig:
     kill_switch: bool = True
     max_order_notional: float = 2.0
     allowed_markets: tuple[str, ...] = ()
+    dynamic_allowlist_size: int = 0
+    dynamic_allowlist_min_score: float = 0.55
+    feedback_min_samples: int = 3
+    feedback_fee_bps: float = 4.0
+    allocation_bankroll: float = 10.0
+    allocation_max_notional_per_market: float = 2.0
+    allocation_max_notional_per_family: float = 4.0
+    allocation_correlation_penalty: float = 0.8
+    allocation_confidence_aware: bool = True
+    auto_calibration_every_n_cycles: int = 0
+    auto_calibration_window_cycles: int = 30
+    calibration_target_promote_rate: float = 0.08
+    calibration_tolerance: float = 0.02
+    calibration_threshold_step: float = 0.02
+    calibration_min_samples: int = 50
     promote_threshold: float = 0.8
     monitor_threshold: float = 0.5
     max_daily_drawdown_bps: float = 200.0
@@ -54,6 +76,7 @@ class CycleRunnerConfig:
     reconcile_max_attempts: int = 3
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
+    execution_min_adjusted_score: float = 0.82
     polymarket_api_key: str = ""
     polymarket_private_key: str = ""
 
@@ -64,10 +87,23 @@ _FAMILY_CONFIDENCE = {
     "cross_market_coupling_divergence": 0.83,
     "catalyst_to_price_lag_window": 0.82,
     "orderbook_imbalance_reversion": 0.78,
-    "liquidity_vacuum_recovery": 0.77,
-    "short_term_momentum_exhaustion": 0.76,
-    "outcome_parity_gap_rebalance": 0.75,
+    "liquidity_vacuum_dislocation": 0.77,
+    "momentum_exhaustion_reversal": 0.76,
+    "outcome_parity_mispricing": 0.75,
 }
+
+# Raw spread_bps is computed relative to token reference price. For deep ITM/OTM
+# contracts (very low reference price), this ratio can explode and force
+# perpetual regime halts. For runtime regime telemetry only, compress those
+# low-reference spreads by converting back to absolute spread and re-scaling with
+# a bounded reference floor.
+_RUNTIME_SPREAD_REFERENCE_CUTOFF = 0.2
+_RUNTIME_SPREAD_REFERENCE_FLOOR = 0.8
+
+# Timestamp-style cycle ids from legacy runs are in Unix-second range. When
+# auto-calibration is enabled we instead use contiguous cycle indices, so ignore
+# legacy ids while deriving the next index.
+_AUTO_CALIBRATION_TIMESTAMP_FLOOR = 1_000_000_000
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -106,9 +142,12 @@ def _float_env(name: str, default: float) -> float:
     if raw is None:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return default
+    if not math.isfinite(value):
+        return default
+    return value
 
 
 def load_config_from_env() -> CycleRunnerConfig:
@@ -125,6 +164,21 @@ def load_config_from_env() -> CycleRunnerConfig:
         kill_switch=_parse_bool(os.getenv("AI_SCREENER_KILL_SWITCH"), True),
         max_order_notional=_float_env("AI_SCREENER_MAX_ORDER_NOTIONAL", 2.0),
         allowed_markets=_parse_markets(os.getenv("AI_SCREENER_ALLOWED_MARKETS")),
+        dynamic_allowlist_size=_int_env("AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE", 0),
+        dynamic_allowlist_min_score=_float_env("AI_SCREENER_DYNAMIC_ALLOWLIST_MIN_SCORE", 0.55),
+        feedback_min_samples=_int_env("AI_SCREENER_FEEDBACK_MIN_SAMPLES", 3),
+        feedback_fee_bps=_float_env("AI_SCREENER_FEEDBACK_FEE_BPS", 4.0),
+        allocation_bankroll=_float_env("AI_SCREENER_ALLOCATION_BANKROLL", 10.0),
+        allocation_max_notional_per_market=_float_env("AI_SCREENER_ALLOCATION_MAX_NOTIONAL_PER_MARKET", 2.0),
+        allocation_max_notional_per_family=_float_env("AI_SCREENER_ALLOCATION_MAX_NOTIONAL_PER_FAMILY", 4.0),
+        allocation_correlation_penalty=_float_env("AI_SCREENER_ALLOCATION_CORRELATION_PENALTY", 0.8),
+        allocation_confidence_aware=_parse_bool(os.getenv("AI_SCREENER_ALLOCATION_CONFIDENCE_AWARE"), True),
+        auto_calibration_every_n_cycles=_int_env("AI_SCREENER_AUTO_CALIBRATION_EVERY_N_CYCLES", 0),
+        auto_calibration_window_cycles=_int_env("AI_SCREENER_AUTO_CALIBRATION_WINDOW_CYCLES", 30),
+        calibration_target_promote_rate=_float_env("AI_SCREENER_CALIBRATION_TARGET_PROMOTE_RATE", 0.08),
+        calibration_tolerance=_float_env("AI_SCREENER_CALIBRATION_TOLERANCE", 0.02),
+        calibration_threshold_step=_float_env("AI_SCREENER_CALIBRATION_THRESHOLD_STEP", 0.02),
+        calibration_min_samples=_int_env("AI_SCREENER_CALIBRATION_MIN_SAMPLES", 50),
         promote_threshold=_float_env("AI_SCREENER_PROMOTE_THRESHOLD", 0.8),
         monitor_threshold=_float_env("AI_SCREENER_MONITOR_THRESHOLD", 0.5),
         max_daily_drawdown_bps=_float_env("AI_SCREENER_MAX_DAILY_DRAWDOWN_BPS", 200.0),
@@ -138,19 +192,132 @@ def load_config_from_env() -> CycleRunnerConfig:
         reconcile_max_attempts=_int_env("AI_SCREENER_RECONCILE_MAX_ATTEMPTS", 3),
         submit_backoff_seconds=_float_env("AI_SCREENER_SUBMIT_BACKOFF_SECONDS", 0.1),
         reconcile_backoff_seconds=_float_env("AI_SCREENER_RECONCILE_BACKOFF_SECONDS", 0.1),
+        execution_min_adjusted_score=_float_env("AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE", 0.82),
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
         polymarket_private_key=str(os.getenv("POLYMARKET_PRIVATE_KEY", "") or ""),
     )
 
 
-def _build_hypotheses(scan_rows: list[dict[str, Any]]) -> tuple[Hypothesis, ...]:
+def _safe_float(raw: Any, default: float = 0.0) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(value):
+        return default
+    return value
+
+
+def _clamp_unit(raw: Any, default: float) -> float:
+    return max(0.0, min(1.0, _safe_float(raw, default)))
+
+
+def _positive_or_default(raw: Any, default: float) -> float:
+    value = _safe_float(raw, default)
+    if value <= 0.0:
+        return default
+    return value
+
+
+def _open_unit_interval_or_default(raw: Any, default: float) -> float:
+    value = _safe_float(raw, default)
+    if 0.0 < value <= 1.0:
+        return value
+    return default
+
+
+def _next_auto_calibration_cycle_id(entries: list[Any], artifacts_dir: Path) -> int:
+    index_cycles = {
+        cycle_id
+        for row in entries
+        if 0
+        < (cycle_id := int(getattr(row, "cycle_id", 0)))
+        < _AUTO_CALIBRATION_TIMESTAMP_FLOOR
+    }
+    for artifact in artifacts_dir.glob("cycle-*.json"):
+        stem = artifact.stem
+        if not stem.startswith("cycle-"):
+            continue
+        cycle_raw = stem.removeprefix("cycle-")
+        if not cycle_raw.isdigit():
+            continue
+        cycle_id = int(cycle_raw)
+        if 0 < cycle_id < _AUTO_CALIBRATION_TIMESTAMP_FLOOR:
+            index_cycles.add(cycle_id)
+    if not index_cycles:
+        return 1
+    return max(index_cycles) + 1
+
+
+def _resolve_cycle_id(config: CycleRunnerConfig, storage: JsonlStorage) -> int:
+    if config.cycle_id is not None:
+        return config.cycle_id
+    auto_calibration_every_n_cycles = max(0, int(_safe_float(config.auto_calibration_every_n_cycles, 0.0)))
+    if auto_calibration_every_n_cycles > 0:
+        return _next_auto_calibration_cycle_id(storage.list_decision_journal(), config.artifacts_dir)
+    return int(dt.datetime.now(tz=dt.timezone.utc).timestamp())
+
+
+def _build_calibration_config(config: CycleRunnerConfig) -> CalibrationConfig | None:
+    if config.auto_calibration_every_n_cycles <= 0:
+        return None
+    return CalibrationConfig(
+        target_promote_rate=_clamp_unit(config.calibration_target_promote_rate, 0.08),
+        tolerance=_clamp_unit(config.calibration_tolerance, 0.02),
+        threshold_step=_open_unit_interval_or_default(config.calibration_threshold_step, 0.02),
+        min_samples=max(1, int(_safe_float(config.calibration_min_samples, 50.0))),
+    )
+
+
+def _build_allocation_config(config: CycleRunnerConfig) -> AllocationConfig:
+    return AllocationConfig(
+        max_notional_per_market=_positive_or_default(config.allocation_max_notional_per_market, 2.0),
+        max_notional_per_family=_positive_or_default(config.allocation_max_notional_per_family, 4.0),
+        correlation_penalty=_open_unit_interval_or_default(config.allocation_correlation_penalty, 0.8),
+    )
+
+
+def _normalize_runtime_spread_bps(raw_spread_bps: Any, reference_price: Any) -> float:
+    spread_bps = max(0.0, _safe_float(raw_spread_bps, 0.0))
+    if spread_bps == 0.0:
+        return 0.0
+
+    ref = _safe_float(reference_price, 0.0)
+    if ref <= 0.0:
+        return spread_bps
+    if ref >= _RUNTIME_SPREAD_REFERENCE_CUTOFF:
+        return spread_bps
+
+    absolute_spread = spread_bps * ref / 10_000.0
+    normalized = absolute_spread / _RUNTIME_SPREAD_REFERENCE_FLOOR * 10_000.0
+    return max(0.0, normalized)
+
+
+def _build_hypotheses(
+    scan_rows: list[dict[str, Any]],
+    feedback_summary: FeedbackSummary | None = None,
+) -> tuple[Hypothesis, ...]:
     seed: list[Hypothesis] = []
+    summary = feedback_summary or FeedbackSummary(family={}, market={})
+    decision_ts = dt.datetime.now(tz=dt.timezone.utc).timestamp()
     for idx, row in enumerate(scan_rows):
         market_id = str(row.get("market_id", "")).strip()
         token_id = _normalize_token_id(row.get("token_id", ""))
         family = str(row.get("family", "unknown")).strip() or "unknown"
         hypothesis_id = str(row.get("id", "")).strip() or f"detected-{idx}"
-        confidence = _FAMILY_CONFIDENCE.get(family, 0.7)
+        prior_confidence = _FAMILY_CONFIDENCE.get(family, 0.7)
+        signal_strength = _safe_float(row.get("signal_strength", prior_confidence), prior_confidence)
+        confidence = score_hypothesis(
+            prior_confidence=prior_confidence,
+            signal_strength=signal_strength,
+            family=family,
+            market_id=market_id,
+            summary=summary,
+        )
+        reference_price = _safe_float(row.get("reference_price", 0.0), 0.0)
+        liquidity_score = _safe_float(row.get("liquidity_score", 0.0), 0.0)
+        volume = _safe_float(row.get("volume", 0.0), 0.0)
+        trade_side = str(row.get("trade_side", "")).strip().lower()
         seed.append(
             Hypothesis(
                 hypothesis_id=hypothesis_id,
@@ -161,11 +328,146 @@ def _build_hypotheses(scan_rows: list[dict[str, Any]]) -> tuple[Hypothesis, ...]
                     "market_id": market_id,
                     "token_id": token_id,
                     "family": family,
+                    "trade_side": trade_side,
+                    "reference_price": str(row.get("reference_price", reference_price)),
+                    "spread_bps": str(row.get("spread_bps", 18.0)),
+                    "signal_strength": str(row.get("signal_strength", signal_strength)),
+                    "liquidity_score": str(row.get("liquidity_score", liquidity_score)),
+                    "volume": str(row.get("volume", volume)),
                     "order_notional": "2",
+                    "decision_ts": str(decision_ts),
                 },
             )
         )
     return tuple(seed)
+
+
+def _resolve_allowed_markets(config: CycleRunnerConfig, summary: FeedbackSummary) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
+    dynamic_markets: tuple[str, ...] = ()
+    effective_markets = config.allowed_markets
+    dynamic_fail_closed = False
+    if config.dynamic_allowlist_size > 0:
+        dynamic_markets = select_dynamic_allowlist(
+            summary,
+            limit=config.dynamic_allowlist_size,
+            min_score=config.dynamic_allowlist_min_score,
+            min_samples=config.feedback_min_samples,
+        )
+        if config.allowed_markets:
+            allowlist_filter = set(config.allowed_markets)
+            filtered = tuple(market_id for market_id in dynamic_markets if market_id in allowlist_filter)
+            if filtered:
+                effective_markets = filtered
+            else:
+                effective_markets = ()
+                dynamic_fail_closed = True
+        elif dynamic_markets:
+            effective_markets = dynamic_markets
+        else:
+            dynamic_fail_closed = True
+    return effective_markets, dynamic_markets, dynamic_fail_closed
+
+
+def _build_allocation_metrics(
+    record,
+    summary: FeedbackSummary,
+    *,
+    min_adjusted_score: float = 0.0,
+) -> list[HypothesisMetric]:
+    traces_by_id = {trace.hypothesis_id: trace for trace in record.decision_traces}
+    metrics: list[HypothesisMetric] = []
+    for hypothesis in record.promoted:
+        trace = traces_by_id.get(hypothesis.hypothesis_id)
+        if trace is None or not trace.live_allowed:
+            continue
+        if trace.adjusted_validation_score < min_adjusted_score:
+            continue
+        metadata = dict(hypothesis.metadata)
+        family = str(metadata.get("family", "")).strip()
+        market_id = str(metadata.get("market_id", hypothesis.hypothesis_id)).strip()
+        family_stats = summary.family.get(family)
+        market_stats = summary.market.get(market_id)
+        family_score = family_stats.score if family_stats is not None else 0.5
+        market_score = market_stats.score if market_stats is not None else 0.5
+        family_samples = family_stats.samples if family_stats is not None else 0
+        market_samples = market_stats.samples if market_stats is not None else 0
+        mean_edge_bps = max(
+            market_stats.mean_markout_bps if market_stats is not None else 0.0,
+            family_stats.mean_markout_bps if family_stats is not None else 0.0,
+            trace.adjusted_validation_score * 10.0,
+        )
+        evidence_samples = max(family_samples, market_samples)
+        uncertainty = 0.65 if evidence_samples == 0 else max(0.1, 1.0 - min(0.9, evidence_samples / 8.0))
+        metrics.append(
+            HypothesisMetric(
+                hypothesis_id=hypothesis.hypothesis_id,
+                robustness=(family_score + market_score) / 2.0,
+                score=trace.adjusted_validation_score,
+                decision=trace.governance_decision,
+                edge=mean_edge_bps / 100.0,
+                reason="feedback_adjusted_runtime_allocation",
+                uncertainty=uncertainty,
+                max_drawdown=0.0,
+                market_id=market_id,
+                family=family,
+            )
+        )
+    return metrics
+
+
+def _build_runtime_regime_metrics(hypotheses: tuple[Hypothesis, ...], summary: FeedbackSummary) -> dict[str, float]:
+    if not hypotheses:
+        return {"volatility": 0.3, "spread_bps": 30.0, "depth_score": 0.7, "fill_rate": 0.75, "edge_decay_bps": 15.0}
+    spreads = []
+    liquidities = []
+    strengths = []
+    market_observed = 0
+    usable_stats = []
+    for hypothesis in hypotheses:
+        metadata = dict(hypothesis.metadata)
+        spreads.append(
+            _normalize_runtime_spread_bps(
+                raw_spread_bps=metadata.get("spread_bps", 18.0),
+                reference_price=metadata.get("reference_price", 0.0),
+            )
+        )
+        liquidities.append(_safe_float(metadata.get("liquidity_score", 0.7), 0.7))
+        strengths.append(_safe_float(metadata.get("signal_strength", hypothesis.confidence), hypothesis.confidence))
+        if str(metadata.get("market_id", "")).strip():
+            market_observed += 1
+        market_stats = summary.market.get(str(metadata.get("market_id", "")).strip())
+        if market_stats is not None:
+            usable_stats.append(market_stats.mean_markout_bps)
+    mean_edge_bps = sum(usable_stats) / len(usable_stats) if usable_stats else 0.0
+    avg_strength = sum(strengths) / len(strengths)
+    regime_spread = statistics.median(spreads) if spreads else 18.0
+    fill_rate = market_observed / len(hypotheses)
+    return {
+        "volatility": min(1.0, max(0.0, avg_strength * 0.35 + regime_spread / 300.0)),
+        "spread_bps": regime_spread,
+        "depth_score": min(1.0, max(0.0, sum(liquidities) / len(liquidities))),
+        "fill_rate": fill_rate,
+        "edge_decay_bps": max(0.0, 20.0 - max(0.0, mean_edge_bps)),
+    }
+
+
+def _build_runtime_drift_metrics(hypotheses: tuple[Hypothesis, ...], summary: FeedbackSummary) -> dict[str, float]:
+    regime = _build_runtime_regime_metrics(hypotheses, summary)
+    usable_edges = []
+    for hypothesis in hypotheses:
+        market_stats = summary.market.get(str(hypothesis.metadata.get("market_id", "")).strip())
+        if market_stats is not None:
+            usable_edges.append(_safe_float(market_stats.mean_markout_bps, 0.0))
+    raw_realized_edge_bps = _safe_float(sum(usable_edges) / len(usable_edges), 20.0) if usable_edges else 20.0
+    realized_edge_bps = max(0.0, min(20.0, raw_realized_edge_bps))
+    return {
+        "baseline_edge_bps": 20.0,
+        "realized_edge_bps": realized_edge_bps,
+        "baseline_fill_rate": 0.8,
+        "realized_fill_rate": regime["fill_rate"],
+        "baseline_volatility": 0.3,
+        "realized_volatility": regime["volatility"],
+    }
 
 
 def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
@@ -175,12 +477,29 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     storage = JsonlStorage(root_dir=config.storage_dir)
     scanner = InefficiencyScanner(ingestor=PolymarketIngestor(client=PolymarketClient()))
     scanned = scanner.scan(limit=config.market_limit)
-    hypotheses = _build_hypotheses(scanned)
+    feedback_summary = summarize_feedback(
+        storage.list_decision_journal(),
+        scanned,
+        min_samples=config.feedback_min_samples,
+        fee_bps=config.feedback_fee_bps,
+    )
+    hypotheses = _build_hypotheses(scanned, feedback_summary)
+    effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(config, feedback_summary)
+    live_safety_allowed_markets = effective_allowed_markets
+    if config.enable_live and dynamic_allowlist_fail_closed:
+        live_safety_allowed_markets = ("__dynamic_allowlist_empty__",)
+    runtime_regime_metrics = _build_runtime_regime_metrics(hypotheses, feedback_summary)
+    runtime_drift_metrics = _build_runtime_drift_metrics(hypotheses, feedback_summary)
+    cycle_id = _resolve_cycle_id(config, storage)
 
     promote_threshold = max(0.0, min(1.0, config.promote_threshold))
     monitor_threshold = max(0.0, min(1.0, config.monitor_threshold))
     if monitor_threshold > promote_threshold:
         monitor_threshold = promote_threshold
+
+    calibration_config = _build_calibration_config(config)
+    auto_calibration_every_n_cycles = max(0, int(_safe_float(config.auto_calibration_every_n_cycles, 0.0)))
+    auto_calibration_window_cycles = max(1, int(_safe_float(config.auto_calibration_window_cycles, 30.0)))
 
     coordinator = Coordinator(
         discovery_agent=DiscoveryAgent(seed_hypotheses=hypotheses),
@@ -194,14 +513,16 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         live_safety_config=LiveSafetyConfig(
             enabled=config.enable_live,
             kill_switch=config.kill_switch,
-            allowed_markets=config.allowed_markets,
+            allowed_markets=live_safety_allowed_markets,
             max_order_notional=config.max_order_notional,
         ),
         storage=storage,
+        auto_calibration_config=calibration_config,
+        auto_calibration_every_n_cycles=auto_calibration_every_n_cycles,
+        auto_calibration_window_cycles=auto_calibration_window_cycles,
     )
 
-    cycle_id = config.cycle_id or int(dt.datetime.now(tz=dt.timezone.utc).timestamp())
-    record = coordinator.run_cycle(cycle_id=cycle_id)
+    record = coordinator.run_cycle(cycle_id=cycle_id, regime_metrics=runtime_regime_metrics, drift_metrics=runtime_drift_metrics)
 
     execution_config = PolymarketExecutionConfig(
         enabled=config.enable_live,
@@ -226,23 +547,65 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     guard_state = apply_guard_control(loaded_guard, guard_control)
 
     live_allowed_ids = {trace.hypothesis_id for trace in record.decision_traces if trace.live_allowed}
+    min_adjusted_score = max(0.0, min(1.0, _safe_float(config.execution_min_adjusted_score, 0.82)))
+    executions_score_blocked = 0
+    executions_allocation_blocked = 0
+    allocation_bankroll = max(0.0, _safe_float(config.allocation_bankroll, 10.0))
+    allocation_metrics = _build_allocation_metrics(
+        record,
+        feedback_summary,
+        min_adjusted_score=min_adjusted_score,
+    )
+    allocation_map = allocate_notional_by_risk(
+        metrics=allocation_metrics,
+        bankroll=allocation_bankroll,
+        config=_build_allocation_config(config),
+        confidence_aware_bankroll=config.allocation_confidence_aware,
+    )
 
     for idx, hypothesis in enumerate(record.promoted):
         if hypothesis.hypothesis_id not in live_allowed_ids:
+            continue
+        trace = next(trace for trace in record.decision_traces if trace.hypothesis_id == hypothesis.hypothesis_id)
+        if trace.adjusted_validation_score < min_adjusted_score:
+            executions_score_blocked += 1
+            continue
+
+        if allocation_metrics and hypothesis.hypothesis_id not in allocation_map:
+            executions_allocation_blocked += 1
             continue
 
         metadata = dict(hypothesis.metadata)
         market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
         token_id = str(metadata.get("token_id", ""))
-        notional_raw = metadata.get("order_notional", config.max_order_notional)
-        try:
-            notional = float(notional_raw)
-        except (TypeError, ValueError):
-            notional = float("nan")
+        trade_side = str(metadata.get("trade_side", "")).strip().lower()
+        side = trade_side if trade_side in {"buy", "sell"} else "buy"
+        notional_raw = allocation_map.get(hypothesis.hypothesis_id, metadata.get("order_notional", config.max_order_notional))
+        notional = _safe_float(notional_raw, 0.0)
+
+        runtime_live_decision = evaluate_live_order(
+            request=LiveOrderRequest(market_id=market_id, side=side, notional=notional),
+            config=LiveSafetyConfig(
+                enabled=True,
+                kill_switch=False,
+                allowed_markets=(market_id,),
+                max_order_notional=config.max_order_notional,
+            ),
+        )
+        if not runtime_live_decision.allowed:
+            execution_results.append(
+                ExecutionResult(
+                    submitted=False,
+                    status="blocked",
+                    reasons=runtime_live_decision.reasons,
+                )
+            )
+            continue
+
         request = ExecutionRequest(
             market_id=market_id,
             token_id=token_id,
-            side="buy",
+            side=side,
             notional=notional,
             client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
         )
@@ -272,8 +635,29 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "promoted": len(record.promoted),
         "monitored": len(record.monitored),
         "rejected": len(record.rejected),
+        "effective_allowed_markets": list(effective_allowed_markets),
+        "dynamic_allowed_markets": list(dynamic_allowed_markets),
+        "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
+        "allocator_candidates": len(allocation_metrics),
+        "allocated_notional_total": round(sum(allocation_map.values()), 6),
+        "runtime_regime_metrics": runtime_regime_metrics,
+        "runtime_drift_metrics": runtime_drift_metrics,
+        "calibration_report": asdict(record.calibration_report) if record.calibration_report is not None else None,
         "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
         "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
+        "live_block_reason_counts": {
+            reason: sum(
+                1 for row in record.live_decisions if (not row.allowed and reason in row.reasons)
+            )
+            for reason in sorted(
+                {
+                    reason
+                    for row in record.live_decisions
+                    if not row.allowed
+                    for reason in row.reasons
+                }
+            )
+        },
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
         "executions_submitted": sum(1 for row in execution_results if row.submitted),
@@ -287,6 +671,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "executions_force_blocked": sum(
             1 for row in execution_results if "execution_kill_switch_forced" in row.reasons
         ),
+        "executions_score_blocked": executions_score_blocked,
+        "executions_allocation_blocked": executions_allocation_blocked,
         "guard_tripped": guard_state.tripped,
         "guard_error_streak": guard_state.error_streak,
         "guard_submit_error_streak": guard_state.submit_error_streak,
@@ -342,6 +728,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> CycleRunnerConfig:
+    max_order_notional = base.max_order_notional
+    if args.max_order_notional is not None:
+        parsed_max_order_notional = _safe_float(args.max_order_notional, base.max_order_notional)
+        if parsed_max_order_notional > 0:
+            max_order_notional = parsed_max_order_notional
+
     return CycleRunnerConfig(
         storage_dir=args.storage_dir or base.storage_dir,
         artifacts_dir=args.artifacts_dir or base.artifacts_dir,
@@ -349,8 +741,23 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         cycle_id=args.cycle_id if args.cycle_id is not None else base.cycle_id,
         enable_live=True if args.live_enabled else base.enable_live,
         kill_switch=False if args.disable_kill_switch else base.kill_switch,
-        max_order_notional=args.max_order_notional if args.max_order_notional is not None else base.max_order_notional,
+        max_order_notional=max_order_notional,
         allowed_markets=_parse_markets(args.allowed_markets) if args.allowed_markets is not None else base.allowed_markets,
+        dynamic_allowlist_size=base.dynamic_allowlist_size,
+        dynamic_allowlist_min_score=base.dynamic_allowlist_min_score,
+        feedback_min_samples=base.feedback_min_samples,
+        feedback_fee_bps=base.feedback_fee_bps,
+        allocation_bankroll=base.allocation_bankroll,
+        allocation_max_notional_per_market=base.allocation_max_notional_per_market,
+        allocation_max_notional_per_family=base.allocation_max_notional_per_family,
+        allocation_correlation_penalty=base.allocation_correlation_penalty,
+        allocation_confidence_aware=base.allocation_confidence_aware,
+        auto_calibration_every_n_cycles=base.auto_calibration_every_n_cycles,
+        auto_calibration_window_cycles=base.auto_calibration_window_cycles,
+        calibration_target_promote_rate=base.calibration_target_promote_rate,
+        calibration_tolerance=base.calibration_tolerance,
+        calibration_threshold_step=base.calibration_threshold_step,
+        calibration_min_samples=base.calibration_min_samples,
         promote_threshold=base.promote_threshold,
         monitor_threshold=base.monitor_threshold,
         max_daily_drawdown_bps=base.max_daily_drawdown_bps,
@@ -364,6 +771,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         reconcile_max_attempts=base.reconcile_max_attempts,
         submit_backoff_seconds=base.submit_backoff_seconds,
         reconcile_backoff_seconds=base.reconcile_backoff_seconds,
+        execution_min_adjusted_score=base.execution_min_adjusted_score,
         polymarket_api_key=base.polymarket_api_key,
         polymarket_private_key=base.polymarket_private_key,
     )

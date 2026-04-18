@@ -14,7 +14,16 @@ def _seed() -> tuple[Hypothesis, ...]:
             title="live candidate",
             rationale="for safety flow",
             confidence=0.95,
-            metadata={"market_id": "m-safe", "order_notional": "50"},
+            metadata={
+                "market_id": "m-safe",
+                "order_notional": "50",
+                "trade_side": "buy",
+                "family": "spread_dislocation_mean_reversion",
+                "token_id": "tok-safe",
+                "reference_price": "0.45",
+                "liquidity_score": "0.7",
+                "volume": "12000",
+            },
         ),
     )
 
@@ -83,7 +92,7 @@ def test_coordinator_blocks_non_finite_order_notional_in_live_path() -> None:
             title="live candidate invalid notional",
             rationale="non-finite order notional must fail-closed",
             confidence=0.95,
-            metadata={"market_id": "m-safe", "order_notional": "nan"},
+            metadata={"market_id": "m-safe", "order_notional": "nan", "trade_side": "buy"},
         ),
     )
 
@@ -98,3 +107,28 @@ def test_coordinator_blocks_non_finite_order_notional_in_live_path() -> None:
     assert len(record.live_decisions) == 1
     assert record.live_decisions[0].allowed is False
     assert "order_notional_not_finite" in record.live_decisions[0].reasons
+
+
+def test_coordinator_blocks_live_path_when_direction_is_uninferred() -> None:
+    seed = (
+        Hypothesis(
+            hypothesis_id="h-live-unknown-side",
+            title="unknown direction",
+            rationale="missing side must fail closed",
+            confidence=0.95,
+            metadata={"market_id": "m-safe", "order_notional": "20"},
+        ),
+    )
+
+    coordinator = Coordinator(
+        discovery_agent=DiscoveryAgent(seed_hypotheses=seed),
+        validation_agent=ValidationAgent(policy=ValidationPolicy(promote_threshold=0.8, monitor_threshold=0.5)),
+        governance_policy=GovernancePolicy(max_daily_drawdown_bps=120),
+        live_safety_config=LiveSafetyConfig(enabled=True, kill_switch=False, allowed_markets=("m-safe",), max_order_notional=100.0),
+    )
+
+    record = coordinator.run_cycle(cycle_id=1)
+
+    assert len(record.live_decisions) == 1
+    assert record.live_decisions[0].allowed is False
+    assert record.live_decisions[0].reasons == ("direction_uninferred",)

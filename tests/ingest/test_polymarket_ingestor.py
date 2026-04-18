@@ -29,6 +29,7 @@ def test_collect_market_bundle_skips_tokens_with_transport_errors() -> None:
 
     assert set(bundle["token_data"].keys()) == {"good-token"}
     assert bundle["midpoint"] == 0.5
+    assert bundle["token_id"] == "good-token"
 
 
 def test_ingest_skips_markets_that_fail_bundle_collection() -> None:

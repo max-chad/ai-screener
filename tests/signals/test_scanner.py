@@ -45,6 +45,11 @@ def test_scanner_builds_hypotheses_from_bundles() -> None:
     assert "momentum_exhaustion_reversal" in families
     assert "outcome_parity_mispricing" in families
     assert all(h["token_id"] == "tok-scan" for h in hypotheses)
+    inferable = [h for h in hypotheses if h["family"] == "spread_dislocation_mean_reversion"]
+    assert inferable
+    assert inferable[0]["trade_side"] in {"buy", "sell"}
+    assert inferable[0]["reference_price"] > 0
+    assert inferable[0]["signal_strength"] > 0
 
 
 def test_scanner_uses_token_data_fallback_path() -> None:
@@ -82,3 +87,4 @@ def test_scanner_uses_token_data_fallback_path() -> None:
     assert "catalyst_to_price_lag_window" in families
     assert "orderbook_imbalance_reversion" in families
     assert all(h["token_id"] == "yes" for h in hypotheses)
+    assert all("reference_price" in h for h in hypotheses)

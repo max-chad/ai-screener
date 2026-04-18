@@ -267,10 +267,14 @@ class Coordinator:
             for hypothesis in promoted:
                 market_id = str(hypothesis.metadata.get("market_id", hypothesis.hypothesis_id))
                 notional = _to_float(hypothesis.metadata.get("order_notional", math.nan), math.nan)
-                live_decision = evaluate_live_order(
-                    request=LiveOrderRequest(market_id=market_id, side="buy", notional=notional),
-                    config=self.live_safety_config,
-                )
+                trade_side = str(hypothesis.metadata.get("trade_side", "")).strip().lower()
+                if trade_side not in {"buy", "sell"}:
+                    live_decision = LiveOrderDecision(allowed=False, reasons=("direction_uninferred",))
+                else:
+                    live_decision = evaluate_live_order(
+                        request=LiveOrderRequest(market_id=market_id, side=trade_side, notional=notional),
+                        config=self.live_safety_config,
+                    )
                 live_decisions.append(live_decision)
                 live_by_id[hypothesis.hypothesis_id] = live_decision
 
@@ -326,8 +330,11 @@ class Coordinator:
         )
 
         if self.storage is not None:
-            self.storage.save_decision_journal(
-                [
+            journal_entries: list[DecisionJournalEntry] = []
+            for trace in decision_traces:
+                source_hypothesis = proposed_by_id[trace.hypothesis_id]
+                metadata = source_hypothesis.metadata
+                journal_entries.append(
                     DecisionJournalEntry(
                         cycle_id=cycle_id,
                         hypothesis_id=trace.hypothesis_id,
@@ -338,10 +345,17 @@ class Coordinator:
                         adjusted_score=trace.adjusted_validation_score,
                         regime_state=trace.regime_state,
                         live_allowed=trace.live_allowed,
+                        live_reason=",".join(trace.live_reasons),
+                        family=str(metadata.get("family", "")),
+                        token_id=str(metadata.get("token_id", "")),
+                        trade_side=str(metadata.get("trade_side", "")),
+                        reference_price=_to_float(metadata.get("reference_price", 0.0), 0.0),
+                        liquidity_score=_to_float(metadata.get("liquidity_score", 0.0), 0.0),
+                        volume=_to_float(metadata.get("volume", 0.0), 0.0),
+                        decision_ts=_to_float(metadata.get("decision_ts", 0.0), 0.0),
                     )
-                    for trace in decision_traces
-                ]
-            )
+                )
+            self.storage.save_decision_journal(journal_entries)
 
         self._history.append(record)
         return record

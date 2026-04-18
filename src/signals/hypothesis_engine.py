@@ -12,6 +12,12 @@ class HypothesisRule:
     family: str
     market_id: str
     token_id: str
+    trade_side: str
+    signal_strength: float
+    reference_price: float
+    spread_bps: float
+    liquidity_score: float
+    volume: float
     rule: dict[str, list[dict[str, Any]]]
 
 
@@ -32,6 +38,115 @@ def _scaled_threshold(base: float, liquidity_score: float | None, cap: float | N
     return value
 
 
+def _clamp01(value: float) -> float:
+    return min(1.0, max(0.0, value))
+
+
+def _ratio(value: float | None, baseline: float) -> float:
+    if value is None or baseline <= 0:
+        return 0.0
+    return abs(value) / baseline
+
+
+def _average_strength(*values: float) -> float:
+    usable = [v for v in values if v > 0]
+    if not usable:
+        return 0.0
+    return _clamp01(sum(usable) / len(usable))
+
+
+def _infer_trade_side(family: str, feature: MarketFeature) -> str:
+    if family == "spread_dislocation_mean_reversion":
+        if feature.dislocation_bps is None or feature.dislocation_bps == 0:
+            return ""
+        return "buy" if feature.dislocation_bps < 0 else "sell"
+    if family == "cross_market_coupling_divergence":
+        if feature.cross_market_gap_bps is None or feature.cross_market_gap_bps == 0:
+            return ""
+        return "buy" if feature.cross_market_gap_bps < 0 else "sell"
+    if family == "catalyst_to_price_lag_window":
+        if feature.catalyst_price_move_bps is None or feature.catalyst_price_move_bps == 0:
+            return ""
+        return "buy" if feature.catalyst_price_move_bps > 0 else "sell"
+    if family == "orderbook_imbalance_reversion":
+        if feature.orderbook_imbalance_ratio is None or feature.orderbook_imbalance_ratio == 0:
+            return ""
+        return "sell" if feature.orderbook_imbalance_ratio > 0 else "buy"
+    if family == "liquidity_vacuum_dislocation":
+        if feature.dislocation_bps is None or feature.dislocation_bps == 0:
+            return ""
+        return "buy" if feature.dislocation_bps < 0 else "sell"
+    if family == "momentum_exhaustion_reversal":
+        if feature.short_term_momentum_bps is None or feature.short_term_momentum_bps == 0:
+            return ""
+        return "sell" if feature.short_term_momentum_bps > 0 else "buy"
+    return ""
+
+
+def _signal_strength(family: str, feature: MarketFeature, *, thresholds: dict[str, float]) -> float:
+    if family == "oracle_lag_update_lag":
+        return _clamp01(_ratio(feature.oracle_lag_seconds, 240.0))
+    if family == "spread_dislocation_mean_reversion":
+        return _average_strength(
+            _ratio(feature.dislocation_bps, max(1.0, thresholds["dislocation_min"])),
+            _ratio(feature.spread_bps, max(1.0, thresholds["spread_min"])),
+        )
+    if family == "cross_market_coupling_divergence":
+        return _clamp01(_ratio(feature.cross_market_gap_bps, 180.0))
+    if family == "catalyst_to_price_lag_window":
+        return _average_strength(
+            _ratio(feature.catalyst_price_move_bps, 30.0),
+            _ratio(feature.catalyst_lag_seconds, 90.0),
+        )
+    if family == "orderbook_imbalance_reversion":
+        return _average_strength(
+            _ratio(feature.orderbook_imbalance_ratio, max(0.01, thresholds["imbalance_min"])),
+            _ratio(feature.spread_bps, max(1.0, thresholds["spread_for_imbalance_min"])),
+        )
+    if family == "liquidity_vacuum_dislocation":
+        liquidity_gap = 0.0
+        if feature.liquidity_score is not None:
+            liquidity_gap = max(0.0, 0.25 - feature.liquidity_score) / 0.25
+        return _average_strength(
+            liquidity_gap,
+            _ratio(feature.dislocation_bps, max(1.0, thresholds["liquidity_vacuum_dislocation_min"])),
+        )
+    if family == "momentum_exhaustion_reversal":
+        return _average_strength(
+            _ratio(feature.short_term_momentum_bps, max(1.0, thresholds["momentum_min"])),
+            _ratio(feature.trade_pressure_ratio, max(0.01, thresholds["pressure_min"])),
+        )
+    if family == "outcome_parity_mispricing":
+        return _clamp01(_ratio(feature.outcome_parity_gap_bps, 60.0))
+    return 0.0
+
+
+def _append_rule(
+    out: list[HypothesisRule],
+    *,
+    feature: MarketFeature,
+    rule_id: str,
+    family: str,
+    rule: dict[str, list[dict[str, Any]]],
+    thresholds: dict[str, float],
+) -> None:
+    out.append(
+        HypothesisRule(
+            id=rule_id,
+            family=family,
+            market_id=feature.market_id,
+            token_id=feature.token_id,
+            trade_side=_infer_trade_side(family, feature),
+            signal_strength=_signal_strength(family, feature, thresholds=thresholds),
+            reference_price=float(feature.reference_price or 0.0),
+            spread_bps=float(feature.spread_bps or 0.0),
+            liquidity_score=float(feature.liquidity_score or 0.0),
+            volume=float(feature.volume or 0.0),
+            rule=rule,
+        )
+    )
+
+
 def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
     out: list[HypothesisRule] = []
     for f in features:
@@ -42,95 +157,123 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
         momentum_min = _scaled_threshold(40, f.liquidity_score)
         pressure_min = _scaled_threshold(0.60, f.liquidity_score, cap=0.95)
         liquidity_vacuum_dislocation_min = _scaled_threshold(60, f.liquidity_score)
+        thresholds = {
+            "spread_min": spread_min,
+            "dislocation_min": dislocation_min,
+            "imbalance_min": imbalance_min,
+            "spread_for_imbalance_min": spread_for_imbalance_min,
+            "momentum_min": momentum_min,
+            "pressure_min": pressure_min,
+            "liquidity_vacuum_dislocation_min": liquidity_vacuum_dislocation_min,
+        }
 
         if f.oracle_lag_seconds is not None and f.oracle_lag_seconds >= 120:
-            out.append(HypothesisRule(
-                id=f"oracle-lag:{f.market_id}", family="oracle_lag_update_lag", market_id=f.market_id,
-                token_id=f.token_id,
+            _append_rule(
+                out,
+                feature=f,
+                rule_id=f"oracle-lag:{f.market_id}",
+                family="oracle_lag_update_lag",
                 rule={"all": [{"feature": "oracle_lag_seconds", "op": ">=", "value": 120}]},
-            ))
+                thresholds=thresholds,
+            )
         if (
             f.spread_bps is not None
             and f.dislocation_bps is not None
             and f.spread_bps >= spread_min
             and abs(f.dislocation_bps) >= dislocation_min
         ):
-            out.append(HypothesisRule(
-                id=f"spread-mr:{f.market_id}", family="spread_dislocation_mean_reversion", market_id=f.market_id,
-                token_id=f.token_id,
+            _append_rule(
+                out,
+                feature=f,
+                rule_id=f"spread-mr:{f.market_id}",
+                family="spread_dislocation_mean_reversion",
                 rule={"all": [
                     {"feature": "spread_bps", "op": ">=", "value": spread_min},
                     {"feature": "abs(dislocation_bps)", "op": ">=", "value": dislocation_min},
                 ]},
-            ))
+                thresholds=thresholds,
+            )
         if f.cross_market_gap_bps is not None and abs(f.cross_market_gap_bps) >= 90:
-            out.append(HypothesisRule(
-                id=f"cross-div:{f.market_id}", family="cross_market_coupling_divergence", market_id=f.market_id,
-                token_id=f.token_id,
+            _append_rule(
+                out,
+                feature=f,
+                rule_id=f"cross-div:{f.market_id}",
+                family="cross_market_coupling_divergence",
                 rule={"all": [{"feature": "abs(cross_market_gap_bps)", "op": ">=", "value": 90}]},
-            ))
+                thresholds=thresholds,
+            )
         if f.catalyst_lag_seconds is not None and f.catalyst_price_move_bps is not None and 5 <= f.catalyst_lag_seconds <= 90 and abs(f.catalyst_price_move_bps) >= 15:
-            out.append(HypothesisRule(
-                id=f"cat-lag:{f.market_id}", family="catalyst_to_price_lag_window", market_id=f.market_id,
-                token_id=f.token_id,
-                rule={"all": [{"feature": "catalyst_lag_seconds", "op": "between", "value": [5, 90]}, {"feature": "abs(catalyst_price_move_bps)", "op": ">=", "value": 15}]},
-            ))
+            _append_rule(
+                out,
+                feature=f,
+                rule_id=f"cat-lag:{f.market_id}",
+                family="catalyst_to_price_lag_window",
+                rule={"all": [
+                    {"feature": "catalyst_lag_seconds", "op": "between", "value": [5, 90]},
+                    {"feature": "abs(catalyst_price_move_bps)", "op": ">=", "value": 15},
+                ]},
+                thresholds=thresholds,
+            )
         if (
             f.orderbook_imbalance_ratio is not None
             and f.spread_bps is not None
             and abs(f.orderbook_imbalance_ratio) >= imbalance_min
             and f.spread_bps >= spread_for_imbalance_min
         ):
-            out.append(HypothesisRule(
-                id=f"ob-imbalance:{f.market_id}",
+            _append_rule(
+                out,
+                feature=f,
+                rule_id=f"ob-imbalance:{f.market_id}",
                 family="orderbook_imbalance_reversion",
-                market_id=f.market_id,
-                token_id=f.token_id,
                 rule={"all": [
                     {"feature": "abs(orderbook_imbalance_ratio)", "op": ">=", "value": imbalance_min},
                     {"feature": "spread_bps", "op": ">=", "value": spread_for_imbalance_min},
                 ]},
-            ))
+                thresholds=thresholds,
+            )
         if (
             f.liquidity_score is not None
             and f.dislocation_bps is not None
             and f.liquidity_score <= 0.25
             and abs(f.dislocation_bps) >= liquidity_vacuum_dislocation_min
         ):
-            out.append(HypothesisRule(
-                id=f"liq-vacuum:{f.market_id}",
+            _append_rule(
+                out,
+                feature=f,
+                rule_id=f"liq-vacuum:{f.market_id}",
                 family="liquidity_vacuum_dislocation",
-                market_id=f.market_id,
-                token_id=f.token_id,
                 rule={"all": [
                     {"feature": "liquidity_score", "op": "<=", "value": 0.25},
                     {"feature": "abs(dislocation_bps)", "op": ">=", "value": liquidity_vacuum_dislocation_min},
                 ]},
-            ))
+                thresholds=thresholds,
+            )
         if (
             f.short_term_momentum_bps is not None
             and f.trade_pressure_ratio is not None
             and abs(f.short_term_momentum_bps) >= momentum_min
             and abs(f.trade_pressure_ratio) >= pressure_min
         ):
-            out.append(HypothesisRule(
-                id=f"momentum-exhaust:{f.market_id}",
+            _append_rule(
+                out,
+                feature=f,
+                rule_id=f"momentum-exhaust:{f.market_id}",
                 family="momentum_exhaustion_reversal",
-                market_id=f.market_id,
-                token_id=f.token_id,
                 rule={"all": [
                     {"feature": "abs(short_term_momentum_bps)", "op": ">=", "value": momentum_min},
                     {"feature": "abs(trade_pressure_ratio)", "op": ">=", "value": pressure_min},
                 ]},
-            ))
+                thresholds=thresholds,
+            )
         if f.outcome_parity_gap_bps is not None and abs(f.outcome_parity_gap_bps) >= 30:
-            out.append(HypothesisRule(
-                id=f"parity-gap:{f.market_id}",
+            _append_rule(
+                out,
+                feature=f,
+                rule_id=f"parity-gap:{f.market_id}",
                 family="outcome_parity_mispricing",
-                market_id=f.market_id,
-                token_id=f.token_id,
                 rule={"all": [{"feature": "abs(outcome_parity_gap_bps)", "op": ">=", "value": 30}]},
-            ))
+                thresholds=thresholds,
+            )
 
     family_order = {
         "oracle_lag_update_lag": 0,
@@ -144,6 +287,18 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
     }
     out.sort(key=lambda h: (family_order.get(h.family, 99), h.market_id, h.id))
     return [
-        {"id": h.id, "family": h.family, "market_id": h.market_id, "token_id": h.token_id, "rule": h.rule}
+        {
+            "id": h.id,
+            "family": h.family,
+            "market_id": h.market_id,
+            "token_id": h.token_id,
+            "trade_side": h.trade_side,
+            "signal_strength": h.signal_strength,
+            "reference_price": h.reference_price,
+            "spread_bps": h.spread_bps,
+            "liquidity_score": h.liquidity_score,
+            "volume": h.volume,
+            "rule": h.rule,
+        }
         for h in out
     ]

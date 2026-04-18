@@ -50,6 +50,8 @@ def execute(
         return None
     if mid_price <= 0:
         return None
+    if side not in {"buy", "sell"}:
+        return None
     sign = 1.0 if side == "buy" else -1.0
     slipped = mid_price * (1 + sign * cfg.slippage_bps / 10_000)
     notional_target = max(0.0, portfolio.cash * cfg.risk_per_trade * max(0.0, confidence))

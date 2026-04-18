@@ -51,3 +51,13 @@ def test_live_adapter_rejects_non_finite_notional() -> None:
     assert "order_notional_not_finite" in nan_decision.reasons
     assert inf_decision.allowed is False
     assert "order_notional_not_finite" in inf_decision.reasons
+
+
+def test_live_adapter_rejects_invalid_max_order_notional_config() -> None:
+    decision = evaluate_live_order(
+        LiveOrderRequest(market_id="m-safe", side="buy", notional=1.0),
+        LiveSafetyConfig(enabled=True, kill_switch=False, allowed_markets=("m-safe",), max_order_notional=math.nan),
+    )
+
+    assert decision.allowed is False
+    assert "invalid_max_order_notional_config" in decision.reasons

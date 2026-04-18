@@ -18,6 +18,14 @@ class DecisionJournalEntry:
     adjusted_score: float
     regime_state: str
     live_allowed: bool
+    live_reason: str = ""
+    family: str = ""
+    token_id: str = ""
+    trade_side: str = ""
+    reference_price: float = 0.0
+    liquidity_score: float = 0.0
+    volume: float = 0.0
+    decision_ts: float = 0.0
 
 
 @dataclass(slots=True)
@@ -113,6 +121,14 @@ class JsonlStorage:
                 adjusted_score=float(row.get("adjusted_score", 0.0) or 0.0),
                 regime_state=str(row.get("regime_state", "ok")),
                 live_allowed=bool(row.get("live_allowed", False)),
+                live_reason=str(row.get("live_reason", "")),
+                family=str(row.get("family", "")),
+                token_id=str(row.get("token_id", "")),
+                trade_side=str(row.get("trade_side", "")),
+                reference_price=float(row.get("reference_price", 0.0) or 0.0),
+                liquidity_score=float(row.get("liquidity_score", 0.0) or 0.0),
+                volume=float(row.get("volume", 0.0) or 0.0),
+                decision_ts=float(row.get("decision_ts", 0.0) or 0.0),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue
