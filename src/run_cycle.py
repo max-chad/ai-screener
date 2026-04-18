@@ -35,7 +35,7 @@ from src.signals.scanner import InefficiencyScanner
 from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
 from src.validation.calibration import CalibrationConfig
-from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
+from src.validation.feedback import FeedbackStats, FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
 
 
 @dataclass(slots=True, frozen=True)
@@ -99,6 +99,7 @@ _FAMILY_CONFIDENCE = {
 # a bounded reference floor.
 _RUNTIME_SPREAD_REFERENCE_CUTOFF = 0.2
 _RUNTIME_SPREAD_REFERENCE_FLOOR = 0.8
+_RUNTIME_FEEDBACK_MIN_SCORE = 0.5
 
 # Timestamp-style cycle ids from legacy runs are in Unix-second range. When
 # auto-calibration is enabled we instead use contiguous cycle indices, so ignore
@@ -415,14 +416,58 @@ def _build_allocation_metrics(
     return metrics
 
 
-def _build_runtime_regime_metrics(hypotheses: tuple[Hypothesis, ...], summary: FeedbackSummary) -> dict[str, float]:
+def _collect_runtime_market_stats(
+    hypotheses: tuple[Hypothesis, ...],
+    summary: FeedbackSummary,
+) -> list[FeedbackStats]:
+    seen_market_ids: set[str] = set()
+    market_stats: list[FeedbackStats] = []
+    for hypothesis in hypotheses:
+        market_id = str(hypothesis.metadata.get("market_id", "")).strip()
+        if not market_id or market_id in seen_market_ids:
+            continue
+        seen_market_ids.add(market_id)
+        stats = summary.market.get(market_id)
+        if stats is not None:
+            market_stats.append(stats)
+    return market_stats
+
+
+def _select_runtime_edge_observations(
+    hypotheses: tuple[Hypothesis, ...],
+    summary: FeedbackSummary,
+    *,
+    min_feedback_samples: int,
+    min_market_score: float,
+) -> list[float]:
+    min_samples = max(1, int(_safe_float(min_feedback_samples, 1.0)))
+    score_floor = _clamp_unit(min_market_score, _RUNTIME_FEEDBACK_MIN_SCORE)
+    unique_market_stats = _collect_runtime_market_stats(hypotheses, summary)
+    if not unique_market_stats:
+        return []
+
+    qualified = [stats for stats in unique_market_stats if stats.samples >= min_samples and stats.score >= score_floor]
+    if not qualified:
+        qualified = [stats for stats in unique_market_stats if stats.samples >= min_samples]
+    if not qualified:
+        qualified = unique_market_stats
+
+    return [_safe_float(stats.mean_markout_bps, 0.0) for stats in qualified]
+
+
+def _build_runtime_regime_metrics(
+    hypotheses: tuple[Hypothesis, ...],
+    summary: FeedbackSummary,
+    *,
+    min_feedback_samples: int = 1,
+    min_market_score: float = _RUNTIME_FEEDBACK_MIN_SCORE,
+) -> dict[str, float]:
     if not hypotheses:
         return {"volatility": 0.3, "spread_bps": 30.0, "depth_score": 0.7, "fill_rate": 0.75, "edge_decay_bps": 15.0}
     spreads = []
     liquidities = []
     strengths = []
     market_observed = 0
-    usable_stats = []
     for hypothesis in hypotheses:
         metadata = dict(hypothesis.metadata)
         spreads.append(
@@ -435,10 +480,14 @@ def _build_runtime_regime_metrics(hypotheses: tuple[Hypothesis, ...], summary: F
         strengths.append(_safe_float(metadata.get("signal_strength", hypothesis.confidence), hypothesis.confidence))
         if str(metadata.get("market_id", "")).strip():
             market_observed += 1
-        market_stats = summary.market.get(str(metadata.get("market_id", "")).strip())
-        if market_stats is not None:
-            usable_stats.append(market_stats.mean_markout_bps)
-    mean_edge_bps = sum(usable_stats) / len(usable_stats) if usable_stats else 0.0
+
+    edge_observations = _select_runtime_edge_observations(
+        hypotheses,
+        summary,
+        min_feedback_samples=min_feedback_samples,
+        min_market_score=min_market_score,
+    )
+    median_edge_bps = statistics.median(edge_observations) if edge_observations else 0.0
     avg_strength = sum(strengths) / len(strengths)
     regime_spread = statistics.median(spreads) if spreads else 18.0
     fill_rate = market_observed / len(hypotheses)
@@ -447,18 +496,30 @@ def _build_runtime_regime_metrics(hypotheses: tuple[Hypothesis, ...], summary: F
         "spread_bps": regime_spread,
         "depth_score": min(1.0, max(0.0, sum(liquidities) / len(liquidities))),
         "fill_rate": fill_rate,
-        "edge_decay_bps": max(0.0, 20.0 - max(0.0, mean_edge_bps)),
+        "edge_decay_bps": max(0.0, 20.0 - max(0.0, median_edge_bps)),
     }
 
 
-def _build_runtime_drift_metrics(hypotheses: tuple[Hypothesis, ...], summary: FeedbackSummary) -> dict[str, float]:
-    regime = _build_runtime_regime_metrics(hypotheses, summary)
-    usable_edges = []
-    for hypothesis in hypotheses:
-        market_stats = summary.market.get(str(hypothesis.metadata.get("market_id", "")).strip())
-        if market_stats is not None:
-            usable_edges.append(_safe_float(market_stats.mean_markout_bps, 0.0))
-    raw_realized_edge_bps = _safe_float(sum(usable_edges) / len(usable_edges), 20.0) if usable_edges else 20.0
+def _build_runtime_drift_metrics(
+    hypotheses: tuple[Hypothesis, ...],
+    summary: FeedbackSummary,
+    *,
+    min_feedback_samples: int = 1,
+    min_market_score: float = _RUNTIME_FEEDBACK_MIN_SCORE,
+) -> dict[str, float]:
+    regime = _build_runtime_regime_metrics(
+        hypotheses,
+        summary,
+        min_feedback_samples=min_feedback_samples,
+        min_market_score=min_market_score,
+    )
+    edge_observations = _select_runtime_edge_observations(
+        hypotheses,
+        summary,
+        min_feedback_samples=min_feedback_samples,
+        min_market_score=min_market_score,
+    )
+    raw_realized_edge_bps = _safe_float(statistics.median(edge_observations), 20.0) if edge_observations else 20.0
     realized_edge_bps = max(0.0, min(20.0, raw_realized_edge_bps))
     return {
         "baseline_edge_bps": 20.0,
@@ -488,8 +549,18 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     live_safety_allowed_markets = effective_allowed_markets
     if config.enable_live and dynamic_allowlist_fail_closed:
         live_safety_allowed_markets = ("__dynamic_allowlist_empty__",)
-    runtime_regime_metrics = _build_runtime_regime_metrics(hypotheses, feedback_summary)
-    runtime_drift_metrics = _build_runtime_drift_metrics(hypotheses, feedback_summary)
+    runtime_regime_metrics = _build_runtime_regime_metrics(
+        hypotheses,
+        feedback_summary,
+        min_feedback_samples=config.feedback_min_samples,
+        min_market_score=_RUNTIME_FEEDBACK_MIN_SCORE,
+    )
+    runtime_drift_metrics = _build_runtime_drift_metrics(
+        hypotheses,
+        feedback_summary,
+        min_feedback_samples=config.feedback_min_samples,
+        min_market_score=_RUNTIME_FEEDBACK_MIN_SCORE,
+    )
     cycle_id = _resolve_cycle_id(config, storage)
 
     promote_threshold = max(0.0, min(1.0, config.promote_threshold))

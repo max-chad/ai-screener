@@ -2,13 +2,23 @@ from __future__ import annotations
 
 import argparse
 import json
+from types import MappingProxyType
 
 import pytest
 
 from src.agents.discovery_agent import Hypothesis
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
-from src.run_cycle import CycleRunnerConfig, _build_hypotheses, _safe_float, apply_cli_overrides, run_single_cycle
+from src.run_cycle import (
+    CycleRunnerConfig,
+    _build_hypotheses,
+    _build_runtime_drift_metrics,
+    _build_runtime_regime_metrics,
+    _safe_float,
+    apply_cli_overrides,
+    run_single_cycle,
+)
+from src.validation.feedback import FeedbackStats, FeedbackSummary
 
 
 def test_build_hypotheses_propagates_token_id_from_scan_rows() -> None:
@@ -52,6 +62,168 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["signal_strength"] == "0.73"
     assert built[0].metadata["liquidity_score"] == "0.55"
     assert built[0].metadata["volume"] == "4321"
+
+
+def test_runtime_drift_metrics_use_unique_actionable_markets_for_realized_edge() -> None:
+    hypotheses = tuple(
+        [
+            Hypothesis(
+                hypothesis_id=f"h-low-{idx}",
+                title="low",
+                rationale="r",
+                confidence=0.8,
+                metadata={"market_id": "m-low", "signal_strength": "0.8", "liquidity_score": "0.8", "spread_bps": "18"},
+            )
+            for idx in range(9)
+        ]
+        + [
+            Hypothesis(
+                hypothesis_id="h-high",
+                title="high",
+                rationale="r",
+                confidence=0.9,
+                metadata={"market_id": "m-high", "signal_strength": "0.9", "liquidity_score": "0.8", "spread_bps": "18"},
+            )
+        ]
+    )
+    summary = FeedbackSummary(
+        family=MappingProxyType({}),
+        market=MappingProxyType(
+            {
+                "m-low": FeedbackStats(samples=12, mean_markout_bps=0.0, win_rate=0.4, score=0.35),
+                "m-high": FeedbackStats(samples=12, mean_markout_bps=20.0, win_rate=0.9, score=0.9),
+            }
+        ),
+    )
+
+    payload = _build_runtime_drift_metrics(
+        hypotheses,
+        summary,
+        min_feedback_samples=3,
+        min_market_score=0.5,
+    )
+
+    assert payload["realized_edge_bps"] == pytest.approx(20.0)
+
+
+def test_runtime_regime_metrics_edge_decay_uses_actionable_market_filter() -> None:
+    hypotheses = tuple(
+        [
+            Hypothesis(
+                hypothesis_id=f"h-low-{idx}",
+                title="low",
+                rationale="r",
+                confidence=0.8,
+                metadata={"market_id": "m-low", "signal_strength": "0.8", "liquidity_score": "0.8", "spread_bps": "18"},
+            )
+            for idx in range(9)
+        ]
+        + [
+            Hypothesis(
+                hypothesis_id="h-high",
+                title="high",
+                rationale="r",
+                confidence=0.9,
+                metadata={"market_id": "m-high", "signal_strength": "0.9", "liquidity_score": "0.8", "spread_bps": "18"},
+            )
+        ]
+    )
+    summary = FeedbackSummary(
+        family=MappingProxyType({}),
+        market=MappingProxyType(
+            {
+                "m-low": FeedbackStats(samples=12, mean_markout_bps=0.0, win_rate=0.4, score=0.35),
+                "m-high": FeedbackStats(samples=12, mean_markout_bps=20.0, win_rate=0.9, score=0.9),
+            }
+        ),
+    )
+
+    payload = _build_runtime_regime_metrics(
+        hypotheses,
+        summary,
+        min_feedback_samples=3,
+        min_market_score=0.5,
+    )
+
+    assert payload["edge_decay_bps"] == pytest.approx(0.0)
+
+
+def test_runtime_drift_metrics_fallbacks_to_sample_only_when_score_filter_excludes_all() -> None:
+    hypotheses = (
+        Hypothesis("h-a", "a", "r", 0.8, metadata={"market_id": "m-a", "signal_strength": "0.8", "liquidity_score": "0.8", "spread_bps": "18"}),
+        Hypothesis("h-b", "b", "r", 0.8, metadata={"market_id": "m-b", "signal_strength": "0.8", "liquidity_score": "0.8", "spread_bps": "18"}),
+    )
+    summary = FeedbackSummary(
+        family=MappingProxyType({}),
+        market=MappingProxyType(
+            {
+                "m-a": FeedbackStats(samples=7, mean_markout_bps=5.0, win_rate=0.5, score=0.35),
+                "m-b": FeedbackStats(samples=7, mean_markout_bps=15.0, win_rate=0.6, score=0.4),
+            }
+        ),
+    )
+
+    payload = _build_runtime_drift_metrics(
+        hypotheses,
+        summary,
+        min_feedback_samples=3,
+        min_market_score=0.8,
+    )
+
+    assert payload["realized_edge_bps"] == pytest.approx(10.0)
+
+
+def test_runtime_metrics_sanitize_non_finite_feedback_values() -> None:
+    hypotheses = (
+        Hypothesis("h-nan", "nan", "r", 0.8, metadata={"market_id": "m-nan", "signal_strength": "0.8", "liquidity_score": "0.8", "spread_bps": "18"}),
+    )
+    summary = FeedbackSummary(
+        family=MappingProxyType({}),
+        market=MappingProxyType(
+            {
+                "m-nan": FeedbackStats(samples=5, mean_markout_bps=float("nan"), win_rate=0.5, score=float("nan")),
+            }
+        ),
+    )
+
+    drift_payload = _build_runtime_drift_metrics(
+        hypotheses,
+        summary,
+        min_feedback_samples=3,
+        min_market_score=0.5,
+    )
+    regime_payload = _build_runtime_regime_metrics(
+        hypotheses,
+        summary,
+        min_feedback_samples=3,
+        min_market_score=0.5,
+    )
+
+    assert drift_payload["realized_edge_bps"] == pytest.approx(0.0)
+    assert regime_payload["edge_decay_bps"] == pytest.approx(20.0)
+
+
+def test_runtime_drift_metrics_fallbacks_to_all_market_stats_when_sample_gate_excludes_all() -> None:
+    hypotheses = (
+        Hypothesis("h-a", "a", "r", 0.8, metadata={"market_id": "m-a", "signal_strength": "0.8", "liquidity_score": "0.8", "spread_bps": "18"}),
+    )
+    summary = FeedbackSummary(
+        family=MappingProxyType({}),
+        market=MappingProxyType(
+            {
+                "m-a": FeedbackStats(samples=1, mean_markout_bps=7.0, win_rate=0.5, score=0.9),
+            }
+        ),
+    )
+
+    payload = _build_runtime_drift_metrics(
+        hypotheses,
+        summary,
+        min_feedback_samples=5,
+        min_market_score=0.95,
+    )
+
+    assert payload["realized_edge_bps"] == pytest.approx(7.0)
 
 
 def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> None:
