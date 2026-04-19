@@ -54,6 +54,7 @@ class CycleRunnerConfig:
     auto_allowlist_min_block_count: int = 2
     auto_allowlist_tie_extension_limit: int = 2
     auto_allowlist_near_cutoff_delta: int = 0
+    auto_allowlist_family_priority: tuple[str, ...] = ()
     dynamic_allowlist_size: int = 0
     dynamic_allowlist_min_score: float = 0.55
     feedback_min_samples: int = 3
@@ -127,6 +128,12 @@ def _parse_markets(raw: str | None) -> tuple[str, ...]:
     return tuple(token.strip() for token in raw.split(",") if token.strip())
 
 
+def _parse_family_priority(raw: str | None) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    return tuple(token.strip().lower() for token in raw.split(",") if token.strip())
+
+
 def _split_reason_tokens(raw: Any) -> tuple[str, ...]:
     tokens: list[str] = []
     for token in str(raw or "").split(","):
@@ -156,6 +163,7 @@ def _select_auto_allowlist_markets(
     window_cycles: int,
     tie_extension_limit: int = 0,
     near_cutoff_delta: int = 0,
+    preferred_families: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     max_markets = max(0, int(limit))
     if max_markets <= 0:
@@ -164,6 +172,11 @@ def _select_auto_allowlist_markets(
     tie_extension = max(0, int(tie_extension_limit))
     near_cutoff = max(0, int(near_cutoff_delta))
     min_hits = max(1, int(min_block_count))
+    preferred_family_set = {
+        family.strip().lower()
+        for family in preferred_families
+        if family and family.strip()
+    }
     trailing_cycles = max(0, int(window_cycles))
     eligible_cycles: set[int] | None = None
     if trailing_cycles > 0:
@@ -188,6 +201,10 @@ def _select_auto_allowlist_markets(
             continue
         if str(getattr(entry, "decision", "")).strip().lower() != "promote":
             continue
+        if preferred_family_set:
+            entry_family = str(getattr(entry, "family", "")).strip().lower()
+            if entry_family not in preferred_family_set:
+                continue
         if bool(getattr(entry, "live_allowed", False)):
             continue
         reasons = set(_split_reason_tokens(getattr(entry, "live_reason", "")))
@@ -320,6 +337,7 @@ def load_config_from_env() -> CycleRunnerConfig:
         auto_allowlist_min_block_count=_int_env("AI_SCREENER_AUTO_ALLOWLIST_MIN_BLOCK_COUNT", 2),
         auto_allowlist_tie_extension_limit=_int_env("AI_SCREENER_AUTO_ALLOWLIST_TIE_EXTENSION_LIMIT", 2),
         auto_allowlist_near_cutoff_delta=_int_env("AI_SCREENER_AUTO_ALLOWLIST_NEAR_CUTOFF_DELTA", 0),
+        auto_allowlist_family_priority=_parse_family_priority(os.getenv("AI_SCREENER_AUTO_ALLOWLIST_FAMILY_PRIORITY")),
         dynamic_allowlist_size=_int_env("AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE", 0),
         dynamic_allowlist_min_score=_float_env("AI_SCREENER_DYNAMIC_ALLOWLIST_MIN_SCORE", 0.55),
         feedback_min_samples=_int_env("AI_SCREENER_FEEDBACK_MIN_SAMPLES", 3),
@@ -476,6 +494,7 @@ def _build_hypotheses(
         liquidity_score = _safe_float(row.get("liquidity_score", 0.0), 0.0)
         volume = _safe_float(row.get("volume", 0.0), 0.0)
         trade_side = str(row.get("trade_side", "")).strip().lower()
+        order_notional = _positive_or_default(row.get("order_notional", 1.0), 1.0)
         seed.append(
             Hypothesis(
                 hypothesis_id=hypothesis_id,
@@ -492,7 +511,7 @@ def _build_hypotheses(
                     "signal_strength": str(row.get("signal_strength", signal_strength)),
                     "liquidity_score": str(row.get("liquidity_score", liquidity_score)),
                     "volume": str(row.get("volume", volume)),
-                    "order_notional": "2",
+                    "order_notional": f"{order_notional:g}",
                     "decision_ts": str(decision_ts),
                 },
             )
@@ -700,7 +719,15 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
 
     storage = JsonlStorage(root_dir=config.storage_dir)
     scanner = InefficiencyScanner(ingestor=PolymarketIngestor(client=PolymarketClient()))
-    scanned = scanner.scan(limit=config.market_limit)
+    scanned_raw = scanner.scan(limit=config.market_limit)
+    default_hypothesis_notional = _positive_or_default(config.max_order_notional, 1.0)
+    scanned: list[dict[str, Any]] = []
+    for row in scanned_raw:
+        if not isinstance(row, dict):
+            continue
+        normalized_row = dict(row)
+        normalized_row.setdefault("order_notional", default_hypothesis_notional)
+        scanned.append(normalized_row)
     historical_entries = storage.list_decision_journal()
     feedback_summary = summarize_feedback(
         historical_entries,
@@ -715,6 +742,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         window_cycles=config.auto_allowlist_window_cycles,
         tie_extension_limit=config.auto_allowlist_tie_extension_limit,
         near_cutoff_delta=config.auto_allowlist_near_cutoff_delta,
+        preferred_families=config.auto_allowlist_family_priority,
     )
     base_allowed_markets = _merge_allowlists(config.allowed_markets, auto_allowlist_markets)
     auto_allowlist_fail_closed = (
@@ -977,6 +1005,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "auto_allowlist_fail_closed": auto_allowlist_fail_closed,
         "auto_allowlist_tie_extension_limit": config.auto_allowlist_tie_extension_limit,
         "auto_allowlist_near_cutoff_delta": config.auto_allowlist_near_cutoff_delta,
+        "auto_allowlist_family_priority": list(config.auto_allowlist_family_priority),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
         "allocator_candidates": len(allocation_metrics),
@@ -1086,6 +1115,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         auto_allowlist_min_block_count=base.auto_allowlist_min_block_count,
         auto_allowlist_tie_extension_limit=base.auto_allowlist_tie_extension_limit,
         auto_allowlist_near_cutoff_delta=base.auto_allowlist_near_cutoff_delta,
+        auto_allowlist_family_priority=base.auto_allowlist_family_priority,
         dynamic_allowlist_size=base.dynamic_allowlist_size,
         dynamic_allowlist_min_score=base.dynamic_allowlist_min_score,
         feedback_min_samples=base.feedback_min_samples,

@@ -66,6 +66,35 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["volume"] == "4321"
 
 
+def test_build_hypotheses_uses_scan_order_notional_with_safe_fallback() -> None:
+    rows = [
+        {
+            "id": "h-custom",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-custom",
+            "token_id": "tok-custom",
+            "trade_side": "buy",
+            "order_notional": "0.75",
+            "rule": [],
+        },
+        {
+            "id": "h-invalid",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-invalid",
+            "token_id": "tok-invalid",
+            "trade_side": "buy",
+            "order_notional": "0",
+            "rule": [],
+        },
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 2
+    assert built[0].metadata["order_notional"] == "0.75"
+    assert built[1].metadata["order_notional"] == "1"
+
+
 def test_runtime_drift_metrics_use_unique_actionable_markets_for_realized_edge() -> None:
     hypotheses = tuple(
         [
@@ -607,6 +636,25 @@ def test_select_auto_allowlist_markets_uses_unique_cycle_hits_for_min_block_coun
     assert selected == ("m-steady",)
 
 
+def test_select_auto_allowlist_markets_respects_family_priority_filter() -> None:
+    entries = [
+        DecisionJournalEntry(1, "h-spread-1", "m-spread", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", family="spread_dislocation_mean_reversion"),
+        DecisionJournalEntry(2, "h-spread-2", "m-spread", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", family="spread_dislocation_mean_reversion"),
+        DecisionJournalEntry(1, "h-momentum-1", "m-momentum", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", family="momentum_exhaustion_reversal"),
+        DecisionJournalEntry(2, "h-momentum-2", "m-momentum", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", family="momentum_exhaustion_reversal"),
+    ]
+
+    selected = _select_auto_allowlist_markets(
+        entries,
+        limit=1,
+        min_block_count=2,
+        window_cycles=0,
+        preferred_families=("momentum_exhaustion_reversal",),
+    )
+
+    assert selected == ("m-momentum",)
+
+
 def test_select_auto_allowlist_markets_extends_tie_bucket_with_cap() -> None:
     entries = [
         DecisionJournalEntry(1, "h-a1", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
@@ -722,6 +770,62 @@ def test_run_single_cycle_auto_allowlist_expands_static_allowlist_from_recent_pr
     assert summary["auto_allowlist_markets"] == ["m-new"]
     assert summary["effective_allowed_markets"] == ["m-safe", "m-new"]
     assert summary["auto_allowlist_fail_closed"] is False
+    assert summary["live_allowed"] == 1
+
+
+def test_run_single_cycle_auto_allowlist_prioritizes_configured_family(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(1, "h-spread-1", "m-spread", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", family="spread_dislocation_mean_reversion", token_id="tok-spread", trade_side="buy", reference_price=0.45),
+            DecisionJournalEntry(2, "h-spread-2", "m-spread", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", family="spread_dislocation_mean_reversion", token_id="tok-spread", trade_side="buy", reference_price=0.46),
+            DecisionJournalEntry(1, "h-momentum-1", "m-momentum", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", family="momentum_exhaustion_reversal", token_id="tok-momentum", trade_side="buy", reference_price=0.47),
+            DecisionJournalEntry(2, "h-momentum-2", "m-momentum", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", family="momentum_exhaustion_reversal", token_id="tok-momentum", trade_side="buy", reference_price=0.48),
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-momentum",
+                "family": "momentum_exhaustion_reversal",
+                "market_id": "m-momentum",
+                "token_id": "tok-momentum",
+                "trade_side": "buy",
+                "reference_price": 0.5,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 10000,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=570,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=(),
+        auto_allowlist_size=1,
+        auto_allowlist_window_cycles=10,
+        auto_allowlist_min_block_count=2,
+        auto_allowlist_family_priority=("momentum_exhaustion_reversal",),
+        dynamic_allowlist_size=0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        monitor_threshold=0.4,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["auto_allowlist_markets"] == ["m-momentum"]
+    assert summary["auto_allowlist_family_priority"] == ["momentum_exhaustion_reversal"]
+    assert summary["effective_allowed_markets"] == ["m-momentum"]
     assert summary["live_allowed"] == 1
 
 
@@ -1130,6 +1234,58 @@ def test_run_single_cycle_blocks_execution_when_allocator_approves_no_budget(tmp
     assert summary["allocated_notional_total"] == 0
     assert summary["executions_allocation_blocked"] == 1
     assert captured_requests == []
+
+
+def test_run_single_cycle_uses_max_order_notional_for_scanner_defaults(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-default-notional",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-safe",
+                "token_id": "tok-safe",
+                "trade_side": "buy",
+                "reference_price": 0.61,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=4710,
+        enable_live=True,
+        kill_switch=False,
+        max_order_notional=1.0,
+        allowed_markets=("m-safe",),
+        allocation_bankroll=1.0,
+        allocation_max_notional_per_market=1.0,
+        allocation_max_notional_per_family=1.0,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+        execution_min_adjusted_score=0.0,
+        promote_threshold=0.7,
+        monitor_threshold=0.4,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["live_block_reason_counts"].get("order_notional_too_large", 0) == 0
+    assert summary["executions_dry_run"] == 1
+    assert captured_requests
+    assert captured_requests[0].notional <= 1.0
 
 
 def test_run_single_cycle_wires_auto_calibration_and_runtime_metrics(tmp_path, monkeypatch) -> None:
@@ -1630,3 +1786,17 @@ def test_load_config_from_env_rejects_non_positive_live_cap_env_values(monkeypat
 
     with pytest.raises(ValueError):
         load_config_from_env()
+
+
+def test_load_config_from_env_parses_auto_allowlist_family_priority(monkeypatch) -> None:
+    monkeypatch.setenv(
+        "AI_SCREENER_AUTO_ALLOWLIST_FAMILY_PRIORITY",
+        " momentum_exhaustion_reversal , spread_dislocation_mean_reversion ",
+    )
+
+    cfg = load_config_from_env()
+
+    assert cfg.auto_allowlist_family_priority == (
+        "momentum_exhaustion_reversal",
+        "spread_dislocation_mean_reversion",
+    )
