@@ -72,6 +72,7 @@ Systemd unit names and log paths are deployment-specific examples.
    - `AI_SCREENER_AUTO_ALLOWLIST_WINDOW_CYCLES=24`
    - `AI_SCREENER_AUTO_ALLOWLIST_MIN_BLOCK_COUNT=2`
    - `AI_SCREENER_AUTO_ALLOWLIST_TIE_EXTENSION_LIMIT=2`
+   - `AI_SCREENER_AUTO_ALLOWLIST_FAMILY_PRIORITY=` (optional comma-separated family filter, e.g. `momentum_exhaustion_reversal`)
    - `AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE=0`
    - `AI_SCREENER_DYNAMIC_ALLOWLIST_MIN_SCORE=0.55`
    - `AI_SCREENER_FEEDBACK_MIN_SAMPLES=3`
@@ -131,9 +132,10 @@ Execution modes:
 - Live-safety gate: execution runs only for promoted hypotheses with `live_allowed=true`; hypotheses blocked by allowlist/kill-switch safety are skipped before executor calls.
 - Trade side is fail-closed at runtime: only `buy|sell` are accepted; unknown/missing values are blocked with `trade_side_invalid` and never sent to executor.
 - Dynamic allowlist: set `AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE>0` to derive effective allowlisted markets from trailing paper outcomes; when `AI_SCREENER_ALLOWED_MARKETS` is also set, dynamic picks are intersected with the static list. If no dynamic candidates meet the threshold, runtime now fails closed instead of trading with an empty allowlist.
-- Auto-allowlist refresh: set `AI_SCREENER_AUTO_ALLOWLIST_SIZE>0` to append up to N markets that were repeatedly `promote`-eligible but blocked by `live_reason=market_not_allowlisted` in recent cycles (`AI_SCREENER_AUTO_ALLOWLIST_WINDOW_CYCLES`, `AI_SCREENER_AUTO_ALLOWLIST_MIN_BLOCK_COUNT`). `AI_SCREENER_AUTO_ALLOWLIST_TIE_EXTENSION_LIMIT` can include a small, bounded number of extra markets tied at the cutoff count to reduce tie-churn. If `AI_SCREENER_AUTO_ALLOWLIST_NEAR_CUTOFF_DELTA>0`, any remaining tie-extension budget can include near-cutoff markets (within the configured count delta) while preserving deterministic ordering and hard caps.
+- Auto-allowlist refresh: set `AI_SCREENER_AUTO_ALLOWLIST_SIZE>0` to append up to N markets that were repeatedly `promote`-eligible but blocked by `live_reason=market_not_allowlisted` in recent cycles (`AI_SCREENER_AUTO_ALLOWLIST_WINDOW_CYCLES`, `AI_SCREENER_AUTO_ALLOWLIST_MIN_BLOCK_COUNT`). For staged rollouts, `AI_SCREENER_AUTO_ALLOWLIST_FAMILY_PRIORITY` can constrain picks to a comma-separated family list (for example `momentum_exhaustion_reversal` first). `AI_SCREENER_AUTO_ALLOWLIST_TIE_EXTENSION_LIMIT` can include a small, bounded number of extra markets tied at the cutoff count to reduce tie-churn. If `AI_SCREENER_AUTO_ALLOWLIST_NEAR_CUTOFF_DELTA>0`, any remaining tie-extension budget can include near-cutoff markets (within the configured count delta) while preserving deterministic ordering and hard caps.
 - Allocator: runtime can size dry-run/canary notional via `AI_SCREENER_ALLOCATION_*` controls instead of fixed per-trade sizing; if bankroll/caps produce no approved allocation, execution is skipped rather than falling back to the default notional.
-- Runtime telemetry: artifacts include `effective_allowed_markets`, `configured_allowed_markets`, `auto_allowlist_markets`, `auto_allowlist_fail_closed`, `auto_allowlist_tie_extension_limit`, `auto_allowlist_near_cutoff_delta`, `dynamic_allowed_markets`, `allocated_notional_total`, `runtime_regime_metrics`, `runtime_drift_metrics`, `calibration_report`, allowlist diagnostics (`promoted_live_allow_rate`, `allowlist_block_market_counts`, `allowlist_block_top_markets`), and execution cap diagnostics (`executor_max_live_submits_per_cycle`, `executor_max_live_notional_per_cycle`, `live_submit_attempts_in_cycle`, `live_submit_notional_attempted`, `executions_side_blocked`, `executions_cycle_cap_blocked`).
+- Runtime telemetry: artifacts include `effective_allowed_markets`, `configured_allowed_markets`, `auto_allowlist_markets`, `auto_allowlist_fail_closed`, `auto_allowlist_tie_extension_limit`, `auto_allowlist_near_cutoff_delta`, `auto_allowlist_family_priority`, `dynamic_allowed_markets`, `allocated_notional_total`, `runtime_regime_metrics`, `runtime_drift_metrics`, `calibration_report`, allowlist diagnostics (`promoted_live_allow_rate`, `allowlist_block_market_counts`, `allowlist_block_top_markets`), and execution cap diagnostics (`executor_max_live_submits_per_cycle`, `executor_max_live_notional_per_cycle`, `live_submit_attempts_in_cycle`, `live_submit_notional_attempted`, `executions_side_blocked`, `executions_cycle_cap_blocked`).
+- Default scanner notional is now clamped to `AI_SCREENER_MAX_ORDER_NOTIONAL` when scan rows do not provide `order_notional`, preventing false `order_notional_too_large` blocks during `$100` conservative profiles.
 - Token requirement: real canary submit path requires non-empty `token_id`; scanner → parser → hypothesis pipeline now propagates token IDs into cycle execution metadata.
 - Manual operator controls: `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true` hard-blocks all execution attempts; `AI_SCREENER_EXECUTOR_MANUAL_RESET=true` clears persisted guard state on next cycle.
 
@@ -153,3 +155,30 @@ Recommended activation sequence:
 2. Set credentials (`POLYMARKET_API_KEY`, `POLYMARKET_PRIVATE_KEY`) and run preflight again.
 3. Flip to real submit: `AI_SCREENER_EXECUTOR_DRY_RUN=false` and restart timer/service.
 4. Observe first 10-20 cycles; if any guard/cap anomalies appear, set `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true` immediately and investigate.
+
+## Safe scaling protocol (momentum-first, $100 profile)
+Use this when you are already stable in dry-run and want to expand allowlist coverage without loosening risk caps.
+
+1. Keep hard caps unchanged:
+   - `AI_SCREENER_MAX_ORDER_NOTIONAL=1`
+   - `AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE=3`
+   - `AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE=5`
+   - `AI_SCREENER_ALLOCATION_MAX_NOTIONAL_PER_MARKET=1`
+   - `AI_SCREENER_ALLOCATION_MAX_NOTIONAL_PER_FAMILY=2`
+2. Enable momentum-first auto-allowlist wave:
+   - `AI_SCREENER_AUTO_ALLOWLIST_SIZE=6`
+   - `AI_SCREENER_AUTO_ALLOWLIST_WINDOW_CYCLES=120`
+   - `AI_SCREENER_AUTO_ALLOWLIST_MIN_BLOCK_COUNT=2`
+   - `AI_SCREENER_AUTO_ALLOWLIST_FAMILY_PRIORITY=momentum_exhaustion_reversal`
+3. Run at least one full observation window (>=120 cycles) before any next wave.
+4. Promote to next family only if all go/no-go checks pass.
+
+Go/no-go checks for each wave (fail any => stop and rollback family expansion):
+- `guard_tripped == false` for the full window.
+- `executions_cycle_cap_blocked / executions_blocked <= 0.25`.
+- `live_block_reason_counts.order_notional_too_large == 0`.
+- `promoted_live_allow_rate` does not drop by more than 10 percentage points versus previous window.
+- `runtime_regime_metrics["sharpe_proxy"] >= 0` and `runtime_drift_metrics["realized_edge_bps"] > 0`.
+
+Rollback action:
+- Remove the last added family from `AI_SCREENER_AUTO_ALLOWLIST_FAMILY_PRIORITY`, restart `ai-screener-cycle.timer`, keep dry-run/live caps unchanged, and re-observe for one full window.
