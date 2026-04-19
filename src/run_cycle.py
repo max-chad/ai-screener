@@ -726,7 +726,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         if not isinstance(row, dict):
             continue
         normalized_row = dict(row)
-        normalized_row.setdefault("order_notional", default_hypothesis_notional)
+        raw_order_notional = normalized_row.get("order_notional", default_hypothesis_notional)
+        normalized_order_notional = _positive_or_default(raw_order_notional, default_hypothesis_notional)
+        normalized_row["order_notional"] = min(normalized_order_notional, default_hypothesis_notional)
         scanned.append(normalized_row)
     historical_entries = storage.list_decision_journal()
     feedback_summary = summarize_feedback(

@@ -1236,7 +1236,7 @@ def test_run_single_cycle_blocks_execution_when_allocator_approves_no_budget(tmp
     assert captured_requests == []
 
 
-def test_run_single_cycle_uses_max_order_notional_for_scanner_defaults(tmp_path, monkeypatch) -> None:
+def test_run_single_cycle_uses_max_order_notional_for_scanner_rows(tmp_path, monkeypatch) -> None:
     captured_requests = []
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
@@ -1251,6 +1251,7 @@ def test_run_single_cycle_uses_max_order_notional_for_scanner_defaults(tmp_path,
                 "signal_strength": 0.9,
                 "liquidity_score": 0.8,
                 "volume": 12000,
+                "order_notional": 5.0,
                 "rule": [],
             }
         ]
