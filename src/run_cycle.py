@@ -78,6 +78,8 @@ class CycleRunnerConfig:
     executor_error_cooldown_seconds: float = 60.0
     executor_force_block: bool = False
     executor_manual_reset: bool = False
+    executor_max_live_submits_per_cycle: int = 3
+    executor_max_live_notional_per_cycle: float = 5.0
     submit_max_attempts: int = 3
     reconcile_max_attempts: int = 3
     submit_backoff_seconds: float = 0.1
@@ -316,6 +318,8 @@ def load_config_from_env() -> CycleRunnerConfig:
         executor_error_cooldown_seconds=_float_env("AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS", 60.0),
         executor_force_block=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_FORCE_BLOCK"), False),
         executor_manual_reset=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_MANUAL_RESET"), False),
+        executor_max_live_submits_per_cycle=_int_env("AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE", 3),
+        executor_max_live_notional_per_cycle=_float_env("AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE", 5.0),
         submit_max_attempts=_int_env("AI_SCREENER_SUBMIT_MAX_ATTEMPTS", 3),
         reconcile_max_attempts=_int_env("AI_SCREENER_RECONCILE_MAX_ATTEMPTS", 3),
         submit_backoff_seconds=_float_env("AI_SCREENER_SUBMIT_BACKOFF_SECONDS", 0.1),
@@ -786,10 +790,34 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         confidence_aware_bankroll=config.allocation_confidence_aware,
     )
 
+    real_submit_mode = execution_config.enabled and execution_config.mode == "live_canary" and not execution_config.dry_run
+    max_live_submits_per_cycle = max(0, int(_safe_float(config.executor_max_live_submits_per_cycle, 3.0)))
+    max_live_notional_per_cycle = max(0.0, _safe_float(config.executor_max_live_notional_per_cycle, 5.0))
+    live_submit_attempts_in_cycle = 0
+    live_submit_notional_attempted = 0.0
+    executions_side_blocked = 0
+    executions_cycle_cap_blocked = 0
+
     for idx, hypothesis in enumerate(record.promoted):
+        metadata = dict(hypothesis.metadata)
+        market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
+        token_id = str(metadata.get("token_id", ""))
+        trade_side = str(metadata.get("trade_side", "")).strip().lower()
+        if trade_side not in {"buy", "sell"}:
+            executions_side_blocked += 1
+            execution_results.append(
+                ExecutionResult(
+                    submitted=False,
+                    status="blocked",
+                    reasons=("trade_side_invalid",),
+                )
+            )
+            continue
+
         if hypothesis.hypothesis_id not in live_allowed_ids:
             continue
         trace = next(trace for trace in record.decision_traces if trace.hypothesis_id == hypothesis.hypothesis_id)
+
         if trace.adjusted_validation_score < min_adjusted_score:
             executions_score_blocked += 1
             continue
@@ -798,11 +826,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             executions_allocation_blocked += 1
             continue
 
-        metadata = dict(hypothesis.metadata)
-        market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
-        token_id = str(metadata.get("token_id", ""))
-        trade_side = str(metadata.get("trade_side", "")).strip().lower()
-        side = trade_side if trade_side in {"buy", "sell"} else "buy"
+        side = trade_side
         notional_raw = allocation_map.get(hypothesis.hypothesis_id, metadata.get("order_notional", config.max_order_notional))
         notional = _safe_float(notional_raw, 0.0)
 
@@ -824,6 +848,32 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 )
             )
             continue
+
+        if real_submit_mode:
+            if max_live_submits_per_cycle <= 0 or live_submit_attempts_in_cycle >= max_live_submits_per_cycle:
+                executions_cycle_cap_blocked += 1
+                execution_results.append(
+                    ExecutionResult(
+                        submitted=False,
+                        status="blocked",
+                        reasons=("cycle_submit_cap_reached",),
+                    )
+                )
+                continue
+            if max_live_notional_per_cycle <= 0.0 or (
+                live_submit_notional_attempted + notional > max_live_notional_per_cycle
+            ):
+                executions_cycle_cap_blocked += 1
+                execution_results.append(
+                    ExecutionResult(
+                        submitted=False,
+                        status="blocked",
+                        reasons=("cycle_notional_cap_reached",),
+                    )
+                )
+                continue
+            live_submit_attempts_in_cycle += 1
+            live_submit_notional_attempted += notional
 
         request = ExecutionRequest(
             market_id=market_id,
@@ -916,6 +966,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "allowlist_block_top_markets": allowlist_block_top_markets,
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
+        "executor_max_live_submits_per_cycle": max_live_submits_per_cycle,
+        "executor_max_live_notional_per_cycle": max_live_notional_per_cycle,
+        "live_submit_attempts_in_cycle": live_submit_attempts_in_cycle,
+        "live_submit_notional_attempted": round(live_submit_notional_attempted, 6),
         "executions_submitted": sum(1 for row in execution_results if row.submitted),
         "executions_dry_run": sum(1 for row in execution_results if row.status == "dry_run"),
         "executions_blocked": sum(1 for row in execution_results if row.status == "blocked"),
@@ -929,6 +983,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         ),
         "executions_score_blocked": executions_score_blocked,
         "executions_allocation_blocked": executions_allocation_blocked,
+        "executions_side_blocked": executions_side_blocked,
+        "executions_cycle_cap_blocked": executions_cycle_cap_blocked,
         "guard_tripped": guard_state.tripped,
         "guard_error_streak": guard_state.error_streak,
         "guard_submit_error_streak": guard_state.submit_error_streak,
@@ -1028,6 +1084,8 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         executor_error_cooldown_seconds=base.executor_error_cooldown_seconds,
         executor_force_block=base.executor_force_block,
         executor_manual_reset=base.executor_manual_reset,
+        executor_max_live_submits_per_cycle=base.executor_max_live_submits_per_cycle,
+        executor_max_live_notional_per_cycle=base.executor_max_live_notional_per_cycle,
         submit_max_attempts=base.submit_max_attempts,
         reconcile_max_attempts=base.reconcile_max_attempts,
         submit_backoff_seconds=base.submit_backoff_seconds,

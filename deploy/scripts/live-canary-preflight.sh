@@ -7,6 +7,12 @@ LIVE_ENABLED="${AI_SCREENER_LIVE_ENABLED:-false}"
 KILL_SWITCH="${AI_SCREENER_KILL_SWITCH:-true}"
 ALLOWED_MARKETS="${AI_SCREENER_ALLOWED_MARKETS:-}"
 DYNAMIC_ALLOWLIST_SIZE="${AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE:-0}"
+MAX_ORDER_NOTIONAL="${AI_SCREENER_MAX_ORDER_NOTIONAL:-2}"
+MAX_LIVE_SUBMITS_PER_CYCLE="${AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE:-3}"
+MAX_LIVE_NOTIONAL_PER_CYCLE="${AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE:-5}"
+CAPITAL_USD="${AI_SCREENER_CAPITAL_USD:-}"
+MAX_ORDER_FRACTION="${AI_SCREENER_MAX_ORDER_FRACTION:-0.02}"
+MAX_CYCLE_FRACTION="${AI_SCREENER_MAX_CYCLE_FRACTION:-0.10}"
 
 fail() {
   echo "[preflight] ERROR: $1" >&2
@@ -41,6 +47,87 @@ fi
 if [[ "$DRY_RUN" != "true" && "$DRY_RUN" != "false" ]]; then
   fail "AI_SCREENER_EXECUTOR_DRY_RUN must be true|false"
 fi
+
+python - <<'PY'
+import os
+
+
+def _parse_float(name: str, default: float | None = None, *, positive: bool = False) -> float:
+    raw = os.getenv(name)
+    if raw is None:
+        if default is None:
+            raise SystemExit(f"[preflight] ERROR: missing env {name}")
+        value = default
+    else:
+        try:
+            value = float(raw)
+        except ValueError:
+            raise SystemExit(f"[preflight] ERROR: {name} must be numeric (got: {raw!r})")
+    if positive and value <= 0.0:
+        raise SystemExit(f"[preflight] ERROR: {name} must be > 0 (got: {value})")
+    if value != value or value in (float('inf'), float('-inf')):
+        raise SystemExit(f"[preflight] ERROR: {name} must be finite")
+    return value
+
+
+def _parse_int(name: str, default: int | None = None, *, positive: bool = False) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        if default is None:
+            raise SystemExit(f"[preflight] ERROR: missing env {name}")
+        value = default
+    else:
+        try:
+            value = int(raw)
+        except ValueError:
+            raise SystemExit(f"[preflight] ERROR: {name} must be integer (got: {raw!r})")
+    if positive and value <= 0:
+        raise SystemExit(f"[preflight] ERROR: {name} must be > 0 (got: {value})")
+    return value
+
+max_order_notional = _parse_float("AI_SCREENER_MAX_ORDER_NOTIONAL", 2.0, positive=True)
+max_live_submits = _parse_int("AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE", 3, positive=True)
+max_live_notional = _parse_float("AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE", 5.0, positive=True)
+
+if max_order_notional > max_live_notional:
+    raise SystemExit(
+        "[preflight] ERROR: AI_SCREENER_MAX_ORDER_NOTIONAL cannot exceed AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE"
+    )
+
+capital_raw = os.getenv("AI_SCREENER_CAPITAL_USD", "").strip()
+if capital_raw:
+    capital = _parse_float("AI_SCREENER_CAPITAL_USD", positive=True)
+    max_order_fraction = _parse_float("AI_SCREENER_MAX_ORDER_FRACTION", 0.02, positive=True)
+    max_cycle_fraction = _parse_float("AI_SCREENER_MAX_CYCLE_FRACTION", 0.10, positive=True)
+    if max_order_fraction > 1.0 or max_cycle_fraction > 1.0:
+        raise SystemExit("[preflight] ERROR: AI_SCREENER_MAX_ORDER_FRACTION and AI_SCREENER_MAX_CYCLE_FRACTION must be <= 1")
+
+    allowed_order_notional = capital * max_order_fraction
+    allowed_cycle_notional = capital * max_cycle_fraction
+    if max_order_notional > allowed_order_notional + 1e-9:
+        raise SystemExit(
+            "[preflight] ERROR: AI_SCREENER_MAX_ORDER_NOTIONAL exceeds configured capital fraction "
+            f"({max_order_notional} > {allowed_order_notional:.6f})"
+        )
+    if max_live_notional > allowed_cycle_notional + 1e-9:
+        raise SystemExit(
+            "[preflight] ERROR: AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE exceeds configured capital fraction "
+            f"({max_live_notional} > {allowed_cycle_notional:.6f})"
+        )
+
+print(
+    "[preflight] runtime risk caps: "
+    f"max_order_notional={max_order_notional}, "
+    f"max_live_submits_per_cycle={max_live_submits}, "
+    f"max_live_notional_per_cycle={max_live_notional}"
+)
+if capital_raw:
+    print(
+        "[preflight] capital profile: "
+        f"capital={capital_raw}, max_order_fraction={os.getenv('AI_SCREENER_MAX_ORDER_FRACTION','0.02')}, "
+        f"max_cycle_fraction={os.getenv('AI_SCREENER_MAX_CYCLE_FRACTION','0.10')}"
+    )
+PY
 
 if [[ "$DRY_RUN" == "false" ]]; then
   [[ -n "${POLYMARKET_API_KEY:-}" ]] || fail "POLYMARKET_API_KEY is required when AI_SCREENER_EXECUTOR_DRY_RUN=false"

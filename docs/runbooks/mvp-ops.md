@@ -94,6 +94,11 @@ Systemd unit names and log paths are deployment-specific examples.
    - `AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS=60`
    - `AI_SCREENER_EXECUTOR_FORCE_BLOCK=false`
    - `AI_SCREENER_EXECUTOR_MANUAL_RESET=false`
+   - `AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE=3`
+   - `AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE=5`
+   - `AI_SCREENER_CAPITAL_USD=100` (optional strict-cap profile for preflight)
+   - `AI_SCREENER_MAX_ORDER_FRACTION=0.02` (optional; 2% of capital per order)
+   - `AI_SCREENER_MAX_CYCLE_FRACTION=0.10` (optional; 10% of capital per cycle)
    - `AI_SCREENER_SUBMIT_MAX_ATTEMPTS=3`
    - `AI_SCREENER_SUBMIT_BACKOFF_SECONDS=0.1`
    - `AI_SCREENER_RECONCILE_MAX_ATTEMPTS=3`
@@ -108,25 +113,43 @@ Systemd unit names and log paths are deployment-specific examples.
    - `systemctl status ai-screener-cycle.timer`
    - `journalctl -u ai-screener-cycle.service -n 50 --no-pager`
    - check artifacts under `/var/lib/ai-screener/artifacts/cycle-*.json`
-   - verify artifact fields: `execution_mode`, `effective_allowed_markets`, `configured_allowed_markets`, `auto_allowlist_markets`, `auto_allowlist_fail_closed`, `auto_allowlist_tie_extension_limit`, `auto_allowlist_near_cutoff_delta`, `dynamic_allowed_markets`, `dynamic_allowlist_fail_closed`, `allocated_notional_total`, `runtime_regime_metrics`, `runtime_drift_metrics`, `calibration_report`, `live_block_reason_counts`, `promoted_live_allow_rate`, `allowlist_block_market_counts`, `allowlist_block_top_markets`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `executions_score_blocked`, `executions_allocation_blocked`, `execution_reason_counts`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`, `regime_state`, `regime_reasons`, `regime_reason_counts`, `drift_reason_counts`
+   - verify artifact fields: `execution_mode`, `effective_allowed_markets`, `configured_allowed_markets`, `auto_allowlist_markets`, `auto_allowlist_fail_closed`, `auto_allowlist_tie_extension_limit`, `auto_allowlist_near_cutoff_delta`, `dynamic_allowed_markets`, `dynamic_allowlist_fail_closed`, `allocated_notional_total`, `runtime_regime_metrics`, `runtime_drift_metrics`, `calibration_report`, `live_block_reason_counts`, `promoted_live_allow_rate`, `allowlist_block_market_counts`, `allowlist_block_top_markets`, `executor_max_live_submits_per_cycle`, `executor_max_live_notional_per_cycle`, `live_submit_attempts_in_cycle`, `live_submit_notional_attempted`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `executions_score_blocked`, `executions_allocation_blocked`, `executions_side_blocked`, `executions_cycle_cap_blocked`, `execution_reason_counts`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`, `regime_state`, `regime_reasons`, `regime_reason_counts`, `drift_reason_counts`
 
 6. Preflight + one-shot canary smoke (before enabling timer in new env):
    - `bash deploy/scripts/live-canary-preflight.sh`
    - `bash deploy/scripts/live-canary-smoke.sh`
-   - preflight validates env toggles, static allowlist vs dynamic allowlist configuration, credential presence for real-submit mode, and network access to Gamma API.
+   - preflight validates env toggles, static allowlist vs dynamic allowlist configuration, runtime risk caps (`AI_SCREENER_MAX_ORDER_NOTIONAL`, `AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE`, `AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE`), credential presence for real-submit mode, and network access to Gamma API.
+   - optional strict-cap mode: set `AI_SCREENER_CAPITAL_USD` (+ optional `AI_SCREENER_MAX_ORDER_FRACTION`, `AI_SCREENER_MAX_CYCLE_FRACTION`) to fail preflight when per-order/per-cycle caps exceed your capital policy.
    - if you're running outside production networking and only want a local dry check: `AI_SCREENER_SKIP_NETWORK_CHECK=true bash deploy/scripts/live-canary-preflight.sh`
    - smoke script runs one cycle with current env, checks required summary keys, and verifies artifact creation.
 
 Execution modes:
 - `AI_SCREENER_EXECUTION_MODE=paper`: never submits orders.
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=true`: simulates submit path with safety checks.
-- `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: performs real submit attempts to `clob.polymarket.com/orders` with idempotency key `client_order_id`, signed auth headers (`POLYMARKET-TIMESTAMP` + `POLYMARKET-SIGNATURE`), and immediate order-status reconciliation.
+- `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: performs real submit attempts to `clob.polymarket.com/orders` with idempotency key `client_order_id`, signed auth headers (`POLYMARKET-TIMESTAMP` + `POLYMARKET-SIGNATURE`), immediate order-status reconciliation, and hard cycle caps (`AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE`, `AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE`).
 - Error handling: submit/reconcile use separate retry/backoff policies, burst failures trip `execution_kill_switch_burst` until cooldown elapses, and guard telemetry exposes separate `guard_submit_error_streak` / `guard_reconcile_error_streak`.
 - Live-safety gate: execution runs only for promoted hypotheses with `live_allowed=true`; hypotheses blocked by allowlist/kill-switch safety are skipped before executor calls.
-- Runtime ranking: hypothesis confidence is now feedback-adjusted from trailing markout evidence + signal strength; directionless hypotheses fail closed with `direction_uninferred` before live execution.
+- Trade side is fail-closed at runtime: only `buy|sell` are accepted; unknown/missing values are blocked with `trade_side_invalid` and never sent to executor.
 - Dynamic allowlist: set `AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE>0` to derive effective allowlisted markets from trailing paper outcomes; when `AI_SCREENER_ALLOWED_MARKETS` is also set, dynamic picks are intersected with the static list. If no dynamic candidates meet the threshold, runtime now fails closed instead of trading with an empty allowlist.
 - Auto-allowlist refresh: set `AI_SCREENER_AUTO_ALLOWLIST_SIZE>0` to append up to N markets that were repeatedly `promote`-eligible but blocked by `live_reason=market_not_allowlisted` in recent cycles (`AI_SCREENER_AUTO_ALLOWLIST_WINDOW_CYCLES`, `AI_SCREENER_AUTO_ALLOWLIST_MIN_BLOCK_COUNT`). `AI_SCREENER_AUTO_ALLOWLIST_TIE_EXTENSION_LIMIT` can include a small, bounded number of extra markets tied at the cutoff count to reduce tie-churn. If `AI_SCREENER_AUTO_ALLOWLIST_NEAR_CUTOFF_DELTA>0`, any remaining tie-extension budget can include near-cutoff markets (within the configured count delta) while preserving deterministic ordering and hard caps.
 - Allocator: runtime can size dry-run/canary notional via `AI_SCREENER_ALLOCATION_*` controls instead of fixed per-trade sizing; if bankroll/caps produce no approved allocation, execution is skipped rather than falling back to the default notional.
-- Runtime telemetry: artifacts include `effective_allowed_markets`, `configured_allowed_markets`, `auto_allowlist_markets`, `auto_allowlist_fail_closed`, `auto_allowlist_tie_extension_limit`, `auto_allowlist_near_cutoff_delta`, `dynamic_allowed_markets`, `allocated_notional_total`, `runtime_regime_metrics`, `runtime_drift_metrics`, `calibration_report`, and allowlist diagnostics (`promoted_live_allow_rate`, `allowlist_block_market_counts`, `allowlist_block_top_markets`) for operator review.
+- Runtime telemetry: artifacts include `effective_allowed_markets`, `configured_allowed_markets`, `auto_allowlist_markets`, `auto_allowlist_fail_closed`, `auto_allowlist_tie_extension_limit`, `auto_allowlist_near_cutoff_delta`, `dynamic_allowed_markets`, `allocated_notional_total`, `runtime_regime_metrics`, `runtime_drift_metrics`, `calibration_report`, allowlist diagnostics (`promoted_live_allow_rate`, `allowlist_block_market_counts`, `allowlist_block_top_markets`), and execution cap diagnostics (`executor_max_live_submits_per_cycle`, `executor_max_live_notional_per_cycle`, `live_submit_attempts_in_cycle`, `live_submit_notional_attempted`, `executions_side_blocked`, `executions_cycle_cap_blocked`).
 - Token requirement: real canary submit path requires non-empty `token_id`; scanner → parser → hypothesis pipeline now propagates token IDs into cycle execution metadata.
 - Manual operator controls: `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true` hard-blocks all execution attempts; `AI_SCREENER_EXECUTOR_MANUAL_RESET=true` clears persisted guard state on next cycle.
+
+## Conservative profile for first `$100` live-capital test
+Use this as the starting point before turning `dry_run=false`:
+- `AI_SCREENER_CAPITAL_USD=100`
+- `AI_SCREENER_MAX_ORDER_NOTIONAL=1`
+- `AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE=3`
+- `AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE=5`
+- `AI_SCREENER_ALLOCATION_BANKROLL=5`
+- `AI_SCREENER_ALLOCATION_MAX_NOTIONAL_PER_MARKET=1`
+- `AI_SCREENER_ALLOCATION_MAX_NOTIONAL_PER_FAMILY=2`
+- `AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE=0.85`
+
+Recommended activation sequence:
+1. Keep `AI_SCREENER_EXECUTOR_DRY_RUN=true`, run preflight + smoke, and verify new cap fields in artifact.
+2. Set credentials (`POLYMARKET_API_KEY`, `POLYMARKET_PRIVATE_KEY`) and run preflight again.
+3. Flip to real submit: `AI_SCREENER_EXECUTOR_DRY_RUN=false` and restart timer/service.
+4. Observe first 10-20 cycles; if any guard/cap anomalies appear, set `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true` immediately and investigate.

@@ -936,6 +936,166 @@ def test_run_single_cycle_uses_allocator_notional_and_trade_side(tmp_path, monke
     assert captured_requests[0].notional > 0
 
 
+def test_run_single_cycle_blocks_invalid_trade_side_before_execution(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-bad-side",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-bad-side",
+                "token_id": "tok-bad-side",
+                "trade_side": "hold",
+                "reference_price": 0.61,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h-bad-side",
+                title="t",
+                rationale="r",
+                confidence=0.95,
+                metadata={
+                    "market_id": "m-bad-side",
+                    "token_id": "tok-bad-side",
+                    "trade_side": "hold",
+                    "order_notional": "1",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.61",
+                    "signal_strength": "0.9",
+                    "liquidity_score": "0.8",
+                    "volume": "12000",
+                },
+            ),
+        )
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=470,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-bad-side",),
+        execution_mode="live_canary",
+        executor_dry_run=True,
+        promote_threshold=0.7,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert captured_requests == []
+    assert summary["executions_side_blocked"] >= 1
+    assert summary["execution_reason_counts"].get("trade_side_invalid", 0) >= 1
+
+
+def test_run_single_cycle_caps_real_submit_attempts_per_cycle(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h-cap-1", "family": "spread_dislocation_mean_reversion", "market_id": "m-cap", "token_id": "tok-cap-1", "trade_side": "buy", "reference_price": 0.61, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 12000, "rule": []},
+            {"id": "h-cap-2", "family": "spread_dislocation_mean_reversion", "market_id": "m-cap", "token_id": "tok-cap-2", "trade_side": "buy", "reference_price": 0.60, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 12000, "rule": []},
+        ]
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-1", reconciliation_status="accepted")
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=471,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-cap",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        polymarket_api_key="key",
+        polymarket_private_key="priv",
+        max_order_notional=2.0,
+        allocation_bankroll=4.0,
+        allocation_max_notional_per_market=2.0,
+        allocation_max_notional_per_family=4.0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        executor_max_live_submits_per_cycle=1,
+        executor_max_live_notional_per_cycle=10.0,
+        execution_min_adjusted_score=0.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert len(captured_requests) == 1
+    assert summary["live_submit_attempts_in_cycle"] == 1
+    assert summary["executions_cycle_cap_blocked"] >= 1
+    assert summary["execution_reason_counts"].get("cycle_submit_cap_reached", 0) >= 1
+
+
+def test_run_single_cycle_caps_real_submit_notional_per_cycle(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h-notional-1", "family": "spread_dislocation_mean_reversion", "market_id": "m-notional", "token_id": "tok-n-1", "trade_side": "buy", "reference_price": 0.61, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 12000, "rule": []},
+            {"id": "h-notional-2", "family": "spread_dislocation_mean_reversion", "market_id": "m-notional", "token_id": "tok-n-2", "trade_side": "buy", "reference_price": 0.60, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 12000, "rule": []},
+        ]
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h-notional-1": 1.6, "h-notional-2": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-2", reconciliation_status="accepted")
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=472,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-notional",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        polymarket_api_key="key",
+        polymarket_private_key="priv",
+        max_order_notional=2.0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        executor_max_live_submits_per_cycle=5,
+        executor_max_live_notional_per_cycle=2.0,
+        execution_min_adjusted_score=0.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert len(captured_requests) == 1
+    assert summary["live_submit_attempts_in_cycle"] == 1
+    assert summary["executions_cycle_cap_blocked"] >= 1
+    assert summary["execution_reason_counts"].get("cycle_notional_cap_reached", 0) >= 1
+
+
 def test_run_single_cycle_blocks_execution_when_allocator_approves_no_budget(tmp_path, monkeypatch) -> None:
     captured_requests = []
 
