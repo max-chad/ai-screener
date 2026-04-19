@@ -17,6 +17,7 @@ from src.run_cycle import (
     _safe_float,
     _select_auto_allowlist_markets,
     apply_cli_overrides,
+    load_config_from_env,
     run_single_cycle,
 )
 from src.validation.feedback import FeedbackStats, FeedbackSummary
@@ -1613,3 +1614,19 @@ def test_run_single_cycle_allocator_excludes_score_blocked_candidates(tmp_path, 
     assert summary["executions_score_blocked"] >= 1
     assert len(captured_requests) == 1
     assert captured_requests[0].market_id == "m-high"
+
+
+def test_load_config_from_env_rejects_invalid_live_cap_env_values(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE", "not-an-int")
+    monkeypatch.setenv("AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE", "not-a-float")
+
+    with pytest.raises(ValueError):
+        load_config_from_env()
+
+
+def test_load_config_from_env_rejects_non_positive_live_cap_env_values(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE", "0")
+    monkeypatch.setenv("AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE", "-1")
+
+    with pytest.raises(ValueError):
+        load_config_from_env()

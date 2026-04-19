@@ -7,6 +7,7 @@ LIVE_ENABLED="${AI_SCREENER_LIVE_ENABLED:-false}"
 KILL_SWITCH="${AI_SCREENER_KILL_SWITCH:-true}"
 ALLOWED_MARKETS="${AI_SCREENER_ALLOWED_MARKETS:-}"
 DYNAMIC_ALLOWLIST_SIZE="${AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE:-0}"
+AUTO_ALLOWLIST_SIZE="${AI_SCREENER_AUTO_ALLOWLIST_SIZE:-0}"
 MAX_ORDER_NOTIONAL="${AI_SCREENER_MAX_ORDER_NOTIONAL:-2}"
 MAX_LIVE_SUBMITS_PER_CYCLE="${AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE:-3}"
 MAX_LIVE_NOTIONAL_PER_CYCLE="${AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE:-5}"
@@ -38,10 +39,18 @@ if [[ "$KILL_SWITCH" != "false" ]]; then
 fi
 
 if [[ -z "${ALLOWED_MARKETS// }" ]]; then
-  if ! [[ "$DYNAMIC_ALLOWLIST_SIZE" =~ ^[0-9]+$ ]] || [[ "$DYNAMIC_ALLOWLIST_SIZE" -le 0 ]]; then
-    fail "configure either AI_SCREENER_ALLOWED_MARKETS or AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE>0"
+  DYNAMIC_OK=false
+  AUTO_OK=false
+  if [[ "$DYNAMIC_ALLOWLIST_SIZE" =~ ^[0-9]+$ ]] && [[ "$DYNAMIC_ALLOWLIST_SIZE" -gt 0 ]]; then
+    DYNAMIC_OK=true
   fi
-  info "static allowlist empty: dynamic allowlist enabled (size=$DYNAMIC_ALLOWLIST_SIZE)"
+  if [[ "$AUTO_ALLOWLIST_SIZE" =~ ^[0-9]+$ ]] && [[ "$AUTO_ALLOWLIST_SIZE" -gt 0 ]]; then
+    AUTO_OK=true
+  fi
+  if [[ "$DYNAMIC_OK" != "true" && "$AUTO_OK" != "true" ]]; then
+    fail "configure AI_SCREENER_ALLOWED_MARKETS or enable AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE>0 / AI_SCREENER_AUTO_ALLOWLIST_SIZE>0"
+  fi
+  info "static allowlist empty: dynamic/auto allowlist enabled (dynamic=$DYNAMIC_ALLOWLIST_SIZE auto=$AUTO_ALLOWLIST_SIZE)"
 fi
 
 if [[ "$DRY_RUN" != "true" && "$DRY_RUN" != "false" ]]; then

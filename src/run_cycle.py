@@ -275,6 +275,32 @@ def _float_env(name: str, default: float) -> float:
     return value
 
 
+def _strict_positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
+def _strict_positive_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive float, got {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be a finite value > 0, got {raw!r}")
+    return value
+
+
 def load_config_from_env() -> CycleRunnerConfig:
     storage_dir = Path(os.getenv("AI_SCREENER_STORAGE_DIR", "/var/lib/ai-screener"))
     artifacts_dir = Path(os.getenv("AI_SCREENER_ARTIFACTS_DIR", str(storage_dir / "artifacts")))
@@ -318,8 +344,8 @@ def load_config_from_env() -> CycleRunnerConfig:
         executor_error_cooldown_seconds=_float_env("AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS", 60.0),
         executor_force_block=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_FORCE_BLOCK"), False),
         executor_manual_reset=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_MANUAL_RESET"), False),
-        executor_max_live_submits_per_cycle=_int_env("AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE", 3),
-        executor_max_live_notional_per_cycle=_float_env("AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE", 5.0),
+        executor_max_live_submits_per_cycle=_strict_positive_int_env("AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE", 3),
+        executor_max_live_notional_per_cycle=_strict_positive_float_env("AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE", 5.0),
         submit_max_attempts=_int_env("AI_SCREENER_SUBMIT_MAX_ATTEMPTS", 3),
         reconcile_max_attempts=_int_env("AI_SCREENER_RECONCILE_MAX_ATTEMPTS", 3),
         submit_backoff_seconds=_float_env("AI_SCREENER_SUBMIT_BACKOFF_SECONDS", 0.1),
