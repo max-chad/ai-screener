@@ -176,8 +176,10 @@ def _select_auto_allowlist_markets(
             return ()
         eligible_cycles = set(cycle_ids[-trailing_cycles:])
 
-    block_counts: Counter[str] = Counter()
+    block_cycle_counts: Counter[str] = Counter()
+    hypothesis_block_counts: Counter[str] = Counter()
     latest_cycle_by_market: dict[str, int] = {}
+    seen_market_cycles: set[tuple[str, int]] = set()
     for entry in entries:
         cycle_id = int(getattr(entry, "cycle_id", 0) or 0)
         if eligible_cycles is not None and cycle_id not in eligible_cycles:
@@ -192,15 +194,25 @@ def _select_auto_allowlist_markets(
         market_id = str(getattr(entry, "market_id", "")).strip()
         if not market_id:
             continue
-        block_counts[market_id] += 1
+
+        hypothesis_block_counts[market_id] += 1
+        market_cycle_key = (market_id, cycle_id)
+        if market_cycle_key not in seen_market_cycles:
+            seen_market_cycles.add(market_cycle_key)
+            block_cycle_counts[market_id] += 1
         latest_cycle_by_market[market_id] = max(latest_cycle_by_market.get(market_id, 0), cycle_id)
 
     ranked = [
-        (market_id, count, latest_cycle_by_market.get(market_id, 0))
-        for market_id, count in block_counts.items()
-        if count >= min_hits
+        (
+            market_id,
+            cycle_count,
+            latest_cycle_by_market.get(market_id, 0),
+            hypothesis_block_counts.get(market_id, 0),
+        )
+        for market_id, cycle_count in block_cycle_counts.items()
+        if cycle_count >= min_hits
     ]
-    ranked.sort(key=lambda item: (-item[1], -item[2], item[0]))
+    ranked.sort(key=lambda item: (-item[1], -item[2], -item[3], item[0]))
     if not ranked:
         return ()
 
@@ -226,7 +238,7 @@ def _select_auto_allowlist_markets(
                 selected_count += 1
                 remaining_extension -= 1
 
-    return tuple(market_id for market_id, _, _ in ranked[:selected_count])
+    return tuple(market_id for market_id, *_ in ranked[:selected_count])
 
 
 def _normalize_token_id(raw: Any) -> str:

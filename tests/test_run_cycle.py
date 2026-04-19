@@ -592,6 +592,20 @@ def test_select_auto_allowlist_markets_prefers_recurrent_recent_promoted_allowli
     assert selected == ("m-new", "m-old")
 
 
+def test_select_auto_allowlist_markets_uses_unique_cycle_hits_for_min_block_count() -> None:
+    entries = [
+        DecisionJournalEntry(10, "h-burst-1", "m-burst", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(10, "h-burst-2", "m-burst", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(10, "h-burst-3", "m-burst", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(11, "h-steady-1", "m-steady", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(12, "h-steady-2", "m-steady", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+    ]
+
+    selected = _select_auto_allowlist_markets(entries, limit=1, min_block_count=2, window_cycles=0)
+
+    assert selected == ("m-steady",)
+
+
 def test_select_auto_allowlist_markets_extends_tie_bucket_with_cap() -> None:
     entries = [
         DecisionJournalEntry(1, "h-a1", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
