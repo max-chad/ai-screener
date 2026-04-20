@@ -1862,3 +1862,33 @@ def test_load_config_from_env_parses_auto_allowlist_near_cutoff_limit(monkeypatc
     cfg = load_config_from_env()
 
     assert cfg.auto_allowlist_near_cutoff_limit == 3
+
+
+def test_load_config_from_env_defaults_signature_type_for_proxy_funder(monkeypatch) -> None:
+    monkeypatch.setenv("POLY_ADDRESS", "0x1111111111111111111111111111111111111111")
+    monkeypatch.setenv("POLY_FUNDER_ADDRESS", "0x2222222222222222222222222222222222222222")
+    monkeypatch.delenv("POLYMARKET_SIGNATURE_TYPE", raising=False)
+
+    cfg = load_config_from_env()
+
+    assert cfg.polymarket_address == "0x1111111111111111111111111111111111111111"
+    assert cfg.polymarket_funder_address == "0x2222222222222222222222222222222222222222"
+    assert cfg.polymarket_signature_type == 2
+
+
+def test_load_config_from_env_honors_signature_type_override(monkeypatch) -> None:
+    monkeypatch.setenv("POLY_ADDRESS", "0x1111111111111111111111111111111111111111")
+    monkeypatch.setenv("POLYMARKET_SIGNATURE_TYPE", "1")
+    monkeypatch.setenv("POLYMARKET_CHAIN_ID", "137")
+
+    cfg = load_config_from_env()
+
+    assert cfg.polymarket_signature_type == 1
+    assert cfg.polymarket_chain_id == 137
+
+
+def test_load_config_from_env_rejects_invalid_polymarket_signature_type(monkeypatch) -> None:
+    monkeypatch.setenv("POLYMARKET_SIGNATURE_TYPE", "oops")
+
+    with pytest.raises(ValueError):
+        load_config_from_env()

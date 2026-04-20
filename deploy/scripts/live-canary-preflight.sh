@@ -24,7 +24,22 @@ info() {
   echo "[preflight] $1"
 }
 
-command -v python >/dev/null 2>&1 || fail "python not found in PATH"
+PYTHON_BIN="${AI_SCREENER_PYTHON_BIN:-}"
+if [[ -z "$PYTHON_BIN" ]]; then
+  if [[ -x ".venv/bin/python" ]]; then
+    PYTHON_BIN=".venv/bin/python"
+  elif [[ -x "/opt/ai-screener/.venv/bin/python" ]]; then
+    PYTHON_BIN="/opt/ai-screener/.venv/bin/python"
+  elif [[ -x "/opt/repos/ai-screener/.venv/bin/python" ]]; then
+    PYTHON_BIN="/opt/repos/ai-screener/.venv/bin/python"
+  elif command -v python >/dev/null 2>&1; then
+    PYTHON_BIN="$(command -v python)"
+  else
+    fail "python not found in PATH"
+  fi
+fi
+
+info "python runtime: $PYTHON_BIN"
 
 if [[ "$MODE" != "live_canary" ]]; then
   fail "AI_SCREENER_EXECUTION_MODE must be live_canary (current: $MODE)"
@@ -57,7 +72,7 @@ if [[ "$DRY_RUN" != "true" && "$DRY_RUN" != "false" ]]; then
   fail "AI_SCREENER_EXECUTOR_DRY_RUN must be true|false"
 fi
 
-python - <<'PY'
+"$PYTHON_BIN" - <<'PY'
 import os
 
 
@@ -142,13 +157,63 @@ if [[ "$DRY_RUN" == "false" ]]; then
   [[ -n "${POLYMARKET_API_KEY:-}" ]] || fail "POLYMARKET_API_KEY is required when AI_SCREENER_EXECUTOR_DRY_RUN=false"
   [[ -n "${POLYMARKET_PRIVATE_KEY:-}" ]] || fail "POLYMARKET_PRIVATE_KEY is required when AI_SCREENER_EXECUTOR_DRY_RUN=false"
   [[ -n "${POLYMARKET_PASSPHRASE:-}" ]] || fail "POLYMARKET_PASSPHRASE is required when AI_SCREENER_EXECUTOR_DRY_RUN=false"
+  [[ -n "${POLYMARKET_L1_PRIVATE_KEY:-${POLYMARKET_TRADER_PRIVATE_KEY:-}}" ]] || fail "POLYMARKET_L1_PRIVATE_KEY (or POLYMARKET_TRADER_PRIVATE_KEY) is required when AI_SCREENER_EXECUTOR_DRY_RUN=false"
   [[ -n "${POLY_ADDRESS:-${POLYMARKET_ADDRESS:-}}" ]] || fail "POLY_ADDRESS (or POLYMARKET_ADDRESS) is required when AI_SCREENER_EXECUTOR_DRY_RUN=false"
-  info "real submit mode requested (dry_run=false): credentials present"
+  "$PYTHON_BIN" - <<'PY'
+import os
+
+try:
+    from py_clob_client.signer import Signer
+except Exception as exc:
+    raise SystemExit(f"[preflight] ERROR: py_clob_client dependency missing: {exc}")
+
+chain_id_raw = os.getenv("POLYMARKET_CHAIN_ID", "137")
+try:
+    chain_id = int(chain_id_raw)
+except ValueError:
+    raise SystemExit(f"[preflight] ERROR: POLYMARKET_CHAIN_ID must be integer (got {chain_id_raw!r})")
+if chain_id <= 0:
+    raise SystemExit(f"[preflight] ERROR: POLYMARKET_CHAIN_ID must be > 0 (got {chain_id})")
+
+l1_key = (os.getenv("POLYMARKET_L1_PRIVATE_KEY") or os.getenv("POLYMARKET_TRADER_PRIVATE_KEY") or "").strip()
+if l1_key and not l1_key.startswith("0x"):
+    l1_key = f"0x{l1_key}"
+signer_address = (os.getenv("POLY_ADDRESS") or os.getenv("POLYMARKET_ADDRESS") or "").strip().lower()
+
+if not l1_key:
+    raise SystemExit("[preflight] ERROR: missing L1 private key")
+if not signer_address:
+    raise SystemExit("[preflight] ERROR: missing signer POLY_ADDRESS")
+
+derived = Signer(l1_key, chain_id).address().strip().lower()
+if derived != signer_address:
+    raise SystemExit(
+        "[preflight] ERROR: POLY_ADDRESS does not match POLYMARKET_L1_PRIVATE_KEY "
+        f"(derived={derived}, configured={signer_address})"
+    )
+
+funder = (os.getenv("POLY_FUNDER_ADDRESS") or os.getenv("POLYMARKET_FUNDER_ADDRESS") or signer_address).strip().lower()
+signature_type_raw = (os.getenv("POLYMARKET_SIGNATURE_TYPE") or "").strip()
+if signature_type_raw:
+    try:
+        signature_type = int(signature_type_raw)
+    except ValueError:
+        raise SystemExit(f"[preflight] ERROR: POLYMARKET_SIGNATURE_TYPE must be integer (got {signature_type_raw!r})")
+else:
+    signature_type = 2 if funder and funder != signer_address else 0
+
+print(
+    "[preflight] live signer config: "
+    f"chain_id={chain_id}, signature_type={signature_type}, "
+    f"funder={'set' if bool(funder) else 'missing'}"
+)
+PY
+  info "real submit mode requested (dry_run=false): credentials + signer config present"
 else
   info "dry-run mode: real order submit disabled"
 fi
 
-python - <<'PY'
+"$PYTHON_BIN" - <<'PY'
 import importlib
 modules = [
     'src.run_cycle',

@@ -91,6 +91,10 @@ class CycleRunnerConfig:
     polymarket_private_key: str = ""
     polymarket_passphrase: str = ""
     polymarket_address: str = ""
+    polymarket_funder_address: str = ""
+    polymarket_l1_private_key: str = ""
+    polymarket_chain_id: int = 137
+    polymarket_signature_type: int = 0
 
 
 _FAMILY_CONFIDENCE = {
@@ -353,6 +357,27 @@ def load_config_from_env() -> CycleRunnerConfig:
     artifacts_dir = Path(os.getenv("AI_SCREENER_ARTIFACTS_DIR", str(storage_dir / "artifacts")))
     cycle_id_raw = os.getenv("AI_SCREENER_CYCLE_ID")
     cycle_id = int(cycle_id_raw) if cycle_id_raw and cycle_id_raw.isdigit() else None
+
+    signer_address = str((os.getenv("POLY_ADDRESS") or os.getenv("POLYMARKET_ADDRESS") or "").strip())
+    funder_address = str((os.getenv("POLY_FUNDER_ADDRESS") or os.getenv("POLYMARKET_FUNDER_ADDRESS") or "").strip())
+    if not funder_address:
+        funder_address = signer_address
+
+    signature_type_raw = str(os.getenv("POLYMARKET_SIGNATURE_TYPE", "") or "").strip()
+    if signature_type_raw:
+        try:
+            polymarket_signature_type = int(signature_type_raw)
+        except ValueError as exc:
+            raise ValueError(f"POLYMARKET_SIGNATURE_TYPE must be an integer, got {signature_type_raw!r}") from exc
+    else:
+        polymarket_signature_type = 2 if (signer_address and funder_address and signer_address.lower() != funder_address.lower()) else 0
+    if polymarket_signature_type < 0:
+        raise ValueError(f"POLYMARKET_SIGNATURE_TYPE must be >= 0, got {polymarket_signature_type}")
+
+    polymarket_chain_id = _int_env("POLYMARKET_CHAIN_ID", 137)
+    if polymarket_chain_id <= 0:
+        raise ValueError(f"POLYMARKET_CHAIN_ID must be > 0, got {polymarket_chain_id}")
+
     return CycleRunnerConfig(
         storage_dir=storage_dir,
         artifacts_dir=artifacts_dir,
@@ -403,7 +428,11 @@ def load_config_from_env() -> CycleRunnerConfig:
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
         polymarket_private_key=str(os.getenv("POLYMARKET_PRIVATE_KEY", "") or ""),
         polymarket_passphrase=str(os.getenv("POLYMARKET_PASSPHRASE", "") or ""),
-        polymarket_address=str((os.getenv("POLY_ADDRESS") or os.getenv("POLYMARKET_ADDRESS") or "").strip()),
+        polymarket_address=signer_address,
+        polymarket_funder_address=funder_address,
+        polymarket_l1_private_key=str((os.getenv("POLYMARKET_L1_PRIVATE_KEY") or os.getenv("POLYMARKET_TRADER_PRIVATE_KEY") or "").strip()),
+        polymarket_chain_id=polymarket_chain_id,
+        polymarket_signature_type=polymarket_signature_type,
     )
 
 
@@ -849,6 +878,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         private_key=config.polymarket_private_key,
         passphrase=config.polymarket_passphrase,
         address=config.polymarket_address,
+        funder_address=config.polymarket_funder_address,
+        l1_private_key=config.polymarket_l1_private_key,
+        chain_id=max(1, int(config.polymarket_chain_id)),
+        signature_type=max(0, int(config.polymarket_signature_type)),
         error_burst_limit=max(1, int(config.executor_error_burst_limit)),
         error_cooldown_seconds=max(0.0, float(config.executor_error_cooldown_seconds)),
         submit_max_attempts=max(1, int(config.submit_max_attempts)),
@@ -1191,6 +1224,10 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         polymarket_private_key=base.polymarket_private_key,
         polymarket_passphrase=base.polymarket_passphrase,
         polymarket_address=base.polymarket_address,
+        polymarket_funder_address=base.polymarket_funder_address,
+        polymarket_l1_private_key=base.polymarket_l1_private_key,
+        polymarket_chain_id=base.polymarket_chain_id,
+        polymarket_signature_type=base.polymarket_signature_type,
     )
 
 

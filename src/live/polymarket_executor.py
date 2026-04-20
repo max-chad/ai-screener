@@ -26,6 +26,10 @@ class PolymarketExecutionConfig:
     private_key: str = ""
     passphrase: str = ""
     address: str = ""
+    funder_address: str = ""
+    l1_private_key: str = ""
+    chain_id: int = 137
+    signature_type: int = 0
     error_burst_limit: int = 3
     error_cooldown_seconds: float = 60.0
     submit_max_attempts: int = 3
@@ -156,7 +160,13 @@ def execute_live_order(
     if config.dry_run:
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
-    if not config.api_key or not config.private_key or not config.passphrase or not config.address:
+    if (
+        not config.api_key
+        or not config.private_key
+        or not config.passphrase
+        or not config.address
+        or not config.l1_private_key
+    ):
         return ExecutionResult(submitted=False, status="blocked", reasons=("credentials_missing",))
 
     submitter_config = PolymarketSubmitterConfig(
@@ -164,13 +174,16 @@ def execute_live_order(
         private_key=config.private_key,
         passphrase=config.passphrase,
         address=config.address,
+        funder_address=config.funder_address,
+        l1_private_key=config.l1_private_key,
+        chain_id=max(1, int(config.chain_id)),
+        signature_type=max(0, int(config.signature_type)),
         submit_max_attempts=max(1, int(config.submit_max_attempts)),
         reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
         submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
     )
     active_submitter = submitter or build_polymarket_submitter(submitter_config)
-    active_reconciler = reconciler or build_polymarket_reconciler(submitter_config)
 
     payload = {
         "market_id": request.market_id,
@@ -203,6 +216,7 @@ def execute_live_order(
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
     try:
+        active_reconciler = reconciler or build_polymarket_reconciler(submitter_config)
         reconcile_payload = active_reconciler(order_id)
     except Exception as exc:
         _guard_register(

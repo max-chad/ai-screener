@@ -85,6 +85,7 @@ def test_executor_live_canary_submits_via_submitter() -> None:
             private_key="p",
             passphrase="pp",
             address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         ),
         submitter=_submitter,
     )
@@ -105,7 +106,8 @@ def test_executor_blocks_missing_token_id_in_live_canary() -> None:
                 notional=2.0,
                 client_order_id="cid-1",
             ),
-            config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111"),
+            config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
         )
 
         assert result.submitted is False
@@ -129,7 +131,8 @@ def test_executor_uses_default_submitter_builder_when_not_injected(monkeypatch) 
 
     result = execute_live_order(
         _request(),
-        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111"),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
     )
 
     assert result.submitted is True
@@ -148,7 +151,8 @@ def test_executor_reconciles_submitted_order_status() -> None:
 
     result = execute_live_order(
         _request(),
-        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111"),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
         submitter=_submit,
         reconciler=_reconcile,
     )
@@ -177,6 +181,7 @@ def test_build_polymarket_submitter_sets_idempotency_header() -> None:
             private_key="pk-k",
             passphrase="pass-k",
             address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
             requester=_requester,
         )
     )
@@ -213,7 +218,8 @@ def test_executor_keeps_submission_but_marks_reconcile_error() -> None:
 
     result = execute_live_order(
         _request(),
-        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111"),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
         submitter=_submit,
         reconciler=_reconcile,
     )
@@ -240,6 +246,7 @@ def test_build_polymarket_submitter_retries_transient_failures() -> None:
             private_key="pk-k",
             passphrase="pass-k",
             address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
             requester=_flaky_requester,
             submit_max_attempts=3,
             submit_backoff_seconds=0.0,
@@ -272,6 +279,7 @@ def test_build_polymarket_submitter_adds_signature_headers() -> None:
             private_key="pk-k",
             passphrase="pass-k",
             address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
             requester=_requester,
             timestamp_provider=lambda: 1700000000,
         )
@@ -312,6 +320,7 @@ def test_executor_trips_burst_kill_switch_after_repeated_errors() -> None:
         private_key="p",
             passphrase="pp",
             address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         error_burst_limit=2,
     )
 
@@ -344,6 +353,7 @@ def test_submitter_uses_separate_retry_policies_for_submit_and_reconcile() -> No
         private_key="pk-k",
             passphrase="pass-k",
             address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         requester=_requester,
         submit_max_attempts=1,
         reconcile_max_attempts=4,
@@ -376,7 +386,8 @@ def test_executor_surfaces_error_taxonomy_reason_from_submitter() -> None:
 
     result = execute_live_order(
         _request(),
-        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111"),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
         submitter=_submitter,
     )
 
@@ -395,6 +406,7 @@ def test_executor_auto_cooldown_untrips_after_window() -> None:
         private_key="p",
             passphrase="pp",
             address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         error_burst_limit=2,
         error_cooldown_seconds=60.0,
     )
@@ -450,6 +462,7 @@ def test_executor_tracks_submit_and_reconcile_streaks_separately() -> None:
         private_key="p",
             passphrase="pp",
             address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         error_burst_limit=5,
     )
 
