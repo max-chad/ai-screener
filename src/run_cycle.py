@@ -172,6 +172,7 @@ def _select_auto_allowlist_markets(
     near_cutoff_delta: int = 0,
     near_cutoff_limit: int = 0,
     preferred_families: tuple[str, ...] = (),
+    excluded_markets: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     max_markets = max(0, int(limit))
     if max_markets <= 0:
@@ -185,6 +186,11 @@ def _select_auto_allowlist_markets(
         family.strip().lower()
         for family in preferred_families
         if family and family.strip()
+    }
+    excluded_market_set = {
+        str(market).strip()
+        for market in excluded_markets
+        if str(market).strip()
     }
     trailing_cycles = max(0, int(window_cycles))
     eligible_cycles: set[int] | None = None
@@ -219,7 +225,7 @@ def _select_auto_allowlist_markets(
         if "market_not_allowlisted" not in reasons:
             continue
         market_id = str(getattr(entry, "market_id", "")).strip()
-        if not market_id:
+        if not market_id or market_id in excluded_market_set:
             continue
 
         entry_family = str(getattr(entry, "family", "")).strip().lower()
@@ -808,6 +814,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         near_cutoff_delta=config.auto_allowlist_near_cutoff_delta,
         near_cutoff_limit=config.auto_allowlist_near_cutoff_limit,
         preferred_families=config.auto_allowlist_family_priority,
+        excluded_markets=config.allowed_markets,
     )
     base_allowed_markets = _merge_allowlists(config.allowed_markets, auto_allowlist_markets)
     auto_allowlist_fail_closed = (

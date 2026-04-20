@@ -728,6 +728,28 @@ def test_select_auto_allowlist_markets_extends_tie_bucket_with_cap() -> None:
     assert selected_with_extension == ("m-a", "m-d", "m-c")
 
 
+def test_select_auto_allowlist_markets_excludes_static_markets_and_backfills_next_candidate() -> None:
+    entries = [
+        DecisionJournalEntry(1, "h-static-1", "m-static", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-static-2", "m-static", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(3, "h-static-3", "m-static", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(1, "h-next-1", "m-next", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-next-2", "m-next", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(1, "h-third-1", "m-third", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-third-2", "m-third", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+    ]
+
+    selected = _select_auto_allowlist_markets(
+        entries,
+        limit=2,
+        min_block_count=2,
+        window_cycles=0,
+        excluded_markets=("m-static",),
+    )
+
+    assert selected == ("m-next", "m-third")
+
+
 def test_select_auto_allowlist_markets_extends_near_cutoff_with_remaining_cap() -> None:
     entries = [
         DecisionJournalEntry(1, "h-a1", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
@@ -841,6 +863,62 @@ def test_run_single_cycle_auto_allowlist_expands_static_allowlist_from_recent_pr
     assert summary["auto_allowlist_markets"] == ["m-new"]
     assert summary["effective_allowed_markets"] == ["m-safe", "m-new"]
     assert summary["auto_allowlist_fail_closed"] is False
+    assert summary["live_allowed"] == 1
+
+
+def test_run_single_cycle_auto_allowlist_skips_static_overlap_and_keeps_net_new_slot(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(1, "h-static-1", "m-static", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", token_id="tok-static", trade_side="buy", reference_price=0.45),
+            DecisionJournalEntry(2, "h-static-2", "m-static", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", token_id="tok-static", trade_side="buy", reference_price=0.46),
+            DecisionJournalEntry(3, "h-static-3", "m-static", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", token_id="tok-static", trade_side="buy", reference_price=0.47),
+            DecisionJournalEntry(1, "h-new-1", "m-new", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", token_id="tok-new", trade_side="buy", reference_price=0.45),
+            DecisionJournalEntry(2, "h-new-2", "m-new", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", token_id="tok-new", trade_side="buy", reference_price=0.46),
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-new",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-new",
+                "token_id": "tok-new",
+                "trade_side": "buy",
+                "reference_price": 0.5,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 10000,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=571,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-static",),
+        auto_allowlist_size=1,
+        auto_allowlist_window_cycles=10,
+        auto_allowlist_min_block_count=2,
+        dynamic_allowlist_size=0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        monitor_threshold=0.4,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["configured_allowed_markets"] == ["m-static"]
+    assert summary["auto_allowlist_markets"] == ["m-new"]
+    assert summary["effective_allowed_markets"] == ["m-static", "m-new"]
     assert summary["live_allowed"] == 1
 
 
