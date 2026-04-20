@@ -89,6 +89,8 @@ class CycleRunnerConfig:
     execution_min_adjusted_score: float = 0.82
     polymarket_api_key: str = ""
     polymarket_private_key: str = ""
+    polymarket_passphrase: str = ""
+    polymarket_address: str = ""
 
 
 _FAMILY_CONFIDENCE = {
@@ -400,6 +402,8 @@ def load_config_from_env() -> CycleRunnerConfig:
         execution_min_adjusted_score=_float_env("AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE", 0.82),
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
         polymarket_private_key=str(os.getenv("POLYMARKET_PRIVATE_KEY", "") or ""),
+        polymarket_passphrase=str(os.getenv("POLYMARKET_PASSPHRASE", "") or ""),
+        polymarket_address=str((os.getenv("POLY_ADDRESS") or os.getenv("POLYMARKET_ADDRESS") or "").strip()),
     )
 
 
@@ -843,6 +847,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         dry_run=config.executor_dry_run,
         api_key=config.polymarket_api_key,
         private_key=config.polymarket_private_key,
+        passphrase=config.polymarket_passphrase,
+        address=config.polymarket_address,
         error_burst_limit=max(1, int(config.executor_error_burst_limit)),
         error_cooldown_seconds=max(0.0, float(config.executor_error_cooldown_seconds)),
         submit_max_attempts=max(1, int(config.submit_max_attempts)),
@@ -1183,6 +1189,8 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         execution_min_adjusted_score=base.execution_min_adjusted_score,
         polymarket_api_key=base.polymarket_api_key,
         polymarket_private_key=base.polymarket_private_key,
+        polymarket_passphrase=base.polymarket_passphrase,
+        polymarket_address=base.polymarket_address,
     )
 
 

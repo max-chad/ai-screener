@@ -141,6 +141,8 @@ PY
 if [[ "$DRY_RUN" == "false" ]]; then
   [[ -n "${POLYMARKET_API_KEY:-}" ]] || fail "POLYMARKET_API_KEY is required when AI_SCREENER_EXECUTOR_DRY_RUN=false"
   [[ -n "${POLYMARKET_PRIVATE_KEY:-}" ]] || fail "POLYMARKET_PRIVATE_KEY is required when AI_SCREENER_EXECUTOR_DRY_RUN=false"
+  [[ -n "${POLYMARKET_PASSPHRASE:-}" ]] || fail "POLYMARKET_PASSPHRASE is required when AI_SCREENER_EXECUTOR_DRY_RUN=false"
+  [[ -n "${POLY_ADDRESS:-${POLYMARKET_ADDRESS:-}}" ]] || fail "POLY_ADDRESS (or POLYMARKET_ADDRESS) is required when AI_SCREENER_EXECUTOR_DRY_RUN=false"
   info "real submit mode requested (dry_run=false): credentials present"
 else
   info "dry-run mode: real order submit disabled"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -45,6 +46,8 @@ class PolymarketSubmitterConfig:
     timeout_seconds: float = 5.0
     api_key: str = ""
     private_key: str = ""
+    passphrase: str = ""
+    address: str = ""
     requester: HttpRequester | None = None
     submit_max_attempts: int = 3
     reconcile_max_attempts: int = 3
@@ -57,9 +60,22 @@ Submitter = Callable[[dict[str, Any]], dict[str, Any]]
 Reconciler = Callable[[str], dict[str, Any]]
 
 
-def _signature_payload(timestamp: int, method: str, path: str, body: bytes | None) -> bytes:
-    body_text = (body or b"").decode("utf-8")
-    return f"{timestamp}:{method}:{path}:{body_text}".encode("utf-8")
+def _build_l2_signature(secret: str, *, timestamp: int, method: str, path: str, body: bytes | None) -> str:
+    decoded_secret: bytes
+    try:
+        decoded_secret = base64.urlsafe_b64decode(secret)
+        if not decoded_secret:
+            decoded_secret = secret.encode("utf-8")
+    except Exception:
+        # Backward-compatible fallback for legacy plain-text test fixtures.
+        decoded_secret = secret.encode("utf-8")
+
+    payload = f"{timestamp}{method.upper()}{path}"
+    if body:
+        payload += body.decode("utf-8")
+
+    digest = hmac.new(decoded_secret, payload.encode("utf-8"), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode("utf-8")
 
 
 def _auth_headers(
@@ -72,18 +88,23 @@ def _auth_headers(
 ) -> dict[str, str]:
     timestamp_fn = config.timestamp_provider or (lambda: int(time.time()))
     timestamp = int(timestamp_fn())
-    signature = hmac.new(
-        config.private_key.encode("utf-8"),
-        _signature_payload(timestamp, method, path, body),
-        hashlib.sha256,
-    ).hexdigest()
+    signature = _build_l2_signature(
+        config.private_key,
+        timestamp=timestamp,
+        method=method,
+        path=path,
+        body=body,
+    )
 
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "POLYMARKET-API-KEY": config.api_key,
-        "POLYMARKET-TIMESTAMP": str(timestamp),
-        "POLYMARKET-SIGNATURE": signature,
+        "User-Agent": "hermes-ai-screener/1.0",
+        "POLY_ADDRESS": config.address,
+        "POLY_SIGNATURE": signature,
+        "POLY_TIMESTAMP": str(timestamp),
+        "POLY_API_KEY": config.api_key,
+        "POLY_PASSPHRASE": config.passphrase,
     }
     if idempotency_key:
         headers["X-Idempotency-Key"] = idempotency_key

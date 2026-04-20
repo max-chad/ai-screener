@@ -24,6 +24,8 @@ class PolymarketExecutionConfig:
     dry_run: bool = True
     api_key: str = ""
     private_key: str = ""
+    passphrase: str = ""
+    address: str = ""
     error_burst_limit: int = 3
     error_cooldown_seconds: float = 60.0
     submit_max_attempts: int = 3
@@ -154,12 +156,14 @@ def execute_live_order(
     if config.dry_run:
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
-    if not config.api_key or not config.private_key:
+    if not config.api_key or not config.private_key or not config.passphrase or not config.address:
         return ExecutionResult(submitted=False, status="blocked", reasons=("credentials_missing",))
 
     submitter_config = PolymarketSubmitterConfig(
         api_key=config.api_key,
         private_key=config.private_key,
+        passphrase=config.passphrase,
+        address=config.address,
         submit_max_attempts=max(1, int(config.submit_max_attempts)),
         reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
         submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
