@@ -926,7 +926,6 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     for idx, hypothesis in enumerate(record.promoted):
         metadata = dict(hypothesis.metadata)
         market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
-        token_id = str(metadata.get("token_id", ""))
         trade_side = str(metadata.get("trade_side", "")).strip().lower()
         if trade_side not in {"buy", "sell"}:
             executions_side_blocked += 1
@@ -940,6 +939,17 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             continue
 
         if hypothesis.hypothesis_id not in live_allowed_ids:
+            continue
+
+        token_id = _normalize_token_id(metadata.get("token_id", ""))
+        if execution_config.mode == "live_canary" and not token_id:
+            execution_results.append(
+                ExecutionResult(
+                    submitted=False,
+                    status="blocked",
+                    reasons=("token_id_missing",),
+                )
+            )
             continue
         trace = next(trace for trace in record.decision_traces if trace.hypothesis_id == hypothesis.hypothesis_id)
 

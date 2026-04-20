@@ -1111,8 +1111,100 @@ def test_run_single_cycle_uses_allocator_notional_and_trade_side(tmp_path, monke
     assert summary["allocator_candidates"] == 1
     assert summary["allocated_notional_total"] > 0
     assert len(captured_requests) == 1
+    assert captured_requests[0].token_id == "tok-sell"
     assert captured_requests[0].side == "sell"
     assert captured_requests[0].notional > 0
+
+
+def test_run_single_cycle_blocks_missing_token_id_before_execution(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-missing-token",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-missing-token",
+                "trade_side": "buy",
+                "reference_price": 0.61,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=469,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-missing-token",),
+        execution_mode="live_canary",
+        executor_dry_run=True,
+        promote_threshold=0.7,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert captured_requests == []
+    assert summary["executions_blocked"] == 1
+    assert summary["execution_status_counts"] == {"blocked": 1}
+    assert summary["execution_reason_counts"] == {"token_id_missing": 1}
+
+
+def test_run_single_cycle_missing_token_does_not_pollute_execution_metrics_when_not_live_allowed(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-missing-token-paper",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-missing-token-paper",
+                "trade_side": "buy",
+                "reference_price": 0.61,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=False, status="paper_mode", reasons=("paper_mode",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=470,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-missing-token-paper",),
+        execution_mode="paper",
+        executor_dry_run=True,
+        promote_threshold=0.7,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert len(captured_requests) == 1
+    assert captured_requests[0].token_id == ""
+    assert summary["execution_reason_counts"].get("token_id_missing", 0) == 0
+    assert summary["execution_status_counts"] == {"paper_mode": 1}
+    assert summary["executions_blocked"] == 0
 
 
 def test_run_single_cycle_blocks_invalid_trade_side_before_execution(tmp_path, monkeypatch) -> None:
@@ -1271,7 +1363,9 @@ def test_run_single_cycle_caps_real_submit_notional_per_cycle(tmp_path, monkeypa
 
     assert len(captured_requests) == 1
     assert summary["live_submit_attempts_in_cycle"] == 1
+    assert summary["live_submit_notional_attempted"] == pytest.approx(1.6)
     assert summary["executions_cycle_cap_blocked"] >= 1
+    assert summary["execution_status_counts"] == {"blocked": 1, "submitted": 1}
     assert summary["execution_reason_counts"].get("cycle_notional_cap_reached", 0) >= 1
 
 
