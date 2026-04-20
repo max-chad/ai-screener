@@ -38,6 +38,7 @@ def _requester_config(**overrides: object) -> PolymarketSubmitterConfig:
         "l1_private_key": L1_PRIVATE_KEY,
         "client_factory": lambda _config: SimpleNamespace(
             get_midpoint=lambda token_id: {"mid": 0.5},
+            get_balance_allowance=lambda params=None: {"balance": "10000000", "allowances": {}},
             create_order=lambda order_args, options=None: order_args,
             get_order=lambda order_id: {"status": "open"},
         ),
@@ -68,6 +69,9 @@ def _install_fake_py_clob_client(monkeypatch, *, signer_address: str = SIGNER_AD
         def get_midpoint(self, token_id: str) -> dict[str, float]:
             return {"mid": 0.5}
 
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
         def create_order(self, order_args: object, options: object = None) -> object:
             return order_args
 
@@ -88,6 +92,8 @@ def _install_fake_py_clob_client(monkeypatch, *, signer_address: str = SIGNER_AD
     clob_types_mod.ApiCreds = FakeApiCreds
     clob_types_mod.OrderArgs = lambda **kwargs: kwargs
     clob_types_mod.OrderType = SimpleNamespace(GTC="GTC")
+    clob_types_mod.AssetType = SimpleNamespace(COLLATERAL="COLLATERAL", CONDITIONAL="CONDITIONAL")
+    clob_types_mod.BalanceAllowanceParams = lambda **kwargs: SimpleNamespace(**kwargs)
     signer_mod.Signer = FakeSigner
 
     monkeypatch.setitem(sys.modules, "py_clob_client", package_mod)
@@ -273,4 +279,80 @@ def test_signed_submitter_blocks_when_market_tokens_cannot_be_verified(monkeypat
         submitter(_payload())
 
     assert excinfo.value.kind == "market_token_unverified"
+    assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
+
+
+def test_signed_submitter_blocks_buy_when_collateral_balance_is_insufficient() -> None:
+    calls: list[tuple[str, str]] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_balance_allowance(self, params) -> dict[str, object]:
+            return {"balance": "0", "allowances": {}}
+
+        def create_order(self, order_args, options=None):
+            raise AssertionError("create_order should not run when collateral is insufficient")
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload(side="buy", notional=1.0))
+
+    assert excinfo.value.kind == "collateral_balance_insufficient"
+    assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
+
+
+def test_signed_submitter_blocks_sell_when_conditional_balance_is_insufficient() -> None:
+    calls: list[tuple[str, str]] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_balance_allowance(self, params) -> dict[str, object]:
+            return {"balance": "0", "allowances": {}}
+
+        def create_order(self, order_args, options=None):
+            raise AssertionError("create_order should not run when conditional balance is insufficient")
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload(side="sell", notional=1.0))
+
+    assert excinfo.value.kind == "conditional_token_balance_insufficient"
     assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]

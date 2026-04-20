@@ -29,6 +29,9 @@ def _fake_client_factory(_config):
         def get_midpoint(self, token_id: str) -> dict[str, float]:
             return {"mid": 0.5}
 
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
         def create_order(self, order_args, options=None):
             return order_args
 
@@ -164,6 +167,41 @@ def test_executor_blocks_invalid_side_before_submit() -> None:
     assert result.submitted is False
     assert result.status == "blocked"
     assert result.reasons == ("trade_side_invalid",)
+    assert submit_calls["n"] == 0
+
+
+def test_executor_blocks_when_inventory_check_fails_before_submit() -> None:
+    submit_calls = {"n": 0}
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        ExecutionRequest(
+            market_id="m-safe",
+            token_id="token-1",
+            side="sell",
+            notional=2.0,
+            client_order_id="cid-1",
+        ),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        balance_checker=lambda request: ("conditional_token_balance_insufficient",),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("conditional_token_balance_insufficient",)
     assert submit_calls["n"] == 0
 
 

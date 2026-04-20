@@ -32,6 +32,8 @@ class RetryPolicy:
 class ClobClientLike(Protocol):
     def get_midpoint(self, token_id: str) -> Any: ...
 
+    def get_balance_allowance(self, params: Any = None) -> Any: ...
+
     def create_order(self, order_args: Any, options: Any = None) -> Any: ...
 
     def post_order(self, order: Any, orderType: Any = None, post_only: bool = False) -> Any: ...
@@ -249,6 +251,65 @@ def _normalize_submit_payload(payload: dict[str, Any]) -> tuple[str, str, float,
     return token_id, side, notional, client_order_id
 
 
+_BALANCE_UNIT_SCALE = 1_000_000
+
+
+def _scaled_units(value: float) -> int:
+    if not math.isfinite(value) or value <= 0.0:
+        return 0
+    return max(0, math.ceil(value * _BALANCE_UNIT_SCALE - 1e-12))
+
+
+def _extract_balance_units(payload: Any) -> int:
+    if not isinstance(payload, dict):
+        raise SubmitterRequestError("balance_unavailable", retriable=False)
+    raw_balance = str(payload.get("balance", "")).strip()
+    if not raw_balance:
+        raise SubmitterRequestError("balance_unavailable", retriable=False)
+    try:
+        balance_units = int(raw_balance)
+    except (TypeError, ValueError) as exc:
+        raise SubmitterRequestError("balance_unavailable", retriable=False) from exc
+    return max(0, balance_units)
+
+
+def _assert_balance_available(
+    client: ClobClientLike,
+    config: PolymarketSubmitterConfig,
+    *,
+    token_id: str,
+    side: str,
+    notional: float,
+    price: float,
+    policy: RetryPolicy,
+) -> None:
+    try:
+        from py_clob_client.clob_types import AssetType, BalanceAllowanceParams  # type: ignore
+    except Exception as exc:  # pragma: no cover - runtime dependency guard.
+        raise SubmitterRequestError("client_dependency_missing", retriable=False) from exc
+
+    def _get_balance(asset_type: str, token: str | None = None) -> int:
+        params = BalanceAllowanceParams(
+            asset_type=asset_type,
+            token_id=token,
+            signature_type=int(config.signature_type),
+        )
+        payload = _request_with_retry(lambda: client.get_balance_allowance(params), policy)
+        return _extract_balance_units(payload)
+
+    if side == "buy":
+        available_collateral = _get_balance(AssetType.COLLATERAL)
+        required_collateral = _scaled_units(notional)
+        if available_collateral < required_collateral:
+            raise SubmitterRequestError("collateral_balance_insufficient", retriable=False)
+        return
+
+    required_position = _scaled_units(notional / price)
+    available_position = _get_balance(AssetType.CONDITIONAL, token_id)
+    if available_position < required_position:
+        raise SubmitterRequestError("conditional_token_balance_insufficient", retriable=False)
+
+
 def _build_l2_signature(secret: str, *, timestamp: int, method: str, path: str, body: bytes | None) -> str:
     decoded_secret: bytes
     try:
@@ -439,6 +500,15 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
         size = notional / price
         if not math.isfinite(size) or size <= 0.0:
             raise SubmitterRequestError("payload_invalid", retriable=False)
+        _assert_balance_available(
+            client,
+            config,
+            token_id=token_id,
+            side=side,
+            notional=notional,
+            price=price,
+            policy=submit_policy,
+        )
 
         order_args = order_args_factory(
             token_id=token_id,

@@ -15,6 +15,7 @@ from src.live.polymarket_submitter import (
 ExecutionMode = Literal["paper", "live_canary"]
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
 Reconciler = Callable[[str], dict[str, Any]]
+BalanceChecker = Callable[["ExecutionRequest"], tuple[str, ...]]
 
 
 @dataclass(slots=True, frozen=True)
@@ -122,6 +123,7 @@ def execute_live_order(
     config: PolymarketExecutionConfig,
     submitter: Submitter | None = None,
     reconciler: Reconciler | None = None,
+    balance_checker: BalanceChecker | None = None,
     guard_state: ExecutionBurstGuardState | None = None,
     now_ts: float | None = None,
     force_block: bool = False,
@@ -194,6 +196,18 @@ def execute_live_order(
         submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
     )
+
+    try:
+        inventory_reasons = tuple(balance_checker(request)) if balance_checker is not None else ()
+    except Exception as exc:
+        return ExecutionResult(
+            submitted=False,
+            status="blocked",
+            reasons=_error_reason("inventory", exc, "inventory_check_error"),
+        )
+    if inventory_reasons:
+        return ExecutionResult(submitted=False, status="blocked", reasons=inventory_reasons)
+
     active_submitter = submitter or build_polymarket_submitter(submitter_config)
 
     payload = {
@@ -206,6 +220,11 @@ def execute_live_order(
     try:
         response = active_submitter(payload)
     except Exception as exc:
+        if isinstance(exc, SubmitterRequestError) and exc.kind in {
+            "collateral_balance_insufficient",
+            "conditional_token_balance_insufficient",
+        }:
+            return ExecutionResult(submitted=False, status="blocked", reasons=(exc.kind,))
         _guard_register(
             guard_state,
             outcome="submit_error",
