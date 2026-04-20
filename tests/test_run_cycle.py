@@ -740,6 +740,36 @@ def test_select_auto_allowlist_markets_extends_near_cutoff_with_remaining_cap() 
     assert selected_with_near_cutoff == ("m-a", "m-c", "m-b")
 
 
+def test_select_auto_allowlist_markets_extends_near_cutoff_even_when_tie_budget_is_consumed() -> None:
+    entries = [
+        DecisionJournalEntry(1, "h-a1", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-a2", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(3, "h-a3", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(1, "h-b1", "m-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-b2", "m-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(3, "h-b3", "m-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(1, "h-c1", "m-c", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-c2", "m-c", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(3, "h-c3", "m-c", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(1, "h-d1", "m-d", "promote", "ok", 0.85, 0.85, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-d2", "m-d", "promote", "ok", 0.85, 0.85, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(1, "h-e1", "m-e", "promote", "ok", 0.86, 0.86, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-e2", "m-e", "promote", "ok", 0.86, 0.86, "ok", False, live_reason="market_not_allowlisted"),
+    ]
+
+    selected = _select_auto_allowlist_markets(
+        entries,
+        limit=1,
+        min_block_count=1,
+        window_cycles=0,
+        tie_extension_limit=2,
+        near_cutoff_delta=1,
+        near_cutoff_limit=2,
+    )
+
+    assert selected == ("m-a", "m-b", "m-c", "m-d", "m-e")
+
+
 def test_run_single_cycle_auto_allowlist_expands_static_allowlist_from_recent_promoted_blocks(tmp_path, monkeypatch) -> None:
     storage = JsonlStorage(root_dir=tmp_path / "storage")
     storage.save_decision_journal(
@@ -906,6 +936,7 @@ def test_run_single_cycle_auto_allowlist_applies_tie_extension_limit(tmp_path, m
     assert summary["effective_allowed_markets"] == ["m-c", "m-b"]
     assert summary["auto_allowlist_tie_extension_limit"] == 1
     assert summary["auto_allowlist_near_cutoff_delta"] == 0
+    assert summary["auto_allowlist_near_cutoff_limit"] == 0
     assert summary["live_allowed"] == 1
 
 
@@ -965,6 +996,7 @@ def test_run_single_cycle_auto_allowlist_applies_near_cutoff_extension_limit(tmp
     assert summary["effective_allowed_markets"] == ["m-a", "m-b"]
     assert summary["auto_allowlist_tie_extension_limit"] == 1
     assert summary["auto_allowlist_near_cutoff_delta"] == 1
+    assert summary["auto_allowlist_near_cutoff_limit"] == 0
     assert summary["live_allowed"] == 1
 
 
@@ -1822,3 +1854,11 @@ def test_load_config_from_env_parses_auto_allowlist_family_priority(monkeypatch)
         "momentum_exhaustion_reversal",
         "spread_dislocation_mean_reversion",
     )
+
+
+def test_load_config_from_env_parses_auto_allowlist_near_cutoff_limit(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SCREENER_AUTO_ALLOWLIST_NEAR_CUTOFF_LIMIT", "3")
+
+    cfg = load_config_from_env()
+
+    assert cfg.auto_allowlist_near_cutoff_limit == 3

@@ -54,6 +54,7 @@ class CycleRunnerConfig:
     auto_allowlist_min_block_count: int = 2
     auto_allowlist_tie_extension_limit: int = 2
     auto_allowlist_near_cutoff_delta: int = 0
+    auto_allowlist_near_cutoff_limit: int = 0
     auto_allowlist_family_priority: tuple[str, ...] = ()
     dynamic_allowlist_size: int = 0
     dynamic_allowlist_min_score: float = 0.55
@@ -163,6 +164,7 @@ def _select_auto_allowlist_markets(
     window_cycles: int,
     tie_extension_limit: int = 0,
     near_cutoff_delta: int = 0,
+    near_cutoff_limit: int = 0,
     preferred_families: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     max_markets = max(0, int(limit))
@@ -171,6 +173,7 @@ def _select_auto_allowlist_markets(
 
     tie_extension = max(0, int(tie_extension_limit))
     near_cutoff = max(0, int(near_cutoff_delta))
+    near_cutoff_extension_limit = max(0, int(near_cutoff_limit))
     min_hits = max(1, int(min_block_count))
     preferred_family_set = {
         family.strip().lower()
@@ -261,10 +264,10 @@ def _select_auto_allowlist_markets(
         return ()
 
     base_count = min(max_markets, len(ranked))
+    cutoff_count = ranked[base_count - 1][1]
     selected_count = base_count
+    extension_used = 0
     if tie_extension > 0 and base_count < len(ranked):
-        cutoff_count = ranked[base_count - 1][1]
-        extension_used = 0
         while (
             selected_count < len(ranked)
             and ranked[selected_count][1] == cutoff_count
@@ -273,14 +276,14 @@ def _select_auto_allowlist_markets(
             selected_count += 1
             extension_used += 1
 
-        remaining_extension = tie_extension - extension_used
-        if near_cutoff > 0 and remaining_extension > 0 and selected_count < len(ranked):
-            near_cutoff_count = max(min_hits, cutoff_count - near_cutoff)
-            while selected_count < len(ranked) and remaining_extension > 0:
-                if ranked[selected_count][1] < near_cutoff_count:
-                    break
-                selected_count += 1
-                remaining_extension -= 1
+    near_cutoff_budget = max(0, tie_extension - extension_used) + near_cutoff_extension_limit
+    if near_cutoff > 0 and near_cutoff_budget > 0 and selected_count < len(ranked):
+        near_cutoff_count = max(min_hits, cutoff_count - near_cutoff)
+        while selected_count < len(ranked) and near_cutoff_budget > 0:
+            if ranked[selected_count][1] < near_cutoff_count:
+                break
+            selected_count += 1
+            near_cutoff_budget -= 1
 
     return tuple(market_id for market_id, *_ in ranked[:selected_count])
 
@@ -362,6 +365,7 @@ def load_config_from_env() -> CycleRunnerConfig:
         auto_allowlist_min_block_count=_int_env("AI_SCREENER_AUTO_ALLOWLIST_MIN_BLOCK_COUNT", 2),
         auto_allowlist_tie_extension_limit=_int_env("AI_SCREENER_AUTO_ALLOWLIST_TIE_EXTENSION_LIMIT", 2),
         auto_allowlist_near_cutoff_delta=_int_env("AI_SCREENER_AUTO_ALLOWLIST_NEAR_CUTOFF_DELTA", 0),
+        auto_allowlist_near_cutoff_limit=_int_env("AI_SCREENER_AUTO_ALLOWLIST_NEAR_CUTOFF_LIMIT", 0),
         auto_allowlist_family_priority=_parse_family_priority(os.getenv("AI_SCREENER_AUTO_ALLOWLIST_FAMILY_PRIORITY")),
         dynamic_allowlist_size=_int_env("AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE", 0),
         dynamic_allowlist_min_score=_float_env("AI_SCREENER_DYNAMIC_ALLOWLIST_MIN_SCORE", 0.55),
@@ -769,6 +773,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         window_cycles=config.auto_allowlist_window_cycles,
         tie_extension_limit=config.auto_allowlist_tie_extension_limit,
         near_cutoff_delta=config.auto_allowlist_near_cutoff_delta,
+        near_cutoff_limit=config.auto_allowlist_near_cutoff_limit,
         preferred_families=config.auto_allowlist_family_priority,
     )
     base_allowed_markets = _merge_allowlists(config.allowed_markets, auto_allowlist_markets)
@@ -1032,6 +1037,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "auto_allowlist_fail_closed": auto_allowlist_fail_closed,
         "auto_allowlist_tie_extension_limit": config.auto_allowlist_tie_extension_limit,
         "auto_allowlist_near_cutoff_delta": config.auto_allowlist_near_cutoff_delta,
+        "auto_allowlist_near_cutoff_limit": config.auto_allowlist_near_cutoff_limit,
         "auto_allowlist_family_priority": list(config.auto_allowlist_family_priority),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
@@ -1142,6 +1148,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         auto_allowlist_min_block_count=base.auto_allowlist_min_block_count,
         auto_allowlist_tie_extension_limit=base.auto_allowlist_tie_extension_limit,
         auto_allowlist_near_cutoff_delta=base.auto_allowlist_near_cutoff_delta,
+        auto_allowlist_near_cutoff_limit=base.auto_allowlist_near_cutoff_limit,
         auto_allowlist_family_priority=base.auto_allowlist_family_priority,
         dynamic_allowlist_size=base.dynamic_allowlist_size,
         dynamic_allowlist_min_score=base.dynamic_allowlist_min_score,
