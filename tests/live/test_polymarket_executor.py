@@ -32,6 +32,9 @@ def _fake_client_factory(_config):
         def get_balance_allowance(self, params=None) -> dict[str, object]:
             return {"balance": "10000000", "allowances": {}}
 
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
         def create_order(self, order_args, options=None):
             return order_args
 
@@ -554,6 +557,38 @@ def test_executor_surfaces_error_taxonomy_reason_from_submitter() -> None:
     assert result.submitted is False
     assert result.status == "error"
     assert "submit_rate_limited" in result.reasons
+
+
+def test_executor_treats_min_order_size_failure_as_pre_submit_block() -> None:
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        raise SubmitterRequestError(kind="order_size_below_minimum", retriable=False)
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
+        submitter=_submitter,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("order_size_below_minimum",)
+
+
+def test_executor_treats_book_lookup_failures_as_pre_submit_block() -> None:
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        raise SubmitterRequestError(kind="book_unavailable", retriable=False)
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
+        submitter=_submitter,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("book_unavailable",)
 
 
 def test_executor_auto_cooldown_untrips_after_window() -> None:

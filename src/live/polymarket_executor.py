@@ -16,6 +16,21 @@ ExecutionMode = Literal["paper", "live_canary"]
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
 Reconciler = Callable[[str], dict[str, Any]]
 BalanceChecker = Callable[["ExecutionRequest"], tuple[str, ...]]
+_PRE_SUBMIT_BLOCK_KINDS = {
+    "collateral_balance_insufficient",
+    "conditional_token_balance_insufficient",
+    "order_size_below_minimum",
+    "book_unavailable",
+    "balance_unavailable",
+    "payload_invalid",
+    "price_unavailable",
+    "market_token_unverified",
+    "token_market_mismatch",
+    "credentials_missing",
+    "l1_private_key_missing",
+    "signer_address_mismatch",
+    "client_dependency_missing",
+}
 
 
 @dataclass(slots=True, frozen=True)
@@ -220,10 +235,7 @@ def execute_live_order(
     try:
         response = active_submitter(payload)
     except Exception as exc:
-        if isinstance(exc, SubmitterRequestError) and exc.kind in {
-            "collateral_balance_insufficient",
-            "conditional_token_balance_insufficient",
-        }:
+        if isinstance(exc, SubmitterRequestError) and exc.kind in _PRE_SUBMIT_BLOCK_KINDS:
             return ExecutionResult(submitted=False, status="blocked", reasons=(exc.kind,))
         _guard_register(
             guard_state,

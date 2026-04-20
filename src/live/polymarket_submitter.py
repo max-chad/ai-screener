@@ -34,6 +34,8 @@ class ClobClientLike(Protocol):
 
     def get_balance_allowance(self, params: Any = None) -> Any: ...
 
+    def get_order_book(self, token_id: str) -> Any: ...
+
     def create_order(self, order_args: Any, options: Any = None) -> Any: ...
 
     def post_order(self, order: Any, orderType: Any = None, post_only: bool = False) -> Any: ...
@@ -310,6 +312,32 @@ def _assert_balance_available(
         raise SubmitterRequestError("conditional_token_balance_insufficient", retriable=False)
 
 
+def _extract_min_order_size(payload: Any) -> float:
+    if not isinstance(payload, dict):
+        raise SubmitterRequestError("book_unavailable", retriable=False)
+    raw_value = payload.get("min_order_size")
+    try:
+        min_order_size = float(raw_value)
+    except (TypeError, ValueError) as exc:
+        raise SubmitterRequestError("book_unavailable", retriable=False) from exc
+    if not math.isfinite(min_order_size) or min_order_size <= 0.0:
+        raise SubmitterRequestError("book_unavailable", retriable=False)
+    return min_order_size
+
+
+def _assert_order_size_meets_minimum(
+    client: ClobClientLike,
+    *,
+    token_id: str,
+    size: float,
+    policy: RetryPolicy,
+) -> None:
+    book = _request_with_retry(lambda: client.get_order_book(token_id), policy)
+    min_order_size = _extract_min_order_size(book)
+    if size < min_order_size:
+        raise SubmitterRequestError("order_size_below_minimum", retriable=False)
+
+
 def _build_l2_signature(secret: str, *, timestamp: int, method: str, path: str, body: bytes | None) -> str:
     decoded_secret: bytes
     try:
@@ -507,6 +535,12 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
             side=side,
             notional=notional,
             price=price,
+            policy=submit_policy,
+        )
+        _assert_order_size_meets_minimum(
+            client,
+            token_id=token_id,
+            size=size,
             policy=submit_policy,
         )
 
