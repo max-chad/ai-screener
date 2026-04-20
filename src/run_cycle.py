@@ -1014,8 +1014,6 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     )
                 )
                 continue
-            live_submit_attempts_in_cycle += 1
-            live_submit_notional_attempted += notional
 
         request = ExecutionRequest(
             market_id=market_id,
@@ -1024,14 +1022,17 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             notional=notional,
             client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
         )
-        execution_results.append(
-            execute_live_order(
-                request,
-                config=execution_config,
-                guard_state=guard_state,
-                force_block=config.executor_force_block,
-            )
+        result = execute_live_order(
+            request,
+            config=execution_config,
+            guard_state=guard_state,
+            force_block=config.executor_force_block,
         )
+        execution_results.append(result)
+
+        if real_submit_mode and (result.submitted or result.status == "error"):
+            live_submit_attempts_in_cycle += 1
+            live_submit_notional_attempted += notional
 
     save_guard_state(guard_path, guard_state)
 

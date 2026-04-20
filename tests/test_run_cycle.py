@@ -1398,6 +1398,61 @@ def test_run_single_cycle_caps_real_submit_attempts_per_cycle(tmp_path, monkeypa
     assert summary["execution_reason_counts"].get("cycle_submit_cap_reached", 0) >= 1
 
 
+def test_run_single_cycle_pre_submit_block_does_not_consume_real_submit_cap(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+    call_count = {"n": 0}
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h-blocked", "family": "spread_dislocation_mean_reversion", "market_id": "m-blocked", "token_id": "tok-blocked", "trade_side": "sell", "reference_price": 0.61, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 12000, "rule": []},
+            {"id": "h-live", "family": "spread_dislocation_mean_reversion", "market_id": "m-live", "token_id": "tok-live", "trade_side": "buy", "reference_price": 0.60, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 12000, "rule": []},
+        ]
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("conditional_token_balance_insufficient",))
+        return ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-2", reconciliation_status="accepted")
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=4711,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-blocked", "m-live"),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        polymarket_api_key="key",
+        polymarket_private_key="priv",
+        max_order_notional=2.0,
+        allocation_bankroll=4.0,
+        allocation_max_notional_per_market=2.0,
+        allocation_max_notional_per_family=4.0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        executor_max_live_submits_per_cycle=1,
+        executor_max_live_notional_per_cycle=10.0,
+        execution_min_adjusted_score=0.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert len(captured_requests) == 2
+    assert captured_requests[0].side == "sell"
+    assert captured_requests[1].side == "buy"
+    assert summary["live_submit_attempts_in_cycle"] == 1
+    assert summary["executions_submitted"] == 1
+    assert summary["executions_cycle_cap_blocked"] == 0
+    assert summary["execution_status_counts"] == {"blocked": 1, "submitted": 1}
+    assert summary["execution_reason_counts"].get("conditional_token_balance_insufficient", 0) == 1
+    assert summary["execution_reason_counts"].get("cycle_submit_cap_reached", 0) == 0
+
+
 def test_run_single_cycle_caps_real_submit_notional_per_cycle(tmp_path, monkeypatch) -> None:
     captured_requests = []
 
