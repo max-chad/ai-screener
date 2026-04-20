@@ -255,9 +255,9 @@ def _select_auto_allowlist_markets(
     if preferred_family_set:
         ranked.sort(
             key=lambda item: (
+                -item[1],
                 -(1 if item[4] > 0 else 0),
                 -item[4],
-                -item[1],
                 -item[2],
                 -item[5],
                 -item[3],

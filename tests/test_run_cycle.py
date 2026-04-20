@@ -672,7 +672,28 @@ def test_select_auto_allowlist_markets_fills_remaining_slots_outside_priority_fa
         preferred_families=("momentum_exhaustion_reversal",),
     )
 
-    assert selected == ("m-momentum", "m-spread")
+    assert selected == ("m-spread", "m-momentum")
+
+
+def test_select_auto_allowlist_markets_uses_priority_as_tiebreak_not_hard_override() -> None:
+    entries = [
+        DecisionJournalEntry(1, "h-momentum-1", "m-momentum", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", family="momentum_exhaustion_reversal"),
+        DecisionJournalEntry(2, "h-momentum-2", "m-momentum", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", family="momentum_exhaustion_reversal"),
+        DecisionJournalEntry(1, "h-spread-1", "m-spread", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", family="spread_dislocation_mean_reversion"),
+        DecisionJournalEntry(2, "h-spread-2", "m-spread", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", family="spread_dislocation_mean_reversion"),
+        DecisionJournalEntry(3, "h-spread-3", "m-spread", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", family="spread_dislocation_mean_reversion"),
+        DecisionJournalEntry(4, "h-spread-4", "m-spread", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", family="spread_dislocation_mean_reversion"),
+    ]
+
+    selected = _select_auto_allowlist_markets(
+        entries,
+        limit=1,
+        min_block_count=2,
+        window_cycles=0,
+        preferred_families=("momentum_exhaustion_reversal",),
+    )
+
+    assert selected == ("m-spread",)
 
 
 def test_select_auto_allowlist_markets_extends_tie_bucket_with_cap() -> None:
