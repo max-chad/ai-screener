@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+import sys
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+from src.live.polymarket_submitter import (
+    PolymarketSubmitterConfig,
+    SubmitterRequestError,
+    build_polymarket_submitter,
+)
+
+SIGNER_ADDRESS = "0x1111111111111111111111111111111111111111"
+FUNDER_ADDRESS = "0x2222222222222222222222222222222222222222"
+OTHER_ADDRESS = "0x3333333333333333333333333333333333333333"
+L1_PRIVATE_KEY = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+
+def _payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "market_id": "m-safe",
+        "token_id": "tok-1",
+        "side": "buy",
+        "notional": 2.0,
+        "client_order_id": "cid-1",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _requester_config(**overrides: object) -> PolymarketSubmitterConfig:
+    params = {
+        "api_key": "api-k",
+        "private_key": "api-secret",
+        "passphrase": "pass-k",
+        "address": SIGNER_ADDRESS,
+        "l1_private_key": L1_PRIVATE_KEY,
+    }
+    params.update(overrides)
+    return PolymarketSubmitterConfig(**params)
+
+
+def _install_fake_py_clob_client(monkeypatch, *, signer_address: str = SIGNER_ADDRESS) -> dict[str, object]:
+    captured: dict[str, object] = {}
+
+    package_mod = ModuleType("py_clob_client")
+    package_mod.__path__ = []
+    client_mod = ModuleType("py_clob_client.client")
+    clob_types_mod = ModuleType("py_clob_client.clob_types")
+    signer_mod = ModuleType("py_clob_client.signer")
+
+    class FakeApiCreds:
+        def __init__(self, api_key: str, api_secret: str, api_passphrase: str) -> None:
+            self.api_key = api_key
+            self.api_secret = api_secret
+            self.api_passphrase = api_passphrase
+
+    class FakeClobClient:
+        def __init__(self, **kwargs: object) -> None:
+            captured["client_init"] = kwargs
+
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def create_order(self, order_args: object, options: object = None) -> object:
+            return order_args
+
+        def post_order(self, order: object, orderType: object = None, post_only: bool = False) -> dict[str, str]:
+            return {"order_id": "ord-1"}
+
+        def get_order(self, order_id: str) -> dict[str, str]:
+            return {"status": "open"}
+
+    class FakeSigner:
+        def __init__(self, key: str, chain_id: int) -> None:
+            captured["signer_init"] = {"key": key, "chain_id": chain_id}
+
+        def address(self) -> str:
+            return signer_address
+
+    client_mod.ClobClient = FakeClobClient
+    clob_types_mod.ApiCreds = FakeApiCreds
+    clob_types_mod.OrderArgs = lambda **kwargs: kwargs
+    clob_types_mod.OrderType = SimpleNamespace(GTC="GTC")
+    signer_mod.Signer = FakeSigner
+
+    monkeypatch.setitem(sys.modules, "py_clob_client", package_mod)
+    monkeypatch.setitem(sys.modules, "py_clob_client.client", client_mod)
+    monkeypatch.setitem(sys.modules, "py_clob_client.clob_types", clob_types_mod)
+    monkeypatch.setitem(sys.modules, "py_clob_client.signer", signer_mod)
+    return captured
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        _payload(token_id=""),
+        _payload(token_id="none"),
+        _payload(side="hold"),
+        _payload(notional=0.0),
+        _payload(notional=float("nan")),
+    ],
+)
+def test_requester_submitter_blocks_invalid_payload_before_http(payload: dict[str, object]) -> None:
+    calls = {"n": 0}
+
+    def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    submitter = build_polymarket_submitter(_requester_config(requester=_requester))
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(payload)
+
+    assert excinfo.value.kind == "payload_invalid"
+    assert calls["n"] == 0
+
+
+def test_build_polymarket_submitter_requires_l1_private_key_for_clob_client(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_polymarket_submitter(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=SIGNER_ADDRESS,
+            )
+        )
+
+    assert excinfo.value.kind == "l1_private_key_missing"
+
+
+def test_build_polymarket_submitter_passes_signer_and_funder_split_to_clob_client(monkeypatch) -> None:
+    captured = _install_fake_py_clob_client(monkeypatch)
+
+    build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS.upper(),
+            funder_address=FUNDER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+        )
+    )
+
+    assert captured["signer_init"] == {"key": L1_PRIVATE_KEY, "chain_id": 137}
+    client_init = captured["client_init"]
+    assert client_init["chain_id"] == 137
+    assert client_init["key"] == L1_PRIVATE_KEY
+    assert client_init["funder"] == FUNDER_ADDRESS
+    creds = client_init["creds"]
+    assert creds.api_key == "api-k"
+    assert creds.api_secret == "api-secret"
+    assert creds.api_passphrase == "pass-k"
+
+
+def test_build_polymarket_submitter_rejects_signer_address_mismatch(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch, signer_address=SIGNER_ADDRESS)
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_polymarket_submitter(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=OTHER_ADDRESS,
+                l1_private_key=L1_PRIVATE_KEY,
+            )
+        )
+
+    assert excinfo.value.kind == "signer_address_mismatch"

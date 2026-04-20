@@ -94,6 +94,16 @@ def _normalize_token_id(raw: Any) -> str:
     return token_id
 
 
+def _normalize_notional(raw: Any) -> float:
+    try:
+        notional = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise SubmitterRequestError("payload_invalid", retriable=False) from exc
+    if not math.isfinite(notional) or notional <= 0.0:
+        raise SubmitterRequestError("payload_invalid", retriable=False)
+    return notional
+
+
 def _extract_price(raw: Any) -> float:
     candidates: list[Any] = []
     if isinstance(raw, dict):
@@ -132,6 +142,16 @@ def _extract_order_id(raw: Any) -> str:
 
 def _side_to_clob(side: str) -> str:
     return "BUY" if side == "buy" else "SELL"
+
+
+def _normalize_submit_payload(payload: dict[str, Any]) -> tuple[str, str, float, str]:
+    token_id = _normalize_token_id(payload.get("token_id"))
+    side = _normalize_side(payload.get("side"))
+    notional = _normalize_notional(payload.get("notional", 0.0))
+    client_order_id = str(payload.get("client_order_id", "")).strip()
+    if not client_order_id:
+        raise SubmitterRequestError("payload_invalid", retriable=False)
+    return token_id, side, notional, client_order_id
 
 
 def _build_l2_signature(secret: str, *, timestamp: int, method: str, path: str, body: bytes | None) -> str:
@@ -295,8 +315,13 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
         requester = config.requester
 
         def _submit_via_requester(payload: dict[str, Any]) -> dict[str, Any]:
-            client_order_id = str(payload.get("client_order_id", "")).strip()
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            token_id, side, notional, client_order_id = _normalize_submit_payload(payload)
+            normalized_payload = dict(payload)
+            normalized_payload["token_id"] = token_id
+            normalized_payload["side"] = side
+            normalized_payload["notional"] = notional
+            normalized_payload["client_order_id"] = client_order_id
+            body = json.dumps(normalized_payload, ensure_ascii=False).encode("utf-8")
             path = "/orders"
             headers = _auth_headers(
                 config,
@@ -322,18 +347,7 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
     order_args_factory, order_type = _build_order_args_factory(config)
 
     def _submit(payload: dict[str, Any]) -> dict[str, Any]:
-        token_id = _normalize_token_id(payload.get("token_id"))
-        side = _normalize_side(payload.get("side"))
-        client_order_id = str(payload.get("client_order_id", "")).strip()
-        if not client_order_id:
-            raise SubmitterRequestError("payload_invalid", retriable=False)
-
-        try:
-            notional = float(payload.get("notional", 0.0))
-        except (TypeError, ValueError) as exc:
-            raise SubmitterRequestError("payload_invalid", retriable=False) from exc
-        if not math.isfinite(notional) or notional <= 0.0:
-            raise SubmitterRequestError("payload_invalid", retriable=False)
+        token_id, side, notional, client_order_id = _normalize_submit_payload(payload)
 
         midpoint = _request_with_retry(lambda: client.get_midpoint(token_id), submit_policy)
         price = _extract_price(midpoint)

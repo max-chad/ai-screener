@@ -115,6 +115,98 @@ def test_executor_blocks_missing_token_id_in_live_canary() -> None:
         assert "token_id_missing" in result.reasons
 
 
+def test_executor_blocks_invalid_side_before_submit() -> None:
+    submit_calls = {"n": 0}
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        return {"status": "open"}
+
+    result = execute_live_order(
+        ExecutionRequest(
+            market_id="m-safe",
+            token_id="token-1",
+            side="hold",
+            notional=2.0,
+            client_order_id="cid-1",
+        ),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("trade_side_invalid",)
+    assert submit_calls["n"] == 0
+
+
+def test_executor_blocks_invalid_notional_before_submit() -> None:
+    for raw_notional in (0.0, -1.0, float("nan"), float("inf")):
+        submit_calls = {"n": 0}
+
+        def _submit(payload: dict[str, object]) -> dict[str, object]:
+            submit_calls["n"] += 1
+            return {"order_id": "ord-unexpected"}
+
+        result = execute_live_order(
+            ExecutionRequest(
+                market_id="m-safe",
+                token_id="token-1",
+                side="buy",
+                notional=raw_notional,
+                client_order_id="cid-1",
+            ),
+            config=PolymarketExecutionConfig(
+                enabled=True,
+                mode="live_canary",
+                dry_run=False,
+                api_key="k",
+                private_key="p",
+                passphrase="pp",
+                address="0x1111111111111111111111111111111111111111",
+                l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            ),
+            submitter=_submit,
+        )
+
+        assert result.submitted is False
+        assert result.status == "blocked"
+        assert "order_notional_invalid" in result.reasons
+        assert submit_calls["n"] == 0
+
+
+def test_executor_live_canary_requires_l1_signer_key_when_not_dry_run() -> None:
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+        ),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("credentials_missing",)
+
+
 def test_executor_uses_default_submitter_builder_when_not_injected(monkeypatch) -> None:
     called = {"build": 0, "submit": 0}
 

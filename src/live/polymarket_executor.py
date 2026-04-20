@@ -109,6 +109,13 @@ def _normalize_token_id(raw_token_id: Any) -> str:
     return token_id
 
 
+def _normalize_side(raw_side: Any) -> str:
+    side = str(raw_side or "").strip().lower()
+    if side not in {"buy", "sell"}:
+        return ""
+    return side
+
+
 def execute_live_order(
     request: ExecutionRequest,
     *,
@@ -160,6 +167,10 @@ def execute_live_order(
     if config.dry_run:
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
+    side = _normalize_side(request.side)
+    if not side:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("trade_side_invalid",))
+
     if (
         not config.api_key
         or not config.private_key
@@ -188,7 +199,7 @@ def execute_live_order(
     payload = {
         "market_id": request.market_id,
         "token_id": token_id,
-        "side": request.side,
+        "side": side,
         "notional": request.notional,
         "client_order_id": request.client_order_id,
     }
