@@ -8,6 +8,9 @@ import math
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 
 HttpRequester = Callable[[str, str, dict[str, str], bytes | None, float], dict[str, Any]]
 TimestampProvider = Callable[[], int]
@@ -41,6 +44,7 @@ ClientFactory = Callable[["PolymarketSubmitterConfig"], ClobClientLike]
 
 @dataclass(slots=True, frozen=True)
 class PolymarketSubmitterConfig:
+    gamma_base: str = "https://gamma-api.polymarket.com"
     clob_base: str = "https://clob.polymarket.com"
     timeout_seconds: float = 5.0
     api_key: str = ""
@@ -52,6 +56,7 @@ class PolymarketSubmitterConfig:
     chain_id: int = 137
     signature_type: int = 0
     requester: HttpRequester | None = None
+    transport_requester: HttpRequester | None = None
     client_factory: ClientFactory | None = None
     submit_max_attempts: int = 3
     reconcile_max_attempts: int = 3
@@ -102,6 +107,96 @@ def _normalize_notional(raw: Any) -> float:
     if not math.isfinite(notional) or notional <= 0.0:
         raise SubmitterRequestError("payload_invalid", retriable=False)
     return notional
+
+
+def _normalize_market_id(raw: Any) -> str:
+    market_id = str(raw or "").strip()
+    if not market_id or market_id.lower() in {"none", "null", "nan"}:
+        raise SubmitterRequestError("payload_invalid", retriable=False)
+    return market_id
+
+
+def _default_http_requester(
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    body: bytes | None,
+    timeout: float,
+) -> dict[str, Any]:
+    req = Request(url, data=body, headers=headers, method=method)
+    with urlopen(req, timeout=timeout) as resp:  # nosec - controlled outbound API calls only
+        raw = resp.read().decode("utf-8")
+    if not raw.strip():
+        return {}
+    parsed = json.loads(raw)
+    if isinstance(parsed, dict):
+        return parsed
+    if isinstance(parsed, list):
+        return {"data": parsed}
+    return {"raw": parsed}
+
+
+def _extract_market_token_ids(payload: Any) -> tuple[str, ...]:
+    if isinstance(payload, list):
+        market = next((row for row in payload if isinstance(row, dict)), {})
+    elif isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        market = next((row for row in payload.get("data", []) if isinstance(row, dict)), {})
+    elif isinstance(payload, dict):
+        market = payload
+    else:
+        market = {}
+
+    raw_tokens = market.get("clobTokenIds", market.get("clob_token_ids", []))
+    if isinstance(raw_tokens, str):
+        try:
+            loaded = json.loads(raw_tokens)
+            raw_tokens = loaded if isinstance(loaded, list) else []
+        except json.JSONDecodeError:
+            raw_tokens = []
+    if not isinstance(raw_tokens, list):
+        raw_tokens = []
+    tokens = [str(token).strip() for token in raw_tokens if str(token).strip()]
+    return tuple(dict.fromkeys(tokens))
+
+
+def _validate_market_token_membership(
+    config: PolymarketSubmitterConfig,
+    requester: HttpRequester,
+    *,
+    market_id: str,
+    token_id: str,
+) -> None:
+    response = requester(
+        "GET",
+        f"{config.gamma_base}/markets/{quote(market_id)}",
+        {
+            "Accept": "application/json",
+            "User-Agent": "hermes-ai-screener/1.0",
+        },
+        None,
+        config.timeout_seconds,
+    )
+    allowed_tokens = _extract_market_token_ids(response)
+    if not allowed_tokens:
+        raise SubmitterRequestError("market_token_unverified", retriable=False)
+    if token_id not in allowed_tokens:
+        raise SubmitterRequestError("token_market_mismatch", retriable=False)
+
+
+def _serialize_signed_order(order: Any, *, owner: str, order_type: Any, post_only: bool = False) -> bytes:
+    if hasattr(order, "dict") and callable(order.dict):
+        order_payload = order.dict()
+    elif isinstance(order, dict):
+        order_payload = order
+    else:
+        raise SubmitterRequestError("invalid_response", retriable=False)
+    body = {
+        "order": order_payload,
+        "owner": owner,
+        "orderType": order_type,
+        "postOnly": post_only,
+    }
+    return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
 def _extract_price(raw: Any) -> float:
@@ -229,6 +324,17 @@ def _classify_error(exc: Exception) -> SubmitterRequestError:
     if isinstance(exc, SubmitterRequestError):
         return exc
 
+    if isinstance(exc, HTTPError):
+        if exc.code == 429:
+            return SubmitterRequestError("rate_limited", retriable=True)
+        if exc.code >= 500:
+            return SubmitterRequestError("upstream_5xx", retriable=True)
+        if exc.code in {401, 403}:
+            return SubmitterRequestError("auth_rejected", retriable=False)
+        return SubmitterRequestError("upstream_4xx", retriable=False)
+    if isinstance(exc, URLError):
+        return SubmitterRequestError("network_timeout", retriable=True)
+
     try:
         from py_clob_client.exceptions import PolyApiException  # type: ignore
     except Exception:  # pragma: no cover - defensive import fallback.
@@ -311,43 +417,22 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
         backoff_seconds=config.submit_backoff_seconds,
     )
 
-    if config.requester is not None:
-        requester = config.requester
-
-        def _submit_via_requester(payload: dict[str, Any]) -> dict[str, Any]:
-            token_id, side, notional, client_order_id = _normalize_submit_payload(payload)
-            normalized_payload = dict(payload)
-            normalized_payload["token_id"] = token_id
-            normalized_payload["side"] = side
-            normalized_payload["notional"] = notional
-            normalized_payload["client_order_id"] = client_order_id
-            body = json.dumps(normalized_payload, ensure_ascii=False).encode("utf-8")
-            path = "/orders"
-            headers = _auth_headers(
-                config,
-                method="POST",
-                path=path,
-                body=body,
-                idempotency_key=client_order_id,
-            )
-            return _request_with_retry(
-                lambda: requester(
-                    "POST",
-                    f"{config.clob_base}{path}",
-                    headers,
-                    body,
-                    config.timeout_seconds,
-                ),
-                submit_policy,
-            )
-
-        return _submit_via_requester
-
     client = _build_clob_client(config)
     order_args_factory, order_type = _build_order_args_factory(config)
+    transport_requester = config.transport_requester or config.requester or _default_http_requester
 
     def _submit(payload: dict[str, Any]) -> dict[str, Any]:
+        market_id = _normalize_market_id(payload.get("market_id"))
         token_id, side, notional, client_order_id = _normalize_submit_payload(payload)
+        _request_with_retry(
+            lambda: _validate_market_token_membership(
+                config,
+                transport_requester,
+                market_id=market_id,
+                token_id=token_id,
+            ),
+            submit_policy,
+        )
 
         midpoint = _request_with_retry(lambda: client.get_midpoint(token_id), submit_policy)
         price = _extract_price(midpoint)
@@ -363,7 +448,25 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
             nonce=_derive_nonce(client_order_id),
         )
         order = _request_with_retry(lambda: client.create_order(order_args), submit_policy)
-        response = _request_with_retry(lambda: client.post_order(order, orderType=order_type), submit_policy)
+        body = _serialize_signed_order(order, owner=config.api_key, order_type=order_type, post_only=False)
+        order_path = "/order"
+        headers = _auth_headers(
+            config,
+            method="POST",
+            path=order_path,
+            body=body,
+            idempotency_key=client_order_id,
+        )
+        response = _request_with_retry(
+            lambda: transport_requester(
+                "POST",
+                f"{config.clob_base}{order_path}",
+                headers,
+                body,
+                config.timeout_seconds,
+            ),
+            submit_policy,
+        )
 
         if isinstance(response, dict):
             normalized = dict(response)

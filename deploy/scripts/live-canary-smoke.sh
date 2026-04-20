@@ -26,6 +26,11 @@ echo "[smoke] python runtime: $PYTHON_BIN"
 
 bash "$ROOT_DIR/deploy/scripts/live-canary-preflight.sh"
 
+if [[ "${AI_SCREENER_EXECUTOR_DRY_RUN:-true}" == "false" && "${AI_SCREENER_ALLOW_LIVE_SMOKE:-false}" != "true" ]]; then
+  echo "[smoke] ERROR: refusing live smoke with AI_SCREENER_EXECUTOR_DRY_RUN=false; set AI_SCREENER_ALLOW_LIVE_SMOKE=true to override" >&2
+  exit 1
+fi
+
 RUN_ID="$(date +%s)"
 STORAGE_DIR="${AI_SCREENER_STORAGE_DIR:-/tmp/ai-screener-canary-${RUN_ID}/storage}"
 ARTIFACTS_DIR="${AI_SCREENER_ARTIFACTS_DIR:-/tmp/ai-screener-canary-${RUN_ID}/artifacts}"

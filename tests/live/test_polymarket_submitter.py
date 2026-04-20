@@ -31,11 +31,16 @@ def _payload(**overrides: object) -> dict[str, object]:
 
 def _requester_config(**overrides: object) -> PolymarketSubmitterConfig:
     params = {
-        "api_key": "api-k",
+        "api_key": "***",
         "private_key": "api-secret",
         "passphrase": "pass-k",
         "address": SIGNER_ADDRESS,
         "l1_private_key": L1_PRIVATE_KEY,
+        "client_factory": lambda _config: SimpleNamespace(
+            get_midpoint=lambda token_id: {"mid": 0.5},
+            create_order=lambda order_args, options=None: order_args,
+            get_order=lambda order_id: {"status": "open"},
+        ),
     }
     params.update(overrides)
     return PolymarketSubmitterConfig(**params)
@@ -174,3 +179,98 @@ def test_build_polymarket_submitter_rejects_signer_address_mismatch(monkeypatch)
         )
 
     assert excinfo.value.kind == "signer_address_mismatch"
+
+
+def test_signed_submitter_posts_http_order_with_idempotency_header(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    calls: list[tuple[str, str, dict[str, str], object | None]] = []
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        payload = body.decode("utf-8") if body else None
+        calls.append((method, url, headers, payload))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            return {"order_id": "ord-transport"}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+        )
+    )
+
+    response = submitter(_payload())
+
+    assert response["order_id"] == "ord-transport"
+    assert len(calls) == 2
+    assert calls[0][0] == "GET"
+    assert calls[1][0] == "POST"
+    post_headers = calls[1][2]
+    assert post_headers["X-Idempotency-Key"] == "cid-1"
+    assert post_headers["POLY_API_KEY"] == "api-k"
+    assert post_headers["POLY_PASSPHRASE"] == "pass-k"
+    assert post_headers["POLY_SIGNATURE"]
+    assert '"order"' in str(calls[1][3])
+    assert '"owner":"api-k"' in str(calls[1][3])
+
+
+def test_signed_submitter_blocks_token_market_mismatch_before_post(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    calls: list[tuple[str, str]] = []
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["other-token"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload())
+
+    assert excinfo.value.kind == "token_market_mismatch"
+    assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
+
+
+def test_signed_submitter_blocks_when_market_tokens_cannot_be_verified(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    calls: list[tuple[str, str]] = []
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": []}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload())
+
+    assert excinfo.value.kind == "market_token_unverified"
+    assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]

@@ -24,6 +24,20 @@ def _request() -> ExecutionRequest:
     )
 
 
+def _fake_client_factory(_config):
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def create_order(self, order_args, options=None):
+            return order_args
+
+        def get_order(self, order_id: str) -> dict[str, str]:
+            return {"status": "open"}
+
+    return _FakeClient()
+
+
 def test_executor_blocks_when_disabled() -> None:
     result = execute_live_order(
         _request(),
@@ -256,15 +270,16 @@ def test_executor_reconciles_submitted_order_status() -> None:
 
 
 def test_build_polymarket_submitter_sets_idempotency_header() -> None:
-    captured: dict[str, object] = {}
+    calls: list[tuple[str, str, dict[str, str], str | None]] = []
 
     def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
-        captured["method"] = method
-        captured["url"] = url
-        captured["headers"] = headers
-        captured["body"] = body.decode("utf-8") if body else None
-        captured["timeout"] = timeout
-        return {"order_id": "ord-9"}
+        payload = body.decode("utf-8") if body else None
+        calls.append((method, url, headers, payload))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            return {"order_id": "ord-9"}
+        raise AssertionError(f"unexpected request {method} {url}")
 
     submitter = build_polymarket_submitter(
         PolymarketSubmitterConfig(
@@ -275,6 +290,7 @@ def test_build_polymarket_submitter_sets_idempotency_header() -> None:
             address="0x1111111111111111111111111111111111111111",
             l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
             requester=_requester,
+            client_factory=_fake_client_factory,
         )
     )
 
@@ -289,9 +305,10 @@ def test_build_polymarket_submitter_sets_idempotency_header() -> None:
     )
 
     assert response["order_id"] == "ord-9"
-    assert captured["method"] == "POST"
-    assert str(captured["url"]).endswith("/orders")
-    headers = captured["headers"]
+    assert calls[0][0] == "GET"
+    assert calls[1][0] == "POST"
+    assert calls[1][1].endswith("/order")
+    headers = calls[1][2]
     assert headers["X-Idempotency-Key"] == "cid-xyz"
     assert headers["POLY_API_KEY"] == "api-k"
     assert headers["POLY_TIMESTAMP"]
@@ -324,11 +341,14 @@ def test_executor_keeps_submission_but_marks_reconcile_error() -> None:
 
 
 def test_build_polymarket_submitter_retries_transient_failures() -> None:
-    calls = {"n": 0}
+    calls = {"post": 0, "get": 0}
 
     def _flaky_requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
-        calls["n"] += 1
-        if calls["n"] < 3:
+        if method == "GET":
+            calls["get"] += 1
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        calls["post"] += 1
+        if calls["post"] < 3:
             raise RuntimeError("transient")
         return {"order_id": "ord-retry"}
 
@@ -340,6 +360,7 @@ def test_build_polymarket_submitter_retries_transient_failures() -> None:
             address="0x1111111111111111111111111111111111111111",
             l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
             requester=_flaky_requester,
+            client_factory=_fake_client_factory,
             submit_max_attempts=3,
             submit_backoff_seconds=0.0,
         )
@@ -355,13 +376,15 @@ def test_build_polymarket_submitter_retries_transient_failures() -> None:
     response = submitter(payload)
 
     assert response["order_id"] == "ord-retry"
-    assert calls["n"] == 3
+    assert calls == {"get": 1, "post": 3}
 
 
 def test_build_polymarket_submitter_adds_signature_headers() -> None:
     captured: dict[str, object] = {}
 
     def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET":
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
         captured["headers"] = headers
         return {"order_id": "ord-signed"}
 
@@ -373,6 +396,7 @@ def test_build_polymarket_submitter_adds_signature_headers() -> None:
             address="0x1111111111111111111111111111111111111111",
             l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
             requester=_requester,
+            client_factory=_fake_client_factory,
             timestamp_provider=lambda: 1700000000,
         )
     )
@@ -430,11 +454,15 @@ def test_executor_trips_burst_kill_switch_after_repeated_errors() -> None:
 def test_submitter_uses_separate_retry_policies_for_submit_and_reconcile() -> None:
     submit_calls = {"n": 0}
     reconcile_calls = {"n": 0}
+    market_calls = {"n": 0}
 
     def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
         if method == "POST":
             submit_calls["n"] += 1
             return {"order_id": "ord-ok"}
+        if url.endswith("/markets/m-safe"):
+            market_calls["n"] += 1
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
         reconcile_calls["n"] += 1
         if reconcile_calls["n"] < 4:
             raise RuntimeError("reconcile transient")
@@ -443,10 +471,11 @@ def test_submitter_uses_separate_retry_policies_for_submit_and_reconcile() -> No
     cfg = PolymarketSubmitterConfig(
         api_key="api-k",
         private_key="pk-k",
-            passphrase="pass-k",
-            address="0x1111111111111111111111111111111111111111",
-            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        passphrase="pass-k",
+        address="0x1111111111111111111111111111111111111111",
+        l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         requester=_requester,
+        client_factory=_fake_client_factory,
         submit_max_attempts=1,
         reconcile_max_attempts=4,
         submit_backoff_seconds=0.0,
@@ -469,6 +498,7 @@ def test_submitter_uses_separate_retry_policies_for_submit_and_reconcile() -> No
     assert submit_resp["order_id"] == "ord-ok"
     assert reconcile_resp["status"] == "open"
     assert submit_calls["n"] == 1
+    assert market_calls["n"] == 1
     assert reconcile_calls["n"] == 4
 
 
