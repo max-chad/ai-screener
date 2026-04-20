@@ -193,18 +193,17 @@ def _select_auto_allowlist_markets(
 
     block_cycle_counts: Counter[str] = Counter()
     hypothesis_block_counts: Counter[str] = Counter()
+    preferred_cycle_counts: Counter[str] = Counter()
+    preferred_hypothesis_counts: Counter[str] = Counter()
     latest_cycle_by_market: dict[str, int] = {}
     seen_market_cycles: set[tuple[str, int]] = set()
+    seen_preferred_market_cycles: set[tuple[str, int]] = set()
     for entry in entries:
         cycle_id = int(getattr(entry, "cycle_id", 0) or 0)
         if eligible_cycles is not None and cycle_id not in eligible_cycles:
             continue
         if str(getattr(entry, "decision", "")).strip().lower() != "promote":
             continue
-        if preferred_family_set:
-            entry_family = str(getattr(entry, "family", "")).strip().lower()
-            if entry_family not in preferred_family_set:
-                continue
         if bool(getattr(entry, "live_allowed", False)):
             continue
         reasons = set(_split_reason_tokens(getattr(entry, "live_reason", "")))
@@ -214,11 +213,22 @@ def _select_auto_allowlist_markets(
         if not market_id:
             continue
 
+        entry_family = str(getattr(entry, "family", "")).strip().lower()
+        is_preferred_family = bool(preferred_family_set) and entry_family in preferred_family_set
+
         hypothesis_block_counts[market_id] += 1
+        if is_preferred_family:
+            preferred_hypothesis_counts[market_id] += 1
+
         market_cycle_key = (market_id, cycle_id)
         if market_cycle_key not in seen_market_cycles:
             seen_market_cycles.add(market_cycle_key)
             block_cycle_counts[market_id] += 1
+
+        if is_preferred_family and market_cycle_key not in seen_preferred_market_cycles:
+            seen_preferred_market_cycles.add(market_cycle_key)
+            preferred_cycle_counts[market_id] += 1
+
         latest_cycle_by_market[market_id] = max(latest_cycle_by_market.get(market_id, 0), cycle_id)
 
     ranked = [
@@ -227,11 +237,26 @@ def _select_auto_allowlist_markets(
             cycle_count,
             latest_cycle_by_market.get(market_id, 0),
             hypothesis_block_counts.get(market_id, 0),
+            preferred_cycle_counts.get(market_id, 0),
+            preferred_hypothesis_counts.get(market_id, 0),
         )
         for market_id, cycle_count in block_cycle_counts.items()
         if cycle_count >= min_hits
     ]
-    ranked.sort(key=lambda item: (-item[1], -item[2], -item[3], item[0]))
+    if preferred_family_set:
+        ranked.sort(
+            key=lambda item: (
+                -(1 if item[4] > 0 else 0),
+                -item[4],
+                -item[1],
+                -item[2],
+                -item[5],
+                -item[3],
+                item[0],
+            )
+        )
+    else:
+        ranked.sort(key=lambda item: (-item[1], -item[2], -item[3], item[0]))
     if not ranked:
         return ()
 
