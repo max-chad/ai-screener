@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT_DIR"
+
 MODE="${AI_SCREENER_EXECUTION_MODE:-live_canary}"
 DRY_RUN="${AI_SCREENER_EXECUTOR_DRY_RUN:-true}"
 LIVE_ENABLED="${AI_SCREENER_LIVE_ENABLED:-false}"
@@ -26,8 +29,8 @@ info() {
 
 PYTHON_BIN="${AI_SCREENER_PYTHON_BIN:-}"
 if [[ -z "$PYTHON_BIN" ]]; then
-  if [[ -x ".venv/bin/python" ]]; then
-    PYTHON_BIN=".venv/bin/python"
+  if [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then
+    PYTHON_BIN="$ROOT_DIR/.venv/bin/python"
   elif [[ -x "/opt/ai-screener/.venv/bin/python" ]]; then
     PYTHON_BIN="/opt/ai-screener/.venv/bin/python"
   elif [[ -x "/opt/repos/ai-screener/.venv/bin/python" ]]; then
@@ -38,6 +41,7 @@ if [[ -z "$PYTHON_BIN" ]]; then
     fail "python not found in PATH"
   fi
 fi
+export AI_SCREENER_PYTHON_BIN="$PYTHON_BIN"
 
 info "python runtime: $PYTHON_BIN"
 

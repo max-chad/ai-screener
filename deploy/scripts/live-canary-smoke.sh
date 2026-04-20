@@ -4,6 +4,26 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
+PYTHON_BIN="${AI_SCREENER_PYTHON_BIN:-}"
+if [[ -z "$PYTHON_BIN" ]]; then
+  if [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then
+    PYTHON_BIN="$ROOT_DIR/.venv/bin/python"
+  elif [[ -x "/opt/ai-screener/.venv/bin/python" ]]; then
+    PYTHON_BIN="/opt/ai-screener/.venv/bin/python"
+  elif [[ -x "/opt/repos/ai-screener/.venv/bin/python" ]]; then
+    PYTHON_BIN="/opt/repos/ai-screener/.venv/bin/python"
+  elif command -v python >/dev/null 2>&1; then
+    PYTHON_BIN="$(command -v python)"
+  else
+    echo "[smoke] ERROR: python not found in PATH" >&2
+    exit 1
+  fi
+fi
+export AI_SCREENER_PYTHON_BIN="$PYTHON_BIN"
+export AI_SCREENER_EXECUTION_MODE="${AI_SCREENER_EXECUTION_MODE:-live_canary}"
+
+echo "[smoke] python runtime: $PYTHON_BIN"
+
 bash "$ROOT_DIR/deploy/scripts/live-canary-preflight.sh"
 
 RUN_ID="$(date +%s)"
@@ -20,10 +40,10 @@ export AI_SCREENER_MARKET_LIMIT="$MARKET_LIMIT"
 mkdir -p "$STORAGE_DIR" "$ARTIFACTS_DIR"
 
 echo "[smoke] running one canary cycle"
-RAW_OUTPUT="$(PYTHONPATH=. python -m src.run_cycle)"
+RAW_OUTPUT="$(PYTHONPATH=. "$PYTHON_BIN" -m src.run_cycle)"
 echo "[smoke] cycle output: $RAW_OUTPUT"
 
-python - <<'PY' "$RAW_OUTPUT" "$ARTIFACTS_DIR" "$CYCLE_ID"
+"$PYTHON_BIN" - <<'PY' "$RAW_OUTPUT" "$ARTIFACTS_DIR" "$CYCLE_ID"
 import json
 import sys
 from pathlib import Path
