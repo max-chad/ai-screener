@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from src.semantics import assess_resolution_risk
 from src.signals.features import MarketFeature
 
 
@@ -403,6 +404,12 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
         if not snap.market_id:
             continue
         market = bundle.get("market") if isinstance(bundle.get("market"), dict) else {}
+        resolution_risk = assess_resolution_risk(
+            question=str(market.get("question", "") or "").strip(),
+            rules_text=str(market.get("rules_text", "") or "").strip(),
+            resolution_source=str(market.get("resolution_source", "") or "").strip(),
+            end_date=str(market.get("end_date", "") or "").strip(),
+        )
         features.append(
             MarketFeature(
                 market_id=snap.market_id,
@@ -417,6 +424,10 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
                 event_title=str(market.get("event_title", "") or "").strip(),
                 neg_risk=_to_bool(market.get("neg_risk", False)),
                 neg_risk_augmented=_to_bool(market.get("neg_risk_augmented", False)),
+                semantic_risk_score=resolution_risk.score,
+                semantic_risk_level=resolution_risk.level,
+                semantic_risk_flags=resolution_risk.flags,
+                semantic_risk_blocked=resolution_risk.blocked,
                 reference_price=snap.reference_price,
                 volume=snap.volume,
                 oracle_lag_seconds=snap.oracle_lag_seconds,

@@ -22,6 +22,10 @@ class HypothesisRule:
     event_title: str
     neg_risk: bool
     neg_risk_augmented: bool
+    semantic_risk_score: float
+    semantic_risk_level: str
+    semantic_risk_flags: tuple[str, ...]
+    semantic_risk_blocked: bool
     trade_side: str
     signal_strength: float
     reference_price: float
@@ -156,6 +160,10 @@ def _append_rule(
             event_title=feature.event_title,
             neg_risk=feature.neg_risk,
             neg_risk_augmented=feature.neg_risk_augmented,
+            semantic_risk_score=feature.semantic_risk_score,
+            semantic_risk_level=feature.semantic_risk_level,
+            semantic_risk_flags=feature.semantic_risk_flags,
+            semantic_risk_blocked=feature.semantic_risk_blocked,
             trade_side=_infer_trade_side(family, feature),
             signal_strength=_signal_strength(family, feature, thresholds=thresholds),
             reference_price=float(feature.reference_price or 0.0),
@@ -322,6 +330,10 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "event_title": h.event_title,
             "neg_risk": h.neg_risk,
             "neg_risk_augmented": h.neg_risk_augmented,
+            "semantic_risk_score": h.semantic_risk_score,
+            "semantic_risk_level": h.semantic_risk_level,
+            "semantic_risk_flags": list(h.semantic_risk_flags),
+            "semantic_risk_blocked": h.semantic_risk_blocked,
             "trade_side": h.trade_side,
             "signal_strength": h.signal_strength,
             "reference_price": h.reference_price,

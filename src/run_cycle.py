@@ -399,6 +399,16 @@ def _bool_string(raw: Any, default: bool = False) -> str:
     return "true" if _safe_bool(raw, default=default) else "false"
 
 
+def _string_list(raw: Any) -> tuple[str, ...]:
+    if isinstance(raw, str):
+        values = [item.strip() for item in raw.split(",")]
+    elif isinstance(raw, (list, tuple, set)):
+        values = [str(item).strip() for item in raw]
+    else:
+        return ()
+    return tuple(item for item in values if item)
+
+
 def _int_env(name: str, default: int) -> int:
     raw = os.getenv(name)
     if raw is None:
@@ -844,11 +854,22 @@ def _build_hypotheses(
         volume = _safe_float(row.get("volume", 0.0), 0.0)
         trade_side = str(row.get("trade_side", "")).strip().lower()
         order_notional = _positive_or_default(row.get("order_notional", 1.0), 1.0)
+        semantic_risk_score = _safe_float(row.get("semantic_risk_score", 0.0), 0.0)
+        semantic_risk_level = str(row.get("semantic_risk_level", "low") or "low").strip().lower() or "low"
+        semantic_risk_flags = _string_list(row.get("semantic_risk_flags", ()))
+        semantic_risk_blocked = _safe_bool(row.get("semantic_risk_blocked", False), default=False)
+        if semantic_risk_blocked:
+            confidence = 0.0
+        elif semantic_risk_score > 0.0:
+            confidence = max(0.0, confidence * (1.0 - min(0.35, semantic_risk_score * 0.35)))
+        rationale = f"scanner family={family}"
+        if semantic_risk_level != "low" or semantic_risk_flags:
+            rationale = f"{rationale}; semantic_risk={semantic_risk_level}"
         seed.append(
             Hypothesis(
                 hypothesis_id=hypothesis_id,
                 title=f"{family} on {market_id or 'unknown-market'}",
-                rationale=f"scanner family={family}",
+                rationale=rationale,
                 confidence=confidence,
                 metadata={
                     "market_id": market_id,
@@ -863,6 +884,10 @@ def _build_hypotheses(
                     "event_title": str(row.get("event_title", "") or "").strip(),
                     "neg_risk": _bool_string(row.get("neg_risk", False)),
                     "neg_risk_augmented": _bool_string(row.get("neg_risk_augmented", False)),
+                    "semantic_risk_score": f"{semantic_risk_score:g}",
+                    "semantic_risk_level": semantic_risk_level,
+                    "semantic_risk_flags": ",".join(semantic_risk_flags),
+                    "semantic_risk_blocked": _bool_string(semantic_risk_blocked),
                     "family": family,
                     "trade_side": trade_side,
                     "reference_price": str(row.get("reference_price", reference_price)),
@@ -1471,10 +1496,18 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     promoted_live_allow_rate = round(live_allowed / len(record.promoted), 6) if record.promoted else 0.0
     execution_rows = list(zip(execution_results, execution_result_sides, strict=True))
     execution_reasons = sorted({reason for row, _ in execution_rows for reason in row.reasons})
+    semantic_risk_flag_counts: Counter[str] = Counter()
+    semantic_risk_blocked_candidates = 0
+    for row in scanned:
+        semantic_risk_flag_counts.update(_string_list(row.get("semantic_risk_flags", ())))
+        if _safe_bool(row.get("semantic_risk_blocked", False), default=False):
+            semantic_risk_blocked_candidates += 1
 
     summary = {
         "cycle_id": record.cycle_id,
         "scanned_hypotheses": len(scanned),
+        "semantic_risk_blocked_candidates": semantic_risk_blocked_candidates,
+        "semantic_risk_flag_counts": dict(sorted(semantic_risk_flag_counts.items())),
         "proposed": len(record.proposed),
         "decisions": len(record.decisions),
         "promoted": len(record.promoted),

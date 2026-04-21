@@ -103,6 +103,33 @@ def test_build_hypotheses_propagates_semantic_market_metadata() -> None:
     assert built[0].metadata["neg_risk_augmented"] == "false"
 
 
+def test_build_hypotheses_fail_closes_semantic_risk_blocked_rows() -> None:
+    rows = [
+        {
+            "id": "h-risk",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-risk",
+            "token_id": "tok-risk",
+            "trade_side": "buy",
+            "signal_strength": 0.95,
+            "semantic_risk_score": 0.82,
+            "semantic_risk_level": "blocked",
+            "semantic_risk_flags": ["rules_missing", "resolution_source_missing"],
+            "semantic_risk_blocked": True,
+            "rule": [],
+        }
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 1
+    assert built[0].confidence == 0.0
+    assert built[0].metadata["semantic_risk_score"] == "0.82"
+    assert built[0].metadata["semantic_risk_level"] == "blocked"
+    assert built[0].metadata["semantic_risk_flags"] == "rules_missing,resolution_source_missing"
+    assert built[0].metadata["semantic_risk_blocked"] == "true"
+
+
 def test_build_hypotheses_uses_scan_order_notional_with_safe_fallback() -> None:
     rows = [
         {
@@ -341,6 +368,53 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert "regime_reasons" in payload
     assert "regime_reason_counts" in payload
     assert "drift_reason_counts" in payload
+
+
+def test_run_single_cycle_reports_semantic_risk_counts(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-risk",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-risk",
+                "semantic_risk_score": 0.82,
+                "semantic_risk_level": "blocked",
+                "semantic_risk_flags": ["rules_missing", "resolution_source_missing"],
+                "semantic_risk_blocked": True,
+                "rule": [],
+            },
+            {
+                "id": "h-safe",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-safe",
+                "semantic_risk_score": 0.0,
+                "semantic_risk_level": "low",
+                "semantic_risk_flags": [],
+                "semantic_risk_blocked": False,
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            market_limit=5,
+            cycle_id=77,
+            enable_live=False,
+            kill_switch=True,
+            max_order_notional=2.0,
+            allowed_markets=("m-safe", "m-risk"),
+        )
+    )
+
+    assert summary["semantic_risk_blocked_candidates"] == 1
+    assert summary["semantic_risk_flag_counts"] == {
+        "resolution_source_missing": 1,
+        "rules_missing": 1,
+    }
 
 
 def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:

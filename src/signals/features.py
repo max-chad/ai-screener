@@ -16,6 +16,10 @@ class MarketFeature:
     event_title: str = ""
     neg_risk: bool = False
     neg_risk_augmented: bool = False
+    semantic_risk_score: float = 0.0
+    semantic_risk_level: str = "low"
+    semantic_risk_flags: tuple[str, ...] = ()
+    semantic_risk_blocked: bool = False
     reference_price: float | None = None
     volume: float | None = None
     oracle_lag_seconds: float | None = None

@@ -104,3 +104,26 @@ def test_generate_hypotheses_emits_direction_and_signal_strength_when_inferable(
     assert row["liquidity_score"] == 0.6
     assert row["volume"] == 15000
     assert 0.0 < row["signal_strength"] <= 1.0
+
+
+def test_generate_hypotheses_propagates_semantic_risk_metadata() -> None:
+    out = generate_hypotheses(
+        [
+            MarketFeature(
+                market_id="m-risk",
+                token_id="tok-risk",
+                oracle_lag_seconds=180,
+                semantic_risk_score=0.82,
+                semantic_risk_level="blocked",
+                semantic_risk_flags=("rules_missing", "resolution_source_missing"),
+                semantic_risk_blocked=True,
+            )
+        ]
+    )
+
+    assert len(out) == 1
+    row = out[0]
+    assert row["semantic_risk_score"] == 0.82
+    assert row["semantic_risk_level"] == "blocked"
+    assert row["semantic_risk_flags"] == ["rules_missing", "resolution_source_missing"]
+    assert row["semantic_risk_blocked"] is True

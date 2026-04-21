@@ -225,3 +225,29 @@ def test_parse_market_features_propagate_semantic_market_metadata() -> None:
     assert features[0].event_title == "Event title"
     assert features[0].neg_risk is True
     assert features[0].neg_risk_augmented is False
+
+
+def test_parse_market_features_assesses_resolution_risk_from_semantic_fields() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-risk",
+                "question": "Will candidate X win?",
+                "rules_text": "",
+                "resolution_source": "",
+                "end_date": "",
+                "outcome_prices": ["0.5", "0.5"],
+            },
+            "midpoint": 0.5,
+            "spread": 0.01,
+        }
+    ]
+
+    features = parse_market_features(bundles)
+
+    assert len(features) == 1
+    assert features[0].semantic_risk_blocked is True
+    assert features[0].semantic_risk_level == "blocked"
+    assert "rules_missing" in features[0].semantic_risk_flags
+    assert "resolution_source_missing" in features[0].semantic_risk_flags
+    assert features[0].semantic_risk_score >= 0.7
