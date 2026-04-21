@@ -696,6 +696,28 @@ def test_select_auto_allowlist_markets_uses_priority_as_tiebreak_not_hard_overri
     assert selected == ("m-spread",)
 
 
+def test_select_auto_allowlist_markets_backfills_stale_slots_with_current_promoted_markets() -> None:
+    entries = [
+        DecisionJournalEntry(1, "h-stale-a-1", "m-stale-a", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-stale-a-2", "m-stale-a", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(3, "h-stale-a-3", "m-stale-a", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(4, "h-stale-b-1", "m-stale-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(5, "h-stale-b-2", "m-stale-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(1, "h-live-1", "m-live", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+        DecisionJournalEntry(2, "h-live-2", "m-live", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
+    ]
+
+    selected = _select_auto_allowlist_markets(
+        entries,
+        limit=2,
+        min_block_count=2,
+        window_cycles=0,
+        current_promoted_markets=("m-live",),
+    )
+
+    assert selected == ("m-stale-a", "m-live")
+
+
 def test_select_auto_allowlist_markets_extends_tie_bucket_with_cap() -> None:
     entries = [
         DecisionJournalEntry(1, "h-a1", "m-a", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted"),
@@ -920,6 +942,65 @@ def test_run_single_cycle_auto_allowlist_skips_static_overlap_and_keeps_net_new_
     assert summary["auto_allowlist_markets"] == ["m-new"]
     assert summary["effective_allowed_markets"] == ["m-static", "m-new"]
     assert summary["live_allowed"] == 1
+
+
+def test_run_single_cycle_auto_allowlist_replaces_stale_slots_with_current_promoted_markets(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(1, "h-stale-a-1", "m-stale-a", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted", token_id="tok-stale-a", trade_side="buy", reference_price=0.45),
+            DecisionJournalEntry(2, "h-stale-a-2", "m-stale-a", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted", token_id="tok-stale-a", trade_side="buy", reference_price=0.46),
+            DecisionJournalEntry(3, "h-stale-a-3", "m-stale-a", "promote", "ok", 0.84, 0.84, "ok", False, live_reason="market_not_allowlisted", token_id="tok-stale-a", trade_side="buy", reference_price=0.47),
+            DecisionJournalEntry(4, "h-stale-b-1", "m-stale-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", token_id="tok-stale-b", trade_side="buy", reference_price=0.48),
+            DecisionJournalEntry(5, "h-stale-b-2", "m-stale-b", "promote", "ok", 0.83, 0.83, "ok", False, live_reason="market_not_allowlisted", token_id="tok-stale-b", trade_side="buy", reference_price=0.49),
+            DecisionJournalEntry(1, "h-live-1", "m-live", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", token_id="tok-live", trade_side="buy", reference_price=0.45),
+            DecisionJournalEntry(2, "h-live-2", "m-live", "promote", "ok", 0.82, 0.82, "ok", False, live_reason="market_not_allowlisted", token_id="tok-live", trade_side="buy", reference_price=0.46),
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-live",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-live",
+                "token_id": "tok-live",
+                "trade_side": "buy",
+                "reference_price": 0.5,
+                "signal_strength": 0.92,
+                "liquidity_score": 0.8,
+                "volume": 10000,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=572,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=(),
+        auto_allowlist_size=2,
+        auto_allowlist_tie_extension_limit=0,
+        auto_allowlist_window_cycles=10,
+        auto_allowlist_min_block_count=2,
+        dynamic_allowlist_size=0,
+        feedback_min_samples=1,
+        promote_threshold=0.76,
+        monitor_threshold=0.4,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["auto_allowlist_markets"] == ["m-stale-a", "m-live"]
+    assert summary["effective_allowed_markets"] == ["m-stale-a", "m-live"]
+    assert summary["live_allowed"] == 1
+    assert summary["live_block_reason_counts"] == {}
 
 
 def test_run_single_cycle_auto_allowlist_prioritizes_configured_family(tmp_path, monkeypatch) -> None:

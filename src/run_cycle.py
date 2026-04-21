@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from src.agents.coordinator import Coordinator
+from src.agents.coordinator import Coordinator, _build_drift_decision, _build_regime_inputs
 from src.agents.discovery_agent import DiscoveryAgent, Hypothesis
 from src.agents.governance import GovernancePolicy
 from src.agents.validation_agent import ValidationAgent, ValidationPolicy
@@ -37,6 +37,7 @@ from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
 from src.validation.calibration import CalibrationConfig
 from src.validation.feedback import FeedbackStats, FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
+from src.validation.regime_guardrails import evaluate_regime_state
 
 
 @dataclass(slots=True, frozen=True)
@@ -173,6 +174,7 @@ def _select_auto_allowlist_markets(
     near_cutoff_limit: int = 0,
     preferred_families: tuple[str, ...] = (),
     excluded_markets: tuple[str, ...] = (),
+    current_promoted_markets: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     max_markets = max(0, int(limit))
     if max_markets <= 0:
@@ -190,6 +192,11 @@ def _select_auto_allowlist_markets(
     excluded_market_set = {
         str(market).strip()
         for market in excluded_markets
+        if str(market).strip()
+    }
+    current_promoted_market_set = {
+        str(market).strip()
+        for market in current_promoted_markets
         if str(market).strip()
     }
     trailing_cycles = max(0, int(window_cycles))
@@ -297,7 +304,72 @@ def _select_auto_allowlist_markets(
             selected_count += 1
             near_cutoff_budget -= 1
 
-    return tuple(market_id for market_id, *_ in ranked[:selected_count])
+    ranked_selection = ranked[:selected_count]
+    if not current_promoted_market_set:
+        return tuple(market_id for market_id, *_ in ranked_selection)
+
+    selected_market_ids: set[str] = set()
+    for market_id, *_ in ranked:
+        if market_id not in current_promoted_market_set:
+            continue
+        selected_market_ids.add(market_id)
+        if len(selected_market_ids) >= selected_count:
+            break
+    if len(selected_market_ids) < selected_count:
+        for market_id, *_ in ranked_selection:
+            selected_market_ids.add(market_id)
+            if len(selected_market_ids) >= selected_count:
+                break
+
+    final_selected: list[str] = []
+    for market_id, *_ in ranked:
+        if market_id not in selected_market_ids:
+            continue
+        final_selected.append(market_id)
+        if len(final_selected) >= selected_count:
+            break
+    return tuple(final_selected)
+
+
+def _predict_current_promoted_markets(
+    hypotheses: list[Hypothesis],
+    *,
+    promote_threshold: float,
+    governance_policy: GovernancePolicy | None,
+    regime_metrics: dict[str, float],
+    drift_metrics: dict[str, float],
+    daily_drawdown_bps: float = 0.0,
+) -> tuple[str, ...]:
+    if not hypotheses:
+        return ()
+
+    regime_decision = evaluate_regime_state(_build_regime_inputs(regime_metrics))
+    if governance_policy is not None:
+        if regime_decision.state != "ok":
+            return ()
+        if daily_drawdown_bps > governance_policy.max_daily_drawdown_bps:
+            return ()
+
+    drift_decision = _build_drift_decision(drift_metrics)
+    promote_floor = max(0.0, min(1.0, promote_threshold))
+    if governance_policy is not None:
+        promote_floor = max(promote_floor, max(0.0, min(1.0, governance_policy.min_promote_confidence)))
+
+    promoted_markets: list[str] = []
+    seen_markets: set[str] = set()
+    for hypothesis in hypotheses:
+        trade_side = str(hypothesis.metadata.get("trade_side", "")).strip().lower()
+        if trade_side not in {"buy", "sell"}:
+            continue
+        adjusted_score = _clamp_unit(hypothesis.confidence * drift_decision.confidence_multiplier, 0.0)
+        if adjusted_score < promote_floor:
+            continue
+        market_id = str(hypothesis.metadata.get("market_id", hypothesis.hypothesis_id)).strip()
+        if not market_id or market_id in seen_markets:
+            continue
+        seen_markets.add(market_id)
+        promoted_markets.append(market_id)
+    return tuple(promoted_markets)
 
 
 def _normalize_token_id(raw: Any) -> str:
@@ -805,32 +877,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         min_samples=config.feedback_min_samples,
         fee_bps=config.feedback_fee_bps,
     )
-    auto_allowlist_markets = _select_auto_allowlist_markets(
-        historical_entries,
-        limit=config.auto_allowlist_size,
-        min_block_count=config.auto_allowlist_min_block_count,
-        window_cycles=config.auto_allowlist_window_cycles,
-        tie_extension_limit=config.auto_allowlist_tie_extension_limit,
-        near_cutoff_delta=config.auto_allowlist_near_cutoff_delta,
-        near_cutoff_limit=config.auto_allowlist_near_cutoff_limit,
-        preferred_families=config.auto_allowlist_family_priority,
-        excluded_markets=config.allowed_markets,
-    )
-    base_allowed_markets = _merge_allowlists(config.allowed_markets, auto_allowlist_markets)
-    auto_allowlist_fail_closed = (
-        config.auto_allowlist_size > 0
-        and config.dynamic_allowlist_size <= 0
-        and not base_allowed_markets
-    )
     hypotheses = _build_hypotheses(scanned, feedback_summary)
-    effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(
-        config,
-        feedback_summary,
-        base_allowed_markets=base_allowed_markets,
-    )
-    live_safety_allowed_markets = effective_allowed_markets
-    if config.enable_live and (dynamic_allowlist_fail_closed or auto_allowlist_fail_closed):
-        live_safety_allowed_markets = ("__dynamic_allowlist_empty__",)
     runtime_regime_metrics = _build_runtime_regime_metrics(
         hypotheses,
         feedback_summary,
@@ -843,12 +890,46 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         min_feedback_samples=config.feedback_min_samples,
         min_market_score=_RUNTIME_FEEDBACK_MIN_SCORE,
     )
-    cycle_id = _resolve_cycle_id(config, storage)
 
     promote_threshold = max(0.0, min(1.0, config.promote_threshold))
     monitor_threshold = max(0.0, min(1.0, config.monitor_threshold))
     if monitor_threshold > promote_threshold:
         monitor_threshold = promote_threshold
+    governance_policy = GovernancePolicy(max_daily_drawdown_bps=config.max_daily_drawdown_bps)
+    current_promoted_markets = _predict_current_promoted_markets(
+        hypotheses,
+        promote_threshold=promote_threshold,
+        governance_policy=governance_policy,
+        regime_metrics=runtime_regime_metrics,
+        drift_metrics=runtime_drift_metrics,
+    )
+    auto_allowlist_markets = _select_auto_allowlist_markets(
+        historical_entries,
+        limit=config.auto_allowlist_size,
+        min_block_count=config.auto_allowlist_min_block_count,
+        window_cycles=config.auto_allowlist_window_cycles,
+        tie_extension_limit=config.auto_allowlist_tie_extension_limit,
+        near_cutoff_delta=config.auto_allowlist_near_cutoff_delta,
+        near_cutoff_limit=config.auto_allowlist_near_cutoff_limit,
+        preferred_families=config.auto_allowlist_family_priority,
+        excluded_markets=config.allowed_markets,
+        current_promoted_markets=current_promoted_markets,
+    )
+    base_allowed_markets = _merge_allowlists(config.allowed_markets, auto_allowlist_markets)
+    auto_allowlist_fail_closed = (
+        config.auto_allowlist_size > 0
+        and config.dynamic_allowlist_size <= 0
+        and not base_allowed_markets
+    )
+    effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(
+        config,
+        feedback_summary,
+        base_allowed_markets=base_allowed_markets,
+    )
+    live_safety_allowed_markets = effective_allowed_markets
+    if config.enable_live and (dynamic_allowlist_fail_closed or auto_allowlist_fail_closed):
+        live_safety_allowed_markets = ("__dynamic_allowlist_empty__",)
+    cycle_id = _resolve_cycle_id(config, storage)
 
     calibration_config = _build_calibration_config(config)
     auto_calibration_every_n_cycles = max(0, int(_safe_float(config.auto_calibration_every_n_cycles, 0.0)))
@@ -862,7 +943,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 monitor_threshold=monitor_threshold,
             )
         ),
-        governance_policy=GovernancePolicy(max_daily_drawdown_bps=config.max_daily_drawdown_bps),
+        governance_policy=governance_policy,
         live_safety_config=LiveSafetyConfig(
             enabled=config.enable_live,
             kill_switch=config.kill_switch,
