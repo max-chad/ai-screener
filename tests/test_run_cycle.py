@@ -155,6 +155,31 @@ def test_build_hypotheses_propagates_claim_graph_metadata() -> None:
     assert built[0].metadata["claim_graph_flags"] == "event_cluster_multi_market,event_cluster_neg_risk"
 
 
+
+def test_build_hypotheses_caps_monitor_only_structural_rows_below_promote_threshold() -> None:
+    rows = [
+        {
+            "id": "h-struct",
+            "family": "structural_complementary_action_monitor",
+            "market_id": "m-struct",
+            "token_id": "tok-struct",
+            "monitor_only": True,
+            "signal_strength": 0.95,
+            "claim_relation_count": 2,
+            "claim_relation_peer_market_ids": ["m-peer-a", "m-peer-b"],
+            "claim_relation_types": ["complementary_action"],
+            "rule": [],
+        }
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 1
+    assert built[0].confidence < 0.8
+    assert built[0].metadata["monitor_only"] == "true"
+    assert built[0].metadata["trade_side"] == ""
+
+
 def test_build_hypotheses_uses_scan_order_notional_with_safe_fallback() -> None:
     rows = [
         {
@@ -266,6 +291,99 @@ def test_runtime_regime_metrics_edge_decay_uses_actionable_market_filter() -> No
     )
 
     assert payload["edge_decay_bps"] == pytest.approx(0.0)
+
+
+def test_runtime_regime_metrics_ignores_monitor_only_rows() -> None:
+    hypotheses = (
+        Hypothesis(
+            "h-live",
+            "live",
+            "r",
+            0.82,
+            metadata={
+                "market_id": "m-live",
+                "signal_strength": "0.82",
+                "liquidity_score": "0.8",
+                "spread_bps": "18",
+            },
+        ),
+        Hypothesis(
+            "h-monitor",
+            "monitor",
+            "r",
+            0.79,
+            metadata={
+                "market_id": "m-monitor",
+                "signal_strength": "0.79",
+                "liquidity_score": "0.1",
+                "spread_bps": "400",
+                "monitor_only": "true",
+            },
+        ),
+    )
+    summary = FeedbackSummary(family=MappingProxyType({}), market=MappingProxyType({}))
+
+    payload = _build_runtime_regime_metrics(
+        hypotheses,
+        summary,
+        min_feedback_samples=3,
+        min_market_score=0.5,
+    )
+
+    assert payload["spread_bps"] == pytest.approx(18.0)
+    assert payload["depth_score"] == pytest.approx(0.8)
+    assert payload["fill_rate"] == pytest.approx(1.0)
+
+
+
+def test_runtime_drift_metrics_ignores_monitor_only_rows_in_edge_selection() -> None:
+    hypotheses = (
+        Hypothesis(
+            "h-live",
+            "live",
+            "r",
+            0.82,
+            metadata={
+                "market_id": "m-live",
+                "signal_strength": "0.82",
+                "liquidity_score": "0.8",
+                "spread_bps": "18",
+            },
+        ),
+        Hypothesis(
+            "h-monitor",
+            "monitor",
+            "r",
+            0.79,
+            metadata={
+                "market_id": "m-monitor",
+                "signal_strength": "0.79",
+                "liquidity_score": "0.1",
+                "spread_bps": "400",
+                "monitor_only": "true",
+            },
+        ),
+    )
+    summary = FeedbackSummary(
+        family=MappingProxyType({}),
+        market=MappingProxyType(
+            {
+                "m-live": FeedbackStats(samples=7, mean_markout_bps=6.0, win_rate=0.5, score=0.9),
+                "m-monitor": FeedbackStats(samples=7, mean_markout_bps=19.0, win_rate=0.8, score=0.95),
+            }
+        ),
+    )
+
+    payload = _build_runtime_drift_metrics(
+        hypotheses,
+        summary,
+        min_feedback_samples=3,
+        min_market_score=0.5,
+    )
+
+    assert payload["realized_edge_bps"] == pytest.approx(6.0)
+    assert payload["realized_fill_rate"] == pytest.approx(1.0)
+
 
 
 def test_runtime_drift_metrics_fallbacks_to_sample_only_when_score_filter_excludes_all() -> None:
@@ -554,6 +672,196 @@ def test_run_single_cycle_tracks_claim_relation_summary_fields(tmp_path, monkeyp
         "complementary_action": 2,
         "threshold_ladder": 1,
     }
+
+
+
+def test_run_single_cycle_tracks_structural_monitor_summary_without_double_counting_relation_types(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-base",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-a",
+                "semantic_risk_blocked": True,
+                "semantic_risk_flags": ["rules_missing"],
+                "claim_graph_peer_count": 1,
+                "claim_graph_flags": ["event_cluster_multi_market"],
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-b"],
+                "claim_relation_types": ["complementary_action"],
+                "rule": [],
+            },
+            {
+                "id": "h-struct",
+                "family": "structural_complementary_action_monitor",
+                "market_id": "m-a",
+                "monitor_only": True,
+                "semantic_risk_blocked": True,
+                "semantic_risk_flags": ["rules_missing"],
+                "claim_graph_peer_count": 1,
+                "claim_graph_flags": ["event_cluster_multi_market"],
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-b"],
+                "claim_relation_types": ["complementary_action"],
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            market_limit=5,
+            cycle_id=80,
+            enable_live=False,
+            kill_switch=True,
+            max_order_notional=2.0,
+            allowed_markets=("m-a", "m-b"),
+        )
+    )
+
+    assert summary["claim_relation_candidates"] == 1
+    assert summary["claim_relation_type_counts"] == {"complementary_action": 1}
+    assert summary["structural_monitor_candidates"] == 1
+    assert summary["structural_monitor_family_counts"] == {"structural_complementary_action_monitor": 1}
+    assert summary["semantic_risk_blocked_candidates"] == 1
+    assert summary["semantic_risk_flag_counts"] == {"rules_missing": 1}
+    assert summary["claim_graph_peer_candidates"] == 1
+    assert summary["claim_graph_flag_counts"] == {"event_cluster_multi_market": 1}
+
+
+
+def test_run_single_cycle_uses_monitor_only_rows_for_summary_when_no_base_row(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-struct-only",
+                "family": "structural_complementary_action_monitor",
+                "market_id": "m-a",
+                "monitor_only": True,
+                "semantic_risk_blocked": True,
+                "semantic_risk_flags": ["rules_missing"],
+                "claim_cluster_id": "event:e-fed",
+                "claim_graph_peer_count": 1,
+                "claim_graph_flags": ["event_cluster_multi_market"],
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-b"],
+                "claim_relation_types": ["complementary_action"],
+                "rule": [],
+            },
+            {
+                "id": "h-struct-only-threshold",
+                "family": "structural_threshold_ladder_monitor",
+                "market_id": "m-a",
+                "monitor_only": True,
+                "semantic_risk_blocked": True,
+                "semantic_risk_flags": ["rules_missing"],
+                "claim_cluster_id": "event:e-fed",
+                "claim_graph_peer_count": 1,
+                "claim_graph_flags": ["event_cluster_multi_market"],
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-c"],
+                "claim_relation_types": ["threshold_ladder"],
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            market_limit=5,
+            cycle_id=81,
+            enable_live=False,
+            kill_switch=True,
+            max_order_notional=2.0,
+            allowed_markets=("m-a", "m-b", "m-c"),
+        )
+    )
+
+    assert summary["structural_monitor_candidates"] == 2
+    assert summary["structural_monitor_family_counts"] == {
+        "structural_complementary_action_monitor": 1,
+        "structural_threshold_ladder_monitor": 1,
+    }
+    assert summary["semantic_risk_blocked_candidates"] == 1
+    assert summary["semantic_risk_flag_counts"] == {"rules_missing": 1}
+    assert summary["claim_graph_peer_candidates"] == 1
+    assert summary["claim_graph_flag_counts"] == {"event_cluster_multi_market": 1}
+    assert summary["claim_relation_candidates"] == 1
+    assert summary["claim_relation_type_counts"] == {
+        "complementary_action": 1,
+        "threshold_ladder": 1,
+    }
+
+
+def test_run_single_cycle_preserves_multiple_monitor_only_relation_types_per_market(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-comp",
+                "family": "structural_complementary_action_monitor",
+                "market_id": "m-a",
+                "monitor_only": True,
+                "semantic_risk_blocked": True,
+                "semantic_risk_flags": ["rules_missing"],
+                "claim_graph_peer_count": 1,
+                "claim_graph_flags": ["event_cluster_multi_market"],
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-b"],
+                "claim_relation_types": ["complementary_action"],
+                "rule": [],
+            },
+            {
+                "id": "h-threshold",
+                "family": "structural_threshold_ladder_monitor",
+                "market_id": "m-a",
+                "monitor_only": True,
+                "semantic_risk_blocked": True,
+                "semantic_risk_flags": ["rules_missing"],
+                "claim_graph_peer_count": 1,
+                "claim_graph_flags": ["event_cluster_multi_market"],
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-c"],
+                "claim_relation_types": ["threshold_ladder"],
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            market_limit=5,
+            cycle_id=81,
+            enable_live=False,
+            kill_switch=True,
+            max_order_notional=2.0,
+            allowed_markets=("m-a",),
+        )
+    )
+
+    assert summary["claim_relation_candidates"] == 1
+    assert summary["claim_relation_type_counts"] == {
+        "complementary_action": 1,
+        "threshold_ladder": 1,
+    }
+    assert summary["structural_monitor_candidates"] == 2
+    assert summary["structural_monitor_family_counts"] == {
+        "structural_complementary_action_monitor": 1,
+        "structural_threshold_ladder_monitor": 1,
+    }
+    assert summary["semantic_risk_blocked_candidates"] == 1
+    assert summary["semantic_risk_flag_counts"] == {"rules_missing": 1}
+    assert summary["claim_graph_peer_candidates"] == 1
+    assert summary["claim_graph_flag_counts"] == {"event_cluster_multi_market": 1}
+
 
 
 def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:

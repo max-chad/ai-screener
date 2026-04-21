@@ -135,3 +135,46 @@ def test_scanner_propagates_claim_graph_metadata_for_same_event_markets() -> Non
     assert rows["m-fed-a"]["claim_relation_count"] == 1
     assert rows["m-fed-a"]["claim_relation_peer_market_ids"] == ["m-fed-b"]
     assert rows["m-fed-a"]["claim_relation_types"] == ["complementary_action"]
+
+
+
+def test_scanner_emits_structural_monitor_rows_for_typed_relations() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-fed-a",
+                "question": "Will the Fed cut rates in June 2026?",
+                "event_id": "e-fed",
+                "event_slug": "fed-2026",
+                "event_title": "Fed 2026",
+                "outcome_prices": ["0.50", "0.50"],
+                "clob_token_ids": ["tok-fed-a"],
+            },
+            "midpoint": 0.50,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+        },
+        {
+            "market": {
+                "id": "m-fed-b",
+                "question": "Will the Fed hold rates in June 2026?",
+                "event_id": "e-fed",
+                "event_slug": "fed-2026",
+                "event_title": "Fed 2026",
+                "outcome_prices": ["0.50", "0.50"],
+                "clob_token_ids": ["tok-fed-b"],
+            },
+            "midpoint": 0.50,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+        },
+    ]
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles))
+    hypotheses = scanner.scan(limit=10)
+    structural_rows = [row for row in hypotheses if row["family"] == "structural_complementary_action_monitor"]
+
+    assert len(structural_rows) == 2
+    assert all(row["monitor_only"] is True for row in structural_rows)
+    assert all(row["trade_side"] == "" for row in structural_rows)
+    assert {row["market_id"] for row in structural_rows} == {"m-fed-a", "m-fed-b"}

@@ -21,6 +21,18 @@ from src.signals.features import MarketFeature
 _DEADLINE_OPERATOR_FAMILY = frozenset({"by", "before", "until", "through"})
 _INSTANT_OPERATOR_FAMILY = frozenset({"in", "on", "during"})
 _AFTER_OPERATOR_FAMILY = frozenset({"after"})
+_RELATION_MONITOR_FAMILY_BY_TYPE = {
+    "complementary_action": "structural_complementary_action_monitor",
+    "timeframe_ladder": "structural_timeframe_ladder_monitor",
+    "threshold_ladder": "structural_threshold_ladder_monitor",
+    "comparator_split": "structural_comparator_split_monitor",
+}
+_RELATION_MONITOR_SIGNAL_BASE = {
+    "complementary_action": 0.74,
+    "timeframe_ladder": 0.71,
+    "threshold_ladder": 0.69,
+    "comparator_split": 0.67,
+}
 
 
 @dataclass(slots=True, frozen=True)
@@ -188,7 +200,13 @@ def _classify_relation_pair(left_signature: _ClaimSignature, right_signature: _C
 
 
 
-def annotate_structural_relations(features: list[MarketFeature]) -> list[MarketFeature]:
+def _collect_relation_evidence(
+    features: list[MarketFeature],
+) -> tuple[
+    dict[str, set[str]],
+    dict[str, set[str]],
+    dict[str, dict[str, set[str]]],
+]:
     features_by_cluster: dict[str, list[MarketFeature]] = defaultdict(list)
     signatures_by_market = {
         feature.market_id: _build_claim_signature(_relation_source_text(feature))
@@ -200,6 +218,7 @@ def annotate_structural_relations(features: list[MarketFeature]) -> list[MarketF
 
     relation_types_by_market: dict[str, set[str]] = defaultdict(set)
     relation_peers_by_market: dict[str, set[str]] = defaultdict(set)
+    relation_type_peers_by_market: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
 
     for cluster_features in features_by_cluster.values():
         if len(cluster_features) < 2:
@@ -216,7 +235,76 @@ def annotate_structural_relations(features: list[MarketFeature]) -> list[MarketF
                 relation_types_by_market[right_feature.market_id].update(relation_types)
                 relation_peers_by_market[left_feature.market_id].add(right_feature.market_id)
                 relation_peers_by_market[right_feature.market_id].add(left_feature.market_id)
+                for relation_type in relation_types:
+                    relation_type_peers_by_market[left_feature.market_id][relation_type].add(right_feature.market_id)
+                    relation_type_peers_by_market[right_feature.market_id][relation_type].add(left_feature.market_id)
+    return relation_types_by_market, relation_peers_by_market, relation_type_peers_by_market
 
+
+
+def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict[str, object]]:
+    relation_types_by_market, _, relation_type_peers_by_market = _collect_relation_evidence(features)
+    rows: list[dict[str, object]] = []
+    for feature in features:
+        relation_type_peers = relation_type_peers_by_market.get(feature.market_id, {})
+        for relation_type in sorted(relation_types_by_market.get(feature.market_id, set())):
+            peer_market_ids = sorted(relation_type_peers.get(relation_type, set()))
+            if not peer_market_ids:
+                continue
+            peer_bonus = min(0.08, 0.04 * max(0, len(peer_market_ids) - 1))
+            family = _RELATION_MONITOR_FAMILY_BY_TYPE.get(relation_type)
+            if family is None:
+                continue
+            signal_strength = min(0.95, _RELATION_MONITOR_SIGNAL_BASE.get(relation_type, 0.65) + peer_bonus)
+            rows.append(
+                {
+                    "id": f"{family}:{feature.market_id}",
+                    "family": family,
+                    "market_id": feature.market_id,
+                    "token_id": feature.token_id,
+                    "slug": feature.market_slug,
+                    "question": feature.question,
+                    "rules_text": feature.rules_text,
+                    "resolution_source": feature.resolution_source,
+                    "end_date": feature.end_date,
+                    "event_id": feature.event_id,
+                    "event_slug": feature.event_slug,
+                    "event_title": feature.event_title,
+                    "neg_risk": feature.neg_risk,
+                    "neg_risk_augmented": feature.neg_risk_augmented,
+                    "semantic_risk_score": feature.semantic_risk_score,
+                    "semantic_risk_level": feature.semantic_risk_level,
+                    "semantic_risk_flags": list(feature.semantic_risk_flags),
+                    "semantic_risk_blocked": feature.semantic_risk_blocked,
+                    "claim_cluster_id": feature.claim_cluster_id,
+                    "claim_graph_peer_count": feature.claim_graph_peer_count,
+                    "claim_graph_peer_market_ids": list(feature.claim_graph_peer_market_ids),
+                    "claim_graph_flags": list(feature.claim_graph_flags),
+                    "claim_relation_count": len(peer_market_ids),
+                    "claim_relation_peer_market_ids": peer_market_ids,
+                    "claim_relation_types": [relation_type],
+                    "structural_relation_type": relation_type,
+                    "trade_side": "",
+                    "signal_strength": signal_strength,
+                    "reference_price": float(feature.reference_price or 0.0),
+                    "spread_bps": float(feature.spread_bps or 0.0),
+                    "liquidity_score": float(feature.liquidity_score or 0.0),
+                    "volume": float(feature.volume or 0.0),
+                    "monitor_only": True,
+                    "rule": {
+                        "all": [
+                            {"feature": "claim_relation_type", "op": "==", "value": relation_type},
+                            {"feature": "monitor_only", "op": "==", "value": True},
+                        ]
+                    },
+                }
+            )
+    return rows
+
+
+
+def annotate_structural_relations(features: list[MarketFeature]) -> list[MarketFeature]:
+    relation_types_by_market, relation_peers_by_market, _ = _collect_relation_evidence(features)
     annotated: list[MarketFeature] = []
     for feature in features:
         peer_market_ids = tuple(sorted(relation_peers_by_market.get(feature.market_id, set())))

@@ -107,7 +107,12 @@ _FAMILY_CONFIDENCE = {
     "liquidity_vacuum_dislocation": 0.77,
     "momentum_exhaustion_reversal": 0.76,
     "outcome_parity_mispricing": 0.75,
+    "structural_complementary_action_monitor": 0.72,
+    "structural_timeframe_ladder_monitor": 0.7,
+    "structural_threshold_ladder_monitor": 0.69,
+    "structural_comparator_split_monitor": 0.68,
 }
+_MONITOR_ONLY_CONFIDENCE_CAP = 0.79
 
 # Raw spread_bps is computed relative to token reference price. For deep ITM/OTM
 # contracts (very low reference price), this ratio can explode and force
@@ -854,6 +859,7 @@ def _build_hypotheses(
         volume = _safe_float(row.get("volume", 0.0), 0.0)
         trade_side = str(row.get("trade_side", "")).strip().lower()
         order_notional = _positive_or_default(row.get("order_notional", 1.0), 1.0)
+        monitor_only = _safe_bool(row.get("monitor_only", False), default=False)
         semantic_risk_score = _safe_float(row.get("semantic_risk_score", 0.0), 0.0)
         semantic_risk_level = str(row.get("semantic_risk_level", "low") or "low").strip().lower() or "low"
         semantic_risk_flags = _string_list(row.get("semantic_risk_flags", ()))
@@ -872,6 +878,8 @@ def _build_hypotheses(
             confidence = 0.0
         elif semantic_risk_score > 0.0:
             confidence = max(0.0, confidence * (1.0 - min(0.35, semantic_risk_score * 0.35)))
+        if monitor_only:
+            confidence = min(confidence, _MONITOR_ONLY_CONFIDENCE_CAP)
         rationale = f"scanner family={family}"
         if semantic_risk_level != "low" or semantic_risk_flags:
             rationale = f"{rationale}; semantic_risk={semantic_risk_level}"
@@ -879,6 +887,8 @@ def _build_hypotheses(
             rationale = f"{rationale}; claim_cluster_peers={claim_graph_peer_count}"
         if claim_relation_count > 0 and claim_relation_types:
             rationale = f"{rationale}; structural_relations={','.join(claim_relation_types)}"
+        if monitor_only:
+            rationale = f"{rationale}; monitor_only=true"
         seed.append(
             Hypothesis(
                 hypothesis_id=hypothesis_id,
@@ -909,6 +919,7 @@ def _build_hypotheses(
                     "claim_relation_count": str(claim_relation_count),
                     "claim_relation_peer_market_ids": ",".join(claim_relation_peer_market_ids),
                     "claim_relation_types": ",".join(claim_relation_types),
+                    "monitor_only": _bool_string(monitor_only),
                     "family": family,
                     "trade_side": trade_side,
                     "reference_price": str(row.get("reference_price", reference_price)),
@@ -1042,6 +1053,15 @@ def _select_runtime_edge_observations(
     return [_safe_float(stats.mean_markout_bps, 0.0) for stats in qualified]
 
 
+def _runtime_actionable_hypotheses(hypotheses: tuple[Hypothesis, ...]) -> tuple[Hypothesis, ...]:
+    return tuple(
+        hypothesis
+        for hypothesis in hypotheses
+        if not _safe_bool(hypothesis.metadata.get("monitor_only", False), default=False)
+    )
+
+
+
 def _build_runtime_regime_metrics(
     hypotheses: tuple[Hypothesis, ...],
     summary: FeedbackSummary,
@@ -1049,13 +1069,14 @@ def _build_runtime_regime_metrics(
     min_feedback_samples: int = 1,
     min_market_score: float = _RUNTIME_FEEDBACK_MIN_SCORE,
 ) -> dict[str, float]:
-    if not hypotheses:
+    actionable_hypotheses = _runtime_actionable_hypotheses(hypotheses)
+    if not actionable_hypotheses:
         return {"volatility": 0.3, "spread_bps": 30.0, "depth_score": 0.7, "fill_rate": 0.75, "edge_decay_bps": 15.0}
     spreads = []
     liquidities = []
     strengths = []
     market_observed = 0
-    for hypothesis in hypotheses:
+    for hypothesis in actionable_hypotheses:
         metadata = dict(hypothesis.metadata)
         spreads.append(
             _normalize_runtime_spread_bps(
@@ -1069,7 +1090,7 @@ def _build_runtime_regime_metrics(
             market_observed += 1
 
     edge_observations = _select_runtime_edge_observations(
-        hypotheses,
+        actionable_hypotheses,
         summary,
         min_feedback_samples=min_feedback_samples,
         min_market_score=min_market_score,
@@ -1077,7 +1098,7 @@ def _build_runtime_regime_metrics(
     median_edge_bps = statistics.median(edge_observations) if edge_observations else 0.0
     avg_strength = sum(strengths) / len(strengths)
     regime_spread = statistics.median(spreads) if spreads else 18.0
-    fill_rate = market_observed / len(hypotheses)
+    fill_rate = market_observed / len(actionable_hypotheses)
     return {
         "volatility": min(1.0, max(0.0, avg_strength * 0.35 + regime_spread / 300.0)),
         "spread_bps": regime_spread,
@@ -1094,14 +1115,15 @@ def _build_runtime_drift_metrics(
     min_feedback_samples: int = 1,
     min_market_score: float = _RUNTIME_FEEDBACK_MIN_SCORE,
 ) -> dict[str, float]:
+    actionable_hypotheses = _runtime_actionable_hypotheses(hypotheses)
     regime = _build_runtime_regime_metrics(
-        hypotheses,
+        actionable_hypotheses,
         summary,
         min_feedback_samples=min_feedback_samples,
         min_market_score=min_market_score,
     )
     edge_observations = _select_runtime_edge_observations(
-        hypotheses,
+        actionable_hypotheses,
         summary,
         min_feedback_samples=min_feedback_samples,
         min_market_score=min_market_score,
@@ -1524,17 +1546,58 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     claim_graph_cluster_ids: set[str] = set()
     claim_relation_type_counts: Counter[str] = Counter()
     claim_relation_candidates = 0
-    for row in scanned:
-        semantic_risk_flag_counts.update(_string_list(row.get("semantic_risk_flags", ())))
-        if _safe_bool(row.get("semantic_risk_blocked", False), default=False):
-            semantic_risk_blocked_candidates += 1
-        claim_graph_flag_counts.update(_string_list(row.get("claim_graph_flags", ())))
-        if int(_safe_float(row.get("claim_graph_peer_count", 0.0), 0.0)) > 0:
-            claim_graph_peer_candidates += 1
-        claim_relation_type_counts.update(_string_list(row.get("claim_relation_types", ())))
-        if int(_safe_float(row.get("claim_relation_count", 0.0), 0.0)) > 0:
-            claim_relation_candidates += 1
+    structural_monitor_family_counts: Counter[str] = Counter()
+    structural_monitor_candidates = 0
+    summary_state_by_key: dict[str, dict[str, Any]] = {}
+    for index, row in enumerate(scanned):
+        family = str(row.get("family", "") or "").strip()
+        monitor_only = _safe_bool(row.get("monitor_only", False), default=False)
+        if monitor_only:
+            structural_monitor_candidates += 1
+            if family:
+                structural_monitor_family_counts[family] += 1
+        summary_key = str(row.get("market_id", "") or "").strip() or f"row:{index}"
+        state = summary_state_by_key.setdefault(
+            summary_key,
+            {
+                "semantic_risk_flags": set(),
+                "semantic_risk_blocked": False,
+                "claim_graph_flags": set(),
+                "claim_graph_peer_count": 0,
+                "claim_relation_types": set(),
+                "claim_relation_count": 0,
+                "claim_cluster_id": "",
+            },
+        )
+        state["semantic_risk_flags"].update(_string_list(row.get("semantic_risk_flags", ())))
+        state["semantic_risk_blocked"] = state["semantic_risk_blocked"] or _safe_bool(
+            row.get("semantic_risk_blocked", False),
+            default=False,
+        )
+        state["claim_graph_flags"].update(_string_list(row.get("claim_graph_flags", ())))
+        state["claim_graph_peer_count"] = max(
+            int(state["claim_graph_peer_count"]),
+            int(_safe_float(row.get("claim_graph_peer_count", 0.0), 0.0)),
+        )
+        state["claim_relation_types"].update(_string_list(row.get("claim_relation_types", ())))
+        state["claim_relation_count"] = max(
+            int(state["claim_relation_count"]),
+            int(_safe_float(row.get("claim_relation_count", 0.0), 0.0)),
+        )
         claim_cluster_id = str(row.get("claim_cluster_id", "") or "").strip()
+        if claim_cluster_id and not state["claim_cluster_id"]:
+            state["claim_cluster_id"] = claim_cluster_id
+    for state in summary_state_by_key.values():
+        semantic_risk_flag_counts.update(sorted(state["semantic_risk_flags"]))
+        if bool(state["semantic_risk_blocked"]):
+            semantic_risk_blocked_candidates += 1
+        claim_graph_flag_counts.update(sorted(state["claim_graph_flags"]))
+        if int(state["claim_graph_peer_count"]) > 0:
+            claim_graph_peer_candidates += 1
+        claim_relation_type_counts.update(sorted(state["claim_relation_types"]))
+        if int(state["claim_relation_count"]) > 0:
+            claim_relation_candidates += 1
+        claim_cluster_id = str(state["claim_cluster_id"] or "").strip()
         if claim_cluster_id:
             claim_graph_cluster_ids.add(claim_cluster_id)
 
@@ -1548,6 +1611,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "claim_graph_flag_counts": dict(sorted(claim_graph_flag_counts.items())),
         "claim_relation_candidates": claim_relation_candidates,
         "claim_relation_type_counts": dict(sorted(claim_relation_type_counts.items())),
+        "structural_monitor_candidates": structural_monitor_candidates,
+        "structural_monitor_family_counts": dict(sorted(structural_monitor_family_counts.items())),
         "proposed": len(record.proposed),
         "decisions": len(record.decisions),
         "promoted": len(record.promoted),
