@@ -1534,6 +1534,94 @@ def test_run_single_cycle_pre_submit_block_does_not_consume_real_submit_cap(tmp_
     assert summary["execution_reason_counts"].get("cycle_submit_cap_reached", 0) == 0
 
 
+def test_run_single_cycle_records_execution_reason_side_counts(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h-sell", "family": "spread_dislocation_mean_reversion", "market_id": "m-sell", "rule": []},
+            {"id": "h-buy", "family": "spread_dislocation_mean_reversion", "market_id": "m-buy", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h-sell",
+                title="sell",
+                rationale="r",
+                confidence=0.95,
+                metadata={
+                    "market_id": "m-sell",
+                    "token_id": "tok-sell",
+                    "trade_side": "sell",
+                    "order_notional": "1",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.61",
+                    "signal_strength": "0.9",
+                    "liquidity_score": "0.8",
+                    "volume": "12000",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h-buy",
+                title="buy",
+                rationale="r",
+                confidence=0.95,
+                metadata={
+                    "market_id": "m-buy",
+                    "token_id": "tok-buy",
+                    "trade_side": "buy",
+                    "order_notional": "1",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.60",
+                    "signal_strength": "0.9",
+                    "liquidity_score": "0.8",
+                    "volume": "12000",
+                },
+            ),
+        )
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        if request.side == "sell":
+            return ExecutionResult(submitted=False, status="blocked", reasons=("conditional_token_balance_insufficient",))
+        return ExecutionResult(submitted=False, status="blocked", reasons=("order_size_below_minimum",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=4712,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-sell", "m-buy"),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        polymarket_api_key="key",
+        polymarket_private_key="priv",
+        max_order_notional=2.0,
+        allocation_bankroll=4.0,
+        allocation_max_notional_per_market=2.0,
+        allocation_max_notional_per_family=4.0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        executor_max_live_submits_per_cycle=2,
+        executor_max_live_notional_per_cycle=10.0,
+        execution_min_adjusted_score=0.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["execution_reason_counts"] == {
+        "conditional_token_balance_insufficient": 1,
+        "order_size_below_minimum": 1,
+    }
+    assert summary["execution_reason_side_counts"] == {
+        "conditional_token_balance_insufficient": {"sell": 1},
+        "order_size_below_minimum": {"buy": 1},
+    }
+
+
 def test_run_single_cycle_caps_real_submit_notional_per_cycle(tmp_path, monkeypatch) -> None:
     captured_requests = []
 

@@ -975,7 +975,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
     )
-    execution_results = []
+    execution_results: list[ExecutionResult] = []
+    execution_result_sides: list[str] = []
+
+    def _record_execution_result(result: ExecutionResult, trade_side: str) -> None:
+        normalized_side = trade_side if trade_side in {"buy", "sell"} else "unknown"
+        execution_results.append(result)
+        execution_result_sides.append(normalized_side)
+
     guard_path = config.storage_dir / "execution_guard.json"
     loaded_guard = load_guard_state(guard_path)
     guard_control = ExecutionGuardControl(
@@ -1015,12 +1022,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         trade_side = str(metadata.get("trade_side", "")).strip().lower()
         if trade_side not in {"buy", "sell"}:
             executions_side_blocked += 1
-            execution_results.append(
+            _record_execution_result(
                 ExecutionResult(
                     submitted=False,
                     status="blocked",
                     reasons=("trade_side_invalid",),
-                )
+                ),
+                trade_side,
             )
             continue
 
@@ -1029,12 +1037,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
 
         token_id = _normalize_token_id(metadata.get("token_id", ""))
         if execution_config.mode == "live_canary" and not token_id:
-            execution_results.append(
+            _record_execution_result(
                 ExecutionResult(
                     submitted=False,
                     status="blocked",
                     reasons=("token_id_missing",),
-                )
+                ),
+                trade_side,
             )
             continue
         trace = next(trace for trace in record.decision_traces if trace.hypothesis_id == hypothesis.hypothesis_id)
@@ -1061,36 +1070,39 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             ),
         )
         if not runtime_live_decision.allowed:
-            execution_results.append(
+            _record_execution_result(
                 ExecutionResult(
                     submitted=False,
                     status="blocked",
                     reasons=runtime_live_decision.reasons,
-                )
+                ),
+                side,
             )
             continue
 
         if real_submit_mode:
             if max_live_submits_per_cycle <= 0 or live_submit_attempts_in_cycle >= max_live_submits_per_cycle:
                 executions_cycle_cap_blocked += 1
-                execution_results.append(
+                _record_execution_result(
                     ExecutionResult(
                         submitted=False,
                         status="blocked",
                         reasons=("cycle_submit_cap_reached",),
-                    )
+                    ),
+                    side,
                 )
                 continue
             if max_live_notional_per_cycle <= 0.0 or (
                 live_submit_notional_attempted + notional > max_live_notional_per_cycle
             ):
                 executions_cycle_cap_blocked += 1
-                execution_results.append(
+                _record_execution_result(
                     ExecutionResult(
                         submitted=False,
                         status="blocked",
                         reasons=("cycle_notional_cap_reached",),
-                    )
+                    ),
+                    side,
                 )
                 continue
 
@@ -1107,7 +1119,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             guard_state=guard_state,
             force_block=config.executor_force_block,
         )
-        execution_results.append(result)
+        _record_execution_result(result, side)
 
         if real_submit_mode and (result.submitted or result.status == "error"):
             live_submit_attempts_in_cycle += 1
@@ -1158,6 +1170,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     ]
 
     promoted_live_allow_rate = round(live_allowed / len(record.promoted), 6) if record.promoted else 0.0
+    execution_rows = list(zip(execution_results, execution_result_sides, strict=True))
+    execution_reasons = sorted({reason for row, _ in execution_rows for reason in row.reasons})
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -1224,7 +1238,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         },
         "execution_reason_counts": {
             reason: sum(1 for row in execution_results if reason in row.reasons)
-            for reason in sorted({reason for row in execution_results for reason in row.reasons})
+            for reason in execution_reasons
+        },
+        "execution_reason_side_counts": {
+            reason: {
+                side: sum(1 for row, row_side in execution_rows if row_side == side and reason in row.reasons)
+                for side in sorted({row_side for row, row_side in execution_rows if reason in row.reasons})
+            }
+            for reason in execution_reasons
         },
         "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
         "regime_reasons": list(record.regime_decision.reasons) if record.regime_decision else [],
