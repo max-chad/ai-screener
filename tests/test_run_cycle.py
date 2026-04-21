@@ -194,6 +194,8 @@ def test_build_hypotheses_propagates_structural_gap_metadata() -> None:
             "structural_gap_peer_market_ids": ["m-peer"],
             "structural_opportunity_score": 0.736,
             "structural_opportunity_rank": 1,
+            "structural_dislocation_case": "strict_threshold_overpriced",
+            "structural_dislocation_summary": "stricter threshold priced above looser threshold",
             "claim_relation_count": 1,
             "claim_relation_peer_market_ids": ["m-peer"],
             "claim_relation_types": ["threshold_ladder"],
@@ -208,9 +210,12 @@ def test_build_hypotheses_propagates_structural_gap_metadata() -> None:
     assert built[0].metadata["structural_gap_peer_market_ids"] == "m-peer"
     assert built[0].metadata["structural_opportunity_score"] == "0.736"
     assert built[0].metadata["structural_opportunity_rank"] == "1"
+    assert built[0].metadata["structural_dislocation_case"] == "strict_threshold_overpriced"
+    assert built[0].metadata["structural_dislocation_summary"] == "stricter threshold priced above looser threshold"
     assert "structural_gap_bps=1100" in built[0].rationale
     assert "structural_opportunity_score=0.736" in built[0].rationale
     assert "structural_opportunity_rank=1" in built[0].rationale
+    assert "structural_dislocation_case=strict_threshold_overpriced" in built[0].rationale
 
 
 def test_build_hypotheses_uses_scan_order_notional_with_safe_fallback() -> None:
@@ -909,6 +914,9 @@ def test_run_single_cycle_tracks_structural_dislocation_summary_metrics(tmp_path
                 "market_id": "m-a",
                 "monitor_only": True,
                 "structural_gap_bps": 1700.0,
+                "structural_gap_peer_market_ids": ["m-b"],
+                "structural_dislocation_case": "complement_overround",
+                "structural_dislocation_summary": "mutually exclusive pair sums above 100%",
                 "claim_relation_count": 1,
                 "claim_relation_peer_market_ids": ["m-b"],
                 "claim_relation_types": ["complementary_action"],
@@ -920,6 +928,9 @@ def test_run_single_cycle_tracks_structural_dislocation_summary_metrics(tmp_path
                 "market_id": "m-c",
                 "monitor_only": True,
                 "structural_gap_bps": 0.0,
+                "structural_gap_peer_market_ids": [],
+                "structural_dislocation_case": "",
+                "structural_dislocation_summary": "",
                 "claim_relation_count": 1,
                 "claim_relation_peer_market_ids": ["m-d"],
                 "claim_relation_types": ["threshold_ladder"],
@@ -945,6 +956,7 @@ def test_run_single_cycle_tracks_structural_dislocation_summary_metrics(tmp_path
     assert summary["structural_monitor_candidates"] == 2
     assert summary["structural_dislocation_candidates"] == 1
     assert summary["structural_dislocation_family_counts"] == {"structural_complementary_action_monitor": 1}
+    assert summary["structural_dislocation_case_counts"] == {"complement_overround": 1}
     assert summary["structural_dislocation_max_gap_bps"] == 1700.0
 
 
@@ -961,6 +973,8 @@ def test_run_single_cycle_tracks_ranked_structural_opportunities(tmp_path, monke
                 "structural_gap_peer_market_ids": ["m-b"],
                 "structural_opportunity_score": 0.736,
                 "structural_opportunity_rank": 1,
+                "structural_dislocation_case": "complement_overround",
+                "structural_dislocation_summary": "mutually exclusive pair sums above 100%",
                 "claim_relation_count": 1,
                 "claim_relation_peer_market_ids": ["m-b"],
                 "claim_relation_types": ["complementary_action"],
@@ -975,6 +989,8 @@ def test_run_single_cycle_tracks_ranked_structural_opportunities(tmp_path, monke
                 "structural_gap_peer_market_ids": ["m-d"],
                 "structural_opportunity_score": 0.2884,
                 "structural_opportunity_rank": 2,
+                "structural_dislocation_case": "strict_threshold_overpriced",
+                "structural_dislocation_summary": "stricter threshold priced above looser threshold",
                 "claim_relation_count": 1,
                 "claim_relation_peer_market_ids": ["m-d"],
                 "claim_relation_types": ["threshold_ladder"],
@@ -989,6 +1005,8 @@ def test_run_single_cycle_tracks_ranked_structural_opportunities(tmp_path, monke
                 "structural_gap_peer_market_ids": [],
                 "structural_opportunity_score": 0.0,
                 "structural_opportunity_rank": 0,
+                "structural_dislocation_case": "",
+                "structural_dislocation_summary": "",
                 "claim_relation_count": 1,
                 "claim_relation_peer_market_ids": ["m-f"],
                 "claim_relation_types": ["comparator_split"],
@@ -1015,6 +1033,7 @@ def test_run_single_cycle_tracks_ranked_structural_opportunities(tmp_path, monke
     assert summary["structural_opportunity_max_score"] == 0.736
     assert summary["structural_opportunity_top_candidates"] == [
         {
+            "case": "complement_overround",
             "family": "structural_complementary_action_monitor",
             "gap_bps": 1700.0,
             "market_id": "m-a",
@@ -1024,6 +1043,7 @@ def test_run_single_cycle_tracks_ranked_structural_opportunities(tmp_path, monke
             "score": 0.736,
         },
         {
+            "case": "strict_threshold_overpriced",
             "family": "structural_threshold_ladder_monitor",
             "gap_bps": 900.0,
             "market_id": "m-c",

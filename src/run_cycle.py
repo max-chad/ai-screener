@@ -878,6 +878,8 @@ def _build_hypotheses(
         structural_gap_peer_market_ids = _string_list(row.get("structural_gap_peer_market_ids", ()))
         structural_opportunity_score = max(0.0, min(1.0, _safe_float(row.get("structural_opportunity_score", 0.0), 0.0)))
         structural_opportunity_rank = max(0, int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)))
+        structural_dislocation_case = str(row.get("structural_dislocation_case", "") or "").strip()
+        structural_dislocation_summary = str(row.get("structural_dislocation_summary", "") or "").strip()
         if semantic_risk_blocked:
             confidence = 0.0
         elif semantic_risk_score > 0.0:
@@ -897,6 +899,8 @@ def _build_hypotheses(
             rationale = f"{rationale}; structural_opportunity_score={structural_opportunity_score:g}"
         if structural_opportunity_rank > 0:
             rationale = f"{rationale}; structural_opportunity_rank={structural_opportunity_rank}"
+        if structural_dislocation_case:
+            rationale = f"{rationale}; structural_dislocation_case={structural_dislocation_case}"
         if monitor_only:
             rationale = f"{rationale}; monitor_only=true"
         seed.append(
@@ -933,6 +937,8 @@ def _build_hypotheses(
                     "structural_gap_peer_market_ids": ",".join(structural_gap_peer_market_ids),
                     "structural_opportunity_score": f"{structural_opportunity_score:g}",
                     "structural_opportunity_rank": str(structural_opportunity_rank),
+                    "structural_dislocation_case": structural_dislocation_case,
+                    "structural_dislocation_summary": structural_dislocation_summary,
                     "monitor_only": _bool_string(monitor_only),
                     "family": family,
                     "trade_side": trade_side,
@@ -1563,6 +1569,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     structural_monitor_family_counts: Counter[str] = Counter()
     structural_monitor_candidates = 0
     structural_dislocation_family_counts: Counter[str] = Counter()
+    structural_dislocation_case_counts: Counter[str] = Counter()
     structural_dislocation_candidates = 0
     structural_dislocation_max_gap_bps = 0.0
     structural_opportunity_family_counts: Counter[str] = Counter()
@@ -1578,11 +1585,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             if family:
                 structural_monitor_family_counts[family] += 1
         structural_gap_bps = max(0.0, _safe_float(row.get("structural_gap_bps", 0.0), 0.0))
+        structural_dislocation_case = str(row.get("structural_dislocation_case", "") or "").strip()
         if structural_gap_bps > 0.0:
             structural_dislocation_candidates += 1
             structural_dislocation_max_gap_bps = max(structural_dislocation_max_gap_bps, structural_gap_bps)
             if family:
                 structural_dislocation_family_counts[family] += 1
+            if structural_dislocation_case:
+                structural_dislocation_case_counts[structural_dislocation_case] += 1
         structural_opportunity_score = max(0.0, min(1.0, _safe_float(row.get("structural_opportunity_score", 0.0), 0.0)))
         structural_opportunity_rank = max(0, int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)))
         if structural_opportunity_score > 0.0:
@@ -1595,6 +1605,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     "row_id": str(row.get("id", "") or f"row:{index}"),
                     "market_id": str(row.get("market_id", "") or "").strip(),
                     "family": family,
+                    "case": structural_dislocation_case,
                     "score": round(structural_opportunity_score, 6),
                     "gap_bps": round(structural_gap_bps, 6),
                     "rank": structural_opportunity_rank,
@@ -1670,6 +1681,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "structural_monitor_family_counts": dict(sorted(structural_monitor_family_counts.items())),
         "structural_dislocation_candidates": structural_dislocation_candidates,
         "structural_dislocation_family_counts": dict(sorted(structural_dislocation_family_counts.items())),
+        "structural_dislocation_case_counts": dict(sorted(structural_dislocation_case_counts.items())),
         "structural_dislocation_max_gap_bps": structural_dislocation_max_gap_bps,
         "structural_opportunity_candidates": structural_opportunity_candidates,
         "structural_opportunity_family_counts": dict(sorted(structural_opportunity_family_counts.items())),

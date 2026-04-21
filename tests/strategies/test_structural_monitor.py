@@ -367,6 +367,98 @@ def test_generate_structural_monitor_rows_ranks_structural_opportunities_from_di
 
 
 
+def test_generate_structural_monitor_rows_assigns_relation_specific_interpretations_directionally() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-cut-overlap",
+                token_id="tok-cut-overlap",
+                claim_cluster_id="event:e-overlap",
+                question="Will the Fed cut rates in June 2026?",
+                reference_price=0.62,
+            ),
+            MarketFeature(
+                market_id="m-hold-overlap",
+                token_id="tok-hold-overlap",
+                claim_cluster_id="event:e-overlap",
+                question="Will the Fed hold rates in June 2026?",
+                reference_price=0.55,
+            ),
+            MarketFeature(
+                market_id="m-threshold-loose",
+                token_id="tok-threshold-loose",
+                claim_cluster_id="event:e-threshold",
+                question="Will the Fed cut rates by at least 25 bps in June 2026?",
+                reference_price=0.30,
+            ),
+            MarketFeature(
+                market_id="m-threshold-strict",
+                token_id="tok-threshold-strict",
+                claim_cluster_id="event:e-threshold",
+                question="Will the Fed cut rates by at least 50 bps in June 2026?",
+                reference_price=0.41,
+            ),
+            MarketFeature(
+                market_id="m-time-early",
+                token_id="tok-time-early",
+                claim_cluster_id="event:e-time",
+                question="Will the Fed cut rates by June 2026?",
+                reference_price=0.44,
+            ),
+            MarketFeature(
+                market_id="m-time-late",
+                token_id="tok-time-late",
+                claim_cluster_id="event:e-time",
+                question="Will the Fed cut rates by July 2026?",
+                reference_price=0.35,
+            ),
+            MarketFeature(
+                market_id="m-comparator-loose",
+                token_id="tok-comparator-loose",
+                claim_cluster_id="event:e-comparator",
+                question="Will the Fed cut rates by at least 25 bps in June 2026?",
+                reference_price=0.31,
+            ),
+            MarketFeature(
+                market_id="m-comparator-strict",
+                token_id="tok-comparator-strict",
+                claim_cluster_id="event:e-comparator",
+                question="Will the Fed cut rates by above 25 bps in June 2026?",
+                reference_price=0.40,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    by_id = {row["id"]: row for row in rows}
+
+    complement_row = by_id["structural_complementary_action_monitor:m-cut-overlap"]
+    strict_threshold_row = by_id["structural_threshold_ladder_monitor:m-threshold-strict"]
+    loose_threshold_row = by_id["structural_threshold_ladder_monitor:m-threshold-loose"]
+    strict_time_row = by_id["structural_timeframe_ladder_monitor:m-time-early"]
+    loose_time_row = by_id["structural_timeframe_ladder_monitor:m-time-late"]
+    strict_comparator_row = by_id["structural_comparator_split_monitor:m-comparator-strict"]
+    loose_comparator_row = by_id["structural_comparator_split_monitor:m-comparator-loose"]
+
+    assert complement_row["structural_dislocation_case"] == "complement_overround"
+    assert complement_row["structural_dislocation_summary"] == "mutually exclusive pair sums above 100%"
+    assert strict_threshold_row["structural_dislocation_case"] == "strict_threshold_overpriced"
+    assert strict_threshold_row["structural_dislocation_summary"] == "stricter threshold priced above looser threshold"
+    assert strict_threshold_row["structural_gap_bps"] == 1100.0
+    assert loose_threshold_row["structural_dislocation_case"] == ""
+    assert loose_threshold_row["structural_dislocation_summary"] == ""
+    assert loose_threshold_row["structural_gap_bps"] == 0.0
+    assert strict_time_row["structural_dislocation_case"] == "strict_timeframe_overpriced"
+    assert strict_time_row["structural_dislocation_summary"] == "earlier deadline priced above later deadline"
+    assert strict_time_row["structural_gap_bps"] == 900.0
+    assert loose_time_row["structural_gap_bps"] == 0.0
+    assert strict_comparator_row["structural_dislocation_case"] == "strict_comparator_overpriced"
+    assert strict_comparator_row["structural_dislocation_summary"] == "stricter comparator priced above looser comparator"
+    assert strict_comparator_row["structural_gap_bps"] == 900.0
+    assert loose_comparator_row["structural_gap_bps"] == 0.0
+
+
+
 def test_generate_structural_monitor_rows_fail_closed_on_ambiguous_time_order() -> None:
     features = annotate_structural_relations(
         [

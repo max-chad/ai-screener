@@ -356,39 +356,113 @@ def _timeframe_ladder_gap_bps(
 
 
 
-def _relation_gap_bps(
+@dataclass(slots=True, frozen=True)
+class _DirectionalDislocation:
+    gap_bps: float = 0.0
+    case: str = ""
+    summary: str = ""
+
+
+
+def _relation_dislocation_pair(
     relation_type: str,
     left_feature: MarketFeature,
     right_feature: MarketFeature,
     left_signature: _ClaimSignature,
     right_signature: _ClaimSignature,
-) -> float:
+) -> tuple[_DirectionalDislocation, _DirectionalDislocation]:
+    empty = (_DirectionalDislocation(), _DirectionalDislocation())
     left_probability = _clamp_probability(left_feature.reference_price)
     right_probability = _clamp_probability(right_feature.reference_price)
     if relation_type == "complementary_action":
-        return max(0.0, left_probability + right_probability - 1.0) * 10_000.0
+        gap_bps = max(0.0, left_probability + right_probability - 1.0) * 10_000.0
+        if gap_bps <= 0.0:
+            return empty
+        shared = _DirectionalDislocation(
+            gap_bps=gap_bps,
+            case="complement_overround",
+            summary="mutually exclusive pair sums above 100%",
+        )
+        return shared, shared
     if relation_type == "threshold_ladder":
-        return _threshold_ladder_gap_bps(
-            left_signature,
-            right_signature,
-            left_probability=left_probability,
-            right_probability=right_probability,
+        comparator = _single_comparator(left_signature)
+        if comparator is None or comparator != _single_comparator(right_signature):
+            return empty
+        left_threshold = _single_numeric_threshold(left_signature)
+        right_threshold = _single_numeric_threshold(right_signature)
+        if left_threshold is None or right_threshold is None or left_threshold == right_threshold:
+            return empty
+        if comparator in {"gte", "gt"}:
+            left_is_strict = left_threshold > right_threshold
+        elif comparator in {"lte", "lt"}:
+            left_is_strict = left_threshold < right_threshold
+        else:
+            return empty
+        gap_bps = _strict_vs_loose_gap_bps(
+            strict_probability=left_probability if left_is_strict else right_probability,
+            loose_probability=right_probability if left_is_strict else left_probability,
         )
+        if gap_bps <= 0.0:
+            return empty
+        strict = _DirectionalDislocation(
+            gap_bps=gap_bps,
+            case="strict_threshold_overpriced",
+            summary="stricter threshold priced above looser threshold",
+        )
+        return (strict, _DirectionalDislocation()) if left_is_strict else (_DirectionalDislocation(), strict)
     if relation_type == "comparator_split":
-        return _comparator_split_gap_bps(
-            left_signature,
-            right_signature,
-            left_probability=left_probability,
-            right_probability=right_probability,
+        left_comparator = _single_comparator(left_signature)
+        right_comparator = _single_comparator(right_signature)
+        if left_comparator is None or right_comparator is None or left_comparator == right_comparator:
+            return empty
+        comparators = {left_comparator, right_comparator}
+        if comparators == {"gte", "gt"}:
+            left_is_strict = left_comparator == "gt"
+        elif comparators == {"lte", "lt"}:
+            left_is_strict = left_comparator == "lt"
+        else:
+            return empty
+        gap_bps = _strict_vs_loose_gap_bps(
+            strict_probability=left_probability if left_is_strict else right_probability,
+            loose_probability=right_probability if left_is_strict else left_probability,
         )
+        if gap_bps <= 0.0:
+            return empty
+        strict = _DirectionalDislocation(
+            gap_bps=gap_bps,
+            case="strict_comparator_overpriced",
+            summary="stricter comparator priced above looser comparator",
+        )
+        return (strict, _DirectionalDislocation()) if left_is_strict else (_DirectionalDislocation(), strict)
     if relation_type == "timeframe_ladder":
-        return _timeframe_ladder_gap_bps(
-            left_signature,
-            right_signature,
-            left_probability=left_probability,
-            right_probability=right_probability,
+        operator_family = _temporal_operator_family(left_signature)
+        if operator_family != _temporal_operator_family(right_signature):
+            return empty
+        if operator_family not in {"deadline", "after"}:
+            return empty
+        left_key = _time_order_key(left_signature, operator_family=operator_family)
+        right_key = _time_order_key(right_signature, operator_family=operator_family)
+        if left_key is None or right_key is None or left_key == right_key:
+            return empty
+        if operator_family == "deadline":
+            left_is_strict = left_key < right_key
+            summary = "earlier deadline priced above later deadline"
+        else:
+            left_is_strict = left_key > right_key
+            summary = "later after-window priced above earlier after-window"
+        gap_bps = _strict_vs_loose_gap_bps(
+            strict_probability=left_probability if left_is_strict else right_probability,
+            loose_probability=right_probability if left_is_strict else left_probability,
         )
-    return 0.0
+        if gap_bps <= 0.0:
+            return empty
+        strict = _DirectionalDislocation(
+            gap_bps=gap_bps,
+            case="strict_timeframe_overpriced",
+            summary=summary,
+        )
+        return (strict, _DirectionalDislocation()) if left_is_strict else (_DirectionalDislocation(), strict)
+    return empty
 
 
 
@@ -412,9 +486,10 @@ def _collect_relation_evidence(
     dict[str, dict[str, set[str]]],
     dict[str, dict[str, float]],
     dict[str, dict[str, set[str]]],
+    dict[str, dict[str, str]],
+    dict[str, dict[str, str]],
 ]:
     features_by_cluster: dict[str, list[MarketFeature]] = defaultdict(list)
-    features_by_market = {feature.market_id: feature for feature in features}
     signatures_by_market = {
         feature.market_id: _build_claim_signature(_relation_source_text(feature))
         for feature in features
@@ -428,6 +503,8 @@ def _collect_relation_evidence(
     relation_type_peers_by_market: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     relation_gap_bps_by_market: dict[str, dict[str, float]] = defaultdict(dict)
     relation_gap_peers_by_market: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    relation_case_by_market: dict[str, dict[str, str]] = defaultdict(dict)
+    relation_summary_by_market: dict[str, dict[str, str]] = defaultdict(dict)
 
     for cluster_features in features_by_cluster.values():
         if len(cluster_features) < 2:
@@ -446,19 +523,26 @@ def _collect_relation_evidence(
                 for relation_type in relation_types:
                     relation_type_peers_by_market[left_feature.market_id][relation_type].add(right_feature.market_id)
                     relation_type_peers_by_market[right_feature.market_id][relation_type].add(left_feature.market_id)
-                    gap_bps = _relation_gap_bps(
+                    left_dislocation, right_dislocation = _relation_dislocation_pair(
                         relation_type,
-                        features_by_market[left_feature.market_id],
-                        features_by_market[right_feature.market_id],
+                        left_feature,
+                        right_feature,
                         left_signature,
                         right_signature,
                     )
                     existing_left_gap = relation_gap_bps_by_market[left_feature.market_id].get(relation_type, 0.0)
                     existing_right_gap = relation_gap_bps_by_market[right_feature.market_id].get(relation_type, 0.0)
-                    relation_gap_bps_by_market[left_feature.market_id][relation_type] = max(existing_left_gap, gap_bps)
-                    relation_gap_bps_by_market[right_feature.market_id][relation_type] = max(existing_right_gap, gap_bps)
-                    if gap_bps > 0.0:
+                    if left_dislocation.gap_bps > existing_left_gap:
+                        relation_gap_bps_by_market[left_feature.market_id][relation_type] = left_dislocation.gap_bps
+                        relation_case_by_market[left_feature.market_id][relation_type] = left_dislocation.case
+                        relation_summary_by_market[left_feature.market_id][relation_type] = left_dislocation.summary
+                    if right_dislocation.gap_bps > existing_right_gap:
+                        relation_gap_bps_by_market[right_feature.market_id][relation_type] = right_dislocation.gap_bps
+                        relation_case_by_market[right_feature.market_id][relation_type] = right_dislocation.case
+                        relation_summary_by_market[right_feature.market_id][relation_type] = right_dislocation.summary
+                    if left_dislocation.gap_bps > 0.0:
                         relation_gap_peers_by_market[left_feature.market_id][relation_type].add(right_feature.market_id)
+                    if right_dislocation.gap_bps > 0.0:
                         relation_gap_peers_by_market[right_feature.market_id][relation_type].add(left_feature.market_id)
     return (
         relation_types_by_market,
@@ -466,6 +550,8 @@ def _collect_relation_evidence(
         relation_type_peers_by_market,
         relation_gap_bps_by_market,
         relation_gap_peers_by_market,
+        relation_case_by_market,
+        relation_summary_by_market,
     )
 
 
@@ -477,18 +563,24 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
         relation_type_peers_by_market,
         relation_gap_bps_by_market,
         relation_gap_peers_by_market,
+        relation_case_by_market,
+        relation_summary_by_market,
     ) = _collect_relation_evidence(features)
     rows: list[dict[str, object]] = []
     for feature in features:
         relation_type_peers = relation_type_peers_by_market.get(feature.market_id, {})
         relation_type_gap_bps = relation_gap_bps_by_market.get(feature.market_id, {})
         relation_type_gap_peers = relation_gap_peers_by_market.get(feature.market_id, {})
+        relation_type_cases = relation_case_by_market.get(feature.market_id, {})
+        relation_type_summaries = relation_summary_by_market.get(feature.market_id, {})
         for relation_type in sorted(relation_types_by_market.get(feature.market_id, set())):
             peer_market_ids = sorted(relation_type_peers.get(relation_type, set()))
             if not peer_market_ids:
                 continue
             structural_gap_bps = round(max(0.0, float(relation_type_gap_bps.get(relation_type, 0.0))), 6)
             structural_gap_peer_market_ids = sorted(relation_type_gap_peers.get(relation_type, set()))
+            structural_dislocation_case = str(relation_type_cases.get(relation_type, "") or "")
+            structural_dislocation_summary = str(relation_type_summaries.get(relation_type, "") or "")
             structural_opportunity_score = _structural_opportunity_score(
                 feature,
                 structural_gap_bps=structural_gap_bps,
@@ -532,6 +624,8 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
                     "structural_relation_type": relation_type,
                     "structural_gap_bps": structural_gap_bps,
                     "structural_gap_peer_market_ids": structural_gap_peer_market_ids,
+                    "structural_dislocation_case": structural_dislocation_case,
+                    "structural_dislocation_summary": structural_dislocation_summary,
                     "structural_opportunity_score": structural_opportunity_score,
                     "structural_opportunity_rank": 0,
                     "trade_side": "",
@@ -569,7 +663,7 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
 
 
 def annotate_structural_relations(features: list[MarketFeature]) -> list[MarketFeature]:
-    relation_types_by_market, relation_peers_by_market, _, _, _ = _collect_relation_evidence(features)
+    relation_types_by_market, relation_peers_by_market, _, _, _, _, _ = _collect_relation_evidence(features)
     annotated: list[MarketFeature] = []
     for feature in features:
         peer_market_ids = tuple(sorted(relation_peers_by_market.get(feature.market_id, set())))
