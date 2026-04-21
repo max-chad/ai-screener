@@ -31,3 +31,20 @@ def test_assess_resolution_risk_leaves_well_specified_market_low_risk() -> None:
     assert result.level == "low"
     assert result.flags == ()
     assert result.score <= 0.1
+
+
+def test_assess_resolution_risk_escalates_on_title_rules_divergence() -> None:
+    result = assess_resolution_risk(
+        question="Will the Fed cut rates in June 2026?",
+        rules_text=(
+            "This market resolves YES if the Federal Reserve leaves rates unchanged "
+            "after the July 2026 FOMC meeting."
+        ),
+        resolution_source="Federal Reserve statement",
+        end_date="2026-07-29T18:00:00Z",
+    )
+
+    assert result.blocked is True
+    assert "title_rules_action_mismatch" in result.flags
+    assert "title_rules_timeframe_mismatch" in result.flags
+    assert result.score >= 0.6

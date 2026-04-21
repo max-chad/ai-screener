@@ -251,3 +251,30 @@ def test_parse_market_features_assesses_resolution_risk_from_semantic_fields() -
     assert "rules_missing" in features[0].semantic_risk_flags
     assert "resolution_source_missing" in features[0].semantic_risk_flags
     assert features[0].semantic_risk_score >= 0.7
+
+
+def test_parse_market_features_propagates_title_rules_divergence_flags() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-diverge",
+                "question": "Will the Fed cut rates in June 2026?",
+                "rules_text": (
+                    "This market resolves YES if the Federal Reserve leaves rates unchanged "
+                    "after the July 2026 FOMC meeting."
+                ),
+                "resolution_source": "Federal Reserve statement",
+                "end_date": "2026-07-29T18:00:00Z",
+                "outcome_prices": ["0.5", "0.5"],
+            },
+            "midpoint": 0.5,
+            "spread": 0.01,
+        }
+    ]
+
+    features = parse_market_features(bundles)
+
+    assert len(features) == 1
+    assert features[0].semantic_risk_blocked is True
+    assert "title_rules_action_mismatch" in features[0].semantic_risk_flags
+    assert "title_rules_timeframe_mismatch" in features[0].semantic_risk_flags

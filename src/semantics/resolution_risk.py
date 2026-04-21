@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from src.semantics.title_rules_divergence import assess_title_rules_divergence
+
 _CLARIFICATION_SENSITIVE_PATTERNS = (
     re.compile(r"\bclarif(?:y|ied|ication|ications)\b"),
     re.compile(r"\bdiscretion(?:ary)?\b"),
@@ -71,9 +73,19 @@ def assess_resolution_risk(
         flags.append("clarification_sensitive")
         score += 0.3
 
+    divergence = assess_title_rules_divergence(
+        question=normalized_question,
+        rules_text=normalized_rules,
+    )
+    for flag in divergence.flags:
+        if flag not in flags:
+            flags.append(flag)
+    score += divergence.score
+
     score = min(1.0, max(0.0, score))
     blocked = (
         "rules_missing" in flags
+        or divergence.blocked
         or score >= 0.75
         or (
             "clarification_sensitive" in flags
