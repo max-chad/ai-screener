@@ -127,3 +127,27 @@ def test_generate_hypotheses_propagates_semantic_risk_metadata() -> None:
     assert row["semantic_risk_level"] == "blocked"
     assert row["semantic_risk_flags"] == ["rules_missing", "resolution_source_missing"]
     assert row["semantic_risk_blocked"] is True
+
+
+
+def test_generate_hypotheses_propagates_claim_graph_metadata() -> None:
+    out = generate_hypotheses(
+        [
+            MarketFeature(
+                market_id="m-graph",
+                token_id="tok-graph",
+                oracle_lag_seconds=180,
+                claim_cluster_id="event:e-fed",
+                claim_graph_peer_count=2,
+                claim_graph_peer_market_ids=("m-peer-a", "m-peer-b"),
+                claim_graph_flags=("event_cluster_multi_market", "event_cluster_neg_risk"),
+            )
+        ]
+    )
+
+    assert len(out) == 1
+    row = out[0]
+    assert row["claim_cluster_id"] == "event:e-fed"
+    assert row["claim_graph_peer_count"] == 2
+    assert row["claim_graph_peer_market_ids"] == ["m-peer-a", "m-peer-b"]
+    assert row["claim_graph_flags"] == ["event_cluster_multi_market", "event_cluster_neg_risk"]

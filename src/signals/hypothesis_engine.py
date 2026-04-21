@@ -26,6 +26,10 @@ class HypothesisRule:
     semantic_risk_level: str
     semantic_risk_flags: tuple[str, ...]
     semantic_risk_blocked: bool
+    claim_cluster_id: str
+    claim_graph_peer_count: int
+    claim_graph_peer_market_ids: tuple[str, ...]
+    claim_graph_flags: tuple[str, ...]
     trade_side: str
     signal_strength: float
     reference_price: float
@@ -164,6 +168,10 @@ def _append_rule(
             semantic_risk_level=feature.semantic_risk_level,
             semantic_risk_flags=feature.semantic_risk_flags,
             semantic_risk_blocked=feature.semantic_risk_blocked,
+            claim_cluster_id=feature.claim_cluster_id,
+            claim_graph_peer_count=feature.claim_graph_peer_count,
+            claim_graph_peer_market_ids=feature.claim_graph_peer_market_ids,
+            claim_graph_flags=feature.claim_graph_flags,
             trade_side=_infer_trade_side(family, feature),
             signal_strength=_signal_strength(family, feature, thresholds=thresholds),
             reference_price=float(feature.reference_price or 0.0),
@@ -334,6 +342,10 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "semantic_risk_level": h.semantic_risk_level,
             "semantic_risk_flags": list(h.semantic_risk_flags),
             "semantic_risk_blocked": h.semantic_risk_blocked,
+            "claim_cluster_id": h.claim_cluster_id,
+            "claim_graph_peer_count": h.claim_graph_peer_count,
+            "claim_graph_peer_market_ids": list(h.claim_graph_peer_market_ids),
+            "claim_graph_flags": list(h.claim_graph_flags),
             "trade_side": h.trade_side,
             "signal_strength": h.signal_strength,
             "reference_price": h.reference_price,

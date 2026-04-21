@@ -858,6 +858,10 @@ def _build_hypotheses(
         semantic_risk_level = str(row.get("semantic_risk_level", "low") or "low").strip().lower() or "low"
         semantic_risk_flags = _string_list(row.get("semantic_risk_flags", ()))
         semantic_risk_blocked = _safe_bool(row.get("semantic_risk_blocked", False), default=False)
+        claim_cluster_id = str(row.get("claim_cluster_id", "") or "").strip()
+        claim_graph_peer_count = max(0, int(_safe_float(row.get("claim_graph_peer_count", 0.0), 0.0)))
+        claim_graph_peer_market_ids = _string_list(row.get("claim_graph_peer_market_ids", ()))
+        claim_graph_flags = _string_list(row.get("claim_graph_flags", ()))
         if semantic_risk_blocked:
             confidence = 0.0
         elif semantic_risk_score > 0.0:
@@ -865,6 +869,8 @@ def _build_hypotheses(
         rationale = f"scanner family={family}"
         if semantic_risk_level != "low" or semantic_risk_flags:
             rationale = f"{rationale}; semantic_risk={semantic_risk_level}"
+        if claim_graph_peer_count > 0:
+            rationale = f"{rationale}; claim_cluster_peers={claim_graph_peer_count}"
         seed.append(
             Hypothesis(
                 hypothesis_id=hypothesis_id,
@@ -888,6 +894,10 @@ def _build_hypotheses(
                     "semantic_risk_level": semantic_risk_level,
                     "semantic_risk_flags": ",".join(semantic_risk_flags),
                     "semantic_risk_blocked": _bool_string(semantic_risk_blocked),
+                    "claim_cluster_id": claim_cluster_id,
+                    "claim_graph_peer_count": str(claim_graph_peer_count),
+                    "claim_graph_peer_market_ids": ",".join(claim_graph_peer_market_ids),
+                    "claim_graph_flags": ",".join(claim_graph_flags),
                     "family": family,
                     "trade_side": trade_side,
                     "reference_price": str(row.get("reference_price", reference_price)),
@@ -1498,16 +1508,28 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     execution_reasons = sorted({reason for row, _ in execution_rows for reason in row.reasons})
     semantic_risk_flag_counts: Counter[str] = Counter()
     semantic_risk_blocked_candidates = 0
+    claim_graph_flag_counts: Counter[str] = Counter()
+    claim_graph_peer_candidates = 0
+    claim_graph_cluster_ids: set[str] = set()
     for row in scanned:
         semantic_risk_flag_counts.update(_string_list(row.get("semantic_risk_flags", ())))
         if _safe_bool(row.get("semantic_risk_blocked", False), default=False):
             semantic_risk_blocked_candidates += 1
+        claim_graph_flag_counts.update(_string_list(row.get("claim_graph_flags", ())))
+        if int(_safe_float(row.get("claim_graph_peer_count", 0.0), 0.0)) > 0:
+            claim_graph_peer_candidates += 1
+        claim_cluster_id = str(row.get("claim_cluster_id", "") or "").strip()
+        if claim_cluster_id:
+            claim_graph_cluster_ids.add(claim_cluster_id)
 
     summary = {
         "cycle_id": record.cycle_id,
         "scanned_hypotheses": len(scanned),
         "semantic_risk_blocked_candidates": semantic_risk_blocked_candidates,
         "semantic_risk_flag_counts": dict(sorted(semantic_risk_flag_counts.items())),
+        "claim_graph_peer_candidates": claim_graph_peer_candidates,
+        "claim_graph_cluster_count": len(claim_graph_cluster_ids),
+        "claim_graph_flag_counts": dict(sorted(claim_graph_flag_counts.items())),
         "proposed": len(record.proposed),
         "decisions": len(record.decisions),
         "promoted": len(record.promoted),

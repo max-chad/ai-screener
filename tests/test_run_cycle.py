@@ -130,6 +130,31 @@ def test_build_hypotheses_fail_closes_semantic_risk_blocked_rows() -> None:
     assert built[0].metadata["semantic_risk_blocked"] == "true"
 
 
+
+def test_build_hypotheses_propagates_claim_graph_metadata() -> None:
+    rows = [
+        {
+            "id": "h-graph",
+            "family": "oracle_lag_update_lag",
+            "market_id": "m-graph",
+            "token_id": "tok-graph",
+            "claim_cluster_id": "event:e-fed",
+            "claim_graph_peer_count": 2,
+            "claim_graph_peer_market_ids": ["m-peer-a", "m-peer-b"],
+            "claim_graph_flags": ["event_cluster_multi_market", "event_cluster_neg_risk"],
+            "rule": [],
+        }
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 1
+    assert built[0].metadata["claim_cluster_id"] == "event:e-fed"
+    assert built[0].metadata["claim_graph_peer_count"] == "2"
+    assert built[0].metadata["claim_graph_peer_market_ids"] == "m-peer-a,m-peer-b"
+    assert built[0].metadata["claim_graph_flags"] == "event_cluster_multi_market,event_cluster_neg_risk"
+
+
 def test_build_hypotheses_uses_scan_order_notional_with_safe_fallback() -> None:
     rows = [
         {
@@ -414,6 +439,65 @@ def test_run_single_cycle_reports_semantic_risk_counts(tmp_path, monkeypatch) ->
     assert summary["semantic_risk_flag_counts"] == {
         "resolution_source_missing": 1,
         "rules_missing": 1,
+    }
+
+
+
+def test_run_single_cycle_reports_claim_graph_counts(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-a",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-a",
+                "claim_cluster_id": "event:e-fed",
+                "claim_graph_peer_count": 1,
+                "claim_graph_peer_market_ids": ["m-b"],
+                "claim_graph_flags": ["event_cluster_multi_market", "event_cluster_neg_risk"],
+                "rule": [],
+            },
+            {
+                "id": "h-b",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-b",
+                "claim_cluster_id": "event:e-fed",
+                "claim_graph_peer_count": 1,
+                "claim_graph_peer_market_ids": ["m-a"],
+                "claim_graph_flags": ["event_cluster_multi_market", "event_cluster_neg_risk"],
+                "rule": [],
+            },
+            {
+                "id": "h-c",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-c",
+                "claim_cluster_id": "event:e-solo",
+                "claim_graph_peer_count": 0,
+                "claim_graph_peer_market_ids": [],
+                "claim_graph_flags": [],
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            market_limit=5,
+            cycle_id=78,
+            enable_live=False,
+            kill_switch=True,
+            max_order_notional=2.0,
+            allowed_markets=("m-a", "m-b", "m-c"),
+        )
+    )
+
+    assert summary["claim_graph_peer_candidates"] == 2
+    assert summary["claim_graph_cluster_count"] == 2
+    assert summary["claim_graph_flag_counts"] == {
+        "event_cluster_multi_market": 2,
+        "event_cluster_neg_risk": 2,
     }
 
 

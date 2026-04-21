@@ -20,6 +20,10 @@ class MarketFeature:
     semantic_risk_level: str = "low"
     semantic_risk_flags: tuple[str, ...] = ()
     semantic_risk_blocked: bool = False
+    claim_cluster_id: str = ""
+    claim_graph_peer_count: int = 0
+    claim_graph_peer_market_ids: tuple[str, ...] = ()
+    claim_graph_flags: tuple[str, ...] = ()
     reference_price: float | None = None
     volume: float | None = None
     oracle_lag_seconds: float | None = None
