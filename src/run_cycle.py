@@ -880,6 +880,9 @@ def _build_hypotheses(
         structural_opportunity_rank = max(0, int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)))
         structural_dislocation_case = str(row.get("structural_dislocation_case", "") or "").strip()
         structural_dislocation_summary = str(row.get("structural_dislocation_summary", "") or "").strip()
+        structural_trade_template = str(row.get("structural_trade_template", "") or "").strip()
+        structural_anchor_market_ids = _string_list(row.get("structural_anchor_market_ids", ()))
+        structural_net_edge_bps = max(0.0, _safe_float(row.get("structural_net_edge_bps", 0.0), 0.0))
         if semantic_risk_blocked:
             confidence = 0.0
         elif semantic_risk_score > 0.0:
@@ -901,6 +904,8 @@ def _build_hypotheses(
             rationale = f"{rationale}; structural_opportunity_rank={structural_opportunity_rank}"
         if structural_dislocation_case:
             rationale = f"{rationale}; structural_dislocation_case={structural_dislocation_case}"
+        if structural_net_edge_bps > 0.0:
+            rationale = f"{rationale}; structural_net_edge_bps={structural_net_edge_bps:g}"
         if monitor_only:
             rationale = f"{rationale}; monitor_only=true"
         seed.append(
@@ -939,6 +944,9 @@ def _build_hypotheses(
                     "structural_opportunity_rank": str(structural_opportunity_rank),
                     "structural_dislocation_case": structural_dislocation_case,
                     "structural_dislocation_summary": structural_dislocation_summary,
+                    "structural_trade_template": structural_trade_template,
+                    "structural_anchor_market_ids": ",".join(structural_anchor_market_ids),
+                    "structural_net_edge_bps": f"{structural_net_edge_bps:g}",
                     "monitor_only": _bool_string(monitor_only),
                     "family": family,
                     "trade_side": trade_side,
@@ -1575,6 +1583,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     structural_opportunity_family_counts: Counter[str] = Counter()
     structural_opportunity_candidates = 0
     structural_opportunity_max_score = 0.0
+    structural_net_edge_max_bps = 0.0
     structural_opportunity_rows: list[dict[str, Any]] = []
     summary_state_by_key: dict[str, dict[str, Any]] = {}
     for index, row in enumerate(scanned):
@@ -1595,9 +1604,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 structural_dislocation_case_counts[structural_dislocation_case] += 1
         structural_opportunity_score = max(0.0, min(1.0, _safe_float(row.get("structural_opportunity_score", 0.0), 0.0)))
         structural_opportunity_rank = max(0, int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)))
+        structural_trade_template = str(row.get("structural_trade_template", "") or "").strip()
+        structural_anchor_market_ids = list(_string_list(row.get("structural_anchor_market_ids", ())))
+        structural_net_edge_bps = max(0.0, _safe_float(row.get("structural_net_edge_bps", 0.0), 0.0))
         if structural_opportunity_score > 0.0:
             structural_opportunity_candidates += 1
             structural_opportunity_max_score = max(structural_opportunity_max_score, structural_opportunity_score)
+            structural_net_edge_max_bps = max(structural_net_edge_max_bps, structural_net_edge_bps)
             if family:
                 structural_opportunity_family_counts[family] += 1
             structural_opportunity_rows.append(
@@ -1608,8 +1621,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     "case": structural_dislocation_case,
                     "score": round(structural_opportunity_score, 6),
                     "gap_bps": round(structural_gap_bps, 6),
+                    "net_edge_bps": round(structural_net_edge_bps, 6),
                     "rank": structural_opportunity_rank,
                     "peer_market_ids": list(_string_list(row.get("structural_gap_peer_market_ids", ()))),
+                    "anchor_market_ids": structural_anchor_market_ids,
+                    "template": structural_trade_template,
                 }
             )
         summary_key = str(row.get("market_id", "") or "").strip() or f"row:{index}"
@@ -1686,6 +1702,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "structural_opportunity_candidates": structural_opportunity_candidates,
         "structural_opportunity_family_counts": dict(sorted(structural_opportunity_family_counts.items())),
         "structural_opportunity_max_score": round(structural_opportunity_max_score, 6),
+        "structural_net_edge_max_bps": round(structural_net_edge_max_bps, 6),
         "structural_opportunity_top_candidates": structural_opportunity_rows[:5],
         "proposed": len(record.proposed),
         "decisions": len(record.decisions),

@@ -478,6 +478,15 @@ def _structural_opportunity_score(feature: MarketFeature, *, structural_gap_bps:
 
 
 
+def _structural_trade_template(case: str) -> str:
+    return {
+        "strict_threshold_overpriced": "sell_strict_buy_loose_threshold",
+        "strict_comparator_overpriced": "sell_strict_buy_loose_comparator",
+        "strict_timeframe_overpriced": "sell_strict_buy_loose_timeframe",
+    }.get(case, "")
+
+
+
 def _collect_relation_evidence(
     features: list[MarketFeature],
 ) -> tuple[
@@ -490,6 +499,7 @@ def _collect_relation_evidence(
     dict[str, dict[str, str]],
 ]:
     features_by_cluster: dict[str, list[MarketFeature]] = defaultdict(list)
+    features_by_market = {feature.market_id: feature for feature in features}
     signatures_by_market = {
         feature.market_id: _build_claim_signature(_relation_source_text(feature))
         for feature in features
@@ -532,18 +542,76 @@ def _collect_relation_evidence(
                     )
                     existing_left_gap = relation_gap_bps_by_market[left_feature.market_id].get(relation_type, 0.0)
                     existing_right_gap = relation_gap_bps_by_market[right_feature.market_id].get(relation_type, 0.0)
-                    if left_dislocation.gap_bps > existing_left_gap:
+                    existing_left_peers = relation_gap_peers_by_market[left_feature.market_id].get(relation_type, set())
+                    existing_right_peers = relation_gap_peers_by_market[right_feature.market_id].get(relation_type, set())
+                    existing_left_peer_id = min(existing_left_peers) if existing_left_peers else ""
+                    existing_right_peer_id = min(existing_right_peers) if existing_right_peers else ""
+                    own_left_spread = max(0.0, float(left_feature.spread_bps or 0.0))
+                    own_right_spread = max(0.0, float(right_feature.spread_bps or 0.0))
+                    existing_left_peer_spread = (
+                        max(0.0, float(features_by_market.get(existing_left_peer_id, MarketFeature(market_id=existing_left_peer_id)).spread_bps or 0.0))
+                        if existing_left_peer_id
+                        else math.inf
+                    )
+                    existing_right_peer_spread = (
+                        max(0.0, float(features_by_market.get(existing_right_peer_id, MarketFeature(market_id=existing_right_peer_id)).spread_bps or 0.0))
+                        if existing_right_peer_id
+                        else math.inf
+                    )
+                    existing_left_net_edge = max(0.0, existing_left_gap - own_left_spread - existing_left_peer_spread)
+                    existing_right_net_edge = max(0.0, existing_right_gap - own_right_spread - existing_right_peer_spread)
+                    candidate_left_peer_id = right_feature.market_id
+                    candidate_right_peer_id = left_feature.market_id
+                    candidate_left_peer_spread = max(0.0, float(right_feature.spread_bps or 0.0))
+                    candidate_right_peer_spread = max(0.0, float(left_feature.spread_bps or 0.0))
+                    candidate_left_net_edge = max(0.0, left_dislocation.gap_bps - own_left_spread - candidate_left_peer_spread)
+                    candidate_right_net_edge = max(0.0, right_dislocation.gap_bps - own_right_spread - candidate_right_peer_spread)
+                    if left_dislocation.gap_bps > 0.0 and (
+                        candidate_left_net_edge > existing_left_net_edge
+                        or (
+                            candidate_left_net_edge == existing_left_net_edge
+                            and (
+                                left_dislocation.gap_bps > existing_left_gap
+                                or (
+                                    left_dislocation.gap_bps == existing_left_gap
+                                    and (
+                                        candidate_left_peer_spread < existing_left_peer_spread
+                                        or (
+                                            candidate_left_peer_spread == existing_left_peer_spread
+                                            and candidate_left_peer_id < existing_left_peer_id
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    ):
                         relation_gap_bps_by_market[left_feature.market_id][relation_type] = left_dislocation.gap_bps
                         relation_case_by_market[left_feature.market_id][relation_type] = left_dislocation.case
                         relation_summary_by_market[left_feature.market_id][relation_type] = left_dislocation.summary
-                    if right_dislocation.gap_bps > existing_right_gap:
+                        relation_gap_peers_by_market[left_feature.market_id][relation_type] = {candidate_left_peer_id}
+                    if right_dislocation.gap_bps > 0.0 and (
+                        candidate_right_net_edge > existing_right_net_edge
+                        or (
+                            candidate_right_net_edge == existing_right_net_edge
+                            and (
+                                right_dislocation.gap_bps > existing_right_gap
+                                or (
+                                    right_dislocation.gap_bps == existing_right_gap
+                                    and (
+                                        candidate_right_peer_spread < existing_right_peer_spread
+                                        or (
+                                            candidate_right_peer_spread == existing_right_peer_spread
+                                            and candidate_right_peer_id < existing_right_peer_id
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    ):
                         relation_gap_bps_by_market[right_feature.market_id][relation_type] = right_dislocation.gap_bps
                         relation_case_by_market[right_feature.market_id][relation_type] = right_dislocation.case
                         relation_summary_by_market[right_feature.market_id][relation_type] = right_dislocation.summary
-                    if left_dislocation.gap_bps > 0.0:
-                        relation_gap_peers_by_market[left_feature.market_id][relation_type].add(right_feature.market_id)
-                    if right_dislocation.gap_bps > 0.0:
-                        relation_gap_peers_by_market[right_feature.market_id][relation_type].add(left_feature.market_id)
+                        relation_gap_peers_by_market[right_feature.market_id][relation_type] = {candidate_right_peer_id}
     return (
         relation_types_by_market,
         relation_peers_by_market,
@@ -566,6 +634,7 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
         relation_case_by_market,
         relation_summary_by_market,
     ) = _collect_relation_evidence(features)
+    features_by_market = {feature.market_id: feature for feature in features}
     rows: list[dict[str, object]] = []
     for feature in features:
         relation_type_peers = relation_type_peers_by_market.get(feature.market_id, {})
@@ -581,6 +650,16 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
             structural_gap_peer_market_ids = sorted(relation_type_gap_peers.get(relation_type, set()))
             structural_dislocation_case = str(relation_type_cases.get(relation_type, "") or "")
             structural_dislocation_summary = str(relation_type_summaries.get(relation_type, "") or "")
+            structural_anchor_market_ids = structural_gap_peer_market_ids
+            structural_trade_template = _structural_trade_template(structural_dislocation_case)
+            anchor_spread_bps = sum(
+                max(0.0, float(features_by_market.get(peer_market_id, MarketFeature(market_id=peer_market_id)).spread_bps or 0.0))
+                for peer_market_id in structural_anchor_market_ids
+            )
+            structural_net_edge_bps = round(
+                max(0.0, structural_gap_bps - max(0.0, float(feature.spread_bps or 0.0)) - anchor_spread_bps),
+                6,
+            )
             structural_opportunity_score = _structural_opportunity_score(
                 feature,
                 structural_gap_bps=structural_gap_bps,
@@ -626,6 +705,9 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
                     "structural_gap_peer_market_ids": structural_gap_peer_market_ids,
                     "structural_dislocation_case": structural_dislocation_case,
                     "structural_dislocation_summary": structural_dislocation_summary,
+                    "structural_trade_template": structural_trade_template,
+                    "structural_anchor_market_ids": structural_anchor_market_ids,
+                    "structural_net_edge_bps": structural_net_edge_bps,
                     "structural_opportunity_score": structural_opportunity_score,
                     "structural_opportunity_rank": 0,
                     "trade_side": "",

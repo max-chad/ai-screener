@@ -376,6 +376,7 @@ def test_generate_structural_monitor_rows_assigns_relation_specific_interpretati
                 claim_cluster_id="event:e-overlap",
                 question="Will the Fed cut rates in June 2026?",
                 reference_price=0.62,
+                spread_bps=60.0,
             ),
             MarketFeature(
                 market_id="m-hold-overlap",
@@ -383,6 +384,7 @@ def test_generate_structural_monitor_rows_assigns_relation_specific_interpretati
                 claim_cluster_id="event:e-overlap",
                 question="Will the Fed hold rates in June 2026?",
                 reference_price=0.55,
+                spread_bps=40.0,
             ),
             MarketFeature(
                 market_id="m-threshold-loose",
@@ -390,6 +392,7 @@ def test_generate_structural_monitor_rows_assigns_relation_specific_interpretati
                 claim_cluster_id="event:e-threshold",
                 question="Will the Fed cut rates by at least 25 bps in June 2026?",
                 reference_price=0.30,
+                spread_bps=30.0,
             ),
             MarketFeature(
                 market_id="m-threshold-strict",
@@ -397,6 +400,7 @@ def test_generate_structural_monitor_rows_assigns_relation_specific_interpretati
                 claim_cluster_id="event:e-threshold",
                 question="Will the Fed cut rates by at least 50 bps in June 2026?",
                 reference_price=0.41,
+                spread_bps=70.0,
             ),
             MarketFeature(
                 market_id="m-time-early",
@@ -404,6 +408,7 @@ def test_generate_structural_monitor_rows_assigns_relation_specific_interpretati
                 claim_cluster_id="event:e-time",
                 question="Will the Fed cut rates by June 2026?",
                 reference_price=0.44,
+                spread_bps=50.0,
             ),
             MarketFeature(
                 market_id="m-time-late",
@@ -411,6 +416,7 @@ def test_generate_structural_monitor_rows_assigns_relation_specific_interpretati
                 claim_cluster_id="event:e-time",
                 question="Will the Fed cut rates by July 2026?",
                 reference_price=0.35,
+                spread_bps=25.0,
             ),
             MarketFeature(
                 market_id="m-comparator-loose",
@@ -418,6 +424,7 @@ def test_generate_structural_monitor_rows_assigns_relation_specific_interpretati
                 claim_cluster_id="event:e-comparator",
                 question="Will the Fed cut rates by at least 25 bps in June 2026?",
                 reference_price=0.31,
+                spread_bps=20.0,
             ),
             MarketFeature(
                 market_id="m-comparator-strict",
@@ -425,6 +432,7 @@ def test_generate_structural_monitor_rows_assigns_relation_specific_interpretati
                 claim_cluster_id="event:e-comparator",
                 question="Will the Fed cut rates by above 25 bps in June 2026?",
                 reference_price=0.40,
+                spread_bps=80.0,
             ),
         ]
     )
@@ -442,20 +450,76 @@ def test_generate_structural_monitor_rows_assigns_relation_specific_interpretati
 
     assert complement_row["structural_dislocation_case"] == "complement_overround"
     assert complement_row["structural_dislocation_summary"] == "mutually exclusive pair sums above 100%"
+    assert complement_row["structural_trade_template"] == ""
+    assert complement_row["structural_anchor_market_ids"] == ["m-hold-overlap"]
+    assert complement_row["structural_net_edge_bps"] == 1600.0
     assert strict_threshold_row["structural_dislocation_case"] == "strict_threshold_overpriced"
     assert strict_threshold_row["structural_dislocation_summary"] == "stricter threshold priced above looser threshold"
     assert strict_threshold_row["structural_gap_bps"] == 1100.0
+    assert strict_threshold_row["structural_trade_template"] == "sell_strict_buy_loose_threshold"
+    assert strict_threshold_row["structural_anchor_market_ids"] == ["m-threshold-loose"]
+    assert strict_threshold_row["structural_net_edge_bps"] == 1000.0
     assert loose_threshold_row["structural_dislocation_case"] == ""
     assert loose_threshold_row["structural_dislocation_summary"] == ""
     assert loose_threshold_row["structural_gap_bps"] == 0.0
+    assert loose_threshold_row["structural_trade_template"] == ""
+    assert loose_threshold_row["structural_anchor_market_ids"] == []
+    assert loose_threshold_row["structural_net_edge_bps"] == 0.0
     assert strict_time_row["structural_dislocation_case"] == "strict_timeframe_overpriced"
     assert strict_time_row["structural_dislocation_summary"] == "earlier deadline priced above later deadline"
     assert strict_time_row["structural_gap_bps"] == 900.0
+    assert strict_time_row["structural_trade_template"] == "sell_strict_buy_loose_timeframe"
+    assert strict_time_row["structural_anchor_market_ids"] == ["m-time-late"]
+    assert strict_time_row["structural_net_edge_bps"] == 825.0
     assert loose_time_row["structural_gap_bps"] == 0.0
     assert strict_comparator_row["structural_dislocation_case"] == "strict_comparator_overpriced"
     assert strict_comparator_row["structural_dislocation_summary"] == "stricter comparator priced above looser comparator"
     assert strict_comparator_row["structural_gap_bps"] == 900.0
+    assert strict_comparator_row["structural_trade_template"] == "sell_strict_buy_loose_comparator"
+    assert strict_comparator_row["structural_anchor_market_ids"] == ["m-comparator-loose"]
+    assert strict_comparator_row["structural_net_edge_bps"] == 800.0
     assert loose_comparator_row["structural_gap_bps"] == 0.0
+
+
+
+def test_generate_structural_monitor_rows_uses_winning_peer_for_anchor_and_net_edge() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-cut",
+                token_id="tok-cut",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed cut rates in June 2026?",
+                reference_price=0.62,
+                spread_bps=50.0,
+            ),
+            MarketFeature(
+                market_id="m-hold-wider",
+                token_id="tok-hold-wider",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed hold rates in June 2026?",
+                reference_price=0.55,
+                spread_bps=900.0,
+            ),
+            MarketFeature(
+                market_id="m-hike-better-net",
+                token_id="tok-hike-better-net",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed hike rates in June 2026?",
+                reference_price=0.50,
+                spread_bps=10.0,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    row = next(row for row in rows if row["id"] == "structural_complementary_action_monitor:m-cut")
+
+    assert row["claim_relation_peer_market_ids"] == ["m-hike-better-net", "m-hold-wider"]
+    assert row["structural_gap_bps"] == 1200.0
+    assert row["structural_anchor_market_ids"] == ["m-hike-better-net"]
+    assert row["structural_gap_peer_market_ids"] == ["m-hike-better-net"]
+    assert row["structural_net_edge_bps"] == 1140.0
 
 
 
