@@ -192,6 +192,8 @@ def test_build_hypotheses_propagates_structural_gap_metadata() -> None:
             "signal_strength": 0.91,
             "structural_gap_bps": 1100.0,
             "structural_gap_peer_market_ids": ["m-peer"],
+            "structural_opportunity_score": 0.736,
+            "structural_opportunity_rank": 1,
             "claim_relation_count": 1,
             "claim_relation_peer_market_ids": ["m-peer"],
             "claim_relation_types": ["threshold_ladder"],
@@ -204,7 +206,11 @@ def test_build_hypotheses_propagates_structural_gap_metadata() -> None:
     assert len(built) == 1
     assert built[0].metadata["structural_gap_bps"] == "1100"
     assert built[0].metadata["structural_gap_peer_market_ids"] == "m-peer"
+    assert built[0].metadata["structural_opportunity_score"] == "0.736"
+    assert built[0].metadata["structural_opportunity_rank"] == "1"
     assert "structural_gap_bps=1100" in built[0].rationale
+    assert "structural_opportunity_score=0.736" in built[0].rationale
+    assert "structural_opportunity_rank=1" in built[0].rationale
 
 
 def test_build_hypotheses_uses_scan_order_notional_with_safe_fallback() -> None:
@@ -940,6 +946,93 @@ def test_run_single_cycle_tracks_structural_dislocation_summary_metrics(tmp_path
     assert summary["structural_dislocation_candidates"] == 1
     assert summary["structural_dislocation_family_counts"] == {"structural_complementary_action_monitor": 1}
     assert summary["structural_dislocation_max_gap_bps"] == 1700.0
+
+
+
+def test_run_single_cycle_tracks_ranked_structural_opportunities(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-struct-best",
+                "family": "structural_complementary_action_monitor",
+                "market_id": "m-a",
+                "monitor_only": True,
+                "structural_gap_bps": 1700.0,
+                "structural_gap_peer_market_ids": ["m-b"],
+                "structural_opportunity_score": 0.736,
+                "structural_opportunity_rank": 1,
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-b"],
+                "claim_relation_types": ["complementary_action"],
+                "rule": [],
+            },
+            {
+                "id": "h-struct-next",
+                "family": "structural_threshold_ladder_monitor",
+                "market_id": "m-c",
+                "monitor_only": True,
+                "structural_gap_bps": 900.0,
+                "structural_gap_peer_market_ids": ["m-d"],
+                "structural_opportunity_score": 0.2884,
+                "structural_opportunity_rank": 2,
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-d"],
+                "claim_relation_types": ["threshold_ladder"],
+                "rule": [],
+            },
+            {
+                "id": "h-struct-flat",
+                "family": "structural_comparator_split_monitor",
+                "market_id": "m-e",
+                "monitor_only": True,
+                "structural_gap_bps": 0.0,
+                "structural_gap_peer_market_ids": [],
+                "structural_opportunity_score": 0.0,
+                "structural_opportunity_rank": 0,
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-f"],
+                "claim_relation_types": ["comparator_split"],
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            market_limit=5,
+            cycle_id=83,
+            enable_live=False,
+            kill_switch=True,
+            max_order_notional=2.0,
+            allowed_markets=("m-a", "m-b", "m-c", "m-d", "m-e", "m-f"),
+        )
+    )
+
+    assert summary["structural_opportunity_candidates"] == 2
+    assert summary["structural_opportunity_max_score"] == 0.736
+    assert summary["structural_opportunity_top_candidates"] == [
+        {
+            "family": "structural_complementary_action_monitor",
+            "gap_bps": 1700.0,
+            "market_id": "m-a",
+            "peer_market_ids": ["m-b"],
+            "rank": 1,
+            "row_id": "h-struct-best",
+            "score": 0.736,
+        },
+        {
+            "family": "structural_threshold_ladder_monitor",
+            "gap_bps": 900.0,
+            "market_id": "m-c",
+            "peer_market_ids": ["m-d"],
+            "rank": 2,
+            "row_id": "h-struct-next",
+            "score": 0.2884,
+        },
+    ]
 
 
 

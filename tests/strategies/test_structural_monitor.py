@@ -298,6 +298,75 @@ def test_generate_structural_monitor_rows_computes_pair_level_gap_bps() -> None:
 
 
 
+def test_generate_structural_monitor_rows_ranks_structural_opportunities_from_dislocations() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-best",
+                token_id="tok-best",
+                claim_cluster_id="event:e-best",
+                question="Will the Fed cut rates in June 2026?",
+                reference_price=0.62,
+                liquidity_score=0.8,
+                volume=25000,
+            ),
+            MarketFeature(
+                market_id="m-best-peer",
+                token_id="tok-best-peer",
+                claim_cluster_id="event:e-best",
+                question="Will the Fed hold rates in June 2026?",
+                reference_price=0.55,
+                semantic_risk_blocked=True,
+            ),
+            MarketFeature(
+                market_id="m-next",
+                token_id="tok-next",
+                claim_cluster_id="event:e-next",
+                question="Will the Fed cut rates by at least 50 bps in June 2026?",
+                reference_price=0.41,
+                liquidity_score=0.6,
+                volume=10000,
+                semantic_risk_score=0.5,
+            ),
+            MarketFeature(
+                market_id="m-next-peer",
+                token_id="tok-next-peer",
+                claim_cluster_id="event:e-next",
+                question="Will the Fed cut rates by at least 25 bps in June 2026?",
+                reference_price=0.32,
+                semantic_risk_blocked=True,
+            ),
+            MarketFeature(
+                market_id="m-flat",
+                token_id="tok-flat",
+                claim_cluster_id="event:e-flat",
+                question="Will the Fed cut rates in July 2026?",
+                reference_price=0.48,
+                liquidity_score=0.9,
+                volume=30000,
+            ),
+            MarketFeature(
+                market_id="m-flat-peer",
+                token_id="tok-flat-peer",
+                claim_cluster_id="event:e-flat",
+                question="Will the Fed hold rates in July 2026?",
+                reference_price=0.45,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    by_id = {row["id"]: row for row in rows}
+
+    assert by_id["structural_complementary_action_monitor:m-best"]["structural_opportunity_score"] == 0.736
+    assert by_id["structural_complementary_action_monitor:m-best"]["structural_opportunity_rank"] == 1
+    assert by_id["structural_threshold_ladder_monitor:m-next"]["structural_opportunity_score"] == 0.2884
+    assert by_id["structural_threshold_ladder_monitor:m-next"]["structural_opportunity_rank"] == 2
+    assert by_id["structural_complementary_action_monitor:m-flat"]["structural_opportunity_score"] == 0.0
+    assert by_id["structural_complementary_action_monitor:m-flat"]["structural_opportunity_rank"] == 0
+
+
+
 def test_generate_structural_monitor_rows_fail_closed_on_ambiguous_time_order() -> None:
     features = annotate_structural_relations(
         [

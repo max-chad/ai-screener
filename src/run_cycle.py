@@ -876,6 +876,8 @@ def _build_hypotheses(
         claim_relation_types = _string_list(row.get("claim_relation_types", ()))
         structural_gap_bps = max(0.0, _safe_float(row.get("structural_gap_bps", 0.0), 0.0))
         structural_gap_peer_market_ids = _string_list(row.get("structural_gap_peer_market_ids", ()))
+        structural_opportunity_score = max(0.0, min(1.0, _safe_float(row.get("structural_opportunity_score", 0.0), 0.0)))
+        structural_opportunity_rank = max(0, int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)))
         if semantic_risk_blocked:
             confidence = 0.0
         elif semantic_risk_score > 0.0:
@@ -891,6 +893,10 @@ def _build_hypotheses(
             rationale = f"{rationale}; structural_relations={','.join(claim_relation_types)}"
         if structural_gap_bps > 0.0:
             rationale = f"{rationale}; structural_gap_bps={structural_gap_bps:g}"
+        if structural_opportunity_score > 0.0:
+            rationale = f"{rationale}; structural_opportunity_score={structural_opportunity_score:g}"
+        if structural_opportunity_rank > 0:
+            rationale = f"{rationale}; structural_opportunity_rank={structural_opportunity_rank}"
         if monitor_only:
             rationale = f"{rationale}; monitor_only=true"
         seed.append(
@@ -925,6 +931,8 @@ def _build_hypotheses(
                     "claim_relation_types": ",".join(claim_relation_types),
                     "structural_gap_bps": f"{structural_gap_bps:g}",
                     "structural_gap_peer_market_ids": ",".join(structural_gap_peer_market_ids),
+                    "structural_opportunity_score": f"{structural_opportunity_score:g}",
+                    "structural_opportunity_rank": str(structural_opportunity_rank),
                     "monitor_only": _bool_string(monitor_only),
                     "family": family,
                     "trade_side": trade_side,
@@ -1557,6 +1565,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     structural_dislocation_family_counts: Counter[str] = Counter()
     structural_dislocation_candidates = 0
     structural_dislocation_max_gap_bps = 0.0
+    structural_opportunity_family_counts: Counter[str] = Counter()
+    structural_opportunity_candidates = 0
+    structural_opportunity_max_score = 0.0
+    structural_opportunity_rows: list[dict[str, Any]] = []
     summary_state_by_key: dict[str, dict[str, Any]] = {}
     for index, row in enumerate(scanned):
         family = str(row.get("family", "") or "").strip()
@@ -1571,6 +1583,24 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             structural_dislocation_max_gap_bps = max(structural_dislocation_max_gap_bps, structural_gap_bps)
             if family:
                 structural_dislocation_family_counts[family] += 1
+        structural_opportunity_score = max(0.0, min(1.0, _safe_float(row.get("structural_opportunity_score", 0.0), 0.0)))
+        structural_opportunity_rank = max(0, int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)))
+        if structural_opportunity_score > 0.0:
+            structural_opportunity_candidates += 1
+            structural_opportunity_max_score = max(structural_opportunity_max_score, structural_opportunity_score)
+            if family:
+                structural_opportunity_family_counts[family] += 1
+            structural_opportunity_rows.append(
+                {
+                    "row_id": str(row.get("id", "") or f"row:{index}"),
+                    "market_id": str(row.get("market_id", "") or "").strip(),
+                    "family": family,
+                    "score": round(structural_opportunity_score, 6),
+                    "gap_bps": round(structural_gap_bps, 6),
+                    "rank": structural_opportunity_rank,
+                    "peer_market_ids": list(_string_list(row.get("structural_gap_peer_market_ids", ()))),
+                }
+            )
         summary_key = str(row.get("market_id", "") or "").strip() or f"row:{index}"
         state = summary_state_by_key.setdefault(
             summary_key,
@@ -1615,6 +1645,16 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         claim_cluster_id = str(state["claim_cluster_id"] or "").strip()
         if claim_cluster_id:
             claim_graph_cluster_ids.add(claim_cluster_id)
+    structural_opportunity_rows.sort(
+        key=lambda row: (
+            row["rank"] <= 0,
+            int(row["rank"]) if int(row["rank"]) > 0 else 10**9,
+            -float(row["score"]),
+            -float(row["gap_bps"]),
+            str(row["family"]),
+            str(row["market_id"]),
+        )
+    )
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -1631,6 +1671,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "structural_dislocation_candidates": structural_dislocation_candidates,
         "structural_dislocation_family_counts": dict(sorted(structural_dislocation_family_counts.items())),
         "structural_dislocation_max_gap_bps": structural_dislocation_max_gap_bps,
+        "structural_opportunity_candidates": structural_opportunity_candidates,
+        "structural_opportunity_family_counts": dict(sorted(structural_opportunity_family_counts.items())),
+        "structural_opportunity_max_score": round(structural_opportunity_max_score, 6),
+        "structural_opportunity_top_candidates": structural_opportunity_rows[:5],
         "proposed": len(record.proposed),
         "decisions": len(record.decisions),
         "promoted": len(record.promoted),

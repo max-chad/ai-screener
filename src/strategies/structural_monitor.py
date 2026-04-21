@@ -392,6 +392,18 @@ def _relation_gap_bps(
 
 
 
+def _structural_opportunity_score(feature: MarketFeature, *, structural_gap_bps: float) -> float:
+    if structural_gap_bps <= 0.0 or feature.semantic_risk_blocked:
+        return 0.0
+    gap_component = min(1.0, max(0.0, structural_gap_bps) / 2_500.0)
+    liquidity_component = _clamp_probability(feature.liquidity_score)
+    volume_component = min(1.0, max(0.0, float(feature.volume or 0.0)) / 25_000.0)
+    risk_penalty = 1.0 - min(0.8, _clamp_probability(feature.semantic_risk_score) * 0.6)
+    raw_score = (0.7 * gap_component) + (0.2 * liquidity_component) + (0.1 * volume_component)
+    return round(min(1.0, max(0.0, raw_score * risk_penalty)), 6)
+
+
+
 def _collect_relation_evidence(
     features: list[MarketFeature],
 ) -> tuple[
@@ -477,6 +489,10 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
                 continue
             structural_gap_bps = round(max(0.0, float(relation_type_gap_bps.get(relation_type, 0.0))), 6)
             structural_gap_peer_market_ids = sorted(relation_type_gap_peers.get(relation_type, set()))
+            structural_opportunity_score = _structural_opportunity_score(
+                feature,
+                structural_gap_bps=structural_gap_bps,
+            )
             peer_bonus = min(0.08, 0.04 * max(0, len(peer_market_ids) - 1))
             gap_bonus = min(0.2, structural_gap_bps / 10_000.0)
             family = _RELATION_MONITOR_FAMILY_BY_TYPE.get(relation_type)
@@ -516,6 +532,8 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
                     "structural_relation_type": relation_type,
                     "structural_gap_bps": structural_gap_bps,
                     "structural_gap_peer_market_ids": structural_gap_peer_market_ids,
+                    "structural_opportunity_score": structural_opportunity_score,
+                    "structural_opportunity_rank": 0,
                     "trade_side": "",
                     "signal_strength": signal_strength,
                     "reference_price": float(feature.reference_price or 0.0),
@@ -531,6 +549,21 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
                     },
                 }
             )
+    ranked_rows = sorted(
+        (
+            row
+            for row in rows
+            if float(row.get("structural_opportunity_score", 0.0) or 0.0) > 0.0
+        ),
+        key=lambda row: (
+            -float(row.get("structural_opportunity_score", 0.0) or 0.0),
+            -float(row.get("structural_gap_bps", 0.0) or 0.0),
+            str(row.get("family", "") or ""),
+            str(row.get("market_id", "") or ""),
+        ),
+    )
+    for rank, row in enumerate(ranked_rows, start=1):
+        row["structural_opportunity_rank"] = rank
     return rows
 
 
