@@ -362,6 +362,54 @@ def test_signed_submitter_blocks_sell_when_conditional_balance_is_insufficient()
     assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
 
 
+def test_signed_submitter_accepts_order_book_summary_objects() -> None:
+    calls: list[tuple[str, str]] = []
+    create_order_calls: list[object] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.2}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> object:
+            return SimpleNamespace(min_order_size="5", tick_size="0.001")
+
+        def create_order(self, order_args, options=None):
+            create_order_calls.append(order_args)
+            return order_args
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            return {"order_id": "ord-book-object"}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    response = submitter(_payload(side="buy", notional=1.0))
+
+    assert response["order_id"] == "ord-book-object"
+    assert create_order_calls
+    assert calls == [
+        ("GET", "https://gamma-api.polymarket.com/markets/m-safe"),
+        ("POST", "https://clob.polymarket.com/order"),
+    ]
+
+
 def test_signed_submitter_blocks_when_order_size_is_below_book_minimum() -> None:
     calls: list[tuple[str, str]] = []
 

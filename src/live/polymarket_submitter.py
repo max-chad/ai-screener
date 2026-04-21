@@ -313,9 +313,13 @@ def _assert_balance_available(
 
 
 def _extract_min_order_size(payload: Any) -> float:
-    if not isinstance(payload, dict):
-        raise SubmitterRequestError("book_unavailable", retriable=False)
-    raw_value = payload.get("min_order_size")
+    raw_value: Any | None = None
+    if isinstance(payload, dict):
+        raw_value = payload.get("min_order_size")
+    else:
+        raw_value = getattr(payload, "min_order_size", None)
+        if raw_value is None and hasattr(payload, "__dict__") and isinstance(payload.__dict__, dict):
+            raw_value = payload.__dict__.get("min_order_size")
     try:
         min_order_size = float(raw_value)
     except (TypeError, ValueError) as exc:
