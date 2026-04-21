@@ -1269,6 +1269,67 @@ def test_run_single_cycle_skips_execution_when_live_safety_blocks(tmp_path, monk
     assert summary["allowlist_block_top_markets"] == [{"market_id": "m-unsafe", "count": 1}]
 
 
+def test_run_single_cycle_reports_live_family_counts(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h-allow", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []},
+            {"id": "h-allowlist-block", "family": "orderbook_imbalance_reversion", "market_id": "m-unsafe", "rule": []},
+            {"id": "h-notional-block", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe-2", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        hypotheses: list[Hypothesis] = []
+        for row in scan_rows:
+            hypotheses.append(
+                Hypothesis(
+                    hypothesis_id=str(row["id"]),
+                    title="t",
+                    rationale="r",
+                    confidence=0.9,
+                    metadata={
+                        "market_id": str(row["market_id"]),
+                        "token_id": f"tok-{row['id']}",
+                        "order_notional": "3" if row["id"] == "h-notional-block" else "1",
+                        "trade_side": "buy",
+                        "family": str(row["family"]),
+                        "reference_price": "0.5",
+                        "signal_strength": "0.8",
+                    },
+                )
+            )
+        return tuple(hypotheses)
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=46,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe", "m-safe-2"),
+        execution_mode="live_canary",
+        executor_dry_run=True,
+        max_order_notional=2.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["live_allowed"] == 1
+    assert summary["live_blocked"] == 2
+    assert summary["live_allow_family_counts"] == {"spread_dislocation_mean_reversion": 1}
+    assert summary["live_block_family_counts"] == {
+        "orderbook_imbalance_reversion": 1,
+        "spread_dislocation_mean_reversion": 1,
+    }
+    assert summary["allowlist_block_family_counts"] == {"orderbook_imbalance_reversion": 1}
+    assert summary["live_block_reason_counts"] == {
+        "market_not_allowlisted": 1,
+        "order_notional_too_large": 1,
+    }
+
+
 def test_run_single_cycle_uses_dynamic_allowlist_from_feedback_history(tmp_path, monkeypatch) -> None:
     storage = JsonlStorage(root_dir=tmp_path / "storage")
     storage.save_decision_journal(

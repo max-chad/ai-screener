@@ -1543,6 +1543,19 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         reason: sum(1 for row in record.live_decisions if (not row.allowed and reason in row.reasons))
         for reason in live_block_reasons
     }
+    live_allow_family_counts: Counter[str] = Counter()
+    live_block_family_counts: Counter[str] = Counter()
+    allowlist_block_family_counts: Counter[str] = Counter()
+    for hypothesis, live_decision in zip(record.promoted, record.live_decisions):
+        family = str(hypothesis.metadata.get("family", "") or "").strip()
+        if not family:
+            continue
+        if live_decision.allowed:
+            live_allow_family_counts[family] += 1
+        else:
+            live_block_family_counts[family] += 1
+            if "market_not_allowlisted" in live_decision.reasons:
+                allowlist_block_family_counts[family] += 1
 
     allowlist_block_markets = sorted(
         {
@@ -1728,6 +1741,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "live_blocked": live_blocked,
         "promoted_live_allow_rate": promoted_live_allow_rate,
         "live_block_reason_counts": live_block_reason_counts,
+        "live_allow_family_counts": dict(sorted(live_allow_family_counts.items())),
+        "live_block_family_counts": dict(sorted(live_block_family_counts.items())),
+        "allowlist_block_family_counts": dict(sorted(allowlist_block_family_counts.items())),
         "allowlist_block_market_counts": allowlist_block_market_counts,
         "allowlist_block_top_markets": allowlist_block_top_markets,
         "execution_mode": execution_config.mode,
