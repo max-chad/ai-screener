@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import calendar
+import math
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
@@ -200,14 +202,207 @@ def _classify_relation_pair(left_signature: _ClaimSignature, right_signature: _C
 
 
 
+def _clamp_probability(raw: object) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value):
+        return 0.0
+    return min(1.0, max(0.0, value))
+
+
+
+def _single_numeric_threshold(signature: _ClaimSignature) -> float | None:
+    if len(signature.numeric_thresholds) != 1:
+        return None
+    raw_value = next(iter(signature.numeric_thresholds))
+    try:
+        value = float(raw_value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
+
+
+
+def _single_comparator(signature: _ClaimSignature) -> str | None:
+    if len(signature.comparators) != 1:
+        return None
+    return next(iter(signature.comparators))
+
+
+
+def _time_order_key(signature: _ClaimSignature, *, operator_family: str) -> tuple[int, int, int, int] | None:
+    years = sorted(signature.years)
+    if len(signature.operator_month_days) == 1:
+        if len(years) != 1:
+            return None
+        operator, month, day = next(iter(signature.operator_month_days))
+        if operator_family == "deadline" and operator == "before" and day == 1:
+            if month == 1:
+                normalized_year = years[0] - 1
+                normalized_month = 12
+            else:
+                normalized_year = years[0]
+                normalized_month = month - 1
+            normalized_day = calendar.monthrange(normalized_year, normalized_month)[1]
+            return (normalized_year, normalized_month, normalized_day, 1)
+        operator_rank = 0
+        if operator_family == "deadline":
+            operator_rank = 0 if operator == "before" else 1
+        return (years[0], month, day, operator_rank)
+    if len(signature.deadlines) == 1:
+        month, deadline_year = next(iter(signature.deadlines))
+        operator_rank = 1 if operator_family == "deadline" else 0
+        return (deadline_year, month, calendar.monthrange(deadline_year, month)[1], operator_rank)
+    if len(signature.operator_months) == 1:
+        if len(years) != 1:
+            return None
+        operator, month = next(iter(signature.operator_months))
+        default_day = calendar.monthrange(years[0], month)[1] if operator_family in {"deadline", "after"} else 0
+        operator_rank = 1 if operator_family == "deadline" else 0
+        if operator_family == "deadline" and operator == "before":
+            operator_rank = 0
+        return (years[0], month, default_day, operator_rank)
+    if len(signature.months) == 1 and len(years) == 1:
+        month = next(iter(signature.months))
+        default_day = calendar.monthrange(years[0], month)[1] if operator_family in {"deadline", "after"} else 0
+        operator_rank = 1 if operator_family == "deadline" else 0
+        return (years[0], month, default_day, operator_rank)
+    return None
+
+
+
+def _strict_vs_loose_gap_bps(*, strict_probability: float, loose_probability: float) -> float:
+    return max(0.0, strict_probability - loose_probability) * 10_000.0
+
+
+
+def _threshold_ladder_gap_bps(
+    left_signature: _ClaimSignature,
+    right_signature: _ClaimSignature,
+    *,
+    left_probability: float,
+    right_probability: float,
+) -> float:
+    comparator = _single_comparator(left_signature)
+    if comparator is None or comparator != _single_comparator(right_signature):
+        return 0.0
+    left_threshold = _single_numeric_threshold(left_signature)
+    right_threshold = _single_numeric_threshold(right_signature)
+    if left_threshold is None or right_threshold is None or left_threshold == right_threshold:
+        return 0.0
+    if comparator in {"gte", "gt"}:
+        left_is_strict = left_threshold > right_threshold
+    elif comparator in {"lte", "lt"}:
+        left_is_strict = left_threshold < right_threshold
+    else:
+        return 0.0
+    if left_is_strict:
+        return _strict_vs_loose_gap_bps(strict_probability=left_probability, loose_probability=right_probability)
+    return _strict_vs_loose_gap_bps(strict_probability=right_probability, loose_probability=left_probability)
+
+
+
+def _comparator_split_gap_bps(
+    left_signature: _ClaimSignature,
+    right_signature: _ClaimSignature,
+    *,
+    left_probability: float,
+    right_probability: float,
+) -> float:
+    left_comparator = _single_comparator(left_signature)
+    right_comparator = _single_comparator(right_signature)
+    if left_comparator is None or right_comparator is None or left_comparator == right_comparator:
+        return 0.0
+    comparators = {left_comparator, right_comparator}
+    if comparators == {"gte", "gt"}:
+        left_is_strict = left_comparator == "gt"
+    elif comparators == {"lte", "lt"}:
+        left_is_strict = left_comparator == "lt"
+    else:
+        return 0.0
+    if left_is_strict:
+        return _strict_vs_loose_gap_bps(strict_probability=left_probability, loose_probability=right_probability)
+    return _strict_vs_loose_gap_bps(strict_probability=right_probability, loose_probability=left_probability)
+
+
+
+def _timeframe_ladder_gap_bps(
+    left_signature: _ClaimSignature,
+    right_signature: _ClaimSignature,
+    *,
+    left_probability: float,
+    right_probability: float,
+) -> float:
+    operator_family = _temporal_operator_family(left_signature)
+    if operator_family != _temporal_operator_family(right_signature):
+        return 0.0
+    if operator_family not in {"deadline", "after"}:
+        return 0.0
+    left_key = _time_order_key(left_signature, operator_family=operator_family)
+    right_key = _time_order_key(right_signature, operator_family=operator_family)
+    if left_key is None or right_key is None or left_key == right_key:
+        return 0.0
+    if operator_family == "deadline":
+        left_is_strict = left_key < right_key
+    else:
+        left_is_strict = left_key > right_key
+    if left_is_strict:
+        return _strict_vs_loose_gap_bps(strict_probability=left_probability, loose_probability=right_probability)
+    return _strict_vs_loose_gap_bps(strict_probability=right_probability, loose_probability=left_probability)
+
+
+
+def _relation_gap_bps(
+    relation_type: str,
+    left_feature: MarketFeature,
+    right_feature: MarketFeature,
+    left_signature: _ClaimSignature,
+    right_signature: _ClaimSignature,
+) -> float:
+    left_probability = _clamp_probability(left_feature.reference_price)
+    right_probability = _clamp_probability(right_feature.reference_price)
+    if relation_type == "complementary_action":
+        return max(0.0, left_probability + right_probability - 1.0) * 10_000.0
+    if relation_type == "threshold_ladder":
+        return _threshold_ladder_gap_bps(
+            left_signature,
+            right_signature,
+            left_probability=left_probability,
+            right_probability=right_probability,
+        )
+    if relation_type == "comparator_split":
+        return _comparator_split_gap_bps(
+            left_signature,
+            right_signature,
+            left_probability=left_probability,
+            right_probability=right_probability,
+        )
+    if relation_type == "timeframe_ladder":
+        return _timeframe_ladder_gap_bps(
+            left_signature,
+            right_signature,
+            left_probability=left_probability,
+            right_probability=right_probability,
+        )
+    return 0.0
+
+
+
 def _collect_relation_evidence(
     features: list[MarketFeature],
 ) -> tuple[
     dict[str, set[str]],
     dict[str, set[str]],
     dict[str, dict[str, set[str]]],
+    dict[str, dict[str, float]],
+    dict[str, dict[str, set[str]]],
 ]:
     features_by_cluster: dict[str, list[MarketFeature]] = defaultdict(list)
+    features_by_market = {feature.market_id: feature for feature in features}
     signatures_by_market = {
         feature.market_id: _build_claim_signature(_relation_source_text(feature))
         for feature in features
@@ -219,16 +414,17 @@ def _collect_relation_evidence(
     relation_types_by_market: dict[str, set[str]] = defaultdict(set)
     relation_peers_by_market: dict[str, set[str]] = defaultdict(set)
     relation_type_peers_by_market: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    relation_gap_bps_by_market: dict[str, dict[str, float]] = defaultdict(dict)
+    relation_gap_peers_by_market: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
 
     for cluster_features in features_by_cluster.values():
         if len(cluster_features) < 2:
             continue
         for index, left_feature in enumerate(cluster_features):
             for right_feature in cluster_features[index + 1 :]:
-                relation_types = _classify_relation_pair(
-                    signatures_by_market[left_feature.market_id],
-                    signatures_by_market[right_feature.market_id],
-                )
+                left_signature = signatures_by_market[left_feature.market_id]
+                right_signature = signatures_by_market[right_feature.market_id]
+                relation_types = _classify_relation_pair(left_signature, right_signature)
                 if not relation_types:
                     continue
                 relation_types_by_market[left_feature.market_id].update(relation_types)
@@ -238,24 +434,58 @@ def _collect_relation_evidence(
                 for relation_type in relation_types:
                     relation_type_peers_by_market[left_feature.market_id][relation_type].add(right_feature.market_id)
                     relation_type_peers_by_market[right_feature.market_id][relation_type].add(left_feature.market_id)
-    return relation_types_by_market, relation_peers_by_market, relation_type_peers_by_market
+                    gap_bps = _relation_gap_bps(
+                        relation_type,
+                        features_by_market[left_feature.market_id],
+                        features_by_market[right_feature.market_id],
+                        left_signature,
+                        right_signature,
+                    )
+                    existing_left_gap = relation_gap_bps_by_market[left_feature.market_id].get(relation_type, 0.0)
+                    existing_right_gap = relation_gap_bps_by_market[right_feature.market_id].get(relation_type, 0.0)
+                    relation_gap_bps_by_market[left_feature.market_id][relation_type] = max(existing_left_gap, gap_bps)
+                    relation_gap_bps_by_market[right_feature.market_id][relation_type] = max(existing_right_gap, gap_bps)
+                    if gap_bps > 0.0:
+                        relation_gap_peers_by_market[left_feature.market_id][relation_type].add(right_feature.market_id)
+                        relation_gap_peers_by_market[right_feature.market_id][relation_type].add(left_feature.market_id)
+    return (
+        relation_types_by_market,
+        relation_peers_by_market,
+        relation_type_peers_by_market,
+        relation_gap_bps_by_market,
+        relation_gap_peers_by_market,
+    )
 
 
 
 def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict[str, object]]:
-    relation_types_by_market, _, relation_type_peers_by_market = _collect_relation_evidence(features)
+    (
+        relation_types_by_market,
+        _,
+        relation_type_peers_by_market,
+        relation_gap_bps_by_market,
+        relation_gap_peers_by_market,
+    ) = _collect_relation_evidence(features)
     rows: list[dict[str, object]] = []
     for feature in features:
         relation_type_peers = relation_type_peers_by_market.get(feature.market_id, {})
+        relation_type_gap_bps = relation_gap_bps_by_market.get(feature.market_id, {})
+        relation_type_gap_peers = relation_gap_peers_by_market.get(feature.market_id, {})
         for relation_type in sorted(relation_types_by_market.get(feature.market_id, set())):
             peer_market_ids = sorted(relation_type_peers.get(relation_type, set()))
             if not peer_market_ids:
                 continue
+            structural_gap_bps = round(max(0.0, float(relation_type_gap_bps.get(relation_type, 0.0))), 6)
+            structural_gap_peer_market_ids = sorted(relation_type_gap_peers.get(relation_type, set()))
             peer_bonus = min(0.08, 0.04 * max(0, len(peer_market_ids) - 1))
+            gap_bonus = min(0.2, structural_gap_bps / 10_000.0)
             family = _RELATION_MONITOR_FAMILY_BY_TYPE.get(relation_type)
             if family is None:
                 continue
-            signal_strength = min(0.95, _RELATION_MONITOR_SIGNAL_BASE.get(relation_type, 0.65) + peer_bonus)
+            signal_strength = min(
+                0.95,
+                _RELATION_MONITOR_SIGNAL_BASE.get(relation_type, 0.65) + peer_bonus + gap_bonus,
+            )
             rows.append(
                 {
                     "id": f"{family}:{feature.market_id}",
@@ -284,6 +514,8 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
                     "claim_relation_peer_market_ids": peer_market_ids,
                     "claim_relation_types": [relation_type],
                     "structural_relation_type": relation_type,
+                    "structural_gap_bps": structural_gap_bps,
+                    "structural_gap_peer_market_ids": structural_gap_peer_market_ids,
                     "trade_side": "",
                     "signal_strength": signal_strength,
                     "reference_price": float(feature.reference_price or 0.0),
@@ -304,7 +536,7 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
 
 
 def annotate_structural_relations(features: list[MarketFeature]) -> list[MarketFeature]:
-    relation_types_by_market, relation_peers_by_market, _ = _collect_relation_evidence(features)
+    relation_types_by_market, relation_peers_by_market, _, _, _ = _collect_relation_evidence(features)
     annotated: list[MarketFeature] = []
     for feature in features:
         peer_market_ids = tuple(sorted(relation_peers_by_market.get(feature.market_id, set())))

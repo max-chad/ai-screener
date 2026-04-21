@@ -874,6 +874,8 @@ def _build_hypotheses(
             max(0, int(_safe_float(row.get("claim_relation_count", 0.0), 0.0))),
         )
         claim_relation_types = _string_list(row.get("claim_relation_types", ()))
+        structural_gap_bps = max(0.0, _safe_float(row.get("structural_gap_bps", 0.0), 0.0))
+        structural_gap_peer_market_ids = _string_list(row.get("structural_gap_peer_market_ids", ()))
         if semantic_risk_blocked:
             confidence = 0.0
         elif semantic_risk_score > 0.0:
@@ -887,6 +889,8 @@ def _build_hypotheses(
             rationale = f"{rationale}; claim_cluster_peers={claim_graph_peer_count}"
         if claim_relation_count > 0 and claim_relation_types:
             rationale = f"{rationale}; structural_relations={','.join(claim_relation_types)}"
+        if structural_gap_bps > 0.0:
+            rationale = f"{rationale}; structural_gap_bps={structural_gap_bps:g}"
         if monitor_only:
             rationale = f"{rationale}; monitor_only=true"
         seed.append(
@@ -919,6 +923,8 @@ def _build_hypotheses(
                     "claim_relation_count": str(claim_relation_count),
                     "claim_relation_peer_market_ids": ",".join(claim_relation_peer_market_ids),
                     "claim_relation_types": ",".join(claim_relation_types),
+                    "structural_gap_bps": f"{structural_gap_bps:g}",
+                    "structural_gap_peer_market_ids": ",".join(structural_gap_peer_market_ids),
                     "monitor_only": _bool_string(monitor_only),
                     "family": family,
                     "trade_side": trade_side,
@@ -1548,6 +1554,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     claim_relation_candidates = 0
     structural_monitor_family_counts: Counter[str] = Counter()
     structural_monitor_candidates = 0
+    structural_dislocation_family_counts: Counter[str] = Counter()
+    structural_dislocation_candidates = 0
+    structural_dislocation_max_gap_bps = 0.0
     summary_state_by_key: dict[str, dict[str, Any]] = {}
     for index, row in enumerate(scanned):
         family = str(row.get("family", "") or "").strip()
@@ -1556,6 +1565,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             structural_monitor_candidates += 1
             if family:
                 structural_monitor_family_counts[family] += 1
+        structural_gap_bps = max(0.0, _safe_float(row.get("structural_gap_bps", 0.0), 0.0))
+        if structural_gap_bps > 0.0:
+            structural_dislocation_candidates += 1
+            structural_dislocation_max_gap_bps = max(structural_dislocation_max_gap_bps, structural_gap_bps)
+            if family:
+                structural_dislocation_family_counts[family] += 1
         summary_key = str(row.get("market_id", "") or "").strip() or f"row:{index}"
         state = summary_state_by_key.setdefault(
             summary_key,
@@ -1613,6 +1628,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "claim_relation_type_counts": dict(sorted(claim_relation_type_counts.items())),
         "structural_monitor_candidates": structural_monitor_candidates,
         "structural_monitor_family_counts": dict(sorted(structural_monitor_family_counts.items())),
+        "structural_dislocation_candidates": structural_dislocation_candidates,
+        "structural_dislocation_family_counts": dict(sorted(structural_dislocation_family_counts.items())),
+        "structural_dislocation_max_gap_bps": structural_dislocation_max_gap_bps,
         "proposed": len(record.proposed),
         "decisions": len(record.decisions),
         "promoted": len(record.promoted),

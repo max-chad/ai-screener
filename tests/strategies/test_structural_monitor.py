@@ -219,3 +219,191 @@ def test_generate_structural_monitor_rows_emits_monitor_only_rows_for_relation_t
     assert comparator_row["claim_relation_peer_market_ids"] == ["m-over"]
     assert complement_row["spread_bps"] == 37.0
     assert 0.0 < complement_row["signal_strength"] < 1.0
+
+
+
+def test_generate_structural_monitor_rows_computes_pair_level_gap_bps() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-cut-overlap",
+                token_id="tok-cut-overlap",
+                claim_cluster_id="event:e-overlap",
+                question="Will the Fed cut rates in June 2026?",
+                reference_price=0.62,
+            ),
+            MarketFeature(
+                market_id="m-hold-overlap",
+                token_id="tok-hold-overlap",
+                claim_cluster_id="event:e-overlap",
+                question="Will the Fed hold rates in June 2026?",
+                reference_price=0.55,
+            ),
+            MarketFeature(
+                market_id="m-threshold-loose",
+                token_id="tok-threshold-loose",
+                claim_cluster_id="event:e-threshold",
+                question="Will the Fed cut rates by at least 25 bps in June 2026?",
+                reference_price=0.30,
+            ),
+            MarketFeature(
+                market_id="m-threshold-strict",
+                token_id="tok-threshold-strict",
+                claim_cluster_id="event:e-threshold",
+                question="Will the Fed cut rates by at least 50 bps in June 2026?",
+                reference_price=0.41,
+            ),
+            MarketFeature(
+                market_id="m-time-early",
+                token_id="tok-time-early",
+                claim_cluster_id="event:e-time",
+                question="Will the Fed cut rates by June 2026?",
+                reference_price=0.44,
+            ),
+            MarketFeature(
+                market_id="m-time-late",
+                token_id="tok-time-late",
+                claim_cluster_id="event:e-time",
+                question="Will the Fed cut rates by July 2026?",
+                reference_price=0.35,
+            ),
+            MarketFeature(
+                market_id="m-comparator-loose",
+                token_id="tok-comparator-loose",
+                claim_cluster_id="event:e-comparator",
+                question="Will the Fed cut rates by at least 25 bps in June 2026?",
+                reference_price=0.31,
+            ),
+            MarketFeature(
+                market_id="m-comparator-strict",
+                token_id="tok-comparator-strict",
+                claim_cluster_id="event:e-comparator",
+                question="Will the Fed cut rates by above 25 bps in June 2026?",
+                reference_price=0.40,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    by_id = {row["id"]: row for row in rows}
+
+    assert by_id["structural_complementary_action_monitor:m-cut-overlap"]["structural_gap_bps"] == 1700.0
+    assert by_id["structural_complementary_action_monitor:m-cut-overlap"]["structural_gap_peer_market_ids"] == ["m-hold-overlap"]
+    assert by_id["structural_threshold_ladder_monitor:m-threshold-strict"]["structural_gap_bps"] == 1100.0
+    assert by_id["structural_threshold_ladder_monitor:m-threshold-strict"]["structural_gap_peer_market_ids"] == ["m-threshold-loose"]
+    assert by_id["structural_timeframe_ladder_monitor:m-time-early"]["structural_gap_bps"] == 900.0
+    assert by_id["structural_timeframe_ladder_monitor:m-time-early"]["structural_gap_peer_market_ids"] == ["m-time-late"]
+    assert by_id["structural_comparator_split_monitor:m-comparator-strict"]["structural_gap_bps"] == 900.0
+    assert by_id["structural_comparator_split_monitor:m-comparator-strict"]["structural_gap_peer_market_ids"] == ["m-comparator-loose"]
+
+
+
+def test_generate_structural_monitor_rows_fail_closed_on_ambiguous_time_order() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-ambiguous-no-year",
+                token_id="tok-ambiguous-no-year",
+                claim_cluster_id="event:e-ambiguous-time",
+                question="Will the Fed cut rates by June?",
+                reference_price=0.61,
+            ),
+            MarketFeature(
+                market_id="m-ambiguous-with-year",
+                token_id="tok-ambiguous-with-year",
+                claim_cluster_id="event:e-ambiguous-time",
+                question="Will the Fed cut rates by July 2026?",
+                reference_price=0.42,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    row = next(row for row in rows if row["id"] == "structural_timeframe_ladder_monitor:m-ambiguous-no-year")
+
+    assert row["structural_gap_bps"] == 0.0
+    assert row["structural_gap_peer_market_ids"] == []
+
+
+
+def test_generate_structural_monitor_rows_scores_same_day_before_vs_by_deadlines() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-before-day",
+                token_id="tok-before-day",
+                claim_cluster_id="event:e-same-day",
+                question="Will the Fed cut rates before July 15, 2026?",
+                reference_price=0.60,
+            ),
+            MarketFeature(
+                market_id="m-by-day",
+                token_id="tok-by-day",
+                claim_cluster_id="event:e-same-day",
+                question="Will the Fed cut rates by July 15, 2026?",
+                reference_price=0.50,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    row = next(row for row in rows if row["id"] == "structural_timeframe_ladder_monitor:m-before-day")
+
+    assert row["structural_gap_bps"] == 1000.0
+    assert row["structural_gap_peer_market_ids"] == ["m-by-day"]
+
+
+
+def test_generate_structural_monitor_rows_treats_month_end_deadline_aliases_as_equivalent() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-through-month",
+                token_id="tok-through-month",
+                claim_cluster_id="event:e-month-alias",
+                question="Will the Fed cut rates through July 2026?",
+                reference_price=0.65,
+            ),
+            MarketFeature(
+                market_id="m-before-next-month",
+                token_id="tok-before-next-month",
+                claim_cluster_id="event:e-month-alias",
+                question="Will the Fed cut rates before August 1, 2026?",
+                reference_price=0.55,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    row = next(row for row in rows if row["id"] == "structural_timeframe_ladder_monitor:m-through-month")
+
+    assert row["structural_gap_bps"] == 0.0
+    assert row["structural_gap_peer_market_ids"] == []
+
+
+
+def test_generate_structural_monitor_rows_orders_month_end_deadlines_after_same_month_day_cutoffs() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-month-end",
+                token_id="tok-month-end",
+                claim_cluster_id="event:e-same-month",
+                question="Will the Fed cut rates by July 2026?",
+                reference_price=0.70,
+            ),
+            MarketFeature(
+                market_id="m-day-cutoff",
+                token_id="tok-day-cutoff",
+                claim_cluster_id="event:e-same-month",
+                question="Will the Fed cut rates before July 15, 2026?",
+                reference_price=0.60,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    row = next(row for row in rows if row["id"] == "structural_timeframe_ladder_monitor:m-month-end")
+
+    assert row["structural_gap_bps"] == 0.0
+    assert row["structural_gap_peer_market_ids"] == []

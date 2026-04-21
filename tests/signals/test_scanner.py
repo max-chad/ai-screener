@@ -178,3 +178,44 @@ def test_scanner_emits_structural_monitor_rows_for_typed_relations() -> None:
     assert all(row["monitor_only"] is True for row in structural_rows)
     assert all(row["trade_side"] == "" for row in structural_rows)
     assert {row["market_id"] for row in structural_rows} == {"m-fed-a", "m-fed-b"}
+
+
+
+def test_scanner_propagates_structural_gap_bps_for_dislocated_relations() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-fed-cut",
+                "question": "Will the Fed cut rates in June 2026?",
+                "event_id": "e-fed-overlap",
+                "event_slug": "fed-overlap-2026",
+                "event_title": "Fed Overlap 2026",
+                "outcome_prices": ["0.62", "0.38"],
+                "clob_token_ids": ["tok-fed-cut"],
+            },
+            "midpoint": 0.62,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+        },
+        {
+            "market": {
+                "id": "m-fed-hold",
+                "question": "Will the Fed hold rates in June 2026?",
+                "event_id": "e-fed-overlap",
+                "event_slug": "fed-overlap-2026",
+                "event_title": "Fed Overlap 2026",
+                "outcome_prices": ["0.55", "0.45"],
+                "clob_token_ids": ["tok-fed-hold"],
+            },
+            "midpoint": 0.55,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+        },
+    ]
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles))
+    hypotheses = scanner.scan(limit=10)
+    row = next(row for row in hypotheses if row["id"] == "structural_complementary_action_monitor:m-fed-cut")
+
+    assert row["structural_gap_bps"] == 1700.0
+    assert row["structural_gap_peer_market_ids"] == ["m-fed-hold"]

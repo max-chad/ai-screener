@@ -180,6 +180,33 @@ def test_build_hypotheses_caps_monitor_only_structural_rows_below_promote_thresh
     assert built[0].metadata["trade_side"] == ""
 
 
+
+def test_build_hypotheses_propagates_structural_gap_metadata() -> None:
+    rows = [
+        {
+            "id": "h-struct-gap",
+            "family": "structural_threshold_ladder_monitor",
+            "market_id": "m-gap",
+            "token_id": "tok-gap",
+            "monitor_only": True,
+            "signal_strength": 0.91,
+            "structural_gap_bps": 1100.0,
+            "structural_gap_peer_market_ids": ["m-peer"],
+            "claim_relation_count": 1,
+            "claim_relation_peer_market_ids": ["m-peer"],
+            "claim_relation_types": ["threshold_ladder"],
+            "rule": [],
+        }
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 1
+    assert built[0].metadata["structural_gap_bps"] == "1100"
+    assert built[0].metadata["structural_gap_peer_market_ids"] == "m-peer"
+    assert "structural_gap_bps=1100" in built[0].rationale
+
+
 def test_build_hypotheses_uses_scan_order_notional_with_safe_fallback() -> None:
     rows = [
         {
@@ -730,6 +757,9 @@ def test_run_single_cycle_tracks_structural_monitor_summary_without_double_count
     assert summary["semantic_risk_flag_counts"] == {"rules_missing": 1}
     assert summary["claim_graph_peer_candidates"] == 1
     assert summary["claim_graph_flag_counts"] == {"event_cluster_multi_market": 1}
+    assert summary["structural_dislocation_candidates"] == 0
+    assert summary["structural_dislocation_family_counts"] == {}
+    assert summary["structural_dislocation_max_gap_bps"] == 0.0
 
 
 
@@ -861,6 +891,55 @@ def test_run_single_cycle_preserves_multiple_monitor_only_relation_types_per_mar
     assert summary["semantic_risk_flag_counts"] == {"rules_missing": 1}
     assert summary["claim_graph_peer_candidates"] == 1
     assert summary["claim_graph_flag_counts"] == {"event_cluster_multi_market": 1}
+
+
+
+def test_run_single_cycle_tracks_structural_dislocation_summary_metrics(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-struct-gap",
+                "family": "structural_complementary_action_monitor",
+                "market_id": "m-a",
+                "monitor_only": True,
+                "structural_gap_bps": 1700.0,
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-b"],
+                "claim_relation_types": ["complementary_action"],
+                "rule": [],
+            },
+            {
+                "id": "h-struct-flat",
+                "family": "structural_threshold_ladder_monitor",
+                "market_id": "m-c",
+                "monitor_only": True,
+                "structural_gap_bps": 0.0,
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-d"],
+                "claim_relation_types": ["threshold_ladder"],
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            market_limit=5,
+            cycle_id=82,
+            enable_live=False,
+            kill_switch=True,
+            max_order_notional=2.0,
+            allowed_markets=("m-a", "m-b", "m-c", "m-d"),
+        )
+    )
+
+    assert summary["structural_monitor_candidates"] == 2
+    assert summary["structural_dislocation_candidates"] == 1
+    assert summary["structural_dislocation_family_counts"] == {"structural_complementary_action_monitor": 1}
+    assert summary["structural_dislocation_max_gap_bps"] == 1700.0
 
 
 
