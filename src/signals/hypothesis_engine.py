@@ -30,6 +30,9 @@ class HypothesisRule:
     claim_graph_peer_count: int
     claim_graph_peer_market_ids: tuple[str, ...]
     claim_graph_flags: tuple[str, ...]
+    claim_relation_count: int
+    claim_relation_peer_market_ids: tuple[str, ...]
+    claim_relation_types: tuple[str, ...]
     trade_side: str
     signal_strength: float
     reference_price: float
@@ -172,6 +175,9 @@ def _append_rule(
             claim_graph_peer_count=feature.claim_graph_peer_count,
             claim_graph_peer_market_ids=feature.claim_graph_peer_market_ids,
             claim_graph_flags=feature.claim_graph_flags,
+            claim_relation_count=feature.claim_relation_count,
+            claim_relation_peer_market_ids=feature.claim_relation_peer_market_ids,
+            claim_relation_types=feature.claim_relation_types,
             trade_side=_infer_trade_side(family, feature),
             signal_strength=_signal_strength(family, feature, thresholds=thresholds),
             reference_price=float(feature.reference_price or 0.0),
@@ -346,6 +352,9 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "claim_graph_peer_count": h.claim_graph_peer_count,
             "claim_graph_peer_market_ids": list(h.claim_graph_peer_market_ids),
             "claim_graph_flags": list(h.claim_graph_flags),
+            "claim_relation_count": h.claim_relation_count,
+            "claim_relation_peer_market_ids": list(h.claim_relation_peer_market_ids),
+            "claim_relation_types": list(h.claim_relation_types),
             "trade_side": h.trade_side,
             "signal_strength": h.signal_strength,
             "reference_price": h.reference_price,

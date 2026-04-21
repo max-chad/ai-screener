@@ -132,3 +132,6 @@ def test_scanner_propagates_claim_graph_metadata_for_same_event_markets() -> Non
     assert rows["m-fed-a"]["claim_graph_peer_count"] == 1
     assert rows["m-fed-a"]["claim_graph_peer_market_ids"] == ["m-fed-b"]
     assert "event_cluster_multi_market" in rows["m-fed-a"]["claim_graph_flags"]
+    assert rows["m-fed-a"]["claim_relation_count"] == 1
+    assert rows["m-fed-a"]["claim_relation_peer_market_ids"] == ["m-fed-b"]
+    assert rows["m-fed-a"]["claim_relation_types"] == ["complementary_action"]

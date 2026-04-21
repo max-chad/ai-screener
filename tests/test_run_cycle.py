@@ -501,6 +501,61 @@ def test_run_single_cycle_reports_claim_graph_counts(tmp_path, monkeypatch) -> N
     }
 
 
+
+def test_run_single_cycle_tracks_claim_relation_summary_fields(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-a",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-a",
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-b"],
+                "claim_relation_types": ["complementary_action", "threshold_ladder"],
+                "rule": [],
+            },
+            {
+                "id": "h-b",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-b",
+                "claim_relation_count": 1,
+                "claim_relation_peer_market_ids": ["m-a"],
+                "claim_relation_types": ["complementary_action"],
+                "rule": [],
+            },
+            {
+                "id": "h-c",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-c",
+                "claim_relation_count": 0,
+                "claim_relation_peer_market_ids": [],
+                "claim_relation_types": [],
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            market_limit=5,
+            cycle_id=79,
+            enable_live=False,
+            kill_switch=True,
+            max_order_notional=2.0,
+            allowed_markets=("m-a", "m-b", "m-c"),
+        )
+    )
+
+    assert summary["claim_relation_candidates"] == 2
+    assert summary["claim_relation_type_counts"] == {
+        "complementary_action": 2,
+        "threshold_ladder": 1,
+    }
+
+
 def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]

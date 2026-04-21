@@ -24,6 +24,9 @@ class MarketFeature:
     claim_graph_peer_count: int = 0
     claim_graph_peer_market_ids: tuple[str, ...] = ()
     claim_graph_flags: tuple[str, ...] = ()
+    claim_relation_count: int = 0
+    claim_relation_peer_market_ids: tuple[str, ...] = ()
+    claim_relation_types: tuple[str, ...] = ()
     reference_price: float | None = None
     volume: float | None = None
     oracle_lag_seconds: float | None = None
