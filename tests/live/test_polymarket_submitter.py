@@ -174,6 +174,43 @@ def test_build_polymarket_submitter_passes_signer_and_funder_split_to_clob_clien
     assert creds.api_passphrase == "pass-k"
 
 
+def test_build_polymarket_submitter_rejects_proxy_wallet_without_funder(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_polymarket_submitter(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=SIGNER_ADDRESS,
+                l1_private_key=L1_PRIVATE_KEY,
+                signature_type=2,
+            )
+        )
+
+    assert excinfo.value.kind == "funder_address_missing"
+
+
+def test_build_polymarket_submitter_rejects_proxy_wallet_with_signer_funder(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_polymarket_submitter(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=SIGNER_ADDRESS,
+                funder_address=SIGNER_ADDRESS,
+                l1_private_key=L1_PRIVATE_KEY,
+                signature_type=2,
+            )
+        )
+
+    assert excinfo.value.kind == "funder_matches_signer"
+
+
 def test_build_polymarket_submitter_rejects_signer_address_mismatch(monkeypatch) -> None:
     _install_fake_py_clob_client(monkeypatch, signer_address=SIGNER_ADDRESS)
 
@@ -408,6 +445,60 @@ def test_signed_submitter_accepts_order_book_summary_objects() -> None:
         ("GET", "https://gamma-api.polymarket.com/markets/m-safe"),
         ("POST", "https://clob.polymarket.com/order"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("signature_type", "expected_nonce"),
+    [
+        (0, None),
+        (2, 0),
+    ],
+)
+def test_signed_submitter_uses_wallet_compatible_nonce(signature_type: int, expected_nonce: int | None) -> None:
+    create_order_calls: list[dict[str, object]] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.2}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "5", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            create_order_calls.append(order_args)
+            return order_args
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            return {"order_id": "ord-nonce"}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            signature_type=signature_type,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    submitter(_payload(side="buy", notional=1.0, client_order_id="cid-wallet-nonce"))
+
+    assert create_order_calls
+    nonce = create_order_calls[0]["nonce"]
+    if expected_nonce is None:
+        assert nonce != 0
+    else:
+        assert nonce == expected_nonce
 
 
 def test_signed_submitter_blocks_when_order_size_is_below_book_minimum() -> None:

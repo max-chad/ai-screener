@@ -226,6 +226,13 @@ def _derive_nonce(client_order_id: str) -> int:
     return int.from_bytes(digest[:8], "big") & 0x7FFFFFFF
 
 
+def _resolve_order_nonce(signature_type: int, client_order_id: str) -> int:
+    normalized_signature_type = max(0, int(signature_type))
+    if normalized_signature_type in {1, 2}:
+        return 0
+    return _derive_nonce(client_order_id)
+
+
 def _extract_order_id(raw: Any) -> str:
     if not isinstance(raw, dict):
         return ""
@@ -476,7 +483,16 @@ def _build_clob_client(config: PolymarketSubmitterConfig) -> ClobClientLike:
     if configured_signer and configured_signer != derived_signer:
         raise SubmitterRequestError("signer_address_mismatch", retriable=False)
 
-    funder = _normalize_address(config.funder_address) or configured_signer or derived_signer
+    normalized_signature_type = max(0, int(config.signature_type))
+    normalized_funder = _normalize_address(config.funder_address)
+    if normalized_signature_type in {1, 2}:
+        if not normalized_funder:
+            raise SubmitterRequestError("funder_address_missing", retriable=False)
+        if normalized_funder in {configured_signer, derived_signer}:
+            raise SubmitterRequestError("funder_matches_signer", retriable=False)
+        funder = normalized_funder
+    else:
+        funder = normalized_funder or configured_signer or derived_signer
 
     creds = ApiCreds(
         api_key=config.api_key,
@@ -553,7 +569,7 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
             price=price,
             size=size,
             side=_side_to_clob(side),
-            nonce=_derive_nonce(client_order_id),
+            nonce=_resolve_order_nonce(config.signature_type, client_order_id),
         )
         order = _request_with_retry(lambda: client.create_order(order_args), submit_policy)
         body = _serialize_signed_order(order, owner=config.api_key, order_type=order_type, post_only=False)

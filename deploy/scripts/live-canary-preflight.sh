@@ -196,7 +196,8 @@ if derived != signer_address:
         f"(derived={derived}, configured={signer_address})"
     )
 
-funder = (os.getenv("POLY_FUNDER_ADDRESS") or os.getenv("POLYMARKET_FUNDER_ADDRESS") or signer_address).strip().lower()
+funder_env = (os.getenv("POLY_FUNDER_ADDRESS") or os.getenv("POLYMARKET_FUNDER_ADDRESS") or "").strip().lower()
+funder = funder_env or signer_address
 signature_type_raw = (os.getenv("POLYMARKET_SIGNATURE_TYPE") or "").strip()
 if signature_type_raw:
     try:
@@ -206,10 +207,21 @@ if signature_type_raw:
 else:
     signature_type = 2 if funder and funder != signer_address else 0
 
+if signature_type in {1, 2}:
+    if not funder_env:
+        raise SystemExit(
+            "[preflight] ERROR: POLYMARKET_FUNDER_ADDRESS (or POLY_FUNDER_ADDRESS) is required when "
+            "POLYMARKET_SIGNATURE_TYPE is 1 or 2"
+        )
+    if funder == signer_address:
+        raise SystemExit(
+            "[preflight] ERROR: proxy/safe signature type requires funder address distinct from signer POLY_ADDRESS"
+        )
+
 print(
     "[preflight] live signer config: "
     f"chain_id={chain_id}, signature_type={signature_type}, "
-    f"funder={'set' if bool(funder) else 'missing'}"
+    f"funder={'set' if bool(funder_env) else 'missing'}"
 )
 PY
   info "real submit mode requested (dry_run=false): credentials + signer config present"

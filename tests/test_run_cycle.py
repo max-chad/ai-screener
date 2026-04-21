@@ -2205,6 +2205,19 @@ def test_load_config_from_env_defaults_signature_type_for_proxy_funder(monkeypat
     assert cfg.polymarket_signature_type == 2
 
 
+def test_load_config_from_env_keeps_proxy_funder_blank_when_not_explicitly_set(monkeypatch) -> None:
+    monkeypatch.setenv("POLY_ADDRESS", "0x1111111111111111111111111111111111111111")
+    monkeypatch.delenv("POLY_FUNDER_ADDRESS", raising=False)
+    monkeypatch.delenv("POLYMARKET_FUNDER_ADDRESS", raising=False)
+    monkeypatch.setenv("POLYMARKET_SIGNATURE_TYPE", "2")
+
+    cfg = load_config_from_env()
+
+    assert cfg.polymarket_address == "0x1111111111111111111111111111111111111111"
+    assert cfg.polymarket_funder_address == ""
+    assert cfg.polymarket_signature_type == 2
+
+
 def test_load_config_from_env_honors_signature_type_override(monkeypatch) -> None:
     monkeypatch.setenv("POLY_ADDRESS", "0x1111111111111111111111111111111111111111")
     monkeypatch.setenv("POLYMARKET_SIGNATURE_TYPE", "1")

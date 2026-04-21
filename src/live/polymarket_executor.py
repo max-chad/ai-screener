@@ -197,6 +197,15 @@ def execute_live_order(
     ):
         return ExecutionResult(submitted=False, status="blocked", reasons=("credentials_missing",))
 
+    normalized_signer = str(config.address or "").strip().lower()
+    normalized_funder = str(config.funder_address or "").strip().lower()
+    normalized_signature_type = max(0, int(config.signature_type))
+    if normalized_signature_type in {1, 2}:
+        if not normalized_funder:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("funder_address_missing",))
+        if normalized_funder == normalized_signer:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("funder_matches_signer",))
+
     submitter_config = PolymarketSubmitterConfig(
         api_key=config.api_key,
         private_key=config.private_key,

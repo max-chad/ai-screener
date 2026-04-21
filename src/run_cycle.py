@@ -438,8 +438,6 @@ def load_config_from_env() -> CycleRunnerConfig:
 
     signer_address = str((os.getenv("POLY_ADDRESS") or os.getenv("POLYMARKET_ADDRESS") or "").strip())
     funder_address = str((os.getenv("POLY_FUNDER_ADDRESS") or os.getenv("POLYMARKET_FUNDER_ADDRESS") or "").strip())
-    if not funder_address:
-        funder_address = signer_address
 
     signature_type_raw = str(os.getenv("POLYMARKET_SIGNATURE_TYPE", "") or "").strip()
     if signature_type_raw:

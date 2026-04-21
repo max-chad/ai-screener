@@ -88,6 +88,51 @@ def test_executor_live_canary_requires_credentials_when_not_dry_run() -> None:
     assert "credentials_missing" in result.reasons
 
 
+def test_executor_blocks_proxy_wallet_without_explicit_funder() -> None:
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            funder_address="",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            signature_type=2,
+        ),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("funder_address_missing",)
+
+
+def test_executor_blocks_proxy_wallet_when_funder_matches_signer() -> None:
+    signer = "0x1111111111111111111111111111111111111111"
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address=signer,
+            funder_address=signer,
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            signature_type=2,
+        ),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("funder_matches_signer",)
+
+
 def test_executor_live_canary_submits_via_submitter() -> None:
     called_payload = {}
 
