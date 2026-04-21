@@ -188,3 +188,40 @@ def test_parse_market_features_skips_empty_market_ids() -> None:
 
     assert len(features) == 1
     assert features[0].market_id == "m-good"
+
+
+def test_parse_market_features_propagate_semantic_market_metadata() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-sem",
+                "slug": "market-sem",
+                "question": "Will X happen?",
+                "rules_text": "Rule text",
+                "resolution_source": "Official source",
+                "end_date": "2026-05-01T00:00:00Z",
+                "event_id": "e-sem",
+                "event_slug": "event-sem",
+                "event_title": "Event title",
+                "neg_risk": True,
+                "neg_risk_augmented": False,
+                "outcome_prices": ["0.5", "0.5"],
+            },
+            "midpoint": 0.5,
+            "spread": 0.01,
+        }
+    ]
+
+    features = parse_market_features(bundles)
+
+    assert len(features) == 1
+    assert features[0].market_slug == "market-sem"
+    assert features[0].question == "Will X happen?"
+    assert features[0].rules_text == "Rule text"
+    assert features[0].resolution_source == "Official source"
+    assert features[0].end_date == "2026-05-01T00:00:00Z"
+    assert features[0].event_id == "e-sem"
+    assert features[0].event_slug == "event-sem"
+    assert features[0].event_title == "Event title"
+    assert features[0].neg_risk is True
+    assert features[0].neg_risk_augmented is False

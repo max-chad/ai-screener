@@ -62,6 +62,20 @@ def _to_float(value: object, default: float = 0.0) -> float:
     return parsed
 
 
+def _to_bool(value: object, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "y", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "n", "off", ""}:
+            return False
+    return default
+
+
 def _clamp_unit(value: object) -> float:
     return max(0.0, min(1.0, _to_float(value, 0.0)))
 
@@ -353,6 +367,16 @@ class Coordinator:
                         liquidity_score=_to_float(metadata.get("liquidity_score", 0.0), 0.0),
                         volume=_to_float(metadata.get("volume", 0.0), 0.0),
                         decision_ts=_to_float(metadata.get("decision_ts", 0.0), 0.0),
+                        market_slug=str(metadata.get("market_slug", "")),
+                        question=str(metadata.get("question", "")),
+                        rules_text=str(metadata.get("rules_text", "")),
+                        resolution_source=str(metadata.get("resolution_source", "")),
+                        end_date=str(metadata.get("end_date", "")),
+                        event_id=str(metadata.get("event_id", "")),
+                        event_slug=str(metadata.get("event_slug", "")),
+                        event_title=str(metadata.get("event_title", "")),
+                        neg_risk=_to_bool(metadata.get("neg_risk", False)),
+                        neg_risk_augmented=_to_bool(metadata.get("neg_risk_augmented", False)),
                     )
                 )
             self.storage.save_decision_journal(journal_entries)

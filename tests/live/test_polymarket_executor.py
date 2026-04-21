@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from src.live.polymarket_executor import (
     ExecutionBurstGuardState,
     ExecutionRequest,
@@ -159,6 +161,40 @@ def test_executor_live_canary_submits_via_submitter() -> None:
     assert result.status == "submitted"
     assert result.order_id == "ord-123"
     assert called_payload["token_id"] == "token-1"
+
+
+def test_executor_passes_limit_price_to_submitter_payload() -> None:
+    called_payload = {}
+
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        called_payload.update(payload)
+        return {"order_id": "ord-limit"}
+
+    result = execute_live_order(
+        ExecutionRequest(
+            market_id="m-safe",
+            token_id="token-1",
+            side="sell",
+            notional=1.0,
+            client_order_id="cid-limit",
+            limit_price=0.42,
+        ),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submitter,
+        balance_checker=lambda request: (),
+    )
+
+    assert result.submitted is True
+    assert called_payload["limit_price"] == pytest.approx(0.42)
 
 
 def test_executor_blocks_missing_token_id_in_live_canary() -> None:

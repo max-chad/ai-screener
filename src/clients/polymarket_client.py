@@ -25,6 +25,32 @@ def _to_list(value: Any) -> list[str]:
     return []
 
 
+def _clean_text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _first_text(*values: Any) -> str:
+    for value in values:
+        text = _clean_text(value)
+        if text:
+            return text
+    return ""
+
+
+def _to_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "y", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "n", "off", ""}:
+            return False
+    return default
+
+
 @dataclass(slots=True)
 class PolymarketClient:
     gamma_base: str = "https://gamma-api.polymarket.com"
@@ -76,6 +102,10 @@ class PolymarketClient:
         outcomes = _to_list(market.get("outcomes", market.get("outcome_names", [])))
         outcome_prices = _to_list(market.get("outcomePrices", market.get("outcome_prices", [])))
         clob_token_ids = _to_list(market.get("clobTokenIds", market.get("clob_token_ids", [])))
+        events = market.get("events") if isinstance(market.get("events"), list) else []
+        primary_event = next((row for row in events if isinstance(row, dict)), {})
+        description = _first_text(market.get("description"), market.get("rules"))
+        event_description = _first_text(primary_event.get("description"), primary_event.get("rules"))
         return {
             "id": str(market.get("id", market.get("slug", ""))),
             "slug": str(market.get("slug", "")),
@@ -85,6 +115,26 @@ class PolymarketClient:
             "outcome_prices": outcome_prices,
             "clob_token_ids": clob_token_ids,
             "volume": float(market.get("volume", 0.0) or 0.0),
+            "rules_text": description or event_description,
+            "resolution_source": _first_text(
+                market.get("resolutionSource"),
+                market.get("resolution_source"),
+                primary_event.get("resolutionSource"),
+                primary_event.get("resolution_source"),
+            ),
+            "end_date": _first_text(
+                market.get("endDate"),
+                market.get("end_date"),
+                primary_event.get("endDate"),
+                primary_event.get("end_date"),
+            ),
+            "event_id": _clean_text(primary_event.get("id")),
+            "event_slug": _clean_text(primary_event.get("slug")),
+            "event_title": _clean_text(primary_event.get("title")),
+            "neg_risk": _to_bool(market.get("negRisk", primary_event.get("negRisk", False))),
+            "neg_risk_augmented": _to_bool(
+                market.get("negRiskAugmented", primary_event.get("negRiskAugmented", False))
+            ),
         }
 
     def _extract_items(self, payload: Json, preferred_keys: tuple[str, ...]) -> list[dict[str, Any]]:

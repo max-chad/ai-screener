@@ -37,6 +37,20 @@ def _to_float(value: Any, default: float = 0.0) -> float:
     return parsed
 
 
+def _to_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "y", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "n", "off", ""}:
+            return False
+    return default
+
+
 def _clamp(value: float, low: float, high: float) -> float:
     return min(high, max(low, value))
 
@@ -388,10 +402,21 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
         snap = parse_scenario_snapshot(bundle)
         if not snap.market_id:
             continue
+        market = bundle.get("market") if isinstance(bundle.get("market"), dict) else {}
         features.append(
             MarketFeature(
                 market_id=snap.market_id,
                 token_id=snap.token_id,
+                market_slug=str(market.get("slug", "") or "").strip(),
+                question=str(market.get("question", "") or "").strip(),
+                rules_text=str(market.get("rules_text", "") or "").strip(),
+                resolution_source=str(market.get("resolution_source", "") or "").strip(),
+                end_date=str(market.get("end_date", "") or "").strip(),
+                event_id=str(market.get("event_id", "") or "").strip(),
+                event_slug=str(market.get("event_slug", "") or "").strip(),
+                event_title=str(market.get("event_title", "") or "").strip(),
+                neg_risk=_to_bool(market.get("neg_risk", False)),
+                neg_risk_augmented=_to_bool(market.get("neg_risk_augmented", False)),
                 reference_price=snap.reference_price,
                 volume=snap.volume,
                 oracle_lag_seconds=snap.oracle_lag_seconds,

@@ -70,6 +70,7 @@ class ExecutionRequest:
     side: Literal["buy", "sell"]
     notional: float
     client_order_id: str
+    limit_price: float | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -241,6 +242,8 @@ def execute_live_order(
         "notional": request.notional,
         "client_order_id": request.client_order_id,
     }
+    if request.limit_price is not None:
+        payload["limit_price"] = request.limit_price
     try:
         response = active_submitter(payload)
     except Exception as exc:

@@ -12,6 +12,16 @@ class HypothesisRule:
     family: str
     market_id: str
     token_id: str
+    market_slug: str
+    question: str
+    rules_text: str
+    resolution_source: str
+    end_date: str
+    event_id: str
+    event_slug: str
+    event_title: str
+    neg_risk: bool
+    neg_risk_augmented: bool
     trade_side: str
     signal_strength: float
     reference_price: float
@@ -136,6 +146,16 @@ def _append_rule(
             family=family,
             market_id=feature.market_id,
             token_id=feature.token_id,
+            market_slug=feature.market_slug,
+            question=feature.question,
+            rules_text=feature.rules_text,
+            resolution_source=feature.resolution_source,
+            end_date=feature.end_date,
+            event_id=feature.event_id,
+            event_slug=feature.event_slug,
+            event_title=feature.event_title,
+            neg_risk=feature.neg_risk,
+            neg_risk_augmented=feature.neg_risk_augmented,
             trade_side=_infer_trade_side(family, feature),
             signal_strength=_signal_strength(family, feature, thresholds=thresholds),
             reference_price=float(feature.reference_price or 0.0),
@@ -292,6 +312,16 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "family": h.family,
             "market_id": h.market_id,
             "token_id": h.token_id,
+            "slug": h.market_slug,
+            "question": h.question,
+            "rules_text": h.rules_text,
+            "resolution_source": h.resolution_source,
+            "end_date": h.end_date,
+            "event_id": h.event_id,
+            "event_slug": h.event_slug,
+            "event_title": h.event_title,
+            "neg_risk": h.neg_risk,
+            "neg_risk_augmented": h.neg_risk_augmented,
             "trade_side": h.trade_side,
             "signal_strength": h.signal_strength,
             "reference_price": h.reference_price,

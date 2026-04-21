@@ -6,7 +6,7 @@ import json
 import math
 import os
 import statistics
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -381,6 +381,24 @@ def _normalize_token_id(raw: Any) -> str:
     return token_id
 
 
+def _safe_bool(raw: Any, default: bool = False) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized in {"true", "1", "yes", "y", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "n", "off", ""}:
+            return False
+    return default
+
+
+def _bool_string(raw: Any, default: bool = False) -> str:
+    return "true" if _safe_bool(raw, default=default) else "false"
+
+
 def _int_env(name: str, default: int) -> int:
     raw = os.getenv(name)
     if raw is None:
@@ -540,6 +558,199 @@ def _open_unit_interval_or_default(raw: Any, default: float) -> float:
     return default
 
 
+@dataclass(slots=True, frozen=True)
+class ManagedInventoryPosition:
+    market_id: str
+    token_id: str
+    quantity: float
+    avg_cost: float
+    midpoint: float
+    covered_sell_quantity: float = 0.0
+
+
+def _normalize_position_quantity(raw: Any) -> float:
+    text = str(raw).strip()
+    value = max(0.0, _safe_float(raw, 0.0))
+    if value <= 0.0:
+        return 0.0
+    if any(ch in text for ch in (".", "e", "E")):
+        return value
+    if value >= 100_000.0:
+        return value / 1_000_000.0
+    return value
+
+
+def _normalize_live_order_status(raw_status: Any) -> str:
+    status = str(raw_status or "").strip().upper()
+    if status.startswith("ORDER_STATUS_"):
+        status = status.removeprefix("ORDER_STATUS_")
+    return status
+
+
+def _build_live_account_client(config: CycleRunnerConfig) -> Any | None:
+    if not (
+        config.polymarket_api_key
+        and config.polymarket_private_key
+        and config.polymarket_passphrase
+        and config.polymarket_l1_private_key
+    ):
+        return None
+    try:
+        from py_clob_client.client import ClobClient
+        from py_clob_client.clob_types import ApiCreds
+    except Exception:
+        return None
+    funder = config.polymarket_funder_address or config.polymarket_address
+    return ClobClient(
+        host="https://clob.polymarket.com",
+        chain_id=max(1, int(config.polymarket_chain_id)),
+        key=config.polymarket_l1_private_key,
+        creds=ApiCreds(
+            api_key=config.polymarket_api_key,
+            api_secret=config.polymarket_private_key,
+            api_passphrase=config.polymarket_passphrase,
+        ),
+        signature_type=max(0, int(config.polymarket_signature_type)),
+        funder=funder,
+    )
+
+
+def _load_managed_inventory_positions(
+    config: CycleRunnerConfig,
+    storage: JsonlStorage,
+) -> tuple[ManagedInventoryPosition, ...]:
+    client = _build_live_account_client(config)
+    if client is None or not config.polymarket_api_key:
+        return ()
+    try:
+        orders = client.get_orders()
+        trades = client.get_trades()
+    except Exception:
+        return ()
+
+    token_to_market: dict[str, str] = {}
+    for entry in storage.list_decision_journal():
+        token_id = _normalize_token_id(getattr(entry, "token_id", ""))
+        market_id = str(getattr(entry, "market_id", "")).strip()
+        if token_id and market_id:
+            token_to_market[token_id] = market_id
+
+    lots: dict[str, list[list[float]]] = defaultdict(list)
+    for trade in sorted(trades, key=lambda row: int(row.get("match_time") or 0)):
+        owned_fills: list[tuple[str, str, float, float]] = []
+        for maker_order in trade.get("maker_orders") or []:
+            if str(maker_order.get("owner", "")).strip() != config.polymarket_api_key:
+                continue
+            owned_fills.append((
+                _normalize_token_id(maker_order.get("asset_id", "")),
+                str(maker_order.get("side", "")).strip().lower(),
+                _normalize_position_quantity(maker_order.get("matched_amount")),
+                _safe_float(maker_order.get("price"), 0.0),
+            ))
+        if not owned_fills and str(trade.get("owner", "")).strip() == config.polymarket_api_key:
+            owned_fills.append((
+                _normalize_token_id(trade.get("asset_id", "")),
+                str(trade.get("side", "")).strip().lower(),
+                _normalize_position_quantity(trade.get("size")),
+                _safe_float(trade.get("price"), 0.0),
+            ))
+        for token_id, side, quantity, price in owned_fills:
+            if not token_id or quantity <= 0.0 or not (0.0 < price < 1.0):
+                continue
+            if side == "buy":
+                lots[token_id].append([quantity, price])
+                continue
+            if side != "sell":
+                continue
+            remaining = quantity
+            while remaining > 1e-12 and lots[token_id]:
+                head = lots[token_id][0]
+                take = min(remaining, head[0])
+                head[0] -= take
+                remaining -= take
+                if head[0] <= 1e-12:
+                    lots[token_id].pop(0)
+
+    covered_sell_quantity: dict[str, float] = defaultdict(float)
+    for order in orders:
+        if _normalize_live_order_status(order.get("status", "")) != "LIVE":
+            continue
+        if str(order.get("side", "")).strip().upper() != "SELL":
+            continue
+        token_id = _normalize_token_id(order.get("asset_id", ""))
+        if not token_id:
+            continue
+        original_size = _normalize_position_quantity(order.get("original_size"))
+        size_matched = _normalize_position_quantity(order.get("size_matched"))
+        remaining_size = max(0.0, original_size - size_matched)
+        if remaining_size > 0.0:
+            covered_sell_quantity[token_id] += remaining_size
+
+    positions: list[ManagedInventoryPosition] = []
+    for token_id, token_lots in lots.items():
+        quantity = sum(lot[0] for lot in token_lots)
+        if quantity <= 1e-12:
+            continue
+        cost_basis = sum(lot[0] * lot[1] for lot in token_lots)
+        avg_cost = cost_basis / quantity if quantity > 0 else 0.0
+        market_id = token_to_market.get(token_id, "")
+        try:
+            midpoint_raw = client.get_midpoint(token_id)
+        except Exception:
+            midpoint = 0.0
+        else:
+            midpoint = _open_unit_interval_or_default(
+                midpoint_raw.get("mid") if isinstance(midpoint_raw, dict) else midpoint_raw,
+                0.0,
+            )
+        positions.append(
+            ManagedInventoryPosition(
+                market_id=market_id,
+                token_id=token_id,
+                quantity=quantity,
+                avg_cost=avg_cost,
+                midpoint=midpoint,
+                covered_sell_quantity=min(quantity, covered_sell_quantity.get(token_id, 0.0)),
+            )
+        )
+    positions.sort(key=lambda row: (-(row.quantity * row.avg_cost), row.market_id, row.token_id))
+    return tuple(positions)
+
+
+def _build_managed_exit_requests(
+    positions: tuple[ManagedInventoryPosition, ...],
+    *,
+    cycle_id: int,
+    max_order_notional: float,
+) -> tuple[ExecutionRequest, ...]:
+    requests: list[ExecutionRequest] = []
+    per_order_notional = max(0.0, _safe_float(max_order_notional, 0.0))
+    if per_order_notional <= 0.0:
+        return ()
+    for idx, position in enumerate(positions):
+        uncovered_quantity = max(0.0, position.quantity - position.covered_sell_quantity)
+        if uncovered_quantity <= 1e-12:
+            continue
+        if not position.market_id or not position.token_id:
+            continue
+        if not (0.0 < position.avg_cost < 1.0):
+            continue
+        request_notional = min(per_order_notional, uncovered_quantity * position.avg_cost)
+        if request_notional <= 0.0:
+            continue
+        requests.append(
+            ExecutionRequest(
+                market_id=position.market_id,
+                token_id=position.token_id,
+                side="sell",
+                notional=request_notional,
+                client_order_id=f"{cycle_id}:managed-exit:{position.token_id}:{idx}",
+                limit_price=position.avg_cost,
+            )
+        )
+    return tuple(requests)
+
+
 def _next_auto_calibration_cycle_id(entries: list[Any], artifacts_dir: Path) -> int:
     index_cycles = {
         cycle_id
@@ -642,6 +853,16 @@ def _build_hypotheses(
                 metadata={
                     "market_id": market_id,
                     "token_id": token_id,
+                    "market_slug": str(row.get("slug", "") or "").strip(),
+                    "question": str(row.get("question", "") or "").strip(),
+                    "rules_text": str(row.get("rules_text", "") or "").strip(),
+                    "resolution_source": str(row.get("resolution_source", "") or "").strip(),
+                    "end_date": str(row.get("end_date", "") or "").strip(),
+                    "event_id": str(row.get("event_id", "") or "").strip(),
+                    "event_slug": str(row.get("event_slug", "") or "").strip(),
+                    "event_title": str(row.get("event_title", "") or "").strip(),
+                    "neg_risk": _bool_string(row.get("neg_risk", False)),
+                    "neg_risk_augmented": _bool_string(row.get("neg_risk_augmented", False)),
                     "family": family,
                     "trade_side": trade_side,
                     "reference_price": str(row.get("reference_price", reference_price)),
@@ -1015,6 +1236,104 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     live_submit_notional_attempted = 0.0
     executions_side_blocked = 0
     executions_cycle_cap_blocked = 0
+    managed_positions = _load_managed_inventory_positions(config, storage) if real_submit_mode else ()
+    managed_positions_by_token = {position.token_id: position for position in managed_positions}
+    managed_exit_requests = (
+        _build_managed_exit_requests(
+            managed_positions,
+            cycle_id=record.cycle_id,
+            max_order_notional=config.max_order_notional,
+        )
+        if real_submit_mode
+        else ()
+    )
+    managed_exit_candidates = len(managed_exit_requests)
+    managed_exit_submitted = 0
+    managed_exit_blocked = 0
+    reserved_sell_quantity_by_token: dict[str, float] = defaultdict(float)
+
+    def _execute_request(request: ExecutionRequest, *, trade_side: str, is_managed_exit: bool = False) -> ExecutionResult:
+        nonlocal live_submit_attempts_in_cycle
+        nonlocal live_submit_notional_attempted
+        nonlocal executions_cycle_cap_blocked
+        nonlocal managed_exit_submitted
+        nonlocal managed_exit_blocked
+
+        runtime_live_decision = evaluate_live_order(
+            request=LiveOrderRequest(market_id=request.market_id, side=request.side, notional=request.notional),
+            config=LiveSafetyConfig(
+                enabled=execution_config.enabled,
+                kill_switch=config.kill_switch,
+                allowed_markets=live_safety_allowed_markets,
+                max_order_notional=config.max_order_notional,
+            ),
+        )
+        if not runtime_live_decision.allowed:
+            result = ExecutionResult(
+                submitted=False,
+                status="blocked",
+                reasons=runtime_live_decision.reasons,
+            )
+            _record_execution_result(result, trade_side)
+            if is_managed_exit:
+                managed_exit_blocked += 1
+            return result
+
+        if real_submit_mode:
+            if max_live_submits_per_cycle <= 0 or live_submit_attempts_in_cycle >= max_live_submits_per_cycle:
+                executions_cycle_cap_blocked += 1
+                result = ExecutionResult(
+                    submitted=False,
+                    status="blocked",
+                    reasons=("cycle_submit_cap_reached",),
+                )
+                _record_execution_result(result, trade_side)
+                if is_managed_exit:
+                    managed_exit_blocked += 1
+                return result
+            if max_live_notional_per_cycle <= 0.0 or (
+                live_submit_notional_attempted + request.notional > max_live_notional_per_cycle
+            ):
+                executions_cycle_cap_blocked += 1
+                result = ExecutionResult(
+                    submitted=False,
+                    status="blocked",
+                    reasons=("cycle_notional_cap_reached",),
+                )
+                _record_execution_result(result, trade_side)
+                if is_managed_exit:
+                    managed_exit_blocked += 1
+                return result
+
+        result = execute_live_order(
+            request,
+            config=execution_config,
+            guard_state=guard_state,
+            force_block=config.executor_force_block,
+        )
+        _record_execution_result(result, trade_side)
+
+        if is_managed_exit:
+            if result.submitted:
+                managed_exit_submitted += 1
+            elif result.status == "blocked":
+                managed_exit_blocked += 1
+
+        if result.submitted and request.side == "sell":
+            reference_price = request.limit_price
+            if reference_price is None:
+                position = managed_positions_by_token.get(request.token_id)
+                reference_price = position.midpoint if position is not None else 0.0
+            if reference_price is not None and reference_price > 0.0:
+                reserved_sell_quantity_by_token[request.token_id] += request.notional / reference_price
+
+        if real_submit_mode and (result.submitted or result.status == "error"):
+            live_submit_attempts_in_cycle += 1
+            live_submit_notional_attempted += request.notional
+        return result
+
+    for request in managed_exit_requests:
+        _execute_request(request, trade_side=request.side, is_managed_exit=True)
 
     for idx, hypothesis in enumerate(record.promoted):
         metadata = dict(hypothesis.metadata)
@@ -1060,51 +1379,41 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         notional_raw = allocation_map.get(hypothesis.hypothesis_id, metadata.get("order_notional", config.max_order_notional))
         notional = _safe_float(notional_raw, 0.0)
 
-        runtime_live_decision = evaluate_live_order(
-            request=LiveOrderRequest(market_id=market_id, side=side, notional=notional),
-            config=LiveSafetyConfig(
-                enabled=True,
-                kill_switch=False,
-                allowed_markets=(market_id,),
-                max_order_notional=config.max_order_notional,
-            ),
-        )
-        if not runtime_live_decision.allowed:
-            _record_execution_result(
-                ExecutionResult(
-                    submitted=False,
-                    status="blocked",
-                    reasons=runtime_live_decision.reasons,
-                ),
-                side,
-            )
-            continue
-
-        if real_submit_mode:
-            if max_live_submits_per_cycle <= 0 or live_submit_attempts_in_cycle >= max_live_submits_per_cycle:
-                executions_cycle_cap_blocked += 1
+        if real_submit_mode and side == "sell":
+            position = managed_positions_by_token.get(token_id)
+            if position is None:
                 _record_execution_result(
                     ExecutionResult(
                         submitted=False,
                         status="blocked",
-                        reasons=("cycle_submit_cap_reached",),
+                        reasons=("conditional_token_balance_insufficient",),
                     ),
                     side,
                 )
                 continue
-            if max_live_notional_per_cycle <= 0.0 or (
-                live_submit_notional_attempted + notional > max_live_notional_per_cycle
-            ):
-                executions_cycle_cap_blocked += 1
+            reserved_quantity = reserved_sell_quantity_by_token.get(token_id, 0.0)
+            available_quantity = max(0.0, position.quantity - position.covered_sell_quantity - reserved_quantity)
+            if available_quantity <= 1e-12:
                 _record_execution_result(
                     ExecutionResult(
                         submitted=False,
                         status="blocked",
-                        reasons=("cycle_notional_cap_reached",),
+                        reasons=("conditional_token_balance_insufficient",),
                     ),
                     side,
                 )
                 continue
+            if position.midpoint <= 0.0 or position.midpoint + 1e-12 < position.avg_cost:
+                _record_execution_result(
+                    ExecutionResult(
+                        submitted=False,
+                        status="blocked",
+                        reasons=("sell_below_cost_basis",),
+                    ),
+                    side,
+                )
+                continue
+            notional = min(notional, available_quantity * position.midpoint)
 
         request = ExecutionRequest(
             market_id=market_id,
@@ -1113,17 +1422,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             notional=notional,
             client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
         )
-        result = execute_live_order(
-            request,
-            config=execution_config,
-            guard_state=guard_state,
-            force_block=config.executor_force_block,
-        )
-        _record_execution_result(result, side)
-
-        if real_submit_mode and (result.submitted or result.status == "error"):
-            live_submit_attempts_in_cycle += 1
-            live_submit_notional_attempted += notional
+        _execute_request(request, trade_side=side)
 
     save_guard_state(guard_path, guard_state)
 
@@ -1208,6 +1507,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "executor_max_live_notional_per_cycle": max_live_notional_per_cycle,
         "live_submit_attempts_in_cycle": live_submit_attempts_in_cycle,
         "live_submit_notional_attempted": round(live_submit_notional_attempted, 6),
+        "managed_inventory_positions": len(managed_positions),
+        "managed_exit_candidates": managed_exit_candidates,
+        "managed_exit_submitted": managed_exit_submitted,
+        "managed_exit_blocked": managed_exit_blocked,
         "executions_submitted": sum(1 for row in execution_results if row.submitted),
         "executions_dry_run": sum(1 for row in execution_results if row.status == "dry_run"),
         "executions_blocked": sum(1 for row in execution_results if row.status == "blocked"),

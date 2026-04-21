@@ -250,14 +250,27 @@ def _side_to_clob(side: str) -> str:
     return "BUY" if side == "buy" else "SELL"
 
 
-def _normalize_submit_payload(payload: dict[str, Any]) -> tuple[str, str, float, str]:
+def _normalize_limit_price(raw_price: Any) -> float | None:
+    if raw_price is None:
+        return None
+    try:
+        price = float(raw_price)
+    except (TypeError, ValueError):
+        raise SubmitterRequestError("payload_invalid", retriable=False)
+    if not math.isfinite(price) or not (0.0 < price < 1.0):
+        raise SubmitterRequestError("payload_invalid", retriable=False)
+    return price
+
+
+def _normalize_submit_payload(payload: dict[str, Any]) -> tuple[str, str, float, str, float | None]:
     token_id = _normalize_token_id(payload.get("token_id"))
     side = _normalize_side(payload.get("side"))
     notional = _normalize_notional(payload.get("notional", 0.0))
     client_order_id = str(payload.get("client_order_id", "")).strip()
+    limit_price = _normalize_limit_price(payload.get("limit_price"))
     if not client_order_id:
         raise SubmitterRequestError("payload_invalid", retriable=False)
-    return token_id, side, notional, client_order_id
+    return token_id, side, notional, client_order_id, limit_price
 
 
 _BALANCE_UNIT_SCALE = 1_000_000
@@ -336,14 +349,45 @@ def _extract_min_order_size(payload: Any) -> float:
     return min_order_size
 
 
-def _assert_order_size_meets_minimum(
-    client: ClobClientLike,
-    *,
-    token_id: str,
-    size: float,
-    policy: RetryPolicy,
-) -> None:
-    book = _request_with_retry(lambda: client.get_order_book(token_id), policy)
+def _extract_tick_size(payload: Any) -> float:
+    raw_value: Any | None = None
+    if isinstance(payload, dict):
+        raw_value = payload.get("tick_size")
+    else:
+        raw_value = getattr(payload, "tick_size", None)
+        if raw_value is None and hasattr(payload, "__dict__") and isinstance(payload.__dict__, dict):
+            raw_value = payload.__dict__.get("tick_size")
+    try:
+        tick_size = float(raw_value)
+    except (TypeError, ValueError) as exc:
+        raise SubmitterRequestError("book_unavailable", retriable=False) from exc
+    if not math.isfinite(tick_size) or tick_size <= 0.0 or tick_size >= 1.0:
+        raise SubmitterRequestError("book_unavailable", retriable=False)
+    return tick_size
+
+
+def _coerce_price_to_tick(price: float, tick_size: float, side: str, *, strict_bound: bool = False) -> float:
+    if not math.isfinite(price) or not (0.0 < price < 1.0):
+        raise SubmitterRequestError("payload_invalid", retriable=False)
+    if not math.isfinite(tick_size) or tick_size <= 0.0 or tick_size >= 1.0:
+        raise SubmitterRequestError("book_unavailable", retriable=False)
+    steps_raw = price / tick_size
+    if side == "sell":
+        steps = math.ceil(steps_raw - 1e-12)
+    else:
+        steps = math.floor(steps_raw + 1e-12)
+    rounded = steps * tick_size
+    rounded = max(tick_size, min(1.0 - tick_size, rounded))
+    rounded = round(rounded, 12)
+    if strict_bound:
+        if side == "sell" and rounded + 1e-12 < price:
+            raise SubmitterRequestError("payload_invalid", retriable=False)
+        if side == "buy" and rounded - 1e-12 > price:
+            raise SubmitterRequestError("payload_invalid", retriable=False)
+    return rounded
+
+
+def _assert_order_size_meets_minimum(book: Any, *, size: float) -> None:
     min_order_size = _extract_min_order_size(book)
     if size < min_order_size:
         raise SubmitterRequestError("order_size_below_minimum", retriable=False)
@@ -532,7 +576,7 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
 
     def _submit(payload: dict[str, Any]) -> dict[str, Any]:
         market_id = _normalize_market_id(payload.get("market_id"))
-        token_id, side, notional, client_order_id = _normalize_submit_payload(payload)
+        token_id, side, notional, client_order_id, limit_price = _normalize_submit_payload(payload)
         _request_with_retry(
             lambda: _validate_market_token_membership(
                 config,
@@ -543,8 +587,13 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
             submit_policy,
         )
 
-        midpoint = _request_with_retry(lambda: client.get_midpoint(token_id), submit_policy)
-        price = _extract_price(midpoint)
+        book = _request_with_retry(lambda: client.get_order_book(token_id), submit_policy)
+        tick_size = _extract_tick_size(book)
+        raw_price = limit_price
+        if raw_price is None:
+            midpoint = _request_with_retry(lambda: client.get_midpoint(token_id), submit_policy)
+            raw_price = _extract_price(midpoint)
+        price = _coerce_price_to_tick(float(raw_price), tick_size, side, strict_bound=limit_price is not None)
         size = notional / price
         if not math.isfinite(size) or size <= 0.0:
             raise SubmitterRequestError("payload_invalid", retriable=False)
@@ -557,12 +606,7 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
             price=price,
             policy=submit_policy,
         )
-        _assert_order_size_meets_minimum(
-            client,
-            token_id=token_id,
-            size=size,
-            policy=submit_policy,
-        )
+        _assert_order_size_meets_minimum(book, size=size)
 
         order_args = order_args_factory(
             token_id=token_id,

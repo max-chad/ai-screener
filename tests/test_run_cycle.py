@@ -2,18 +2,19 @@ from __future__ import annotations
 
 import argparse
 import json
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
 from src.agents.discovery_agent import Hypothesis
-from src.live.polymarket_executor import ExecutionResult
+from src.live.polymarket_executor import ExecutionRequest, ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
 from src.run_cycle import (
     CycleRunnerConfig,
     _build_hypotheses,
     _build_runtime_drift_metrics,
     _build_runtime_regime_metrics,
+    _load_managed_inventory_positions,
     _safe_float,
     _select_auto_allowlist_markets,
     apply_cli_overrides,
@@ -64,6 +65,42 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["signal_strength"] == "0.73"
     assert built[0].metadata["liquidity_score"] == "0.55"
     assert built[0].metadata["volume"] == "4321"
+
+
+def test_build_hypotheses_propagates_semantic_market_metadata() -> None:
+    rows = [
+        {
+            "id": "h-sem",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-sem",
+            "token_id": "tok-sem",
+            "slug": "market-sem",
+            "question": "Will X happen?",
+            "rules_text": "Rule text",
+            "resolution_source": "Official source",
+            "end_date": "2026-05-01T00:00:00Z",
+            "event_id": "e-sem",
+            "event_slug": "event-sem",
+            "event_title": "Event title",
+            "neg_risk": True,
+            "neg_risk_augmented": False,
+            "rule": [],
+        }
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 1
+    assert built[0].metadata["market_slug"] == "market-sem"
+    assert built[0].metadata["question"] == "Will X happen?"
+    assert built[0].metadata["rules_text"] == "Rule text"
+    assert built[0].metadata["resolution_source"] == "Official source"
+    assert built[0].metadata["end_date"] == "2026-05-01T00:00:00Z"
+    assert built[0].metadata["event_id"] == "e-sem"
+    assert built[0].metadata["event_slug"] == "event-sem"
+    assert built[0].metadata["event_title"] == "Event title"
+    assert built[0].metadata["neg_risk"] == "true"
+    assert built[0].metadata["neg_risk_augmented"] == "false"
 
 
 def test_build_hypotheses_uses_scan_order_notional_with_safe_fallback() -> None:
@@ -1481,7 +1518,6 @@ def test_run_single_cycle_caps_real_submit_attempts_per_cycle(tmp_path, monkeypa
 
 def test_run_single_cycle_pre_submit_block_does_not_consume_real_submit_cap(tmp_path, monkeypatch) -> None:
     captured_requests = []
-    call_count = {"n": 0}
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
@@ -1491,9 +1527,6 @@ def test_run_single_cycle_pre_submit_block_does_not_consume_real_submit_cap(tmp_
 
     def _fake_execute(request, *, config, guard_state, force_block):
         captured_requests.append(request)
-        call_count["n"] += 1
-        if call_count["n"] == 1:
-            return ExecutionResult(submitted=False, status="blocked", reasons=("conditional_token_balance_insufficient",))
         return ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-2", reconciliation_status="accepted")
 
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
@@ -1523,15 +1556,479 @@ def test_run_single_cycle_pre_submit_block_does_not_consume_real_submit_cap(tmp_
 
     summary = run_single_cycle(config)
 
-    assert len(captured_requests) == 2
-    assert captured_requests[0].side == "sell"
-    assert captured_requests[1].side == "buy"
+    assert len(captured_requests) == 1
+    assert captured_requests[0].side == "buy"
     assert summary["live_submit_attempts_in_cycle"] == 1
     assert summary["executions_submitted"] == 1
     assert summary["executions_cycle_cap_blocked"] == 0
     assert summary["execution_status_counts"] == {"blocked": 1, "submitted": 1}
     assert summary["execution_reason_counts"].get("conditional_token_balance_insufficient", 0) == 1
     assert summary["execution_reason_counts"].get("cycle_submit_cap_reached", 0) == 0
+
+
+def test_run_single_cycle_prioritizes_managed_exit_requests_before_entries(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-entry",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-entry",
+                "token_id": "tok-entry",
+                "trade_side": "buy",
+                "reference_price": 0.61,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-exit", reconciliation_status="accepted")
+
+    monkeypatch.setattr(
+        "src.run_cycle._build_managed_exit_requests",
+        lambda *args, **kwargs: (
+            ExecutionRequest(
+                market_id="m-held",
+                token_id="tok-held",
+                side="sell",
+                notional=1.0,
+                client_order_id="managed-exit:tok-held",
+                limit_price=0.55,
+            ),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=4712,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-held", "m-entry"),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        polymarket_api_key="key",
+        polymarket_private_key="priv",
+        max_order_notional=1.0,
+        allocation_bankroll=2.0,
+        allocation_max_notional_per_market=1.0,
+        allocation_max_notional_per_family=2.0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        executor_max_live_submits_per_cycle=1,
+        executor_max_live_notional_per_cycle=2.0,
+        execution_min_adjusted_score=0.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert len(captured_requests) == 1
+    assert captured_requests[0].side == "sell"
+    assert captured_requests[0].limit_price == pytest.approx(0.55)
+    assert summary["managed_exit_candidates"] == 1
+    assert summary["managed_exit_submitted"] == 1
+    assert summary["execution_reason_counts"].get("cycle_submit_cap_reached", 0) >= 1
+
+
+def test_run_single_cycle_managed_exit_honors_allowlist(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", lambda self, limit=50: [])
+    monkeypatch.setattr(
+        "src.run_cycle._build_managed_exit_requests",
+        lambda *args, **kwargs: (
+            ExecutionRequest(
+                market_id="m-held",
+                token_id="tok-held",
+                side="sell",
+                notional=1.0,
+                client_order_id="managed-exit:tok-held",
+                limit_price=0.55,
+            ),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "src.run_cycle.execute_live_order",
+        lambda request, *, config, guard_state, force_block: captured_requests.append(request) or ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-allowlist", reconciliation_status="accepted"),
+    )
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            cycle_id=47121,
+            enable_live=True,
+            kill_switch=False,
+            allowed_markets=("m-other",),
+            execution_mode="live_canary",
+            executor_dry_run=False,
+            polymarket_api_key="key",
+            polymarket_private_key="priv",
+            max_order_notional=1.0,
+            feedback_min_samples=1,
+            promote_threshold=0.7,
+            execution_min_adjusted_score=0.0,
+        )
+    )
+
+    assert captured_requests == []
+    assert summary["managed_exit_blocked"] == 1
+    assert summary["execution_reason_counts"].get("market_not_allowlisted", 0) == 1
+
+
+def test_run_single_cycle_managed_exit_honors_kill_switch(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", lambda self, limit=50: [])
+    monkeypatch.setattr(
+        "src.run_cycle._build_managed_exit_requests",
+        lambda *args, **kwargs: (
+            ExecutionRequest(
+                market_id="m-held",
+                token_id="tok-held",
+                side="sell",
+                notional=1.0,
+                client_order_id="managed-exit:tok-held",
+                limit_price=0.55,
+            ),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "src.run_cycle.execute_live_order",
+        lambda request, *, config, guard_state, force_block: captured_requests.append(request) or ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-kill", reconciliation_status="accepted"),
+    )
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            cycle_id=47122,
+            enable_live=True,
+            kill_switch=True,
+            allowed_markets=("m-held",),
+            execution_mode="live_canary",
+            executor_dry_run=False,
+            polymarket_api_key="key",
+            polymarket_private_key="priv",
+            max_order_notional=1.0,
+            feedback_min_samples=1,
+            promote_threshold=0.7,
+            execution_min_adjusted_score=0.0,
+        )
+    )
+
+    assert captured_requests == []
+    assert summary["managed_exit_blocked"] == 1
+    assert summary["execution_reason_counts"].get("kill_switch_enabled", 0) == 1
+
+
+def test_run_single_cycle_managed_exit_honors_dynamic_fail_closed_allowlist(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", lambda self, limit=50: [])
+    monkeypatch.setattr(
+        "src.run_cycle._build_managed_exit_requests",
+        lambda *args, **kwargs: (
+            ExecutionRequest(
+                market_id="m-held",
+                token_id="tok-held",
+                side="sell",
+                notional=1.0,
+                client_order_id="managed-exit:tok-held",
+                limit_price=0.55,
+            ),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "src.run_cycle._resolve_allowed_markets",
+        lambda *args, **kwargs: ((), (), True),
+    )
+    monkeypatch.setattr(
+        "src.run_cycle.execute_live_order",
+        lambda request, *, config, guard_state, force_block: captured_requests.append(request) or ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-dynamic", reconciliation_status="accepted"),
+    )
+
+    summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=tmp_path / "storage",
+            artifacts_dir=tmp_path / "artifacts",
+            cycle_id=47123,
+            enable_live=True,
+            kill_switch=False,
+            allowed_markets=(),
+            dynamic_allowlist_size=1,
+            execution_mode="live_canary",
+            executor_dry_run=False,
+            polymarket_api_key="key",
+            polymarket_private_key="priv",
+            max_order_notional=1.0,
+            feedback_min_samples=1,
+            promote_threshold=0.7,
+            execution_min_adjusted_score=0.0,
+        )
+    )
+
+    assert captured_requests == []
+    assert summary["managed_exit_blocked"] == 1
+    assert summary["execution_reason_counts"].get("market_not_allowlisted", 0) == 1
+
+
+def test_run_single_cycle_blocks_signal_sell_below_cost_basis(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-sell-loss",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-sell",
+                "token_id": "tok-sell",
+                "trade_side": "sell",
+                "reference_price": 0.61,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-unexpected", reconciliation_status="accepted")
+
+    monkeypatch.setattr(
+        "src.run_cycle._load_managed_inventory_positions",
+        lambda *args, **kwargs: (
+            SimpleNamespace(
+                market_id="m-sell",
+                token_id="tok-sell",
+                quantity=10.0,
+                avg_cost=0.6,
+                midpoint=0.4,
+                covered_sell_quantity=0.0,
+            ),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr("src.run_cycle._build_managed_exit_requests", lambda *args, **kwargs: (), raising=False)
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=4713,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-sell",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        polymarket_api_key="key",
+        polymarket_private_key="priv",
+        max_order_notional=1.0,
+        allocation_bankroll=2.0,
+        allocation_max_notional_per_market=1.0,
+        allocation_max_notional_per_family=2.0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        executor_max_live_submits_per_cycle=1,
+        executor_max_live_notional_per_cycle=2.0,
+        execution_min_adjusted_score=0.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert captured_requests == []
+    assert summary["executions_submitted"] == 0
+    assert summary["execution_reason_counts"].get("sell_below_cost_basis", 0) == 1
+
+
+def test_run_single_cycle_reserves_sell_inventory_within_cycle(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-sell-covered",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-sell",
+                "token_id": "tok-sell",
+                "trade_side": "sell",
+                "reference_price": 0.51,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "order_notional": 1.0,
+                "rule": [],
+            }
+        ]
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-managed", reconciliation_status="accepted")
+
+    monkeypatch.setattr(
+        "src.run_cycle._load_managed_inventory_positions",
+        lambda *args, **kwargs: (
+            SimpleNamespace(
+                market_id="m-sell",
+                token_id="tok-sell",
+                quantity=2.0,
+                avg_cost=0.4,
+                midpoint=0.5,
+                covered_sell_quantity=0.0,
+            ),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "src.run_cycle._build_managed_exit_requests",
+        lambda *args, **kwargs: (
+            ExecutionRequest(
+                market_id="m-sell",
+                token_id="tok-sell",
+                side="sell",
+                notional=0.8,
+                client_order_id="managed-exit:tok-sell",
+                limit_price=0.4,
+            ),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=4714,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-sell",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        polymarket_api_key="key",
+        polymarket_private_key="priv",
+        max_order_notional=1.0,
+        allocation_bankroll=2.0,
+        allocation_max_notional_per_market=1.0,
+        allocation_max_notional_per_family=2.0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        executor_max_live_submits_per_cycle=2,
+        executor_max_live_notional_per_cycle=2.0,
+        execution_min_adjusted_score=0.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert len(captured_requests) == 1
+    assert captured_requests[0].client_order_id == "managed-exit:tok-sell"
+    assert summary["managed_exit_submitted"] == 1
+    assert summary["execution_reason_counts"].get("conditional_token_balance_insufficient", 0) == 1
+
+
+def test_load_managed_inventory_positions_uses_top_level_taker_trade_when_needed(tmp_path, monkeypatch) -> None:
+    class _FakeClient:
+        def get_orders(self):
+            return []
+
+        def get_trades(self):
+            return [
+                {
+                    "owner": "api-key",
+                    "asset_id": "tok-top-level",
+                    "side": "buy",
+                    "size": "3.5",
+                    "price": "0.42",
+                    "match_time": "1",
+                    "maker_orders": [],
+                }
+            ]
+
+        def get_midpoint(self, token_id: str):
+            return {"mid": 0.44}
+
+    monkeypatch.setattr("src.run_cycle._build_live_account_client", lambda config: _FakeClient())
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        polymarket_api_key="api-key",
+        polymarket_private_key="priv",
+        polymarket_passphrase="pp",
+        polymarket_l1_private_key="0x" + "1" * 64,
+    )
+    storage = JsonlStorage(root_dir=config.storage_dir)
+
+    positions = _load_managed_inventory_positions(config, storage)
+
+    assert len(positions) == 1
+    assert positions[0].token_id == "tok-top-level"
+    assert positions[0].quantity == pytest.approx(3.5)
+    assert positions[0].avg_cost == pytest.approx(0.42)
+
+
+def test_load_managed_inventory_positions_normalizes_fixed_math_sizes_and_live_status(tmp_path, monkeypatch) -> None:
+    class _FakeClient:
+        def get_orders(self):
+            return [
+                {
+                    "status": "ORDER_STATUS_LIVE",
+                    "side": "SELL",
+                    "asset_id": "123456789",
+                    "original_size": "2500000",
+                    "size_matched": "500000",
+                }
+            ]
+
+        def get_trades(self):
+            return [
+                {
+                    "match_time": "1",
+                    "maker_orders": [
+                        {
+                            "owner": "api-key",
+                            "asset_id": "123456789",
+                            "side": "BUY",
+                            "matched_amount": "3500000",
+                            "price": "0.42",
+                        }
+                    ],
+                }
+            ]
+
+        def get_midpoint(self, token_id: str):
+            return {"mid": 0.44}
+
+    monkeypatch.setattr("src.run_cycle._build_live_account_client", lambda config: _FakeClient())
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        polymarket_api_key="api-key",
+        polymarket_private_key="priv",
+        polymarket_passphrase="pp",
+        polymarket_l1_private_key="0x" + "1" * 64,
+    )
+    storage = JsonlStorage(root_dir=config.storage_dir)
+
+    positions = _load_managed_inventory_positions(config, storage)
+
+    assert len(positions) == 1
+    assert positions[0].quantity == pytest.approx(3.5)
+    assert positions[0].covered_sell_quantity == pytest.approx(2.0)
 
 
 def test_run_single_cycle_records_execution_reason_side_counts(tmp_path, monkeypatch) -> None:
