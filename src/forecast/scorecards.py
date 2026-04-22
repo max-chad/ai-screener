@@ -18,9 +18,29 @@ class ForecastScorecard:
     dominant_market: str | None = None
     dominant_market_share: float = 0.0
     dominance_warning: str | None = None
+    market_rollups: tuple[ForecastScorecardMarketRollup, ...] = ()
+    skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "market_counts", MappingProxyType(dict(self.market_counts)))
+        object.__setattr__(self, "market_rollups", tuple(self.market_rollups))
+        object.__setattr__(self, "skipped_market_slices", tuple(self.skipped_market_slices))
+
+
+@dataclass(slots=True, frozen=True)
+class ForecastScorecardMarketRollup:
+    market_id: str
+    rows: int
+    row_share: float
+
+
+@dataclass(slots=True, frozen=True)
+class ForecastScorecardSkippedMarketSlice:
+    family: str
+    horizon: int
+    market_id: str
+    rows: int
+    reason: str
 
 
 @dataclass(slots=True, frozen=True)
@@ -38,6 +58,8 @@ class ForecastScorecardSummary:
     accepted_segment_keys: tuple[str, ...]
     rejected_segment_keys: tuple[str, ...]
     dominance_warning_segments: tuple[str, ...] = ()
+    market_rollup_segments: tuple[str, ...] = ()
+    skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
 def _segment_key(family: str, horizon: int) -> str:
@@ -52,6 +74,8 @@ def build_forecast_scorecards(
     n_splits: int = 2,
     cost_bps: float = 4.0,
     dominance_threshold: float = 0.7,
+    min_rows_per_market_slice: int = 2,
+    max_market_rollups_per_segment: int = 3,
 ) -> ForecastScorecardSummary:
     grouped: dict[tuple[str, int], list[ForecastTrainingSample]] = {}
     for sample in samples:
@@ -64,7 +88,11 @@ def build_forecast_scorecards(
     accepted_segment_keys: list[str] = []
     rejected_segment_keys: list[str] = []
     dominance_warning_segments: list[str] = []
+    market_rollup_segments: list[str] = []
+    skipped_market_slices: list[ForecastScorecardSkippedMarketSlice] = []
     required_rows = max(2, int(min_rows_per_slice), int(min_train_size) + 1)
+    required_market_rows = max(1, int(min_rows_per_market_slice))
+    market_rollup_limit = max(1, int(max_market_rollups_per_segment))
 
     for (family, horizon), grouped_samples in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1])):
         ordered_samples = sorted(grouped_samples, key=lambda sample: sample.timestamp)
@@ -99,6 +127,30 @@ def build_forecast_scorecards(
             n_splits=max(1, int(n_splits)),
             cost_bps=max(0.0, float(cost_bps)),
         )
+        scorecard_market_rollups: list[ForecastScorecardMarketRollup] = []
+        scorecard_skipped_market_slices: list[ForecastScorecardSkippedMarketSlice] = []
+        if evaluation.accepted:
+            for market_id, market_rows in sorted(market_counts.items(), key=lambda item: (-item[1], item[0])):
+                if market_rows < required_market_rows:
+                    skipped_slice = ForecastScorecardSkippedMarketSlice(
+                        family=family,
+                        horizon=horizon,
+                        market_id=market_id,
+                        rows=market_rows,
+                        reason="insufficient_market_rows",
+                    )
+                    scorecard_skipped_market_slices.append(skipped_slice)
+                    skipped_market_slices.append(skipped_slice)
+                    continue
+                if len(scorecard_market_rollups) >= market_rollup_limit:
+                    break
+                scorecard_market_rollups.append(
+                    ForecastScorecardMarketRollup(
+                        market_id=market_id,
+                        rows=market_rows,
+                        row_share=market_rows / rows if rows else 0.0,
+                    )
+                )
         scorecards.append(
             ForecastScorecard(
                 family=family,
@@ -109,11 +161,15 @@ def build_forecast_scorecards(
                 dominant_market=dominant_market,
                 dominant_market_share=dominant_market_share,
                 dominance_warning=dominance_warning,
+                market_rollups=tuple(scorecard_market_rollups),
+                skipped_market_slices=tuple(scorecard_skipped_market_slices),
             )
         )
         key = _segment_key(family, horizon)
         if evaluation.accepted:
             accepted_segment_keys.append(key)
+            if scorecard_market_rollups:
+                market_rollup_segments.append(key)
         else:
             rejected_segment_keys.append(key)
         if dominance_warning is not None:
@@ -125,4 +181,6 @@ def build_forecast_scorecards(
         accepted_segment_keys=tuple(accepted_segment_keys),
         rejected_segment_keys=tuple(rejected_segment_keys),
         dominance_warning_segments=tuple(dominance_warning_segments),
+        market_rollup_segments=tuple(market_rollup_segments),
+        skipped_market_slices=tuple(skipped_market_slices),
     )

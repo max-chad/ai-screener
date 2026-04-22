@@ -63,10 +63,13 @@ def _sample(
 
 def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() -> None:
     strong_samples = [
-        _sample(1, family="strong_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
-        _sample(2, family="strong_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
-        _sample(3, family="strong_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
-        _sample(4, family="strong_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(1, family="strong_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),
+        _sample(2, family="strong_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-alpha"),
+        _sample(3, family="strong_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-alpha"),
+        _sample(4, family="strong_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-alpha"),
+        _sample(5, family="strong_family", horizon=1, prior=0.56, realized=1.0, signal_edge=0.16, feedback_edge=0.17, structural_edge=0.19, market_id="market-beta"),
+        _sample(6, family="strong_family", horizon=1, prior=0.44, realized=0.0, signal_edge=-0.16, feedback_edge=-0.17, structural_edge=-0.19, market_id="market-beta"),
+        _sample(7, family="strong_family", horizon=1, prior=0.55, realized=1.0, signal_edge=0.15, feedback_edge=0.16, structural_edge=0.18, market_id="market-gamma"),
     ]
     weak_samples = [
         _sample(10, family="weak_family", horizon=1, prior=0.58, realized=0.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
@@ -85,10 +88,12 @@ def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() ->
         min_train_size=2,
         n_splits=2,
         cost_bps=4.0,
+        min_rows_per_market_slice=2,
+        max_market_rollups_per_segment=2,
     )
 
     assert [(card.family, str(card.horizon), card.rows, card.evaluation.accepted) for card in summary.scorecards] == [
-        ("strong_family", "1", 4, True),
+        ("strong_family", "1", 7, True),
         ("weak_family", "1", 4, False),
     ]
     assert summary.accepted_segment_keys == ("strong_family@1",)
@@ -106,9 +111,9 @@ def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() ->
         {
             "family": "strong_family",
             "horizon": "1",
-            "dominant_market": "market-strong_family",
-            "dominant_market_share": 1.0,
-            "warning": "dominant_market_within_segment",
+            "dominant_market": "market-alpha",
+            "dominant_market_share": 0.57,
+            "warning": None,
         },
         {
             "family": "weak_family",
@@ -118,7 +123,42 @@ def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() ->
             "warning": "dominant_market_within_segment",
         },
     ]
-    assert summary.dominance_warning_segments == ("strong_family@1", "weak_family@1")
+    strong_card, weak_card = summary.scorecards
+    assert [
+        {"market_id": rollup.market_id, "rows": rollup.rows, "row_share": round(rollup.row_share, 2)}
+        for rollup in strong_card.market_rollups
+    ] == [
+        {"market_id": "market-alpha", "rows": 4, "row_share": 0.57},
+        {"market_id": "market-beta", "rows": 2, "row_share": 0.29},
+    ]
+    assert [
+        {"market_id": skipped.market_id, "rows": skipped.rows, "reason": skipped.reason}
+        for skipped in strong_card.skipped_market_slices
+    ] == [
+        {"market_id": "market-gamma", "rows": 1, "reason": "insufficient_market_rows"},
+    ]
+    assert weak_card.market_rollups == ()
+    assert weak_card.skipped_market_slices == ()
+    assert summary.market_rollup_segments == ("strong_family@1",)
+    assert summary.dominance_warning_segments == ("weak_family@1",)
+    assert [
+        {
+            "family": skipped.family,
+            "horizon": str(skipped.horizon),
+            "market_id": skipped.market_id,
+            "rows": skipped.rows,
+            "reason": skipped.reason,
+        }
+        for skipped in summary.skipped_market_slices
+    ] == [
+        {
+            "family": "strong_family",
+            "horizon": "1",
+            "market_id": "market-gamma",
+            "rows": 1,
+            "reason": "insufficient_market_rows",
+        },
+    ]
     assert [
         {"family": skipped.family, "horizon": str(skipped.horizon), "rows": skipped.rows, "reason": skipped.reason}
         for skipped in summary.skipped_slices

@@ -452,6 +452,25 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         ("positive_family", "2", 3),
     }
     assert all(card["dominance_warning"] == "dominant_market_within_segment" for card in summary["forecast_scorecards"])
+    assert summary["forecast_scorecard_market_rollup_segments"] == [
+        f"{card['family']}@{card['horizon']}"
+        for card in summary["forecast_scorecards"]
+        if card["accepted"]
+    ]
+    assert summary["forecast_scorecard_skipped_market_slices"] == []
+    expected_market_by_family = {"negative_family": "m-neg", "positive_family": "m-pos"}
+    for card in summary["forecast_scorecards"]:
+        assert card["skipped_market_slices"] == []
+        expected_rollups = []
+        if card["accepted"]:
+            expected_rollups = [
+                {
+                    "market_id": expected_market_by_family[card["family"]],
+                    "rows": card["rows"],
+                    "row_share": 1.0,
+                }
+            ]
+        assert card["market_rollups"] == expected_rollups
     assert summary["forecast_scorecard_dominance_warning_segments"] == [
         "negative_family@1",
         "negative_family@2",
@@ -485,6 +504,15 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         "negative_family@2",
         "positive_family@1",
         "positive_family@2",
+    ]
+    assert payload["forecast_scorecard_market_rollup_segments"] == summary["forecast_scorecard_market_rollup_segments"]
+    assert payload["forecast_scorecard_skipped_market_slices"] == []
+    assert [
+        (card["family"], card["horizon"], card["market_rollups"], card["skipped_market_slices"])
+        for card in payload["forecast_scorecards"]
+    ] == [
+        (card["family"], card["horizon"], card["market_rollups"], card["skipped_market_slices"])
+        for card in summary["forecast_scorecards"]
     ]
     assert payload["forecast_eval_primary_horizon"] == "2"
     assert payload["forecast_eval_by_horizon"]["1"]["accepted"] is False

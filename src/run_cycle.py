@@ -1560,6 +1560,22 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 "dominant_market": scorecard.dominant_market,
                 "dominant_market_share": round(scorecard.dominant_market_share, 6),
                 "dominance_warning": scorecard.dominance_warning,
+                "market_rollups": [
+                    {
+                        "market_id": rollup.market_id,
+                        "rows": rollup.rows,
+                        "row_share": round(rollup.row_share, 6),
+                    }
+                    for rollup in scorecard.market_rollups
+                ],
+                "skipped_market_slices": [
+                    {
+                        "market_id": skipped.market_id,
+                        "rows": skipped.rows,
+                        "reason": skipped.reason,
+                    }
+                    for skipped in scorecard.skipped_market_slices
+                ],
                 "mean_baseline_brier": scorecard.evaluation.mean_baseline_brier,
                 "mean_hybrid_brier": scorecard.evaluation.mean_hybrid_brier,
                 "mean_baseline_log_loss": scorecard.evaluation.mean_baseline_log_loss,
@@ -1572,6 +1588,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_accepted_segments": list(forecast_scorecard_summary.accepted_segment_keys),
         "forecast_scorecard_rejected_segments": list(forecast_scorecard_summary.rejected_segment_keys),
         "forecast_scorecard_dominance_warning_segments": list(forecast_scorecard_summary.dominance_warning_segments),
+        "forecast_scorecard_market_rollup_segments": list(forecast_scorecard_summary.market_rollup_segments),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,
@@ -1580,6 +1597,16 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 "reason": skipped.reason,
             }
             for skipped in forecast_scorecard_summary.skipped_slices
+        ],
+        "forecast_scorecard_skipped_market_slices": [
+            {
+                "family": skipped.family,
+                "horizon": str(skipped.horizon),
+                "market_id": skipped.market_id,
+                "rows": skipped.rows,
+                "reason": skipped.reason,
+            }
+            for skipped in forecast_scorecard_summary.skipped_market_slices
         ],
         "forecast_eval_primary_horizon": forecast_eval_primary_horizon,
         "forecast_eval": forecast_eval,
