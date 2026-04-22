@@ -1,0 +1,171 @@
+# Semantic + DSPy foundation plan — point-in-time semantics, executable structural edge, market-prior hybrid modeling
+
+Goal: evolve ai-screener from a mostly rule-based scanner into a semantic-native prediction-market engine where deterministic execution/risk controls stay fail-closed, DSPy improves semantic understanding in shadow mode, and any ML layer only updates market priors after proving value out of sample.
+
+Architecture:
+- Keep the current scanner -> coordinator -> live safety -> executor pipeline deterministic for all live-critical decisions.
+- Extend the semantic substrate first: point-in-time rules snapshots, stronger claim identity, richer resolution-risk metadata, and better journal persistence.
+- Add DSPy as a cached shadow semantic overlay, then add a simple market-prior residual model, and only later let those layers influence monitor/scoring decisions.
+
+Constraints:
+- No live-submit risk expansion.
+- No midpoint-only alpha claims; execution-aware edge must be depth/fee/slippage aware.
+- No DSPy calls in the live-critical path during the first rollout waves.
+- Every code change follows TDD with targeted tests first, then full suite.
+
+---
+
+## Wave 1 — point-in-time semantic substrate
+
+Files:
+- Modify: `src/signals/features.py`
+- Modify: `src/signals/scenario_parser.py`
+- Modify: `src/signals/hypothesis_engine.py`
+- Modify: `src/storage.py`
+- Modify: `src/agents/coordinator.py`
+- Modify: `src/ingest/polymarket_ingestor.py`
+- Create: `src/semantics/rules_snapshot.py`
+- Update tests: `tests/signals/test_scenario_parser.py`, `tests/signals/test_hypothesis_engine.py`, `tests/test_storage_jsonl.py`, `tests/agents/test_coordinator.py`
+- Create tests: `tests/semantics/test_rules_snapshot.py`
+
+Objective:
+- Persist point-in-time semantic metadata with every market/hypothesis/journal row.
+- Add canonical snapshot fields such as `rules_hash`, `rules_snapshot_ts`, `source_type`, `clarification_seen`, and revision/late-source exposure flags.
+- Ensure parser -> hypothesis -> journal propagation is deterministic and backward-compatible.
+
+Exit criteria:
+- A hypothesis can be traced back to the exact rules/source snapshot visible at signal time.
+- Storage round-trips preserve the new semantic metadata.
+- No new fields are required for execution to remain fail-closed.
+
+---
+
+## Wave 2 — DSPy semantic shadow layer
+
+Files:
+- Modify: `pyproject.toml`
+- Create: `src/semantics/dspy_signatures.py`
+- Create: `src/semantics/dspy_pipeline.py`
+- Create: `src/semantics/dspy_cache.py`
+- Modify: `src/semantics/resolution_risk.py`
+- Modify: `src/semantics/claim_graph.py`
+- Update tests: `tests/semantics/test_resolution_risk.py`, `tests/semantics/test_claim_graph.py`
+- Create tests: `tests/semantics/test_dspy_pipeline.py`, `tests/semantics/test_dspy_shadow_fallback.py`
+
+Objective:
+- Add structured DSPy modules for:
+  - canonical claim extraction,
+  - resolution ambiguity assessment,
+  - pairwise claim relation classification.
+- Run DSPy in shadow mode with cache-by-rules-hash and deterministic fallback to current rule-based logic.
+- Record DSPy outputs in artifacts/journal for comparison without affecting live execution.
+
+Exit criteria:
+- DSPy failures degrade safely to deterministic rules.
+- Structured outputs are validated and cached.
+- Runtime can operate with DSPy absent or disabled.
+
+---
+
+## Wave 3 — claim graph and structural monitor 2.0
+
+Files:
+- Modify: `src/semantics/claim_graph.py`
+- Modify: `src/strategies/structural_monitor.py`
+- Modify: `src/signals/features.py`
+- Modify: `src/signals/scanner.py`
+- Update tests: `tests/semantics/test_claim_graph.py`, `tests/strategies/test_structural_monitor.py`, `tests/signals/test_scanner.py`
+
+Objective:
+- Move from event-id clustering only to claim/payoff-aware relation typing.
+- Distinguish `exact_equivalent`, `near_equivalent`, `subset`, `superset`, `complementary`, `threshold_ladder`, and `timeframe_ladder`.
+- Keep structural rows monitor-only until downstream evidence proves executable edge.
+
+Exit criteria:
+- Claim graph can cluster related markets even when metadata is incomplete but semantics align.
+- Structural summaries become less scan-order dependent and more semantically faithful.
+
+---
+
+## Wave 4 — executable structural arb monitor
+
+Files:
+- Create: `src/sim/fill_simulator.py`
+- Create: `src/strategies/structural_arb_monitor.py`
+- Modify: `src/sim/executor.py`
+- Modify: `src/run_cycle.py`
+- Update tests: `tests/test_run_cycle.py`, `tests/sim/test_executor.py`
+- Create tests: `tests/sim/test_fill_simulator.py`, `tests/strategies/test_structural_arb_monitor.py`
+
+Objective:
+- Replace midpoint fantasy with executable basket accounting.
+- Compute VWAP/depth-aware basket sums, effective spread, fee-aware executable edge, and slippage reserve.
+- Alert only when net structural edge stays positive after realistic cost floor.
+
+Exit criteria:
+- Structural opportunities are priced from order-book depth rather than midpoint.
+- Artifacts expose executable vs displayed edge separately.
+
+---
+
+## Wave 5 — market-prior hybrid forecaster
+
+Files:
+- Create: `src/forecast/features.py`
+- Create: `src/forecast/hybrid_model.py`
+- Create: `src/validation/forecast_eval.py`
+- Modify: `src/validation/backtester.py`
+- Modify: `src/validation/feedback.py`
+- Update tests: `tests/validation/test_backtester.py`, `tests/validation/test_feedback.py`
+- Create tests: `tests/forecast/test_hybrid_model.py`, `tests/validation/test_forecast_eval.py`
+
+Objective:
+- Model residual improvement over market price rather than outcome-from-scratch.
+- Evaluate with walk-forward Brier/log-loss/calibration plus simulated net PnL after costs.
+- Use semantic and microstructure features, but require out-of-sample proof before any runtime promotion.
+
+Exit criteria:
+- Beats market baseline on at least one fixed-horizon evaluation in walk-forward tests.
+- Remains positive after realistic fee/slippage assumptions.
+
+---
+
+## Wave 6 — controlled promotion into runtime scoring
+
+Files:
+- Modify: `src/agents/validation_agent.py`
+- Modify: `src/agents/coordinator.py`
+- Modify: `src/run_cycle.py`
+- Update tests: `tests/agents/test_validation_agent.py`, `tests/agents/test_coordinator_safety.py`, `tests/test_run_cycle.py`
+
+Objective:
+- Let semantic overlay and hybrid scoring influence monitor/reject/promote conservatively.
+- Keep live submit gating deterministic and fail-closed.
+- Require shadow evidence before promotion.
+
+Exit criteria:
+- Semantic overlay can lower confidence or add monitor-only blocks.
+- No DSPy/ML layer can bypass kill switch, allowlist, caps, or inventory checks.
+
+---
+
+## Verification discipline
+
+Repo-policy commands:
+- `echo 'No lint command configured yet'`
+- `echo 'No tests configured yet'`
+- `echo 'No build command configured yet'`
+
+Real validation commands per wave:
+- `.venv/bin/pytest -q <targeted-tests>`
+- `.venv/bin/pytest -q`
+- `.venv/bin/python -m py_compile src tests`
+
+## First implementation slice
+
+Start with Wave 1 only:
+1. Save this plan.
+2. Add failing tests for point-in-time semantic snapshot fields.
+3. Implement minimal parser/hypothesis/storage propagation.
+4. Run targeted tests, then full suite.
+5. Commit as the first semantic-foundation increment.
