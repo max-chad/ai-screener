@@ -463,6 +463,12 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         if card["accepted"]
     ]
     assert summary["forecast_scorecard_stale_segments"] == []
+    assert summary["forecast_scorecard_future_journal_support_segments"] == [
+        f"{card['family']}@{card['horizon']}"
+        for card in summary["forecast_scorecards"]
+        if card["accepted"]
+    ]
+    assert summary["forecast_scorecard_evidence_warning_segments"] == []
     assert summary["forecast_scorecard_skipped_market_slices"] == []
     expected_market_by_family = {"negative_family": "m-neg", "positive_family": "m-pos"}
     for card in summary["forecast_scorecards"]:
@@ -473,6 +479,15 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
             "recent_row_share": 1.0,
             "sufficient_recent_rows": card["rows"] >= 3,
             "staleness_warning": None,
+        }
+        assert card["evidence"] == {
+            "label_source_counts": {"future_journal": card["rows"]},
+            "primary_label_source": "future_journal",
+            "primary_label_source_share": 1.0,
+            "future_journal_rows": card["rows"],
+            "future_journal_share": 1.0,
+            "sufficient_future_journal_support": True,
+            "evidence_warning": None,
         }
         expected_rollups = []
         if card["accepted"]:
@@ -521,12 +536,28 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_market_rollup_segments"] == summary["forecast_scorecard_market_rollup_segments"]
     assert payload["forecast_scorecard_recent_support_segments"] == summary["forecast_scorecard_recent_support_segments"]
     assert payload["forecast_scorecard_stale_segments"] == []
+    assert payload["forecast_scorecard_future_journal_support_segments"] == summary["forecast_scorecard_future_journal_support_segments"]
+    assert payload["forecast_scorecard_evidence_warning_segments"] == []
     assert payload["forecast_scorecard_skipped_market_slices"] == []
     assert [
-        (card["family"], card["horizon"], card["market_rollups"], card["skipped_market_slices"], card["recency"])
+        (
+            card["family"],
+            card["horizon"],
+            card["market_rollups"],
+            card["skipped_market_slices"],
+            card["recency"],
+            card["evidence"],
+        )
         for card in payload["forecast_scorecards"]
     ] == [
-        (card["family"], card["horizon"], card["market_rollups"], card["skipped_market_slices"], card["recency"])
+        (
+            card["family"],
+            card["horizon"],
+            card["market_rollups"],
+            card["skipped_market_slices"],
+            card["recency"],
+            card["evidence"],
+        )
         for card in summary["forecast_scorecards"]
     ]
     assert payload["forecast_eval_primary_horizon"] == "2"

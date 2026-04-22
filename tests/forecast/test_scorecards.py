@@ -32,6 +32,7 @@ def _sample(
     feedback_edge: float,
     structural_edge: float,
     market_id: str | None = None,
+    label_source: str = "future_journal",
 ) -> ForecastTrainingSample:
     features = {key: 0.0 for key in _ALL_FEATURE_KEYS}
     features.update(
@@ -57,7 +58,7 @@ def _sample(
             feature_values=MappingProxyType(features),
         ),
         horizon=horizon,
-        label_source="future_journal",
+        label_source=label_source,
     )
 
 
@@ -170,6 +171,42 @@ def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() ->
     assert summary.market_rollup_segments == ("strong_family@1",)
     assert summary.recent_support_segments == ("strong_family@1",)
     assert summary.stale_segments == ()
+    assert {
+        "label_source_counts": dict(strong_card.evidence.label_source_counts),
+        "primary_label_source": strong_card.evidence.primary_label_source,
+        "primary_label_source_share": round(strong_card.evidence.primary_label_source_share, 2),
+        "future_journal_rows": strong_card.evidence.future_journal_rows,
+        "future_journal_share": round(strong_card.evidence.future_journal_share, 2),
+        "sufficient": strong_card.evidence.sufficient_future_journal_support,
+        "warning": strong_card.evidence.evidence_warning,
+    } == {
+        "label_source_counts": {"future_journal": 7},
+        "primary_label_source": "future_journal",
+        "primary_label_source_share": 1.0,
+        "future_journal_rows": 7,
+        "future_journal_share": 1.0,
+        "sufficient": True,
+        "warning": None,
+    }
+    assert {
+        "label_source_counts": dict(weak_card.evidence.label_source_counts),
+        "primary_label_source": weak_card.evidence.primary_label_source,
+        "primary_label_source_share": round(weak_card.evidence.primary_label_source_share, 2),
+        "future_journal_rows": weak_card.evidence.future_journal_rows,
+        "future_journal_share": round(weak_card.evidence.future_journal_share, 2),
+        "sufficient": weak_card.evidence.sufficient_future_journal_support,
+        "warning": weak_card.evidence.evidence_warning,
+    } == {
+        "label_source_counts": {"future_journal": 4},
+        "primary_label_source": "future_journal",
+        "primary_label_source_share": 1.0,
+        "future_journal_rows": 4,
+        "future_journal_share": 1.0,
+        "sufficient": True,
+        "warning": None,
+    }
+    assert summary.future_journal_support_segments == ("strong_family@1",)
+    assert summary.evidence_warning_segments == ()
     assert summary.dominance_warning_segments == ("weak_family@1",)
     assert [
         {
@@ -233,3 +270,89 @@ def test_build_forecast_scorecards_flags_stale_accepted_segments_when_recent_win
     }
     assert summary.recent_support_segments == ()
     assert summary.stale_segments == ("stale_family@1",)
+
+
+def test_build_forecast_scorecards_flags_accepted_segments_with_weak_future_journal_support() -> None:
+    samples = [
+        _sample(
+            1,
+            family="mixed_source_family",
+            horizon=1,
+            prior=0.58,
+            realized=1.0,
+            signal_edge=0.18,
+            feedback_edge=0.20,
+            structural_edge=0.22,
+            market_id="market-mixed",
+            label_source="future_journal",
+        ),
+        _sample(
+            2,
+            family="mixed_source_family",
+            horizon=1,
+            prior=0.42,
+            realized=0.0,
+            signal_edge=-0.18,
+            feedback_edge=-0.19,
+            structural_edge=-0.21,
+            market_id="market-mixed",
+            label_source="current_scan",
+        ),
+        _sample(
+            3,
+            family="mixed_source_family",
+            horizon=1,
+            prior=0.57,
+            realized=1.0,
+            signal_edge=0.17,
+            feedback_edge=0.18,
+            structural_edge=0.20,
+            market_id="market-mixed",
+            label_source="current_scan",
+        ),
+        _sample(
+            4,
+            family="mixed_source_family",
+            horizon=1,
+            prior=0.43,
+            realized=0.0,
+            signal_edge=-0.17,
+            feedback_edge=-0.18,
+            structural_edge=-0.20,
+            market_id="market-mixed",
+            label_source="current_scan",
+        ),
+    ]
+
+    summary = build_forecast_scorecards(
+        samples,
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=4.0,
+        min_future_journal_rows=2,
+        min_future_journal_share=0.5,
+    )
+
+    assert len(summary.scorecards) == 1
+    card = summary.scorecards[0]
+    assert card.evaluation.accepted is True
+    assert {
+        "label_source_counts": dict(card.evidence.label_source_counts),
+        "primary_label_source": card.evidence.primary_label_source,
+        "primary_label_source_share": round(card.evidence.primary_label_source_share, 2),
+        "future_journal_rows": card.evidence.future_journal_rows,
+        "future_journal_share": round(card.evidence.future_journal_share, 2),
+        "sufficient": card.evidence.sufficient_future_journal_support,
+        "warning": card.evidence.evidence_warning,
+    } == {
+        "label_source_counts": {"current_scan": 3, "future_journal": 1},
+        "primary_label_source": "current_scan",
+        "primary_label_source_share": 0.75,
+        "future_journal_rows": 1,
+        "future_journal_share": 0.25,
+        "sufficient": False,
+        "warning": "weak_future_journal_support",
+    }
+    assert summary.future_journal_support_segments == ()
+    assert summary.evidence_warning_segments == ("mixed_source_family@1",)

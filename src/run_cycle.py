@@ -1567,6 +1567,15 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     "sufficient_recent_rows": scorecard.recency.sufficient_recent_rows,
                     "staleness_warning": scorecard.recency.staleness_warning,
                 },
+                "evidence": {
+                    "label_source_counts": dict(scorecard.evidence.label_source_counts),
+                    "primary_label_source": scorecard.evidence.primary_label_source,
+                    "primary_label_source_share": round(scorecard.evidence.primary_label_source_share, 6),
+                    "future_journal_rows": scorecard.evidence.future_journal_rows,
+                    "future_journal_share": round(scorecard.evidence.future_journal_share, 6),
+                    "sufficient_future_journal_support": scorecard.evidence.sufficient_future_journal_support,
+                    "evidence_warning": scorecard.evidence.evidence_warning,
+                },
                 "market_rollups": [
                     {
                         "market_id": rollup.market_id,
@@ -1598,6 +1607,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_market_rollup_segments": list(forecast_scorecard_summary.market_rollup_segments),
         "forecast_scorecard_recent_support_segments": list(forecast_scorecard_summary.recent_support_segments),
         "forecast_scorecard_stale_segments": list(forecast_scorecard_summary.stale_segments),
+        "forecast_scorecard_future_journal_support_segments": list(forecast_scorecard_summary.future_journal_support_segments),
+        "forecast_scorecard_evidence_warning_segments": list(forecast_scorecard_summary.evidence_warning_segments),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,

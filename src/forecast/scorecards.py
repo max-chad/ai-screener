@@ -16,6 +16,7 @@ class ForecastScorecard:
     evaluation: ForecastEvalResult
     market_counts: Mapping[str, int]
     recency: ForecastScorecardRecencyDiagnostics
+    evidence: ForecastScorecardEvidenceDiagnostics
     dominant_market: str | None = None
     dominant_market_share: float = 0.0
     dominance_warning: str | None = None
@@ -54,6 +55,20 @@ class ForecastScorecardRecencyDiagnostics:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastScorecardEvidenceDiagnostics:
+    label_source_counts: Mapping[str, int]
+    primary_label_source: str | None
+    primary_label_source_share: float
+    future_journal_rows: int
+    future_journal_share: float
+    sufficient_future_journal_support: bool
+    evidence_warning: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "label_source_counts", MappingProxyType(dict(self.label_source_counts)))
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSkippedSlice:
     family: str
     horizon: int
@@ -71,6 +86,8 @@ class ForecastScorecardSummary:
     market_rollup_segments: tuple[str, ...] = ()
     recent_support_segments: tuple[str, ...] = ()
     stale_segments: tuple[str, ...] = ()
+    future_journal_support_segments: tuple[str, ...] = ()
+    evidence_warning_segments: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
@@ -90,6 +107,8 @@ def build_forecast_scorecards(
     max_market_rollups_per_segment: int = 3,
     recent_window_rows: int = 4,
     min_recent_rows: int = 3,
+    min_future_journal_rows: int = 3,
+    min_future_journal_share: float = 0.6,
 ) -> ForecastScorecardSummary:
     grouped: dict[tuple[str, int], list[ForecastTrainingSample]] = {}
     for sample in samples:
@@ -105,12 +124,16 @@ def build_forecast_scorecards(
     market_rollup_segments: list[str] = []
     recent_support_segments: list[str] = []
     stale_segments: list[str] = []
+    future_journal_support_segments: list[str] = []
+    evidence_warning_segments: list[str] = []
     skipped_market_slices: list[ForecastScorecardSkippedMarketSlice] = []
     required_rows = max(2, int(min_rows_per_slice), int(min_train_size) + 1)
     required_market_rows = max(1, int(min_rows_per_market_slice))
     market_rollup_limit = max(1, int(max_market_rollups_per_segment))
     recent_window_size = max(1, int(recent_window_rows))
     required_recent_rows = max(1, int(min_recent_rows))
+    required_future_journal_rows = max(1, int(min_future_journal_rows))
+    required_future_journal_share = min(1.0, max(0.0, float(min_future_journal_share)))
 
     for (family, horizon), grouped_samples in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1])):
         ordered_samples = sorted(grouped_samples, key=lambda sample: sample.timestamp)
@@ -127,9 +150,12 @@ def build_forecast_scorecards(
             continue
 
         market_counts: dict[str, int] = {}
+        label_source_counts: dict[str, int] = {}
         for sample in ordered_samples:
             market_id = str(sample.feature_vector.market_id or "unknown")
             market_counts[market_id] = market_counts.get(market_id, 0) + 1
+            label_source = str(sample.label_source or "unknown").strip() or "unknown"
+            label_source_counts[label_source] = label_source_counts.get(label_source, 0) + 1
         dominant_market = None
         dominant_market_share = 0.0
         dominance_warning = None
@@ -157,6 +183,29 @@ def build_forecast_scorecards(
             recent_row_share=(recent_rows / rows if rows else 0.0),
             sufficient_recent_rows=sufficient_recent_rows,
             staleness_warning=staleness_warning,
+        )
+        primary_label_source = None
+        primary_label_source_share = 0.0
+        if label_source_counts:
+            primary_label_source, primary_label_rows = max(label_source_counts.items(), key=lambda item: (item[1], item[0]))
+            primary_label_source_share = primary_label_rows / rows
+        future_journal_rows = label_source_counts.get("future_journal", 0)
+        future_journal_share = future_journal_rows / rows if rows else 0.0
+        sufficient_future_journal_support = (
+            future_journal_rows >= required_future_journal_rows
+            and future_journal_share >= required_future_journal_share
+        )
+        evidence_warning = None
+        if evaluation.accepted and not sufficient_future_journal_support:
+            evidence_warning = "weak_future_journal_support"
+        evidence = ForecastScorecardEvidenceDiagnostics(
+            label_source_counts=label_source_counts,
+            primary_label_source=primary_label_source,
+            primary_label_source_share=primary_label_source_share,
+            future_journal_rows=future_journal_rows,
+            future_journal_share=future_journal_share,
+            sufficient_future_journal_support=sufficient_future_journal_support,
+            evidence_warning=evidence_warning,
         )
         scorecard_market_rollups: list[ForecastScorecardMarketRollup] = []
         scorecard_skipped_market_slices: list[ForecastScorecardSkippedMarketSlice] = []
@@ -190,6 +239,7 @@ def build_forecast_scorecards(
                 evaluation=evaluation,
                 market_counts=market_counts,
                 recency=recency,
+                evidence=evidence,
                 dominant_market=dominant_market,
                 dominant_market_share=dominant_market_share,
                 dominance_warning=dominance_warning,
@@ -206,6 +256,10 @@ def build_forecast_scorecards(
                 recent_support_segments.append(key)
             elif recency.staleness_warning is not None:
                 stale_segments.append(key)
+            if evidence.sufficient_future_journal_support:
+                future_journal_support_segments.append(key)
+            elif evidence.evidence_warning is not None:
+                evidence_warning_segments.append(key)
         else:
             rejected_segment_keys.append(key)
         if dominance_warning is not None:
@@ -220,5 +274,7 @@ def build_forecast_scorecards(
         market_rollup_segments=tuple(market_rollup_segments),
         recent_support_segments=tuple(recent_support_segments),
         stale_segments=tuple(stale_segments),
+        future_journal_support_segments=tuple(future_journal_support_segments),
+        evidence_warning_segments=tuple(evidence_warning_segments),
         skipped_market_slices=tuple(skipped_market_slices),
     )

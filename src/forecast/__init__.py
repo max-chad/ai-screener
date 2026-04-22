@@ -11,6 +11,7 @@ from src.forecast.hybrid_model import (
 from src.forecast.labels import ForecastHorizonLabel, build_horizon_label_map
 from src.forecast.scorecards import (
     ForecastScorecard,
+    ForecastScorecardEvidenceDiagnostics,
     ForecastScorecardMarketRollup,
     ForecastScorecardRecencyDiagnostics,
     ForecastScorecardSkippedSlice,
@@ -25,6 +26,7 @@ __all__ = [
     "ForecastFeatureVector",
     "ForecastHorizonLabel",
     "ForecastScorecard",
+    "ForecastScorecardEvidenceDiagnostics",
     "ForecastScorecardMarketRollup",
     "ForecastScorecardRecencyDiagnostics",
     "ForecastScorecardSkippedMarketSlice",
