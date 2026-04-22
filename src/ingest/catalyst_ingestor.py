@@ -4,7 +4,6 @@ import datetime as dt
 import email.utils
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from typing import Any
 
 from src.clients.news_client import NewsClient
 from src.connectors.base import CatalystConnector, CatalystEvent

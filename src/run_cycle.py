@@ -74,6 +74,8 @@ class CycleRunnerConfig:
     executor_error_cooldown_seconds: float = 60.0
     executor_force_block: bool = False
     executor_manual_reset: bool = False
+    executor_max_live_submits_per_cycle: int = 3
+    executor_max_live_notional_per_cycle: float = 5.0
     submit_max_attempts: int = 3
     reconcile_max_attempts: int = 3
     submit_backoff_seconds: float = 0.1
@@ -81,6 +83,12 @@ class CycleRunnerConfig:
     execution_min_adjusted_score: float = 0.82
     polymarket_api_key: str = ""
     polymarket_private_key: str = ""
+    polymarket_passphrase: str = ""
+    polymarket_address: str = ""
+    polymarket_funder_address: str = ""
+    polymarket_l1_private_key: str = ""
+    polymarket_chain_id: int = 137
+    polymarket_signature_type: int = 0
     semantic_shadow_enabled: bool = False
 
 
@@ -161,11 +169,56 @@ def _float_env(name: str, default: float) -> float:
     return value
 
 
+def _strict_positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
+def _strict_positive_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive float, got {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be a finite value > 0, got {raw!r}")
+    return value
+
+
 def load_config_from_env() -> CycleRunnerConfig:
     storage_dir = Path(os.getenv("AI_SCREENER_STORAGE_DIR", "/var/lib/ai-screener"))
     artifacts_dir = Path(os.getenv("AI_SCREENER_ARTIFACTS_DIR", str(storage_dir / "artifacts")))
     cycle_id_raw = os.getenv("AI_SCREENER_CYCLE_ID")
     cycle_id = int(cycle_id_raw) if cycle_id_raw and cycle_id_raw.isdigit() else None
+
+    signer_address = str((os.getenv("POLY_ADDRESS") or os.getenv("POLYMARKET_ADDRESS") or "").strip())
+    funder_address = str((os.getenv("POLY_FUNDER_ADDRESS") or os.getenv("POLYMARKET_FUNDER_ADDRESS") or "").strip())
+
+    signature_type_raw = str(os.getenv("POLYMARKET_SIGNATURE_TYPE", "") or "").strip()
+    if signature_type_raw:
+        try:
+            polymarket_signature_type = int(signature_type_raw)
+        except ValueError as exc:
+            raise ValueError(f"POLYMARKET_SIGNATURE_TYPE must be an integer, got {signature_type_raw!r}") from exc
+    else:
+        polymarket_signature_type = 2 if (signer_address and funder_address and signer_address.lower() != funder_address.lower()) else 0
+    if polymarket_signature_type < 0:
+        raise ValueError(f"POLYMARKET_SIGNATURE_TYPE must be >= 0, got {polymarket_signature_type}")
+
+    polymarket_chain_id = _int_env("POLYMARKET_CHAIN_ID", 137)
+    if polymarket_chain_id <= 0:
+        raise ValueError(f"POLYMARKET_CHAIN_ID must be > 0, got {polymarket_chain_id}")
+
     return CycleRunnerConfig(
         storage_dir=storage_dir,
         artifacts_dir=artifacts_dir,
@@ -199,6 +252,8 @@ def load_config_from_env() -> CycleRunnerConfig:
         executor_error_cooldown_seconds=_float_env("AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS", 60.0),
         executor_force_block=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_FORCE_BLOCK"), False),
         executor_manual_reset=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_MANUAL_RESET"), False),
+        executor_max_live_submits_per_cycle=_strict_positive_int_env("AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE", 3),
+        executor_max_live_notional_per_cycle=_strict_positive_float_env("AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE", 5.0),
         submit_max_attempts=_int_env("AI_SCREENER_SUBMIT_MAX_ATTEMPTS", 3),
         reconcile_max_attempts=_int_env("AI_SCREENER_RECONCILE_MAX_ATTEMPTS", 3),
         submit_backoff_seconds=_float_env("AI_SCREENER_SUBMIT_BACKOFF_SECONDS", 0.1),
@@ -206,6 +261,12 @@ def load_config_from_env() -> CycleRunnerConfig:
         execution_min_adjusted_score=_float_env("AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE", 0.82),
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
         polymarket_private_key=str(os.getenv("POLYMARKET_PRIVATE_KEY", "") or ""),
+        polymarket_passphrase=str(os.getenv("POLYMARKET_PASSPHRASE", "") or ""),
+        polymarket_address=signer_address,
+        polymarket_funder_address=funder_address,
+        polymarket_l1_private_key=str((os.getenv("POLYMARKET_L1_PRIVATE_KEY") or os.getenv("POLYMARKET_TRADER_PRIVATE_KEY") or "").strip()),
+        polymarket_chain_id=polymarket_chain_id,
+        polymarket_signature_type=polymarket_signature_type,
         semantic_shadow_enabled=_parse_bool(os.getenv("AI_SCREENER_SEMANTIC_SHADOW_ENABLED"), False),
     )
 
@@ -705,6 +766,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         dry_run=config.executor_dry_run,
         api_key=config.polymarket_api_key,
         private_key=config.polymarket_private_key,
+        passphrase=config.polymarket_passphrase,
+        address=config.polymarket_address,
+        funder_address=config.polymarket_funder_address,
+        l1_private_key=config.polymarket_l1_private_key,
+        chain_id=max(1, int(config.polymarket_chain_id)),
+        signature_type=max(0, int(config.polymarket_signature_type)),
         error_burst_limit=max(1, int(config.executor_error_burst_limit)),
         error_cooldown_seconds=max(0.0, float(config.executor_error_cooldown_seconds)),
         submit_max_attempts=max(1, int(config.submit_max_attempts)),
@@ -712,7 +779,17 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
     )
-    execution_results = []
+    execution_results: list[ExecutionResult] = []
+    execution_result_sides: list[str] = []
+    execution_result_families: list[str] = []
+
+    def _record_execution_result(result: ExecutionResult, trade_side: str, family: str | None = None) -> None:
+        normalized_side = trade_side if trade_side in {"buy", "sell"} else "unknown"
+        normalized_family = str(family or "").strip() or "unknown"
+        execution_results.append(result)
+        execution_result_sides.append(normalized_side)
+        execution_result_families.append(normalized_family)
+
     guard_path = config.storage_dir / "execution_guard.json"
     loaded_guard = load_guard_state(guard_path)
     guard_control = ExecutionGuardControl(
@@ -725,6 +802,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     min_adjusted_score = max(0.0, min(1.0, _safe_float(config.execution_min_adjusted_score, 0.82)))
     executions_score_blocked = 0
     executions_allocation_blocked = 0
+    executions_side_blocked = 0
+    executions_cycle_cap_blocked = 0
     allocation_bankroll = max(0.0, _safe_float(config.allocation_bankroll, 10.0))
     allocation_metrics = _build_allocation_metrics(
         record,
@@ -737,6 +816,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         config=_build_allocation_config(config),
         confidence_aware_bankroll=config.allocation_confidence_aware,
     )
+
+    real_submit_mode = execution_config.enabled and execution_config.mode == "live_canary" and not execution_config.dry_run
+    max_live_submits_per_cycle = max(0, int(_safe_float(config.executor_max_live_submits_per_cycle, 3.0)))
+    max_live_notional_per_cycle = max(0.0, _safe_float(config.executor_max_live_notional_per_cycle, 5.0))
+    live_submit_attempts_in_cycle = 0
+    live_submit_notional_attempted = 0.0
 
     for idx, hypothesis in enumerate(record.promoted):
         if hypothesis.hypothesis_id not in live_allowed_ids:
@@ -753,27 +838,42 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         metadata = dict(hypothesis.metadata)
         market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
         token_id = str(metadata.get("token_id", ""))
+        family = str(metadata.get("family", "") or "").strip()
         trade_side = str(metadata.get("trade_side", "")).strip().lower()
-        side = trade_side if trade_side in {"buy", "sell"} else "buy"
+        if trade_side not in {"buy", "sell"}:
+            executions_side_blocked += 1
+            _record_execution_result(
+                ExecutionResult(
+                    submitted=False,
+                    status="blocked",
+                    reasons=("trade_side_invalid",),
+                ),
+                trade_side,
+                family,
+            )
+            continue
+        side = trade_side
         notional_raw = allocation_map.get(hypothesis.hypothesis_id, metadata.get("order_notional", config.max_order_notional))
         notional = _safe_float(notional_raw, 0.0)
 
         runtime_live_decision = evaluate_live_order(
             request=LiveOrderRequest(market_id=market_id, side=side, notional=notional),
             config=LiveSafetyConfig(
-                enabled=True,
-                kill_switch=False,
-                allowed_markets=(market_id,),
+                enabled=execution_config.enabled,
+                kill_switch=config.kill_switch,
+                allowed_markets=live_safety_allowed_markets,
                 max_order_notional=config.max_order_notional,
             ),
         )
         if not runtime_live_decision.allowed:
-            execution_results.append(
+            _record_execution_result(
                 ExecutionResult(
                     submitted=False,
                     status="blocked",
                     reasons=runtime_live_decision.reasons,
-                )
+                ),
+                side,
+                family,
             )
             continue
 
@@ -784,14 +884,44 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             notional=notional,
             client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
         )
-        execution_results.append(
-            execute_live_order(
-                request,
-                config=execution_config,
-                guard_state=guard_state,
-                force_block=config.executor_force_block,
-            )
+        if real_submit_mode:
+            if max_live_submits_per_cycle <= 0 or live_submit_attempts_in_cycle >= max_live_submits_per_cycle:
+                executions_cycle_cap_blocked += 1
+                _record_execution_result(
+                    ExecutionResult(
+                        submitted=False,
+                        status="blocked",
+                        reasons=("cycle_submit_cap_reached",),
+                    ),
+                    side,
+                    family,
+                )
+                continue
+            if max_live_notional_per_cycle <= 0.0 or (
+                live_submit_notional_attempted + request.notional > max_live_notional_per_cycle
+            ):
+                executions_cycle_cap_blocked += 1
+                _record_execution_result(
+                    ExecutionResult(
+                        submitted=False,
+                        status="blocked",
+                        reasons=("cycle_notional_cap_reached",),
+                    ),
+                    side,
+                    family,
+                )
+                continue
+
+        result = execute_live_order(
+            request,
+            config=execution_config,
+            guard_state=guard_state,
+            force_block=config.executor_force_block,
         )
+        _record_execution_result(result, side, family)
+        if real_submit_mode and (result.submitted or result.status == "error"):
+            live_submit_attempts_in_cycle += 1
+            live_submit_notional_attempted += request.notional
 
     save_guard_state(guard_path, guard_state)
 
@@ -801,6 +931,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         current_cycles=(record.cycle_id,),
         previous_cycles=(),
     )
+    execution_reasons = sorted({reason for row in execution_results for reason in row.reasons})
+    execution_rows = tuple(zip(execution_results, execution_result_sides, execution_result_families, strict=True))
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -1240,6 +1372,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         },
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
+        "executor_max_live_submits_per_cycle": max_live_submits_per_cycle,
+        "executor_max_live_notional_per_cycle": max_live_notional_per_cycle,
+        "live_submit_attempts_in_cycle": live_submit_attempts_in_cycle,
+        "live_submit_notional_attempted": round(live_submit_notional_attempted, 6),
         "executions_submitted": sum(1 for row in execution_results if row.submitted),
         "executions_dry_run": sum(1 for row in execution_results if row.status == "dry_run"),
         "executions_blocked": sum(1 for row in execution_results if row.status == "blocked"),
@@ -1253,6 +1389,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         ),
         "executions_score_blocked": executions_score_blocked,
         "executions_allocation_blocked": executions_allocation_blocked,
+        "executions_side_blocked": executions_side_blocked,
+        "executions_cycle_cap_blocked": executions_cycle_cap_blocked,
         "guard_tripped": guard_state.tripped,
         "guard_error_streak": guard_state.error_streak,
         "guard_submit_error_streak": guard_state.submit_error_streak,
@@ -1268,7 +1406,21 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         },
         "execution_reason_counts": {
             reason: sum(1 for row in execution_results if reason in row.reasons)
-            for reason in sorted({reason for row in execution_results for reason in row.reasons})
+            for reason in execution_reasons
+        },
+        "execution_reason_side_counts": {
+            reason: {
+                side: sum(1 for row, row_side, _ in execution_rows if row_side == side and reason in row.reasons)
+                for side in sorted({row_side for row, row_side, _ in execution_rows if reason in row.reasons})
+            }
+            for reason in execution_reasons
+        },
+        "execution_reason_family_counts": {
+            reason: {
+                family: sum(1 for row, _, row_family in execution_rows if row_family == family and reason in row.reasons)
+                for family in sorted({row_family for row, _, row_family in execution_rows if reason in row.reasons})
+            }
+            for reason in execution_reasons
         },
         "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
         "decision_traces": len(record.decision_traces),
@@ -1336,6 +1488,8 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         executor_error_cooldown_seconds=base.executor_error_cooldown_seconds,
         executor_force_block=base.executor_force_block,
         executor_manual_reset=base.executor_manual_reset,
+        executor_max_live_submits_per_cycle=base.executor_max_live_submits_per_cycle,
+        executor_max_live_notional_per_cycle=base.executor_max_live_notional_per_cycle,
         submit_max_attempts=base.submit_max_attempts,
         reconcile_max_attempts=base.reconcile_max_attempts,
         submit_backoff_seconds=base.submit_backoff_seconds,
@@ -1343,6 +1497,13 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         execution_min_adjusted_score=base.execution_min_adjusted_score,
         polymarket_api_key=base.polymarket_api_key,
         polymarket_private_key=base.polymarket_private_key,
+        polymarket_passphrase=base.polymarket_passphrase,
+        polymarket_address=base.polymarket_address,
+        polymarket_funder_address=base.polymarket_funder_address,
+        polymarket_l1_private_key=base.polymarket_l1_private_key,
+        polymarket_chain_id=base.polymarket_chain_id,
+        polymarket_signature_type=base.polymarket_signature_type,
+        semantic_shadow_enabled=base.semantic_shadow_enabled,
     )
 
 

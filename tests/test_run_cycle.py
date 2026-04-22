@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -693,6 +694,387 @@ def test_run_single_cycle_blocks_execution_when_allocator_approves_no_budget(tmp
     assert captured_requests == []
 
 
+def test_run_single_cycle_runtime_live_gate_uses_effective_safety_config(tmp_path, monkeypatch) -> None:
+    captured_live_configs = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+        )
+
+    def _fake_runtime_gate(request, config):
+        captured_live_configs.append(
+            {
+                "enabled": config.enabled,
+                "kill_switch": config.kill_switch,
+                "allowed_markets": config.allowed_markets,
+                "max_order_notional": config.max_order_notional,
+            }
+        )
+        return SimpleNamespace(allowed=True, reasons=())
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.evaluate_live_order", _fake_runtime_gate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=48,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe", "m-shadow"),
+        max_order_notional=3.0,
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    run_single_cycle(config)
+
+    assert captured_live_configs == [
+        {
+            "enabled": True,
+            "kill_switch": False,
+            "allowed_markets": ("m-safe", "m-shadow"),
+            "max_order_notional": 3.0,
+        }
+    ]
+
+
+def test_run_single_cycle_blocks_invalid_trade_side_instead_of_defaulting_to_buy(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+    hypothesis = Hypothesis(
+        hypothesis_id="h1",
+        title="t",
+        rationale="r",
+        confidence=0.9,
+        metadata={
+            "market_id": "m-safe",
+            "token_id": "tok-1",
+            "order_notional": "2",
+            "trade_side": "hold",
+            "family": "spread_dislocation_mean_reversion",
+            "reference_price": "0.5",
+            "signal_strength": "0.8",
+        },
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (hypothesis,)
+
+    def _fake_run_cycle(self, cycle_id, regime_metrics=None, drift_metrics=None):
+        return SimpleNamespace(
+            cycle_id=cycle_id,
+            proposed=(hypothesis,),
+            decisions=(hypothesis,),
+            promoted=(hypothesis,),
+            monitored=(),
+            rejected=(),
+            live_decisions=(SimpleNamespace(allowed=True, reasons=()),),
+            decision_traces=(
+                SimpleNamespace(
+                    hypothesis_id="h1",
+                    live_allowed=True,
+                    adjusted_validation_score=0.95,
+                    governance_decision="promote",
+                ),
+            ),
+            calibration_report=None,
+            regime_decision=None,
+        )
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h1": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.Coordinator.run_cycle", _fake_run_cycle)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=48,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert captured_requests == []
+    assert summary["executions_side_blocked"] == 1
+    assert summary["execution_reason_counts"] == {"trade_side_invalid": 1}
+
+
+def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h1", "family": "orderbook_imbalance_reversion", "market_id": "m-a", "rule": []},
+            {"id": "h2", "family": "orderbook_imbalance_reversion", "market_id": "m-b", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t1",
+                rationale="r1",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-a",
+                    "token_id": "tok-a",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "orderbook_imbalance_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h2",
+                title="t2",
+                rationale="r2",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-b",
+                    "token_id": "tok-b",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "orderbook_imbalance_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+        )
+
+    def _fake_runtime_gate(request, config):
+        return SimpleNamespace(allowed=True, reasons=())
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h1": 1.0, "h2": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.evaluate_live_order", _fake_runtime_gate)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=49,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-a", "m-b"),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        executor_max_live_submits_per_cycle=1,
+        executor_max_live_notional_per_cycle=10.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.market_id for request in captured_requests] == ["m-a"]
+    assert summary["executions_submitted"] == 1
+    assert summary["executions_cycle_cap_blocked"] == 1
+    assert summary["live_submit_attempts_in_cycle"] == 1
+    assert summary["live_submit_notional_attempted"] == 1.0
+    assert summary["execution_reason_counts"].get("cycle_submit_cap_reached", 0) == 1
+    assert summary["execution_reason_side_counts"] == {"cycle_submit_cap_reached": {"buy": 1}}
+    assert summary["execution_reason_family_counts"] == {
+        "cycle_submit_cap_reached": {"orderbook_imbalance_reversion": 1}
+    }
+
+
+def test_run_single_cycle_enforces_notional_cap(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-a", "rule": []},
+            {"id": "h2", "family": "spread_dislocation_mean_reversion", "market_id": "m-b", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t1",
+                rationale="r1",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-a",
+                    "token_id": "tok-a",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h2",
+                title="t2",
+                rationale="r2",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-b",
+                    "token_id": "tok-b",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+        )
+
+    def _fake_runtime_gate(request, config):
+        return SimpleNamespace(allowed=True, reasons=())
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h1": 1.0, "h2": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.evaluate_live_order", _fake_runtime_gate)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=50,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-a", "m-b"),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        executor_max_live_submits_per_cycle=5,
+        executor_max_live_notional_per_cycle=1.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.market_id for request in captured_requests] == ["m-a"]
+    assert summary["executions_submitted"] == 1
+    assert summary["executions_cycle_cap_blocked"] == 1
+    assert summary["live_submit_attempts_in_cycle"] == 1
+    assert summary["live_submit_notional_attempted"] == 1.0
+    assert summary["execution_reason_counts"].get("cycle_notional_cap_reached", 0) == 1
+
+
+def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypatch) -> None:
+    captured_configs = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+        )
+
+    def _fake_runtime_gate(request, config):
+        return SimpleNamespace(allowed=True, reasons=())
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_configs.append(config)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.evaluate_live_order", _fake_runtime_gate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=51,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        polymarket_api_key="api-k",
+        polymarket_private_key="pk-k",
+        polymarket_passphrase="pass-k",
+        polymarket_address="0x1111111111111111111111111111111111111111",
+        polymarket_funder_address="0x2222222222222222222222222222222222222222",
+        polymarket_l1_private_key="0xabc123",
+        polymarket_chain_id=137,
+        polymarket_signature_type=2,
+    )
+
+    run_single_cycle(config)
+
+    assert len(captured_configs) == 1
+    assert captured_configs[0].api_key == "api-k"
+    assert captured_configs[0].private_key == "pk-k"
+    assert captured_configs[0].passphrase == "pass-k"
+    assert captured_configs[0].address == "0x1111111111111111111111111111111111111111"
+    assert captured_configs[0].funder_address == "0x2222222222222222222222222222222222222222"
+    assert captured_configs[0].l1_private_key == "0xabc123"
+    assert captured_configs[0].chain_id == 137
+    assert captured_configs[0].signature_type == 2
+
+
 def test_run_single_cycle_wires_auto_calibration_and_runtime_metrics(tmp_path, monkeypatch) -> None:
     storage = JsonlStorage(root_dir=tmp_path / "storage")
     storage.save_decision_journal(
@@ -1239,6 +1621,96 @@ def test_load_config_from_env_parses_semantic_shadow_enabled(monkeypatch, tmp_pa
     config = load_config_from_env()
 
     assert config.semantic_shadow_enabled is True
+
+
+def test_load_config_from_env_parses_live_executor_credentials_and_caps(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE", "7")
+    monkeypatch.setenv("AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE", "9.5")
+    monkeypatch.setenv("POLYMARKET_API_KEY", "api-k")
+    monkeypatch.setenv("POLYMARKET_PRIVATE_KEY", "pk-k")
+    monkeypatch.setenv("POLYMARKET_PASSPHRASE", "pass-k")
+    monkeypatch.setenv("POLY_ADDRESS", "0x1111111111111111111111111111111111111111")
+    monkeypatch.setenv("POLY_FUNDER_ADDRESS", "0x2222222222222222222222222222222222222222")
+    monkeypatch.setenv("POLYMARKET_L1_PRIVATE_KEY", "0xabc123")
+    monkeypatch.setenv("POLYMARKET_CHAIN_ID", "137")
+    monkeypatch.setenv("POLYMARKET_SIGNATURE_TYPE", "2")
+
+    config = load_config_from_env()
+
+    assert config.executor_max_live_submits_per_cycle == 7
+    assert config.executor_max_live_notional_per_cycle == 9.5
+    assert config.polymarket_api_key == "api-k"
+    assert config.polymarket_private_key == "pk-k"
+    assert config.polymarket_passphrase == "pass-k"
+    assert config.polymarket_address == "0x1111111111111111111111111111111111111111"
+    assert config.polymarket_funder_address == "0x2222222222222222222222222222222222222222"
+    assert config.polymarket_l1_private_key == "0xabc123"
+    assert config.polymarket_chain_id == 137
+    assert config.polymarket_signature_type == 2
+
+
+def test_load_config_from_env_rejects_invalid_live_cap_env_values(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE", "not-an-int")
+    monkeypatch.setenv("AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE", "not-a-float")
+
+    with pytest.raises(ValueError):
+        load_config_from_env()
+
+
+def test_load_config_from_env_defaults_signature_type_for_proxy_funder(monkeypatch) -> None:
+    monkeypatch.setenv("POLY_ADDRESS", "0x1111111111111111111111111111111111111111")
+    monkeypatch.setenv("POLY_FUNDER_ADDRESS", "0x2222222222222222222222222222222222222222")
+    monkeypatch.delenv("POLYMARKET_SIGNATURE_TYPE", raising=False)
+
+    config = load_config_from_env()
+
+    assert config.polymarket_signature_type == 2
+
+
+def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        semantic_shadow_enabled=True,
+        polymarket_api_key="api-k",
+        polymarket_private_key="pk-k",
+        polymarket_passphrase="pass-k",
+        polymarket_address="0x1111111111111111111111111111111111111111",
+        polymarket_funder_address="0x2222222222222222222222222222222222222222",
+        polymarket_l1_private_key="0xabc123",
+        polymarket_chain_id=137,
+        polymarket_signature_type=2,
+        executor_max_live_submits_per_cycle=4,
+        executor_max_live_notional_per_cycle=6.5,
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    config = apply_cli_overrides(base, args)
+
+    assert config.semantic_shadow_enabled is True
+    assert config.polymarket_api_key == "api-k"
+    assert config.polymarket_private_key == "pk-k"
+    assert config.polymarket_passphrase == "pass-k"
+    assert config.polymarket_address == "0x1111111111111111111111111111111111111111"
+    assert config.polymarket_funder_address == "0x2222222222222222222222222222222222222222"
+    assert config.polymarket_l1_private_key == "0xabc123"
+    assert config.polymarket_chain_id == 137
+    assert config.polymarket_signature_type == 2
+    assert config.executor_max_live_submits_per_cycle == 4
+    assert config.executor_max_live_notional_per_cycle == 6.5
 
 
 
