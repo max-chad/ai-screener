@@ -187,35 +187,36 @@ Completed increments already merged into the active semantic-foundation PR branc
 - structural pair object normalization,
 - structural pair viability scoring,
 - deterministic structural fill simulation stub,
-- depth-aware structural arb assessment telemetry via `src/strategies/structural_arb_monitor.py`.
+- depth-aware structural arb assessment telemetry via `src/strategies/structural_arb_monitor.py`,
+- parsed bid/ask order-book ladders plus VWAP-style leg fill telemetry (`levels_consumed`, `filled_notional`, `unfilled_notional`).
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now has its first dedicated execution-aware monitor layer (`fill_simulator.py` + `structural_arb_monitor.py`) with explicit depth/fill telemetry. Full VWAP/depth-aware basket accounting is still incomplete.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now has explicit order-book ladder parsing plus VWAP-style execution telemetry for structural pairs. Remaining Wave 4 work is mostly about basket-sizing hardening, partial-fill semantics, and more realistic multi-leg capacity accounting.
 
 ---
 
-## Immediate next execution slice — VWAP/depth-aware basket accounting hardening
+## Immediate next execution slice — basket-size / partial-fill hardening
 
 Files:
 - Modify: `src/sim/fill_simulator.py`
 - Modify: `src/strategies/structural_arb_monitor.py`
 - Modify: `src/strategies/structural_monitor.py`
 - Modify: `src/run_cycle.py`
-- Update tests: `tests/sim/test_fill_simulator.py`, `tests/strategies/test_structural_arb_monitor.py`, `tests/strategies/test_structural_monitor.py`, `tests/test_run_cycle.py`
+- Update tests: `tests/sim/test_fill_simulator.py`, `tests/strategies/test_structural_arb_monitor.py`, `tests/strategies/test_structural_monitor_vwap.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Replace proxy depth shares with true per-side basket sizing / VWAP-style cost accounting where book detail is available.
-- Separate displayed edge, crossed-spread cost, slippage reserve, and fee floor using richer deterministic order-book inputs.
-- Keep all outputs monitor-only and fail-closed.
+- Add basket-size aware sizing decisions on top of the current per-leg VWAP telemetry.
+- Model partial-fill semantics explicitly when one leg cannot support the requested pair notional.
+- Improve complementary/multi-leg bundle accounting so pair/basket viability reflects the weakest executable basket, not just per-leg proxies.
 
 Required outputs for this slice:
-- per-leg depth-aware sizing / capacity telemetry
-- basket-level VWAP-style executable edge telemetry
-- stricter blocked reasons when realistic basket sizing turns negative
+- requested vs executable basket notional telemetry
+- explicit partial-fill / capacity bottleneck reasons for structural pairs
+- stronger multi-leg bundle degradation logic under asymmetric books
 
 Rules for this slice:
 - No live-submit path changes.
@@ -224,5 +225,5 @@ Rules for this slice:
 - Execution-aware output remains advisory telemetry, not a promotion override.
 
 Exit criteria:
-- Structural top candidates expose displayed edge vs executable edge vs simulated edge with depth-aware sizing.
-- Tests cover shallow-book degradation and asymmetric depth cases.
+- Structural top candidates expose when basket size had to be clipped vs when the requested notional was fully executable.
+- Tests cover asymmetric complementary bundles and explicit partial-fill cases.
