@@ -469,6 +469,49 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         if card["accepted"]
     ]
     assert summary["forecast_scorecard_evidence_warning_segments"] == []
+    family_cards: dict[str, list[dict[str, object]]] = {}
+    for card in summary["forecast_scorecards"]:
+        family_cards.setdefault(str(card["family"]), []).append(card)
+    consistency_by_family = {
+        row["family"]: row
+        for row in summary["forecast_scorecard_family_consistency"]
+    }
+    expected_robust_families: list[str] = []
+    expected_warning_families: list[str] = []
+    for family, cards in sorted(family_cards.items()):
+        ordered_cards = sorted(cards, key=lambda item: int(item["horizon"]))
+        accepted_horizons = [str(card["horizon"]) for card in ordered_cards if bool(card["accepted"])]
+        rejected_horizons = [str(card["horizon"]) for card in ordered_cards if not bool(card["accepted"])]
+        inconsistent_pairs = [
+            f"{ordered_cards[index]['horizon']}->{ordered_cards[index + 1]['horizon']}"
+            for index in range(len(ordered_cards) - 1)
+            if bool(ordered_cards[index]["accepted"]) and not bool(ordered_cards[index + 1]["accepted"])
+        ]
+        expected_warning = None
+        if accepted_horizons:
+            if inconsistent_pairs:
+                expected_warning = "adjacent_horizon_dropoff"
+            elif len(accepted_horizons) == 1:
+                expected_warning = "single_horizon_fragility"
+            elif rejected_horizons:
+                expected_warning = "mixed_horizon_outcomes"
+        expected_robust = bool(accepted_horizons) and expected_warning is None and len(accepted_horizons) >= 2 and not rejected_horizons
+        if expected_robust:
+            expected_robust_families.append(family)
+        elif expected_warning is not None:
+            expected_warning_families.append(family)
+        assert consistency_by_family[family] == {
+            "family": family,
+            "horizons_present": [str(card["horizon"]) for card in ordered_cards],
+            "accepted_horizons": accepted_horizons,
+            "rejected_horizons": rejected_horizons,
+            "accepted_horizon_share": len(accepted_horizons) / len(ordered_cards),
+            "robust_across_horizons": expected_robust,
+            "consistency_warning": expected_warning,
+            "inconsistent_adjacent_pairs": inconsistent_pairs,
+        }
+    assert summary["forecast_scorecard_robust_families"] == expected_robust_families
+    assert summary["forecast_scorecard_consistency_warning_families"] == expected_warning_families
     assert summary["forecast_scorecard_skipped_market_slices"] == []
     expected_market_by_family = {"negative_family": "m-neg", "positive_family": "m-pos"}
     for card in summary["forecast_scorecards"]:
@@ -538,6 +581,9 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_stale_segments"] == []
     assert payload["forecast_scorecard_future_journal_support_segments"] == summary["forecast_scorecard_future_journal_support_segments"]
     assert payload["forecast_scorecard_evidence_warning_segments"] == []
+    assert payload["forecast_scorecard_robust_families"] == summary["forecast_scorecard_robust_families"]
+    assert payload["forecast_scorecard_consistency_warning_families"] == summary["forecast_scorecard_consistency_warning_families"]
+    assert payload["forecast_scorecard_family_consistency"] == summary["forecast_scorecard_family_consistency"]
     assert payload["forecast_scorecard_skipped_market_slices"] == []
     assert [
         (

@@ -77,9 +77,22 @@ class ForecastScorecardSkippedSlice:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastScorecardFamilyConsistency:
+    family: str
+    horizons_present: tuple[int, ...]
+    accepted_horizons: tuple[int, ...]
+    rejected_horizons: tuple[int, ...]
+    accepted_horizon_share: float
+    robust_across_horizons: bool
+    consistency_warning: str | None = None
+    inconsistent_adjacent_pairs: tuple[str, ...] = ()
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSummary:
     scorecards: tuple[ForecastScorecard, ...]
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
+    family_consistency: tuple[ForecastScorecardFamilyConsistency, ...]
     accepted_segment_keys: tuple[str, ...]
     rejected_segment_keys: tuple[str, ...]
     dominance_warning_segments: tuple[str, ...] = ()
@@ -88,6 +101,8 @@ class ForecastScorecardSummary:
     stale_segments: tuple[str, ...] = ()
     future_journal_support_segments: tuple[str, ...] = ()
     evidence_warning_segments: tuple[str, ...] = ()
+    robust_families: tuple[str, ...] = ()
+    consistency_warning_families: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
@@ -109,6 +124,7 @@ def build_forecast_scorecards(
     min_recent_rows: int = 3,
     min_future_journal_rows: int = 3,
     min_future_journal_share: float = 0.6,
+    min_robust_horizons: int = 2,
 ) -> ForecastScorecardSummary:
     grouped: dict[tuple[str, int], list[ForecastTrainingSample]] = {}
     for sample in samples:
@@ -134,6 +150,7 @@ def build_forecast_scorecards(
     required_recent_rows = max(1, int(min_recent_rows))
     required_future_journal_rows = max(1, int(min_future_journal_rows))
     required_future_journal_share = min(1.0, max(0.0, float(min_future_journal_share)))
+    required_robust_horizons = max(2, int(min_robust_horizons))
 
     for (family, horizon), grouped_samples in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1])):
         ordered_samples = sorted(grouped_samples, key=lambda sample: sample.timestamp)
@@ -265,9 +282,54 @@ def build_forecast_scorecards(
         if dominance_warning is not None:
             dominance_warning_segments.append(key)
 
+    family_consistency: list[ForecastScorecardFamilyConsistency] = []
+    robust_families: list[str] = []
+    consistency_warning_families: list[str] = []
+    grouped_scorecards: dict[str, list[ForecastScorecard]] = {}
+    for scorecard in scorecards:
+        grouped_scorecards.setdefault(scorecard.family, []).append(scorecard)
+
+    for family, family_scorecards in sorted(grouped_scorecards.items()):
+        ordered_family_scorecards = sorted(family_scorecards, key=lambda item: item.horizon)
+        horizons_present = tuple(scorecard.horizon for scorecard in ordered_family_scorecards)
+        accepted_horizons = tuple(scorecard.horizon for scorecard in ordered_family_scorecards if scorecard.evaluation.accepted)
+        rejected_horizons = tuple(scorecard.horizon for scorecard in ordered_family_scorecards if not scorecard.evaluation.accepted)
+        inconsistent_adjacent_pairs = tuple(
+            f"{ordered_family_scorecards[index].horizon}->{ordered_family_scorecards[index + 1].horizon}"
+            for index in range(len(ordered_family_scorecards) - 1)
+            if ordered_family_scorecards[index].evaluation.accepted
+            and not ordered_family_scorecards[index + 1].evaluation.accepted
+        )
+        consistency_warning = None
+        if accepted_horizons:
+            if inconsistent_adjacent_pairs:
+                consistency_warning = "adjacent_horizon_dropoff"
+            elif len(accepted_horizons) == 1:
+                consistency_warning = "single_horizon_fragility"
+            elif rejected_horizons:
+                consistency_warning = "mixed_horizon_outcomes"
+        robust_across_horizons = bool(accepted_horizons) and consistency_warning is None and len(accepted_horizons) >= required_robust_horizons and not rejected_horizons
+        if robust_across_horizons:
+            robust_families.append(family)
+        elif consistency_warning is not None:
+            consistency_warning_families.append(family)
+        family_consistency.append(
+            ForecastScorecardFamilyConsistency(
+                family=family,
+                horizons_present=horizons_present,
+                accepted_horizons=accepted_horizons,
+                rejected_horizons=rejected_horizons,
+                accepted_horizon_share=(len(accepted_horizons) / len(horizons_present) if horizons_present else 0.0),
+                robust_across_horizons=robust_across_horizons,
+                consistency_warning=consistency_warning,
+                inconsistent_adjacent_pairs=inconsistent_adjacent_pairs,
+            )
+        )
+
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
         skipped_slices=tuple(skipped_slices),
+        family_consistency=tuple(family_consistency),
         accepted_segment_keys=tuple(accepted_segment_keys),
         rejected_segment_keys=tuple(rejected_segment_keys),
         dominance_warning_segments=tuple(dominance_warning_segments),
@@ -276,5 +338,7 @@ def build_forecast_scorecards(
         stale_segments=tuple(stale_segments),
         future_journal_support_segments=tuple(future_journal_support_segments),
         evidence_warning_segments=tuple(evidence_warning_segments),
+        robust_families=tuple(robust_families),
+        consistency_warning_families=tuple(consistency_warning_families),
         skipped_market_slices=tuple(skipped_market_slices),
     )

@@ -1609,6 +1609,21 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_stale_segments": list(forecast_scorecard_summary.stale_segments),
         "forecast_scorecard_future_journal_support_segments": list(forecast_scorecard_summary.future_journal_support_segments),
         "forecast_scorecard_evidence_warning_segments": list(forecast_scorecard_summary.evidence_warning_segments),
+        "forecast_scorecard_family_consistency": [
+            {
+                "family": row.family,
+                "horizons_present": [str(horizon) for horizon in row.horizons_present],
+                "accepted_horizons": [str(horizon) for horizon in row.accepted_horizons],
+                "rejected_horizons": [str(horizon) for horizon in row.rejected_horizons],
+                "accepted_horizon_share": round(row.accepted_horizon_share, 6),
+                "robust_across_horizons": row.robust_across_horizons,
+                "consistency_warning": row.consistency_warning,
+                "inconsistent_adjacent_pairs": list(row.inconsistent_adjacent_pairs),
+            }
+            for row in forecast_scorecard_summary.family_consistency
+        ],
+        "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
+        "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,
