@@ -3,12 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Protocol
 
 from src.semantics.dspy_cache import DSPyCacheProtocol, InMemoryDSPyCache
 from src.semantics.dspy_signatures import DSPyUnavailableError, build_signature_bundle, dspy_available
 from src.semantics.rules_snapshot import build_rules_snapshot
+from src.signals.features import MarketFeature
 
 _COMPARATOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("gte", re.compile(r"\b(at least|no less than|not below)\b", re.IGNORECASE)),
@@ -476,3 +477,47 @@ class DSPySemanticPipeline:
         if isinstance(value, (int, float)):
             return bool(value)
         return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def annotate_feature_semantics(
+    features: list[MarketFeature],
+    pipeline: DSPySemanticPipeline | None,
+) -> list[MarketFeature]:
+    if pipeline is None:
+        return list(features)
+
+    annotated: list[MarketFeature] = []
+    for feature in features:
+        canonical = pipeline.canonicalize_claim(
+            question=feature.question,
+            rules_text=feature.rules_text,
+            resolution_source=feature.resolution_source,
+            end_date=feature.end_date,
+            rules_hash=feature.rules_hash,
+        )
+        ambiguity = pipeline.assess_resolution_ambiguity(
+            question=feature.question,
+            rules_text=feature.rules_text,
+            resolution_source=feature.resolution_source,
+            end_date=feature.end_date,
+            rules_hash=feature.rules_hash,
+        )
+        annotated.append(
+            replace(
+                feature,
+                semantic_claim_id=canonical.canonical_claim_id,
+                semantic_claim_subject=canonical.subject,
+                semantic_claim_comparator=canonical.comparator,
+                semantic_claim_threshold=canonical.threshold,
+                semantic_claim_time_scope=canonical.time_scope,
+                semantic_claim_resolution_authority=canonical.resolution_authority,
+                semantic_claim_confidence=canonical.confidence,
+                semantic_claim_provider=canonical.provider,
+                semantic_ambiguity_score=ambiguity.risk_score,
+                semantic_ambiguity_level=ambiguity.risk_level,
+                semantic_ambiguity_flags=ambiguity.flags,
+                semantic_ambiguity_blocked=ambiguity.blocked,
+                semantic_ambiguity_provider=ambiguity.provider,
+            )
+        )
+    return annotated

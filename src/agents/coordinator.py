@@ -373,6 +373,19 @@ class Coordinator:
                         clarification_seen=_to_bool(metadata.get("clarification_seen", False), default=False),
                         revised_data_sensitive=_to_bool(metadata.get("revised_data_sensitive", False), default=False),
                         late_resolution_source_exposure=_to_bool(metadata.get("late_resolution_source_exposure", False), default=False),
+                        semantic_claim_id=str(metadata.get("semantic_claim_id", "")),
+                        semantic_claim_subject=str(metadata.get("semantic_claim_subject", "")),
+                        semantic_claim_comparator=str(metadata.get("semantic_claim_comparator", "unknown")),
+                        semantic_claim_threshold=str(metadata.get("semantic_claim_threshold", "")),
+                        semantic_claim_time_scope=str(metadata.get("semantic_claim_time_scope", "")),
+                        semantic_claim_resolution_authority=str(metadata.get("semantic_claim_resolution_authority", "")),
+                        semantic_claim_confidence=_to_float(metadata.get("semantic_claim_confidence", 0.0), 0.0),
+                        semantic_claim_provider=str(metadata.get("semantic_claim_provider", "")),
+                        semantic_ambiguity_score=_to_float(metadata.get("semantic_ambiguity_score", 0.0), 0.0),
+                        semantic_ambiguity_level=str(metadata.get("semantic_ambiguity_level", "low")),
+                        semantic_ambiguity_flags=str(metadata.get("semantic_ambiguity_flags", "")),
+                        semantic_ambiguity_blocked=_to_bool(metadata.get("semantic_ambiguity_blocked", False), default=False),
+                        semantic_ambiguity_provider=str(metadata.get("semantic_ambiguity_provider", "")),
                     )
                 )
             self.storage.save_decision_journal(journal_entries)

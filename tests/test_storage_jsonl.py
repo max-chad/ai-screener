@@ -34,6 +34,19 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 clarification_seen=True,
                 revised_data_sensitive=False,
                 late_resolution_source_exposure=True,
+                semantic_claim_id="claim-cpi-apr-2026",
+                semantic_claim_subject="us cpi",
+                semantic_claim_comparator="gt",
+                semantic_claim_threshold="3%",
+                semantic_claim_time_scope="2026-04",
+                semantic_claim_resolution_authority="Official BLS CPI release",
+                semantic_claim_confidence=0.82,
+                semantic_claim_provider="dspy",
+                semantic_ambiguity_score=0.21,
+                semantic_ambiguity_level="low",
+                semantic_ambiguity_flags="shadow_safe",
+                semantic_ambiguity_blocked=False,
+                semantic_ambiguity_provider="dspy",
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -75,3 +88,9 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].clarification_seen is True
     assert restored_cycle[0].revised_data_sensitive is False
     assert restored_cycle[0].late_resolution_source_exposure is True
+    assert restored_cycle[0].semantic_claim_id == "claim-cpi-apr-2026"
+    assert restored_cycle[0].semantic_claim_provider == "dspy"
+    assert restored_cycle[0].semantic_ambiguity_score == 0.21
+    assert restored_cycle[0].semantic_ambiguity_level == "low"
+    assert restored_cycle[0].semantic_ambiguity_flags == "shadow_safe"
+    assert restored_cycle[0].semantic_ambiguity_provider == "dspy"

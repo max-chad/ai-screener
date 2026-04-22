@@ -8,7 +8,7 @@ import pytest
 from src.agents.discovery_agent import Hypothesis
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
-from src.run_cycle import CycleRunnerConfig, _build_hypotheses, _safe_float, apply_cli_overrides, run_single_cycle
+from src.run_cycle import CycleRunnerConfig, _build_hypotheses, _safe_float, apply_cli_overrides, load_config_from_env, run_single_cycle
 
 
 def test_build_hypotheses_propagates_token_id_from_scan_rows() -> None:
@@ -64,6 +64,41 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["clarification_seen"] == "true"
     assert built[0].metadata["revised_data_sensitive"] == "false"
     assert built[0].metadata["late_resolution_source_exposure"] == "true"
+
+
+def test_build_hypotheses_propagates_semantic_shadow_metadata_from_scan_rows() -> None:
+    rows = [
+        {
+            "id": "h-sem",
+            "family": "oracle_lag_update_lag",
+            "market_id": "m-sem",
+            "token_id": "tok-sem",
+            "semantic_claim_id": "claim-cpi-apr-2026",
+            "semantic_claim_subject": "us cpi",
+            "semantic_claim_comparator": "gt",
+            "semantic_claim_threshold": "3%",
+            "semantic_claim_time_scope": "2026-04",
+            "semantic_claim_resolution_authority": "Official BLS CPI release",
+            "semantic_claim_confidence": 0.82,
+            "semantic_claim_provider": "dspy",
+            "semantic_ambiguity_score": 0.21,
+            "semantic_ambiguity_level": "low",
+            "semantic_ambiguity_flags": ["shadow_safe"],
+            "semantic_ambiguity_blocked": False,
+            "semantic_ambiguity_provider": "dspy",
+            "rule": [],
+        }
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 1
+    assert built[0].metadata["semantic_claim_id"] == "claim-cpi-apr-2026"
+    assert built[0].metadata["semantic_claim_provider"] == "dspy"
+    assert built[0].metadata["semantic_ambiguity_score"] == "0.21"
+    assert built[0].metadata["semantic_ambiguity_level"] == "low"
+    assert built[0].metadata["semantic_ambiguity_flags"] == "shadow_safe"
+    assert built[0].metadata["semantic_ambiguity_provider"] == "dspy"
 
 
 def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> None:
@@ -990,3 +1025,67 @@ def test_run_single_cycle_allocator_excludes_score_blocked_candidates(tmp_path, 
     assert summary["executions_score_blocked"] >= 1
     assert len(captured_requests) == 1
     assert captured_requests[0].market_id == "m-high"
+
+
+
+def test_run_single_cycle_reports_semantic_shadow_provider_counts_and_journal_fields(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "oracle-lag:m-sem",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-sem",
+                "token_id": "tok-sem",
+                "semantic_claim_id": "claim-cpi-apr-2026",
+                "semantic_claim_subject": "us cpi",
+                "semantic_claim_comparator": "gt",
+                "semantic_claim_threshold": "3%",
+                "semantic_claim_time_scope": "2026-04",
+                "semantic_claim_resolution_authority": "Official BLS CPI release",
+                "semantic_claim_confidence": 0.82,
+                "semantic_claim_provider": "dspy",
+                "semantic_ambiguity_score": 0.21,
+                "semantic_ambiguity_level": "low",
+                "semantic_ambiguity_flags": ["shadow_safe"],
+                "semantic_ambiguity_blocked": False,
+                "semantic_ambiguity_provider": "dspy",
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=77,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["semantic_shadow_claim_provider_counts"] == {"dspy": 1}
+    assert summary["semantic_shadow_ambiguity_provider_counts"] == {"dspy": 1}
+    assert summary["semantic_shadow_ambiguity_level_counts"] == {"low": 1}
+    assert summary["semantic_shadow_ambiguity_blocked"] == 0
+
+    journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=77)
+    assert len(journal_rows) == 1
+    assert journal_rows[0].semantic_claim_id == "claim-cpi-apr-2026"
+    assert journal_rows[0].semantic_claim_provider == "dspy"
+    assert journal_rows[0].semantic_ambiguity_score == 0.21
+    assert journal_rows[0].semantic_ambiguity_level == "low"
+    assert journal_rows[0].semantic_ambiguity_flags == "shadow_safe"
+    assert journal_rows[0].semantic_ambiguity_provider == "dspy"
+
+
+
+def test_load_config_from_env_parses_semantic_shadow_enabled(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("AI_SCREENER_SEMANTIC_SHADOW_ENABLED", "true")
+
+    config = load_config_from_env()
+
+    assert config.semantic_shadow_enabled is True

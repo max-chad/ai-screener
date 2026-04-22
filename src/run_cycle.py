@@ -31,6 +31,8 @@ from src.live.polymarket_executor import (
 from src.live.safe_adapter import LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
+from src.semantics.dspy_cache import JsonFileDSPyCache
+from src.semantics.dspy_pipeline import DSPySemanticPipeline
 from src.signals.scanner import InefficiencyScanner
 from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
@@ -79,6 +81,7 @@ class CycleRunnerConfig:
     execution_min_adjusted_score: float = 0.82
     polymarket_api_key: str = ""
     polymarket_private_key: str = ""
+    semantic_shadow_enabled: bool = False
 
 
 _FAMILY_CONFIDENCE = {
@@ -195,6 +198,7 @@ def load_config_from_env() -> CycleRunnerConfig:
         execution_min_adjusted_score=_float_env("AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE", 0.82),
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
         polymarket_private_key=str(os.getenv("POLYMARKET_PRIVATE_KEY", "") or ""),
+        semantic_shadow_enabled=_parse_bool(os.getenv("AI_SCREENER_SEMANTIC_SHADOW_ENABLED"), False),
     )
 
 
@@ -340,6 +344,21 @@ def _build_hypotheses(
                     "clarification_seen": str(bool(row.get("clarification_seen", False))).lower(),
                     "revised_data_sensitive": str(bool(row.get("revised_data_sensitive", False))).lower(),
                     "late_resolution_source_exposure": str(bool(row.get("late_resolution_source_exposure", False))).lower(),
+                    "semantic_claim_id": str(row.get("semantic_claim_id", "")),
+                    "semantic_claim_subject": str(row.get("semantic_claim_subject", "")),
+                    "semantic_claim_comparator": str(row.get("semantic_claim_comparator", "unknown")),
+                    "semantic_claim_threshold": str(row.get("semantic_claim_threshold", "")),
+                    "semantic_claim_time_scope": str(row.get("semantic_claim_time_scope", "")),
+                    "semantic_claim_resolution_authority": str(row.get("semantic_claim_resolution_authority", "")),
+                    "semantic_claim_confidence": str(_safe_float(row.get("semantic_claim_confidence", 0.0), 0.0)),
+                    "semantic_claim_provider": str(row.get("semantic_claim_provider", "")),
+                    "semantic_ambiguity_score": str(_safe_float(row.get("semantic_ambiguity_score", 0.0), 0.0)),
+                    "semantic_ambiguity_level": str(row.get("semantic_ambiguity_level", "low")),
+                    "semantic_ambiguity_flags": ",".join(
+                        str(token).strip() for token in row.get("semantic_ambiguity_flags", []) if str(token).strip()
+                    ),
+                    "semantic_ambiguity_blocked": str(bool(row.get("semantic_ambiguity_blocked", False))).lower(),
+                    "semantic_ambiguity_provider": str(row.get("semantic_ambiguity_provider", "")),
                     "order_notional": "2",
                     "decision_ts": str(decision_ts),
                 },
@@ -481,7 +500,16 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     config.artifacts_dir.mkdir(parents=True, exist_ok=True)
 
     storage = JsonlStorage(root_dir=config.storage_dir)
-    scanner = InefficiencyScanner(ingestor=PolymarketIngestor(client=PolymarketClient()))
+    semantic_pipeline = None
+    if config.semantic_shadow_enabled:
+        semantic_pipeline = DSPySemanticPipeline(
+            enabled=True,
+            cache=JsonFileDSPyCache(config.storage_dir / "semantic_shadow_cache.json"),
+        )
+    scanner = InefficiencyScanner(
+        ingestor=PolymarketIngestor(client=PolymarketClient()),
+        semantic_pipeline=semantic_pipeline,
+    )
     scanned = scanner.scan(limit=config.market_limit)
     feedback_summary = summarize_feedback(
         storage.list_decision_journal(),
@@ -648,6 +676,37 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "allocated_notional_total": round(sum(allocation_map.values()), 6),
         "runtime_regime_metrics": runtime_regime_metrics,
         "runtime_drift_metrics": runtime_drift_metrics,
+        "semantic_shadow_enabled": config.semantic_shadow_enabled,
+        "semantic_shadow_claims": sum(
+            1 for row in scanned if str(row.get("semantic_claim_id", "")).strip()
+        ),
+        "semantic_shadow_claim_provider_counts": {
+            provider: sum(
+                1 for row in scanned if str(row.get("semantic_claim_provider", "")).strip() == provider
+            )
+            for provider in sorted(
+                {str(row.get("semantic_claim_provider", "")).strip() for row in scanned if str(row.get("semantic_claim_provider", "")).strip()}
+            )
+        },
+        "semantic_shadow_ambiguity_provider_counts": {
+            provider: sum(
+                1 for row in scanned if str(row.get("semantic_ambiguity_provider", "")).strip() == provider
+            )
+            for provider in sorted(
+                {str(row.get("semantic_ambiguity_provider", "")).strip() for row in scanned if str(row.get("semantic_ambiguity_provider", "")).strip()}
+            )
+        },
+        "semantic_shadow_ambiguity_level_counts": {
+            level: sum(
+                1 for row in scanned if str(row.get("semantic_ambiguity_level", "")).strip() == level
+            )
+            for level in sorted(
+                {str(row.get("semantic_ambiguity_level", "")).strip() for row in scanned if str(row.get("semantic_ambiguity_level", "")).strip()}
+            )
+        },
+        "semantic_shadow_ambiguity_blocked": sum(
+            1 for row in scanned if bool(row.get("semantic_ambiguity_blocked", False))
+        ),
         "calibration_report": asdict(record.calibration_report) if record.calibration_report is not None else None,
         "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
         "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),

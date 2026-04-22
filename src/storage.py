@@ -32,6 +32,19 @@ class DecisionJournalEntry:
     clarification_seen: bool = False
     revised_data_sensitive: bool = False
     late_resolution_source_exposure: bool = False
+    semantic_claim_id: str = ""
+    semantic_claim_subject: str = ""
+    semantic_claim_comparator: str = "unknown"
+    semantic_claim_threshold: str = ""
+    semantic_claim_time_scope: str = ""
+    semantic_claim_resolution_authority: str = ""
+    semantic_claim_confidence: float = 0.0
+    semantic_claim_provider: str = ""
+    semantic_ambiguity_score: float = 0.0
+    semantic_ambiguity_level: str = "low"
+    semantic_ambiguity_flags: str = ""
+    semantic_ambiguity_blocked: bool = False
+    semantic_ambiguity_provider: str = ""
 
 
 @dataclass(slots=True)
@@ -141,6 +154,19 @@ class JsonlStorage:
                 clarification_seen=bool(row.get("clarification_seen", False)),
                 revised_data_sensitive=bool(row.get("revised_data_sensitive", False)),
                 late_resolution_source_exposure=bool(row.get("late_resolution_source_exposure", False)),
+                semantic_claim_id=str(row.get("semantic_claim_id", "")),
+                semantic_claim_subject=str(row.get("semantic_claim_subject", "")),
+                semantic_claim_comparator=str(row.get("semantic_claim_comparator", "unknown")),
+                semantic_claim_threshold=str(row.get("semantic_claim_threshold", "")),
+                semantic_claim_time_scope=str(row.get("semantic_claim_time_scope", "")),
+                semantic_claim_resolution_authority=str(row.get("semantic_claim_resolution_authority", "")),
+                semantic_claim_confidence=float(row.get("semantic_claim_confidence", 0.0) or 0.0),
+                semantic_claim_provider=str(row.get("semantic_claim_provider", "")),
+                semantic_ambiguity_score=float(row.get("semantic_ambiguity_score", 0.0) or 0.0),
+                semantic_ambiguity_level=str(row.get("semantic_ambiguity_level", "low")),
+                semantic_ambiguity_flags=str(row.get("semantic_ambiguity_flags", "")),
+                semantic_ambiguity_blocked=bool(row.get("semantic_ambiguity_blocked", False)),
+                semantic_ambiguity_provider=str(row.get("semantic_ambiguity_provider", "")),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue

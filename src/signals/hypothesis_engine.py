@@ -18,6 +18,19 @@ class HypothesisRule:
     clarification_seen: bool
     revised_data_sensitive: bool
     late_resolution_source_exposure: bool
+    semantic_claim_id: str
+    semantic_claim_subject: str
+    semantic_claim_comparator: str
+    semantic_claim_threshold: str
+    semantic_claim_time_scope: str
+    semantic_claim_resolution_authority: str
+    semantic_claim_confidence: float
+    semantic_claim_provider: str
+    semantic_ambiguity_score: float
+    semantic_ambiguity_level: str
+    semantic_ambiguity_flags: tuple[str, ...]
+    semantic_ambiguity_blocked: bool
+    semantic_ambiguity_provider: str
     trade_side: str
     signal_strength: float
     reference_price: float
@@ -148,6 +161,19 @@ def _append_rule(
             clarification_seen=feature.clarification_seen,
             revised_data_sensitive=feature.revised_data_sensitive,
             late_resolution_source_exposure=feature.late_resolution_source_exposure,
+            semantic_claim_id=feature.semantic_claim_id,
+            semantic_claim_subject=feature.semantic_claim_subject,
+            semantic_claim_comparator=feature.semantic_claim_comparator,
+            semantic_claim_threshold=feature.semantic_claim_threshold,
+            semantic_claim_time_scope=feature.semantic_claim_time_scope,
+            semantic_claim_resolution_authority=feature.semantic_claim_resolution_authority,
+            semantic_claim_confidence=float(feature.semantic_claim_confidence or 0.0),
+            semantic_claim_provider=feature.semantic_claim_provider,
+            semantic_ambiguity_score=float(feature.semantic_ambiguity_score or 0.0),
+            semantic_ambiguity_level=feature.semantic_ambiguity_level,
+            semantic_ambiguity_flags=feature.semantic_ambiguity_flags,
+            semantic_ambiguity_blocked=feature.semantic_ambiguity_blocked,
+            semantic_ambiguity_provider=feature.semantic_ambiguity_provider,
             trade_side=_infer_trade_side(family, feature),
             signal_strength=_signal_strength(family, feature, thresholds=thresholds),
             reference_price=float(feature.reference_price or 0.0),
@@ -310,6 +336,19 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "clarification_seen": h.clarification_seen,
             "revised_data_sensitive": h.revised_data_sensitive,
             "late_resolution_source_exposure": h.late_resolution_source_exposure,
+            "semantic_claim_id": h.semantic_claim_id,
+            "semantic_claim_subject": h.semantic_claim_subject,
+            "semantic_claim_comparator": h.semantic_claim_comparator,
+            "semantic_claim_threshold": h.semantic_claim_threshold,
+            "semantic_claim_time_scope": h.semantic_claim_time_scope,
+            "semantic_claim_resolution_authority": h.semantic_claim_resolution_authority,
+            "semantic_claim_confidence": h.semantic_claim_confidence,
+            "semantic_claim_provider": h.semantic_claim_provider,
+            "semantic_ambiguity_score": h.semantic_ambiguity_score,
+            "semantic_ambiguity_level": h.semantic_ambiguity_level,
+            "semantic_ambiguity_flags": list(h.semantic_ambiguity_flags),
+            "semantic_ambiguity_blocked": h.semantic_ambiguity_blocked,
+            "semantic_ambiguity_provider": h.semantic_ambiguity_provider,
             "trade_side": h.trade_side,
             "signal_strength": h.signal_strength,
             "reference_price": h.reference_price,

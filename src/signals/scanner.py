@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
+from src.semantics.dspy_pipeline import annotate_feature_semantics
 from src.signals.hypothesis_engine import generate_hypotheses
 from src.signals.scenario_parser import parse_market_features
 
@@ -15,8 +16,10 @@ class IngestorProtocol(Protocol):
 @dataclass(slots=True)
 class InefficiencyScanner:
     ingestor: IngestorProtocol
+    semantic_pipeline: Any | None = None
 
     def scan(self, limit: int = 50) -> list[dict]:
         bundles = self.ingestor.ingest(limit=limit)
         features = parse_market_features(bundles)
+        features = annotate_feature_semantics(features, self.semantic_pipeline)
         return generate_hypotheses(features)
