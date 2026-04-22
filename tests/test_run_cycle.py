@@ -1335,3 +1335,61 @@ def test_run_single_cycle_reports_semantic_risk_monitor_summary_and_journal_fiel
     assert risk_row.semantic_risk_score == 0.55
     assert risk_row.semantic_risk_level == "high"
     assert risk_row.semantic_risk_flags == "clarification_seen,revised_data_sensitive"
+
+
+def test_run_single_cycle_reports_structural_relation_type_counts_for_enriched_monitor_rows(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "structural_complementary_action_monitor:m-cut",
+                "family": "structural_complementary_action_monitor",
+                "market_id": "m-cut",
+                "token_id": "tok-cut",
+                "monitor_only": True,
+                "claim_relation_type": "complementary_action",
+                "claim_relation_peer_count": 1,
+                "claim_relation_peer_market_ids": ["m-hold"],
+                "reference_price": 0.51,
+                "spread_bps": 18.0,
+                "liquidity_score": 0.72,
+                "volume": 5000.0,
+                "rule": [],
+            },
+            {
+                "id": "structural_comparator_split_monitor:m-cut",
+                "family": "structural_comparator_split_monitor",
+                "market_id": "m-cut",
+                "token_id": "tok-cut",
+                "monitor_only": True,
+                "claim_relation_type": "comparator_split",
+                "claim_relation_peer_count": 1,
+                "claim_relation_peer_market_ids": ["m-over"],
+                "reference_price": 0.51,
+                "spread_bps": 18.0,
+                "liquidity_score": 0.72,
+                "volume": 5000.0,
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=81,
+        enable_live=False,
+        kill_switch=True,
+        promote_threshold=0.65,
+        monitor_threshold=0.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["structural_monitor_rows"] == 2
+    assert summary["structural_relation_type_counts"] == {
+        "comparator_split": 1,
+        "complementary_action": 1,
+    }
+    assert summary["promoted"] == 0
+    assert summary["monitored"] == 2

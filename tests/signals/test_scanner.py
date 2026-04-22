@@ -365,3 +365,134 @@ def test_scanner_emits_semantic_risk_monitor_rows() -> None:
     assert divergence_row["monitor_only"] is True
     assert divergence_row["semantic_risk_type"] == "title_rules_divergence"
     assert divergence_row["semantic_risk_flags"] == ["comparator_conflict"]
+
+
+def test_scanner_emits_structural_relation_monitor_rows_for_same_cluster_claims() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-cut",
+                "question": "Will the Fed cut rates by at least 25 bps by June 2026?",
+                "rules_text": "Resolves according to the official FOMC decision.",
+                "resolution_source": "Official FOMC decision",
+                "end_date": "2026-06-30T23:59:59Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-cut"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+        {
+            "market": {
+                "id": "m-hold",
+                "question": "Will the Fed hold rates by at least 25 bps by June 2026?",
+                "rules_text": "Resolves according to the official FOMC decision.",
+                "resolution_source": "Official FOMC decision",
+                "end_date": "2026-06-30T23:59:59Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-hold"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+        {
+            "market": {
+                "id": "m-cut-50",
+                "question": "Will the Fed cut rates by at least 50 bps by June 2026?",
+                "rules_text": "Resolves according to the official FOMC decision.",
+                "resolution_source": "Official FOMC decision",
+                "end_date": "2026-06-30T23:59:59Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-cut-50"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+        {
+            "market": {
+                "id": "m-cut-over",
+                "question": "Will the Fed cut rates by above 25 bps by June 2026?",
+                "rules_text": "Resolves according to the official FOMC decision.",
+                "resolution_source": "Official FOMC decision",
+                "end_date": "2026-06-30T23:59:59Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-cut-over"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+        {
+            "market": {
+                "id": "m-cut-july",
+                "question": "Will the Fed cut rates by at least 25 bps by July 2026?",
+                "rules_text": "Resolves according to the official FOMC decision.",
+                "resolution_source": "Official FOMC decision",
+                "end_date": "2026-07-31T23:59:59Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-cut-july"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+    ]
+
+    class _FakePipeline:
+        def canonicalize_claim(self, **_: object):
+            from src.semantics.dspy_pipeline import CanonicalClaimResult
+
+            return CanonicalClaimResult(
+                canonical_claim_id="claim-fed-rates-2026",
+                subject="fed rates",
+                comparator="mixed",
+                threshold="",
+                time_scope="2026",
+                resolution_authority="Official FOMC decision",
+                source_type="official",
+                rules_hash="hash-fed",
+                confidence=0.82,
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+        def assess_resolution_ambiguity(self, **_: object):
+            from src.semantics.dspy_pipeline import ResolutionAmbiguityResult
+
+            return ResolutionAmbiguityResult(
+                risk_score=0.1,
+                risk_level="low",
+                flags=("shadow_safe",),
+                blocked=False,
+                source_type="official",
+                rules_hash="hash-fed",
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles), semantic_pipeline=_FakePipeline())
+    hypotheses = scanner.scan(limit=20)
+
+    families = {row["family"] for row in hypotheses}
+    assert "structural_complementary_action_monitor" in families
+    assert "structural_threshold_ladder_monitor" in families
+    assert "structural_comparator_split_monitor" in families
+    assert "structural_timeframe_ladder_monitor" in families

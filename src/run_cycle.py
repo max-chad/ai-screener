@@ -95,6 +95,10 @@ _FAMILY_CONFIDENCE = {
     "outcome_parity_mispricing": 0.75,
     "structural_exact_equivalent_monitor": 0.74,
     "structural_near_equivalent_monitor": 0.68,
+    "structural_complementary_action_monitor": 0.74,
+    "structural_timeframe_ladder_monitor": 0.71,
+    "structural_threshold_ladder_monitor": 0.69,
+    "structural_comparator_split_monitor": 0.67,
     "semantic_resolution_risk_monitor": 0.72,
     "semantic_title_rules_divergence_monitor": 0.72,
 }
