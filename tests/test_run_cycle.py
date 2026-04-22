@@ -321,6 +321,128 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert journal_rows[0].late_resolution_source_exposure is True
 
 
+def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(
+                cycle_id=index,
+                hypothesis_id=f"h-pos-{index}",
+                market_id="m-pos",
+                decision="promote",
+                decision_reason="ok",
+                validation_score=0.84,
+                adjusted_score=0.82,
+                regime_state="ok",
+                live_allowed=True,
+                family="positive_family",
+                token_id="tok-pos",
+                trade_side="buy",
+                reference_price=0.58,
+                liquidity_score=0.72,
+                volume=12000.0,
+                decision_ts=float(index),
+                semantic_claim_confidence=0.82,
+                semantic_risk_score=0.08,
+                structural_opportunity_score=0.74,
+                structural_pair_executable_edge_bps=120.0,
+                structural_pair_fill_ratio=0.88,
+            )
+            for index in range(1, 5)
+        ]
+        + [
+            DecisionJournalEntry(
+                cycle_id=10 + index,
+                hypothesis_id=f"h-neg-{index}",
+                market_id="m-neg",
+                decision="promote",
+                decision_reason="ok",
+                validation_score=0.18,
+                adjusted_score=0.16,
+                regime_state="ok",
+                live_allowed=True,
+                family="negative_family",
+                token_id="tok-neg",
+                trade_side="sell",
+                reference_price=0.42,
+                liquidity_score=0.68,
+                volume=9000.0,
+                decision_ts=float(10 + index),
+                semantic_claim_confidence=0.12,
+                semantic_risk_score=0.72,
+                structural_opportunity_score=0.18,
+                structural_pair_executable_edge_bps=-110.0,
+                structural_pair_fill_ratio=0.44,
+            )
+            for index in range(1, 5)
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "current-pos",
+                "family": "positive_family",
+                "market_id": "m-pos",
+                "token_id": "tok-pos",
+                "trade_side": "buy",
+                "reference_price": 0.95,
+                "signal_strength": 0.86,
+                "liquidity_score": 0.72,
+                "volume": 12000.0,
+                "semantic_claim_confidence": 0.82,
+                "semantic_risk_score": 0.08,
+                "structural_opportunity_score": 0.74,
+                "structural_pair_executable_edge_bps": 120.0,
+                "structural_pair_fill_ratio": 0.88,
+                "rule": [],
+            },
+            {
+                "id": "current-neg",
+                "family": "negative_family",
+                "market_id": "m-neg",
+                "token_id": "tok-neg",
+                "trade_side": "sell",
+                "reference_price": 0.05,
+                "signal_strength": 0.14,
+                "liquidity_score": 0.68,
+                "volume": 9000.0,
+                "semantic_claim_confidence": 0.12,
+                "semantic_risk_score": 0.72,
+                "structural_opportunity_score": 0.18,
+                "structural_pair_executable_edge_bps": -110.0,
+                "structural_pair_fill_ratio": 0.44,
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=99,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-pos", "m-neg"),
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["forecast_dataset_rows"] == 8
+    assert summary["forecast_dataset_family_counts"] == {"negative_family": 4, "positive_family": 4}
+    assert summary["forecast_eval"] is not None
+    assert summary["forecast_eval"]["accepted"] is True
+    assert summary["forecast_eval"]["mean_hybrid_brier"] < summary["forecast_eval"]["mean_baseline_brier"]
+
+    artifact_path = config.artifacts_dir / "cycle-99.json"
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["forecast_dataset_rows"] == 8
+    assert payload["forecast_eval"]["accepted"] is True
+
+
 def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]

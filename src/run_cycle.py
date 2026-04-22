@@ -31,6 +31,7 @@ from src.live.polymarket_executor import (
 from src.live.safe_adapter import LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
+from src.forecast.dataset import build_forecast_training_samples
 from src.semantics.dspy_cache import JsonFileDSPyCache
 from src.semantics.dspy_pipeline import DSPySemanticPipeline
 from src.signals.scanner import InefficiencyScanner
@@ -38,6 +39,7 @@ from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
 from src.validation.calibration import CalibrationConfig
 from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
+from src.validation.forecast_eval import evaluate_forecast_model
 
 
 @dataclass(slots=True, frozen=True)
@@ -941,6 +943,20 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
 
     save_guard_state(guard_path, guard_state)
 
+    historical_forecast_samples = build_forecast_training_samples(
+        [entry for entry in storage.list_decision_journal() if entry.cycle_id != record.cycle_id],
+        scanned,
+    )
+    forecast_min_train_size = max(4, int(_safe_float(config.feedback_min_samples, 3.0)) * 2)
+    forecast_eval = None
+    if len(historical_forecast_samples) > forecast_min_train_size:
+        forecast_eval = evaluate_forecast_model(
+            list(historical_forecast_samples),
+            min_train_size=forecast_min_train_size,
+            n_splits=3,
+            cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+        )
+
     report = build_daily_operator_report(
         metrics=[],
         decision_journal_entries=storage.list_decision_journal(),
@@ -1475,6 +1491,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             )
         },
         "calibration_report": asdict(record.calibration_report) if record.calibration_report is not None else None,
+        "forecast_dataset_rows": len(historical_forecast_samples),
+        "forecast_dataset_family_counts": {
+            family: sum(1 for sample in historical_forecast_samples if sample.feature_vector.family == family)
+            for family in sorted({sample.feature_vector.family for sample in historical_forecast_samples})
+        },
+        "forecast_eval": asdict(forecast_eval) if forecast_eval is not None else None,
         "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
         "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
         "live_block_reason_counts": {
