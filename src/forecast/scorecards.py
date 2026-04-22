@@ -127,6 +127,25 @@ class ForecastFamilyTrendRow:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastFamilyConcentrationDriftRow:
+    family: str
+    full_history_horizon_count: int
+    recent_history_horizon_count: int
+    full_history_market_ids: tuple[str, ...]
+    recent_history_market_ids: tuple[str, ...]
+    full_history_supported_market_count: int
+    recent_history_supported_market_count: int | None
+    supported_market_count_delta: int | None
+    full_history_mean_dominant_market_share: float
+    recent_history_mean_dominant_market_share: float | None
+    dominant_market_share_delta: float | None
+    full_history_dominance_warning_share: float
+    recent_history_dominance_warning_share: float | None
+    dominance_warning_share_delta: float | None
+    concentration_trend_label: str
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSummary:
     scorecards: tuple[ForecastScorecard, ...]
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
@@ -147,6 +166,9 @@ class ForecastScorecardSummary:
     family_trends: tuple[ForecastFamilyTrendRow, ...] = ()
     top_improving_families: tuple[str, ...] = ()
     top_decaying_families: tuple[str, ...] = ()
+    family_concentration_drift: tuple[ForecastFamilyConcentrationDriftRow, ...] = ()
+    top_broadening_families: tuple[str, ...] = ()
+    top_narrowing_families: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
@@ -447,6 +469,153 @@ def _build_family_trends(
     )
 
 
+def _family_market_ids(scorecards: Iterable[ForecastScorecard]) -> tuple[str, ...]:
+    market_ids = sorted(
+        {
+            rollup.market_id
+            for scorecard in scorecards
+            for rollup in scorecard.market_rollups
+            if rollup.market_id
+        }
+    )
+    if market_ids:
+        return tuple(market_ids)
+    return tuple(
+        sorted(
+            {
+                str(scorecard.dominant_market)
+                for scorecard in scorecards
+                if scorecard.dominant_market
+            }
+        )
+    )
+
+
+def _build_family_concentration_drift(
+    *,
+    full_scorecards: Iterable[ForecastScorecard],
+    recent_scorecards: Iterable[ForecastScorecard],
+) -> tuple[tuple[ForecastFamilyConcentrationDriftRow, ...], tuple[str, ...], tuple[str, ...]]:
+    grouped_full: dict[str, list[ForecastScorecard]] = {}
+    grouped_recent: dict[str, list[ForecastScorecard]] = {}
+    for scorecard in full_scorecards:
+        grouped_full.setdefault(scorecard.family, []).append(scorecard)
+    for scorecard in recent_scorecards:
+        grouped_recent.setdefault(scorecard.family, []).append(scorecard)
+
+    drift_rows: list[ForecastFamilyConcentrationDriftRow] = []
+    for family in sorted(grouped_full):
+        ordered_full = sorted(grouped_full[family], key=lambda item: item.horizon)
+        ordered_recent = sorted(grouped_recent.get(family, []), key=lambda item: item.horizon)
+        full_horizon_count = len(ordered_full)
+        recent_horizon_count = len(ordered_recent)
+        full_market_ids = _family_market_ids(ordered_full)
+        full_supported_market_count = len(full_market_ids)
+        full_mean_dominant_market_share = (
+            sum(scorecard.dominant_market_share for scorecard in ordered_full) / full_horizon_count
+            if full_horizon_count
+            else 0.0
+        )
+        full_dominance_warning_share = (
+            sum(1 for scorecard in ordered_full if scorecard.dominance_warning is not None) / full_horizon_count
+            if full_horizon_count
+            else 0.0
+        )
+
+        if recent_horizon_count < full_horizon_count or not ordered_recent:
+            drift_rows.append(
+                ForecastFamilyConcentrationDriftRow(
+                    family=family,
+                    full_history_horizon_count=full_horizon_count,
+                    recent_history_horizon_count=recent_horizon_count,
+                    full_history_market_ids=full_market_ids,
+                    recent_history_market_ids=(),
+                    full_history_supported_market_count=full_supported_market_count,
+                    recent_history_supported_market_count=None,
+                    supported_market_count_delta=None,
+                    full_history_mean_dominant_market_share=full_mean_dominant_market_share,
+                    recent_history_mean_dominant_market_share=None,
+                    dominant_market_share_delta=None,
+                    full_history_dominance_warning_share=full_dominance_warning_share,
+                    recent_history_dominance_warning_share=None,
+                    dominance_warning_share_delta=None,
+                    concentration_trend_label="insufficient_recent_window",
+                )
+            )
+            continue
+
+        recent_market_ids = _family_market_ids(ordered_recent)
+        recent_supported_market_count = len(recent_market_ids)
+        recent_mean_dominant_market_share = sum(
+            scorecard.dominant_market_share for scorecard in ordered_recent
+        ) / recent_horizon_count
+        recent_dominance_warning_share = sum(
+            1 for scorecard in ordered_recent if scorecard.dominance_warning is not None
+        ) / recent_horizon_count
+        supported_market_count_delta = recent_supported_market_count - full_supported_market_count
+        dominant_market_share_delta = recent_mean_dominant_market_share - full_mean_dominant_market_share
+        dominance_warning_share_delta = recent_dominance_warning_share - full_dominance_warning_share
+        broadening_signals = (
+            int(dominant_market_share_delta < 0.0)
+            + int(dominance_warning_share_delta < 0.0)
+            + int(supported_market_count_delta > 0)
+        )
+        narrowing_signals = (
+            int(dominant_market_share_delta > 0.0)
+            + int(dominance_warning_share_delta > 0.0)
+            + int(supported_market_count_delta < 0)
+        )
+        if broadening_signals >= 2 and narrowing_signals == 0:
+            concentration_trend_label = "broadening"
+        elif narrowing_signals >= 2 and broadening_signals == 0:
+            concentration_trend_label = "narrowing"
+        else:
+            concentration_trend_label = "stable"
+        drift_rows.append(
+            ForecastFamilyConcentrationDriftRow(
+                family=family,
+                full_history_horizon_count=full_horizon_count,
+                recent_history_horizon_count=recent_horizon_count,
+                full_history_market_ids=full_market_ids,
+                recent_history_market_ids=recent_market_ids,
+                full_history_supported_market_count=full_supported_market_count,
+                recent_history_supported_market_count=recent_supported_market_count,
+                supported_market_count_delta=supported_market_count_delta,
+                full_history_mean_dominant_market_share=full_mean_dominant_market_share,
+                recent_history_mean_dominant_market_share=recent_mean_dominant_market_share,
+                dominant_market_share_delta=dominant_market_share_delta,
+                full_history_dominance_warning_share=full_dominance_warning_share,
+                recent_history_dominance_warning_share=recent_dominance_warning_share,
+                dominance_warning_share_delta=dominance_warning_share_delta,
+                concentration_trend_label=concentration_trend_label,
+            )
+        )
+
+    broadening_rows = [row for row in drift_rows if row.concentration_trend_label == "broadening"]
+    broadening_rows.sort(
+        key=lambda row: (
+            -(row.supported_market_count_delta or 0),
+            row.dominant_market_share_delta or 0.0,
+            row.dominance_warning_share_delta or 0.0,
+            row.family,
+        )
+    )
+    narrowing_rows = [row for row in drift_rows if row.concentration_trend_label == "narrowing"]
+    narrowing_rows.sort(
+        key=lambda row: (
+            row.supported_market_count_delta or 0,
+            -(row.dominant_market_share_delta or 0.0),
+            -(row.dominance_warning_share_delta or 0.0),
+            row.family,
+        )
+    )
+    return (
+        tuple(drift_rows),
+        tuple(row.family for row in broadening_rows),
+        tuple(row.family for row in narrowing_rows),
+    )
+
+
 def build_forecast_scorecards(
     samples: Iterable[ForecastTrainingSample],
     *,
@@ -635,6 +804,9 @@ def build_forecast_scorecards(
     family_trends: tuple[ForecastFamilyTrendRow, ...] = ()
     top_improving_families: tuple[str, ...] = ()
     top_decaying_families: tuple[str, ...] = ()
+    family_concentration_drift: tuple[ForecastFamilyConcentrationDriftRow, ...] = ()
+    top_broadening_families: tuple[str, ...] = ()
+    top_narrowing_families: tuple[str, ...] = ()
     if include_family_trends and scorecards:
         recent_samples = _select_recent_family_samples(
             grouped,
@@ -667,6 +839,14 @@ def build_forecast_scorecards(
             recent_family_consistency=recent_summary.family_consistency,
             recent_family_leaderboard=recent_summary.family_leaderboard,
         )
+        (
+            family_concentration_drift,
+            top_broadening_families,
+            top_narrowing_families,
+        ) = _build_family_concentration_drift(
+            full_scorecards=scorecards,
+            recent_scorecards=recent_summary.scorecards,
+        )
 
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
@@ -688,5 +868,8 @@ def build_forecast_scorecards(
         family_trends=family_trends,
         top_improving_families=top_improving_families,
         top_decaying_families=top_decaying_families,
+        family_concentration_drift=family_concentration_drift,
+        top_broadening_families=top_broadening_families,
+        top_narrowing_families=top_narrowing_families,
         skipped_market_slices=tuple(skipped_market_slices),
     )

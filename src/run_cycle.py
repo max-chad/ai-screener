@@ -1686,12 +1686,50 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
             for row in forecast_scorecard_summary.family_trends
         ],
+        "forecast_scorecard_family_concentration_drift": [
+            {
+                "family": row.family,
+                "full_history_horizon_count": row.full_history_horizon_count,
+                "recent_history_horizon_count": row.recent_history_horizon_count,
+                "full_history_market_ids": list(row.full_history_market_ids),
+                "recent_history_market_ids": list(row.recent_history_market_ids),
+                "full_history_supported_market_count": row.full_history_supported_market_count,
+                "recent_history_supported_market_count": row.recent_history_supported_market_count,
+                "supported_market_count_delta": row.supported_market_count_delta,
+                "full_history_mean_dominant_market_share": round(row.full_history_mean_dominant_market_share, 6),
+                "recent_history_mean_dominant_market_share": (
+                    round(row.recent_history_mean_dominant_market_share, 6)
+                    if row.recent_history_mean_dominant_market_share is not None
+                    else None
+                ),
+                "dominant_market_share_delta": (
+                    round(row.dominant_market_share_delta, 6)
+                    if row.dominant_market_share_delta is not None
+                    else None
+                ),
+                "full_history_dominance_warning_share": round(row.full_history_dominance_warning_share, 6),
+                "recent_history_dominance_warning_share": (
+                    round(row.recent_history_dominance_warning_share, 6)
+                    if row.recent_history_dominance_warning_share is not None
+                    else None
+                ),
+                "dominance_warning_share_delta": (
+                    round(row.dominance_warning_share_delta, 6)
+                    if row.dominance_warning_share_delta is not None
+                    else None
+                ),
+                "concentration_trend_label": row.concentration_trend_label,
+            }
+            for row in forecast_scorecard_summary.family_concentration_drift
+        ],
         "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
         "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
         "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
         "forecast_scorecard_top_warning_prone_families": list(forecast_scorecard_summary.top_warning_prone_families),
         "forecast_scorecard_top_improving_families": list(forecast_scorecard_summary.top_improving_families),
         "forecast_scorecard_top_decaying_families": list(forecast_scorecard_summary.top_decaying_families),
+        "forecast_scorecard_top_broadening_families": list(forecast_scorecard_summary.top_broadening_families),
+        "forecast_scorecard_top_narrowing_families": list(forecast_scorecard_summary.top_narrowing_families),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,

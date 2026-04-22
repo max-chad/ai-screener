@@ -603,8 +603,33 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         assert trend_row["trend_label"] == "stable"
     assert summary["forecast_scorecard_top_improving_families"] == []
     assert summary["forecast_scorecard_top_decaying_families"] == []
-    assert summary["forecast_scorecard_skipped_market_slices"] == []
     expected_market_by_family = {"negative_family": "m-neg", "positive_family": "m-pos"}
+    concentration_rows = {
+        row["family"]: row for row in summary["forecast_scorecard_family_concentration_drift"]
+    }
+    assert set(concentration_rows) == set(family_cards)
+    for family in family_cards:
+        concentration_row = concentration_rows[family]
+        assert concentration_row == {
+            "family": family,
+            "full_history_horizon_count": len(family_cards[family]),
+            "recent_history_horizon_count": len(family_cards[family]),
+            "full_history_market_ids": [expected_market_by_family[family]],
+            "recent_history_market_ids": [expected_market_by_family[family]],
+            "full_history_supported_market_count": 1,
+            "recent_history_supported_market_count": 1,
+            "supported_market_count_delta": 0,
+            "full_history_mean_dominant_market_share": 1.0,
+            "recent_history_mean_dominant_market_share": 1.0,
+            "dominant_market_share_delta": 0.0,
+            "full_history_dominance_warning_share": 1.0,
+            "recent_history_dominance_warning_share": 1.0,
+            "dominance_warning_share_delta": 0.0,
+            "concentration_trend_label": "stable",
+        }
+    assert summary["forecast_scorecard_top_broadening_families"] == []
+    assert summary["forecast_scorecard_top_narrowing_families"] == []
+    assert summary["forecast_scorecard_skipped_market_slices"] == []
     for card in summary["forecast_scorecards"]:
         assert card["skipped_market_slices"] == []
         assert card["recency"] == {
@@ -677,10 +702,13 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_family_consistency"] == summary["forecast_scorecard_family_consistency"]
     assert payload["forecast_scorecard_family_leaderboard"] == summary["forecast_scorecard_family_leaderboard"]
     assert payload["forecast_scorecard_family_trends"] == summary["forecast_scorecard_family_trends"]
+    assert payload["forecast_scorecard_family_concentration_drift"] == summary["forecast_scorecard_family_concentration_drift"]
     assert payload["forecast_scorecard_top_robust_families"] == summary["forecast_scorecard_top_robust_families"]
     assert payload["forecast_scorecard_top_warning_prone_families"] == summary["forecast_scorecard_top_warning_prone_families"]
     assert payload["forecast_scorecard_top_improving_families"] == summary["forecast_scorecard_top_improving_families"]
     assert payload["forecast_scorecard_top_decaying_families"] == summary["forecast_scorecard_top_decaying_families"]
+    assert payload["forecast_scorecard_top_broadening_families"] == summary["forecast_scorecard_top_broadening_families"]
+    assert payload["forecast_scorecard_top_narrowing_families"] == summary["forecast_scorecard_top_narrowing_families"]
     assert payload["forecast_scorecard_skipped_market_slices"] == []
     assert [
         (
