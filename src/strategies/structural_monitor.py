@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import calendar
+from itertools import combinations
 import math
 import re
 from collections import defaultdict
@@ -153,6 +154,11 @@ class _StructuralOpportunityContext:
     pair_composition_mode: str = ""
     pair_composition_leg_count: int = 0
     pair_composition_market_ids: tuple[str, ...] = ()
+    pair_search_leg_count: int = 0
+    pair_search_market_ids: tuple[str, ...] = ()
+    pair_excluded_market_ids: tuple[str, ...] = ()
+    pair_selection_reason: str = ""
+    pair_admissible_combination_count: int = 0
     pair_depth_asymmetry_ratio: float = 0.0
     pair_resize_driver: str = ""
     pair_resize_driver_market_ids: tuple[str, ...] = ()
@@ -175,6 +181,11 @@ def _safe_float(raw: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return value if math.isfinite(value) else default
+
+
+
+def _normalize_market_ids(market_ids: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    return tuple(sorted({str(token).strip() for token in market_ids if str(token).strip()}))
 
 
 
@@ -543,17 +554,78 @@ def _build_structural_leg_plan(template: str, anchor_market_ids: tuple[str, ...]
     return ()
 
 
-def _composition_mode(trade_template: str, anchor_market_ids: tuple[str, ...]) -> str:
+def _composition_mode(
+    trade_template: str,
+    anchor_market_ids: tuple[str, ...],
+    *,
+    search_market_ids: tuple[str, ...] = (),
+) -> str:
+    normalized_search = _normalize_market_ids(search_market_ids) or anchor_market_ids
     if trade_template == "sell_complementary_bundle" and len(anchor_market_ids) > 2:
+        if len(anchor_market_ids) < len(normalized_search):
+            return "admissible_sub_bundle"
         return "generalized_bundle"
     if len(anchor_market_ids) >= 2:
         return "pair"
     return ""
 
 
+
+def _selection_reason(
+    trade_template: str,
+    anchor_market_ids: tuple[str, ...],
+    *,
+    search_market_ids: tuple[str, ...] = (),
+) -> str:
+    normalized_search = _normalize_market_ids(search_market_ids) or anchor_market_ids
+    if not anchor_market_ids:
+        return ""
+    if trade_template == "sell_complementary_bundle":
+        if len(anchor_market_ids) < len(normalized_search):
+            return "admissible_sub_basket"
+        if len(anchor_market_ids) > 2:
+            return "full_bundle"
+    if len(anchor_market_ids) >= 2:
+        return "pair_only"
+    return ""
+
+
+
+def _is_complementary_clique(
+    market_ids: tuple[str, ...],
+    relation_type_peers_by_market: dict[str, dict[str, set[str]]],
+) -> bool:
+    if len(market_ids) < 2:
+        return False
+    for left_id, right_id in combinations(market_ids, 2):
+        if right_id not in relation_type_peers_by_market.get(left_id, {}).get("complementary_action", set()):
+            return False
+    return True
+
+
+
+def _admissible_complementary_bundle_market_ids(
+    *,
+    feature_market_id: str,
+    peer_ids: list[str],
+    relation_type_peers_by_market: dict[str, dict[str, set[str]]],
+) -> tuple[tuple[str, ...], tuple[tuple[str, ...], ...]]:
+    search_market_ids = _normalize_market_ids((feature_market_id, *peer_ids))
+    if len(search_market_ids) < 2:
+        return search_market_ids, ()
+    other_market_ids = tuple(market_id for market_id in search_market_ids if market_id != feature_market_id)
+    admissible: list[tuple[str, ...]] = []
+    for subset_size in range(1, len(other_market_ids) + 1):
+        for subset_market_ids in combinations(other_market_ids, subset_size):
+            candidate_market_ids = _normalize_market_ids((feature_market_id, *subset_market_ids))
+            if _is_complementary_clique(candidate_market_ids, relation_type_peers_by_market):
+                admissible.append(candidate_market_ids)
+    return search_market_ids, tuple(sorted(set(admissible), key=lambda market_ids: (len(market_ids), market_ids)))
+
+
+
 def _candidate_score(arb: _StructuralOpportunityContext) -> float:
     return arb.opportunity_score
-
 
 def _pair_assessment_context(
     *,
@@ -561,7 +633,11 @@ def _pair_assessment_context(
     anchor_market_ids: tuple[str, ...],
     trade_template: str,
     execution_cost_bps: float,
+    search_market_ids: tuple[str, ...] = (),
+    admissible_combination_count: int = 1,
 ) -> dict[str, object]:
+    normalized_search_market_ids = _normalize_market_ids(search_market_ids) or anchor_market_ids
+    normalized_anchor_market_ids = _normalize_market_ids(anchor_market_ids)
     return {
         "pair_notional_hint": arb.pair_notional_hint,
         "pair_cost_floor_bps": execution_cost_bps,
@@ -575,9 +651,24 @@ def _pair_assessment_context(
         "pair_fill_ratio": arb.pair_fill_ratio,
         "pair_partial_fill_status": arb.pair_partial_fill_status,
         "pair_recommended_notional": arb.pair_recommended_notional,
-        "pair_composition_mode": _composition_mode(trade_template, anchor_market_ids),
-        "pair_composition_leg_count": len(anchor_market_ids),
-        "pair_composition_market_ids": anchor_market_ids,
+        "pair_composition_mode": _composition_mode(
+            trade_template,
+            normalized_anchor_market_ids,
+            search_market_ids=normalized_search_market_ids,
+        ),
+        "pair_composition_leg_count": len(normalized_anchor_market_ids),
+        "pair_composition_market_ids": normalized_anchor_market_ids,
+        "pair_search_leg_count": len(normalized_search_market_ids),
+        "pair_search_market_ids": normalized_search_market_ids,
+        "pair_excluded_market_ids": tuple(
+            market_id for market_id in normalized_search_market_ids if market_id not in normalized_anchor_market_ids
+        ),
+        "pair_selection_reason": _selection_reason(
+            trade_template,
+            normalized_anchor_market_ids,
+            search_market_ids=normalized_search_market_ids,
+        ),
+        "pair_admissible_combination_count": max(0, int(admissible_combination_count)),
         "pair_depth_asymmetry_ratio": arb.pair_depth_asymmetry_ratio,
         "pair_resize_driver": arb.pair_resize_driver,
         "pair_resize_driver_market_ids": arb.pair_resize_driver_market_ids,
@@ -673,6 +764,7 @@ def _build_structural_opportunity(
     peer_ids: list[str],
     features_by_market: dict[str, MarketFeature],
     signatures_by_market: dict[str, _ClaimSignature],
+    relation_type_peers_by_market: dict[str, dict[str, set[str]]],
 ) -> _StructuralOpportunityContext:
     current_price = _safe_float(feature.reference_price, 0.0)
     if current_price <= 0.0 or not peer_ids:
@@ -680,59 +772,69 @@ def _build_structural_opportunity(
 
     best = _StructuralOpportunityContext()
     current_signature = signatures_by_market.get(feature.market_id)
-    if relation_type == "complementary_action" and len(peer_ids) > 1:
-        bundle_market_ids = tuple(
-            sorted(
-                {
-                    feature.market_id,
-                    *(str(peer_id).strip() for peer_id in peer_ids if str(peer_id).strip()),
-                }
-            )
+    if relation_type == "complementary_action":
+        search_market_ids, admissible_bundle_market_ids = _admissible_complementary_bundle_market_ids(
+            feature_market_id=feature.market_id,
+            peer_ids=peer_ids,
+            relation_type_peers_by_market=relation_type_peers_by_market,
         )
-        bundle_features = [features_by_market.get(market_id) for market_id in bundle_market_ids]
-        if len(bundle_market_ids) > 2 and all(bundle_feature is not None for bundle_feature in bundle_features):
-            bundle_price_sum = sum(_safe_float(bundle_feature.reference_price, 0.0) for bundle_feature in bundle_features if bundle_feature is not None)
+        for anchor_market_ids in admissible_bundle_market_ids:
+            bundle_features = [features_by_market.get(market_id) for market_id in anchor_market_ids]
+            if any(bundle_feature is None for bundle_feature in bundle_features):
+                continue
+            bundle_price_sum = sum(
+                _safe_float(bundle_feature.reference_price, 0.0)
+                for bundle_feature in bundle_features
+                if bundle_feature is not None
+            )
             gap_bps = max(0.0, (bundle_price_sum - 1.0) * 10_000)
-            if gap_bps > 0.0:
-                execution_cost_bps = sum(
-                    _safe_float(bundle_feature.spread_bps, 0.0)
-                    for bundle_feature in bundle_features
-                    if bundle_feature is not None
-                )
-                trade_template = "sell_complementary_bundle"
-                anchor_market_ids = bundle_market_ids
-                pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
-                leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
-                arb = _assess_structural_arb(
-                    pair_id=pair_id,
-                    trade_template=trade_template,
-                    displayed_edge_bps=gap_bps,
-                    leg_plan=leg_plan,
-                    features_by_market=features_by_market,
-                )
-                candidate = _StructuralOpportunityContext(
-                    gap_bps=gap_bps,
-                    gap_peer_market_ids=tuple(market_id for market_id in anchor_market_ids if market_id != feature.market_id),
-                    dislocation_case="complement_overround",
-                    dislocation_summary="conflicting bundle sum above 100%",
-                    opportunity_score=_score_from_executable_capacity(
-                        recommended_edge_bps=arb.pair_recommended_edge_bps,
-                        recommended_notional=arb.pair_recommended_notional,
-                        target_notional=arb.pair_target_notional,
-                    ),
-                    trade_template=trade_template,
+            if gap_bps <= 0.0:
+                continue
+            execution_cost_bps = sum(
+                _safe_float(bundle_feature.spread_bps, 0.0)
+                for bundle_feature in bundle_features
+                if bundle_feature is not None
+            )
+            trade_template = "sell_complementary_bundle"
+            pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
+            leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+            arb = _assess_structural_arb(
+                pair_id=pair_id,
+                trade_template=trade_template,
+                displayed_edge_bps=gap_bps,
+                leg_plan=leg_plan,
+                features_by_market=features_by_market,
+            )
+            candidate = _StructuralOpportunityContext(
+                gap_bps=gap_bps,
+                gap_peer_market_ids=tuple(market_id for market_id in anchor_market_ids if market_id != feature.market_id),
+                dislocation_case="complement_overround",
+                dislocation_summary=(
+                    "conflicting bundle sum above 100%"
+                    if len(anchor_market_ids) > 2
+                    else "conflicting claims sum above 100%"
+                ),
+                opportunity_score=_score_from_executable_capacity(
+                    recommended_edge_bps=arb.pair_recommended_edge_bps,
+                    recommended_notional=arb.pair_recommended_notional,
+                    target_notional=arb.pair_target_notional,
+                ),
+                trade_template=trade_template,
+                anchor_market_ids=anchor_market_ids,
+                net_edge_bps=max(0.0, gap_bps - execution_cost_bps),
+                pair_id=pair_id,
+                leg_plan=leg_plan,
+                **_pair_assessment_context(
+                    arb=arb,
                     anchor_market_ids=anchor_market_ids,
-                    net_edge_bps=max(0.0, gap_bps - execution_cost_bps),
-                    pair_id=pair_id,
-                    leg_plan=leg_plan,
-                    **_pair_assessment_context(
-                        arb=arb,
-                        anchor_market_ids=anchor_market_ids,
-                        trade_template=trade_template,
-                        execution_cost_bps=execution_cost_bps,
-                    ),
-                )
-                best = _prefer_opportunity_candidate(best, candidate)
+                    trade_template=trade_template,
+                    execution_cost_bps=execution_cost_bps,
+                    search_market_ids=search_market_ids,
+                    admissible_combination_count=len(admissible_bundle_market_ids),
+                ),
+            )
+            best = _prefer_opportunity_candidate(best, candidate)
+        return best
     for peer_id in peer_ids:
         peer_feature = features_by_market.get(peer_id)
         if peer_feature is None:
@@ -778,6 +880,8 @@ def _build_structural_opportunity(
                     anchor_market_ids=anchor_market_ids,
                     trade_template=trade_template,
                     execution_cost_bps=execution_cost_bps,
+                    search_market_ids=anchor_market_ids,
+                    admissible_combination_count=1,
                 ),
             )
             best = _prefer_opportunity_candidate(best, candidate)
@@ -821,6 +925,8 @@ def _build_structural_opportunity(
                     anchor_market_ids=anchor_market_ids,
                     trade_template=trade_template,
                     execution_cost_bps=execution_cost_bps,
+                    search_market_ids=anchor_market_ids,
+                    admissible_combination_count=1,
                 ),
             )
             best = _prefer_opportunity_candidate(best, candidate)
@@ -884,6 +990,8 @@ def _build_structural_opportunity(
                 anchor_market_ids=anchor_market_ids,
                 trade_template=trade_template,
                 execution_cost_bps=execution_cost_bps,
+                search_market_ids=anchor_market_ids,
+                admissible_combination_count=1,
             ),
         )
         best = _prefer_opportunity_candidate(best, candidate)
@@ -959,6 +1067,7 @@ def _append_monitor_row(
     peer_ids: list[str],
     features_by_market: dict[str, MarketFeature],
     signatures_by_market: dict[str, _ClaimSignature],
+    relation_type_peers_by_market: dict[str, dict[str, set[str]]],
 ) -> None:
     family = _RELATION_MONITOR_FAMILY.get(relation_type)
     if family is None or not peer_ids:
@@ -971,6 +1080,7 @@ def _append_monitor_row(
         peer_ids=peer_ids,
         features_by_market=features_by_market,
         signatures_by_market=signatures_by_market,
+        relation_type_peers_by_market=relation_type_peers_by_market,
     )
     rows.append(
         {
@@ -1018,6 +1128,11 @@ def _append_monitor_row(
             "structural_pair_composition_mode": opportunity.pair_composition_mode,
             "structural_pair_composition_leg_count": opportunity.pair_composition_leg_count,
             "structural_pair_composition_market_ids": list(opportunity.pair_composition_market_ids),
+            "structural_pair_search_leg_count": opportunity.pair_search_leg_count,
+            "structural_pair_search_market_ids": list(opportunity.pair_search_market_ids),
+            "structural_pair_excluded_market_ids": list(opportunity.pair_excluded_market_ids),
+            "structural_pair_selection_reason": opportunity.pair_selection_reason,
+            "structural_pair_admissible_combination_count": opportunity.pair_admissible_combination_count,
             "structural_pair_depth_asymmetry_ratio": opportunity.pair_depth_asymmetry_ratio,
             "structural_pair_resize_driver": opportunity.pair_resize_driver,
             "structural_pair_resize_driver_market_ids": list(opportunity.pair_resize_driver_market_ids),
@@ -1076,6 +1191,7 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
                 peer_ids=claim_graph_peer_ids,
                 features_by_market=features_by_market,
                 signatures_by_market=signatures_by_market,
+                relation_type_peers_by_market=relation_type_peers_by_market,
             )
 
         relation_type_peers = relation_type_peers_by_market.get(feature.market_id, {})
@@ -1088,6 +1204,7 @@ def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict
                 peer_ids=peer_ids,
                 features_by_market=features_by_market,
                 signatures_by_market=signatures_by_market,
+                relation_type_peers_by_market=relation_type_peers_by_market,
             )
 
     _apply_opportunity_ranks(rows)

@@ -424,6 +424,17 @@ def _build_hypotheses(
                     "structural_pair_composition_market_ids": ",".join(
                         str(token).strip() for token in row.get("structural_pair_composition_market_ids", []) if str(token).strip()
                     ),
+                    "structural_pair_search_leg_count": str(int(_safe_float(row.get("structural_pair_search_leg_count", 0.0), 0.0))),
+                    "structural_pair_search_market_ids": ",".join(
+                        str(token).strip() for token in row.get("structural_pair_search_market_ids", []) if str(token).strip()
+                    ),
+                    "structural_pair_excluded_market_ids": ",".join(
+                        str(token).strip() for token in row.get("structural_pair_excluded_market_ids", []) if str(token).strip()
+                    ),
+                    "structural_pair_selection_reason": str(row.get("structural_pair_selection_reason", "")),
+                    "structural_pair_admissible_combination_count": str(
+                        int(_safe_float(row.get("structural_pair_admissible_combination_count", 0.0), 0.0))
+                    ),
                     "structural_pair_depth_asymmetry_ratio": str(_safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0)),
                     "structural_pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
                     "structural_pair_resize_driver_market_ids": ",".join(
@@ -923,6 +934,36 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 }
             )
         },
+        "structural_pair_composition_mode_counts": {
+            mode: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("structural_pair_composition_mode", "")).strip() == mode
+            )
+            for mode in sorted(
+                {
+                    str(row.get("structural_pair_composition_mode", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_composition_mode", "")).strip()
+                }
+            )
+        },
+        "structural_pair_selection_reason_counts": {
+            reason: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("structural_pair_selection_reason", "")).strip() == reason
+            )
+            for reason in sorted(
+                {
+                    str(row.get("structural_pair_selection_reason", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_selection_reason", "")).strip()
+                }
+            )
+        },
         "structural_opportunity_max_score": max(
             [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
             default=0.0,
@@ -977,6 +1018,21 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     for token in row.get("structural_pair_composition_market_ids", [])
                     if str(token).strip()
                 ],
+                "pair_search_leg_count": int(_safe_float(row.get("structural_pair_search_leg_count", 0.0), 0.0)),
+                "pair_search_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_search_market_ids", [])
+                    if str(token).strip()
+                ],
+                "pair_excluded_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_excluded_market_ids", [])
+                    if str(token).strip()
+                ],
+                "pair_selection_reason": str(row.get("structural_pair_selection_reason", "")),
+                "pair_admissible_combination_count": int(
+                    _safe_float(row.get("structural_pair_admissible_combination_count", 0.0), 0.0)
+                ),
                 "pair_depth_asymmetry_ratio": _safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
                 "pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
                 "pair_resize_driver_market_ids": [

@@ -88,6 +88,11 @@ class DecisionJournalEntry:
     structural_pair_composition_mode: str = ""
     structural_pair_composition_leg_count: int = 0
     structural_pair_composition_market_ids: str = ""
+    structural_pair_search_leg_count: int = 0
+    structural_pair_search_market_ids: str = ""
+    structural_pair_excluded_market_ids: str = ""
+    structural_pair_selection_reason: str = ""
+    structural_pair_admissible_combination_count: int = 0
     structural_pair_depth_asymmetry_ratio: float = 0.0
     structural_pair_resize_driver: str = ""
     structural_pair_resize_driver_market_ids: str = ""
@@ -261,6 +266,11 @@ class JsonlStorage:
                 structural_pair_composition_mode=str(row.get("structural_pair_composition_mode", "")),
                 structural_pair_composition_leg_count=int(row.get("structural_pair_composition_leg_count", 0) or 0),
                 structural_pair_composition_market_ids=str(row.get("structural_pair_composition_market_ids", "")),
+                structural_pair_search_leg_count=int(row.get("structural_pair_search_leg_count", 0) or 0),
+                structural_pair_search_market_ids=str(row.get("structural_pair_search_market_ids", "")),
+                structural_pair_excluded_market_ids=str(row.get("structural_pair_excluded_market_ids", "")),
+                structural_pair_selection_reason=str(row.get("structural_pair_selection_reason", "")),
+                structural_pair_admissible_combination_count=int(row.get("structural_pair_admissible_combination_count", 0) or 0),
                 structural_pair_depth_asymmetry_ratio=float(row.get("structural_pair_depth_asymmetry_ratio", 0.0) or 0.0),
                 structural_pair_resize_driver=str(row.get("structural_pair_resize_driver", "")),
                 structural_pair_resize_driver_market_ids=str(row.get("structural_pair_resize_driver_market_ids", "")),

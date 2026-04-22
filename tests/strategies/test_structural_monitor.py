@@ -498,10 +498,86 @@ def test_generate_structural_monitor_rows_promotes_generalized_complementary_bun
     assert cut_row["structural_pair_composition_mode"] == "generalized_bundle"
     assert cut_row["structural_pair_composition_leg_count"] == 3
     assert cut_row["structural_pair_composition_market_ids"] == ["m-cut", "m-hike", "m-hold"]
+    assert cut_row["structural_pair_search_leg_count"] == 3
+    assert cut_row["structural_pair_search_market_ids"] == ["m-cut", "m-hike", "m-hold"]
+    assert cut_row["structural_pair_excluded_market_ids"] == []
+    assert cut_row["structural_pair_selection_reason"] == "full_bundle"
+    assert cut_row["structural_pair_admissible_combination_count"] == 3
     assert cut_row["structural_pair_displayed_edge_bps"] == pytest.approx(1000.0, abs=0.001)
     assert cut_row["structural_pair_recommended_notional"] > 0.0
     assert len(cut_row["structural_leg_plan"]) == 3
     assert hold_row["structural_pair_id"] == cut_row["structural_pair_id"]
+
+
+
+def test_generate_structural_monitor_rows_selects_admissible_sub_basket_from_cross_leg_cluster() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-leave",
+                token_id="tok-leave",
+                claim_cluster_id="event:e-election",
+                question="Will Alice leave office in 2026?",
+                reference_price=0.67,
+                spread_bps=7.0,
+                volume=9000.0,
+                liquidity_score=0.84,
+                bid_depth_notional=75.0,
+            ),
+            MarketFeature(
+                market_id="m-win",
+                token_id="tok-win",
+                claim_cluster_id="event:e-election",
+                question="Will Alice win in 2026?",
+                reference_price=0.39,
+                spread_bps=8.0,
+                volume=8700.0,
+                liquidity_score=0.82,
+                bid_depth_notional=72.0,
+            ),
+            MarketFeature(
+                market_id="m-nominate",
+                token_id="tok-nominate",
+                claim_cluster_id="event:e-election",
+                question="Will Alice be nominated in 2026?",
+                reference_price=0.18,
+                spread_bps=6.0,
+                volume=8600.0,
+                liquidity_score=0.81,
+                bid_depth_notional=70.0,
+            ),
+            MarketFeature(
+                market_id="m-approve",
+                token_id="tok-approve",
+                claim_cluster_id="event:e-election",
+                question="Will Alice approve the bill in 2026?",
+                reference_price=0.14,
+                spread_bps=6.0,
+                volume=8400.0,
+                liquidity_score=0.79,
+                bid_depth_notional=68.0,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    by_id = {row["id"]: row for row in rows}
+    leave_row = by_id["structural_complementary_action_monitor:m-leave"]
+
+    assert leave_row["structural_trade_template"] == "sell_complementary_bundle"
+    assert leave_row["structural_anchor_market_ids"] == ["m-leave", "m-win"]
+    assert leave_row["structural_pair_id"] == "structural_pair:sell_complementary_bundle:m-leave:m-win"
+    assert leave_row["structural_pair_composition_mode"] == "pair"
+    assert leave_row["structural_pair_composition_leg_count"] == 2
+    assert leave_row["structural_pair_composition_market_ids"] == ["m-leave", "m-win"]
+    assert leave_row["structural_pair_search_leg_count"] == 4
+    assert leave_row["structural_pair_search_market_ids"] == ["m-approve", "m-leave", "m-nominate", "m-win"]
+    assert leave_row["structural_pair_excluded_market_ids"] == ["m-approve", "m-nominate"]
+    assert leave_row["structural_pair_selection_reason"] == "admissible_sub_basket"
+    assert leave_row["structural_pair_admissible_combination_count"] == 3
+    assert leave_row["structural_pair_displayed_edge_bps"] == pytest.approx(600.0, abs=0.001)
+    assert leave_row["structural_pair_recommended_notional"] > 0.0
+    assert len(leave_row["structural_leg_plan"]) == 2
 
 
 

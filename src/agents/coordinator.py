@@ -439,6 +439,13 @@ class Coordinator:
                         structural_pair_composition_mode=str(metadata.get("structural_pair_composition_mode", "")),
                         structural_pair_composition_leg_count=int(_to_float(metadata.get("structural_pair_composition_leg_count", 0.0), 0.0)),
                         structural_pair_composition_market_ids=str(metadata.get("structural_pair_composition_market_ids", "")),
+                        structural_pair_search_leg_count=int(_to_float(metadata.get("structural_pair_search_leg_count", 0.0), 0.0)),
+                        structural_pair_search_market_ids=str(metadata.get("structural_pair_search_market_ids", "")),
+                        structural_pair_excluded_market_ids=str(metadata.get("structural_pair_excluded_market_ids", "")),
+                        structural_pair_selection_reason=str(metadata.get("structural_pair_selection_reason", "")),
+                        structural_pair_admissible_combination_count=int(
+                            _to_float(metadata.get("structural_pair_admissible_combination_count", 0.0), 0.0)
+                        ),
                         structural_pair_depth_asymmetry_ratio=_to_float(metadata.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
                         structural_pair_resize_driver=str(metadata.get("structural_pair_resize_driver", "")),
                         structural_pair_resize_driver_market_ids=str(metadata.get("structural_pair_resize_driver_market_ids", "")),

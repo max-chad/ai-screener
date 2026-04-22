@@ -90,6 +90,11 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 structural_pair_composition_mode="generalized_bundle",
                 structural_pair_composition_leg_count=3,
                 structural_pair_composition_market_ids="m1,m2,m3",
+                structural_pair_search_leg_count=4,
+                structural_pair_search_market_ids="m0,m1,m2,m3",
+                structural_pair_excluded_market_ids="m0",
+                structural_pair_selection_reason="admissible_sub_basket",
+                structural_pair_admissible_combination_count=3,
                 structural_pair_depth_asymmetry_ratio=2.4,
                 structural_pair_resize_driver="asymmetric_bundle_buffer",
                 structural_pair_resize_driver_market_ids="m2",
@@ -188,6 +193,11 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].structural_pair_composition_mode == "generalized_bundle"
     assert restored_cycle[0].structural_pair_composition_leg_count == 3
     assert restored_cycle[0].structural_pair_composition_market_ids == "m1,m2,m3"
+    assert restored_cycle[0].structural_pair_search_leg_count == 4
+    assert restored_cycle[0].structural_pair_search_market_ids == "m0,m1,m2,m3"
+    assert restored_cycle[0].structural_pair_excluded_market_ids == "m0"
+    assert restored_cycle[0].structural_pair_selection_reason == "admissible_sub_basket"
+    assert restored_cycle[0].structural_pair_admissible_combination_count == 3
     assert restored_cycle[0].structural_pair_depth_asymmetry_ratio == 2.4
     assert restored_cycle[0].structural_pair_resize_driver == "asymmetric_bundle_buffer"
     assert restored_cycle[0].structural_pair_resize_driver_market_ids == "m2"

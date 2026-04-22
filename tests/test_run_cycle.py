@@ -118,6 +118,11 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
             "structural_pair_composition_mode": "generalized_bundle",
             "structural_pair_composition_leg_count": 3,
             "structural_pair_composition_market_ids": ["m-graph", "m-peer", "m-third"],
+            "structural_pair_search_leg_count": 4,
+            "structural_pair_search_market_ids": ["m-fourth", "m-graph", "m-peer", "m-third"],
+            "structural_pair_excluded_market_ids": ["m-fourth"],
+            "structural_pair_selection_reason": "admissible_sub_basket",
+            "structural_pair_admissible_combination_count": 3,
             "structural_pair_depth_asymmetry_ratio": 2.4,
             "structural_pair_resize_driver": "asymmetric_bundle_buffer",
             "structural_pair_resize_driver_market_ids": ["m-peer"],
@@ -149,6 +154,11 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
     assert built[0].metadata["structural_pair_composition_mode"] == "generalized_bundle"
     assert built[0].metadata["structural_pair_composition_leg_count"] == "3"
     assert built[0].metadata["structural_pair_composition_market_ids"] == "m-graph,m-peer,m-third"
+    assert built[0].metadata["structural_pair_search_leg_count"] == "4"
+    assert built[0].metadata["structural_pair_search_market_ids"] == "m-fourth,m-graph,m-peer,m-third"
+    assert built[0].metadata["structural_pair_excluded_market_ids"] == "m-fourth"
+    assert built[0].metadata["structural_pair_selection_reason"] == "admissible_sub_basket"
+    assert built[0].metadata["structural_pair_admissible_combination_count"] == "3"
     assert built[0].metadata["structural_pair_depth_asymmetry_ratio"] == "2.4"
     assert built[0].metadata["structural_pair_resize_driver"] == "asymmetric_bundle_buffer"
     assert built[0].metadata["structural_pair_resize_driver_market_ids"] == "m-peer"
@@ -1486,6 +1496,11 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 "structural_pair_composition_mode": "pair",
                 "structural_pair_composition_leg_count": 2,
                 "structural_pair_composition_market_ids": ["m-rich", "m-cheap"],
+                "structural_pair_search_leg_count": 2,
+                "structural_pair_search_market_ids": ["m-rich", "m-cheap"],
+                "structural_pair_excluded_market_ids": [],
+                "structural_pair_selection_reason": "pair_only",
+                "structural_pair_admissible_combination_count": 1,
                 "structural_pair_depth_asymmetry_ratio": 1.0,
                 "structural_pair_resize_driver": "none",
                 "structural_pair_resize_driver_market_ids": [],
@@ -1549,6 +1564,8 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
     assert summary["structural_pair_candidates"] == 1
     assert summary["structural_pair_viability_counts"] == {"viable": 1}
     assert summary["structural_pair_partial_fill_status_counts"] == {"full": 1}
+    assert summary["structural_pair_composition_mode_counts"] == {"pair": 1}
+    assert summary["structural_pair_selection_reason_counts"] == {"pair_only": 1}
     assert summary["structural_opportunity_top_candidates"] == [
         {
             "row_id": "structural_exact_equivalent_monitor:m-rich",
@@ -1587,6 +1604,11 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             "pair_composition_mode": "pair",
             "pair_composition_leg_count": 2,
             "pair_composition_market_ids": ["m-rich", "m-cheap"],
+            "pair_search_leg_count": 2,
+            "pair_search_market_ids": ["m-rich", "m-cheap"],
+            "pair_excluded_market_ids": [],
+            "pair_selection_reason": "pair_only",
+            "pair_admissible_combination_count": 1,
             "pair_depth_asymmetry_ratio": 1.0,
             "pair_resize_driver": "none",
             "pair_resize_driver_market_ids": [],
