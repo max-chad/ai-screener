@@ -1393,3 +1393,65 @@ def test_run_single_cycle_reports_structural_relation_type_counts_for_enriched_m
     }
     assert summary["promoted"] == 0
     assert summary["monitored"] == 2
+
+
+
+def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "structural_exact_equivalent_monitor:m-rich",
+                "family": "structural_exact_equivalent_monitor",
+                "market_id": "m-rich",
+                "token_id": "tok-rich",
+                "monitor_only": True,
+                "claim_relation_type": "exact_equivalent",
+                "claim_relation_peer_count": 1,
+                "claim_relation_peer_market_ids": ["m-cheap"],
+                "reference_price": 0.63,
+                "spread_bps": 12.0,
+                "liquidity_score": 0.71,
+                "volume": 7000.0,
+                "structural_gap_bps": 900.0,
+                "structural_gap_peer_market_ids": ["m-cheap"],
+                "structural_dislocation_case": "equivalent_price_gap",
+                "structural_dislocation_summary": "equivalent claim priced above peer",
+                "structural_opportunity_score": 0.879,
+                "structural_opportunity_rank": 1,
+                "structural_trade_template": "sell_rich_buy_cheap",
+                "structural_anchor_market_ids": ["m-rich", "m-cheap"],
+                "structural_net_edge_bps": 879.0,
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=82,
+        enable_live=False,
+        kill_switch=True,
+        promote_threshold=0.65,
+        monitor_threshold=0.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["structural_trade_template_counts"] == {"sell_rich_buy_cheap": 1}
+    assert summary["structural_opportunity_top_candidates"] == [
+        {
+            "row_id": "structural_exact_equivalent_monitor:m-rich",
+            "market_id": "m-rich",
+            "family": "structural_exact_equivalent_monitor",
+            "score": 0.879,
+            "gap_bps": 900.0,
+            "rank": 1,
+            "case": "equivalent_price_gap",
+            "peer_market_ids": ["m-cheap"],
+            "template": "sell_rich_buy_cheap",
+            "anchor_market_ids": ["m-rich", "m-cheap"],
+            "net_edge_bps": 879.0,
+        }
+    ]

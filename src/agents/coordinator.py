@@ -414,6 +414,9 @@ class Coordinator:
                         structural_dislocation_summary=str(metadata.get("structural_dislocation_summary", "")),
                         structural_opportunity_score=_to_float(metadata.get("structural_opportunity_score", 0.0), 0.0),
                         structural_opportunity_rank=int(_to_float(metadata.get("structural_opportunity_rank", 0.0), 0.0)),
+                        structural_trade_template=str(metadata.get("structural_trade_template", "")),
+                        structural_anchor_market_ids=str(metadata.get("structural_anchor_market_ids", "")),
+                        structural_net_edge_bps=_to_float(metadata.get("structural_net_edge_bps", 0.0), 0.0),
                     )
                 )
             self.storage.save_decision_journal(journal_entries)

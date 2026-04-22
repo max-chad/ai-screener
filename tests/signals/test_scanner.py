@@ -496,3 +496,88 @@ def test_scanner_emits_structural_relation_monitor_rows_for_same_cluster_claims(
     assert "structural_threshold_ladder_monitor" in families
     assert "structural_comparator_split_monitor" in families
     assert "structural_timeframe_ladder_monitor" in families
+
+
+
+def test_scanner_wires_pair_trade_templates_for_structural_monitor_rows() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-rich",
+                "question": "Will CPI exceed 3% in April 2026?",
+                "rules_text": "Resolves according to the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.63", "0.39"],
+                "clob_token_ids": ["tok-rich"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.63,
+            "spread": 0.006,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.62, 900]], "asks": [[0.63, 100]]},
+            "trades": [{"side": "buy", "price": 0.63, "size": 50}],
+        },
+        {
+            "market": {
+                "id": "m-cheap",
+                "question": "Will CPI exceed 3% in April 2026?",
+                "rules_text": "Resolves according to the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.54", "0.48"],
+                "clob_token_ids": ["tok-cheap"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.54,
+            "spread": 0.004,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.53, 900]], "asks": [[0.54, 100]]},
+            "trades": [{"side": "buy", "price": 0.54, "size": 50}],
+        },
+    ]
+
+    class _FakePipeline:
+        def canonicalize_claim(self, **_: object):
+            from src.semantics.dspy_pipeline import CanonicalClaimResult
+
+            return CanonicalClaimResult(
+                canonical_claim_id="claim-cpi-apr-2026",
+                subject="us cpi",
+                comparator="gt",
+                threshold="3%",
+                time_scope="2026-04",
+                resolution_authority="Official BLS CPI release",
+                source_type="official",
+                rules_hash="hash-cpi",
+                confidence=0.84,
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+        def assess_resolution_ambiguity(self, **_: object):
+            from src.semantics.dspy_pipeline import ResolutionAmbiguityResult
+
+            return ResolutionAmbiguityResult(
+                risk_score=0.1,
+                risk_level="low",
+                flags=("shadow_safe",),
+                blocked=False,
+                source_type="official",
+                rules_hash="hash-cpi",
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles), semantic_pipeline=_FakePipeline())
+    hypotheses = scanner.scan(limit=10)
+
+    row = next(
+        hypothesis
+        for hypothesis in hypotheses
+        if hypothesis["family"] == "structural_exact_equivalent_monitor" and hypothesis["market_id"] == "m-rich"
+    )
+    assert row["monitor_only"] is True
+    assert row["structural_trade_template"] == "sell_rich_buy_cheap"
+    assert row["structural_anchor_market_ids"] == ["m-rich", "m-cheap"]
+    assert row["structural_net_edge_bps"] > 0.0

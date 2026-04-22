@@ -63,6 +63,9 @@ class DecisionJournalEntry:
     structural_dislocation_summary: str = ""
     structural_opportunity_score: float = 0.0
     structural_opportunity_rank: int = 0
+    structural_trade_template: str = ""
+    structural_anchor_market_ids: str = ""
+    structural_net_edge_bps: float = 0.0
 
 
 @dataclass(slots=True)
@@ -203,6 +206,9 @@ class JsonlStorage:
                 structural_dislocation_summary=str(row.get("structural_dislocation_summary", "")),
                 structural_opportunity_score=float(row.get("structural_opportunity_score", 0.0) or 0.0),
                 structural_opportunity_rank=int(row.get("structural_opportunity_rank", 0) or 0),
+                structural_trade_template=str(row.get("structural_trade_template", "")),
+                structural_anchor_market_ids=str(row.get("structural_anchor_market_ids", "")),
+                structural_net_edge_bps=float(row.get("structural_net_edge_bps", 0.0) or 0.0),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue

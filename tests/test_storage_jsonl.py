@@ -65,6 +65,9 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 structural_dislocation_summary="stricter threshold priced above looser threshold",
                 structural_opportunity_score=0.468,
                 structural_opportunity_rank=2,
+                structural_trade_template="sell_strict_buy_loose",
+                structural_anchor_market_ids="m1,m2",
+                structural_net_edge_bps=1074.0,
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -130,3 +133,6 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].structural_dislocation_summary == "stricter threshold priced above looser threshold"
     assert restored_cycle[0].structural_opportunity_score == 0.468
     assert restored_cycle[0].structural_opportunity_rank == 2
+    assert restored_cycle[0].structural_trade_template == "sell_strict_buy_loose"
+    assert restored_cycle[0].structural_anchor_market_ids == "m1,m2"
+    assert restored_cycle[0].structural_net_edge_bps == 1074.0

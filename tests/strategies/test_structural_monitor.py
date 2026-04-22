@@ -239,3 +239,124 @@ def test_generate_structural_monitor_rows_emits_monitor_only_rows_for_relation_t
     assert comparator_row["claim_relation_peer_market_ids"] == ["m-over"]
     assert complement_row["spread_bps"] == 37.0
     assert 0.0 < complement_row["signal_strength"] < 1.0
+
+
+
+def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivalent_and_strict_subset_edges() -> None:
+    equivalent_rows = generate_structural_monitor_rows(
+        [
+            MarketFeature(
+                market_id="m-rich",
+                token_id="tok-rich",
+                claim_cluster_id="semantic:claim-cpi-apr-2026",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-cheap",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.63,
+                spread_bps=12.0,
+                volume=7000.0,
+                liquidity_score=0.71,
+            ),
+            MarketFeature(
+                market_id="m-cheap",
+                token_id="tok-cheap",
+                claim_cluster_id="semantic:claim-cpi-apr-2026",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-rich",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.54,
+                spread_bps=9.0,
+                volume=7200.0,
+                liquidity_score=0.69,
+            ),
+        ]
+    )
+    by_id = {row["id"]: row for row in equivalent_rows}
+
+    rich_row = by_id["structural_exact_equivalent_monitor:m-rich"]
+    cheap_row = by_id["structural_exact_equivalent_monitor:m-cheap"]
+
+    assert rich_row["structural_dislocation_case"] == "equivalent_price_gap"
+    assert rich_row["structural_trade_template"] == "sell_rich_buy_cheap"
+    assert rich_row["structural_anchor_market_ids"] == ["m-rich", "m-cheap"]
+    assert rich_row["structural_net_edge_bps"] > 0.0
+    assert rich_row["structural_opportunity_rank"] == 1
+    assert cheap_row["structural_trade_template"] == ""
+    assert cheap_row["structural_net_edge_bps"] == 0.0
+
+    subset_features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-25",
+                token_id="tok-25",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed cut rates by at least 25 bps in June 2026?",
+                reference_price=0.45,
+                spread_bps=14.0,
+                volume=12000.0,
+                liquidity_score=0.63,
+            ),
+            MarketFeature(
+                market_id="m-50",
+                token_id="tok-50",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed cut rates by at least 50 bps in June 2026?",
+                reference_price=0.61,
+                spread_bps=13.0,
+                volume=11500.0,
+                liquidity_score=0.61,
+            ),
+        ]
+    )
+    subset_rows = generate_structural_monitor_rows(subset_features)
+    subset_by_id = {row["id"]: row for row in subset_rows}
+
+    strict_row = subset_by_id["structural_threshold_ladder_monitor:m-50"]
+    loose_row = subset_by_id["structural_threshold_ladder_monitor:m-25"]
+
+    assert strict_row["structural_dislocation_case"] == "strict_threshold_overpriced"
+    assert strict_row["structural_trade_template"] == "sell_strict_buy_loose"
+    assert strict_row["structural_anchor_market_ids"] == ["m-50", "m-25"]
+    assert strict_row["structural_net_edge_bps"] > 0.0
+    assert loose_row["structural_trade_template"] == ""
+    assert loose_row["structural_net_edge_bps"] == 0.0
+
+
+
+def test_generate_structural_monitor_rows_adds_sell_bundle_template_for_complementary_overround() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-cut",
+                token_id="tok-cut",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed cut rates in June 2026?",
+                reference_price=0.62,
+                spread_bps=11.0,
+                volume=9000.0,
+                liquidity_score=0.59,
+            ),
+            MarketFeature(
+                market_id="m-hold",
+                token_id="tok-hold",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed hold rates in June 2026?",
+                reference_price=0.46,
+                spread_bps=10.0,
+                volume=9100.0,
+                liquidity_score=0.58,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    by_id = {row["id"]: row for row in rows}
+    cut_row = by_id["structural_complementary_action_monitor:m-cut"]
+    hold_row = by_id["structural_complementary_action_monitor:m-hold"]
+
+    assert cut_row["structural_dislocation_case"] == "complement_overround"
+    assert cut_row["structural_trade_template"] == "sell_complementary_bundle"
+    assert cut_row["structural_anchor_market_ids"] == ["m-cut", "m-hold"]
+    assert cut_row["structural_net_edge_bps"] > 0.0
+    assert hold_row["structural_trade_template"] == "sell_complementary_bundle"
+    assert hold_row["structural_net_edge_bps"] > 0.0

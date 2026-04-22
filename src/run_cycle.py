@@ -387,6 +387,19 @@ def _build_hypotheses(
                     "semantic_risk_flags": ",".join(
                         str(token).strip() for token in row.get("semantic_risk_flags", []) if str(token).strip()
                     ),
+                    "structural_gap_bps": str(_safe_float(row.get("structural_gap_bps", 0.0), 0.0)),
+                    "structural_gap_peer_market_ids": ",".join(
+                        str(token).strip() for token in row.get("structural_gap_peer_market_ids", []) if str(token).strip()
+                    ),
+                    "structural_dislocation_case": str(row.get("structural_dislocation_case", "")),
+                    "structural_dislocation_summary": str(row.get("structural_dislocation_summary", "")),
+                    "structural_opportunity_score": str(_safe_float(row.get("structural_opportunity_score", 0.0), 0.0)),
+                    "structural_opportunity_rank": str(int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0))),
+                    "structural_trade_template": str(row.get("structural_trade_template", "")),
+                    "structural_anchor_market_ids": ",".join(
+                        str(token).strip() for token in row.get("structural_anchor_market_ids", []) if str(token).strip()
+                    ),
+                    "structural_net_edge_bps": str(_safe_float(row.get("structural_net_edge_bps", 0.0), 0.0)),
                     "order_notional": "2",
                     "decision_ts": str(decision_ts),
                 },
@@ -814,6 +827,21 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 }
             )
         },
+        "structural_trade_template_counts": {
+            template: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("structural_trade_template", "")).strip() == template
+            )
+            for template in sorted(
+                {
+                    str(row.get("structural_trade_template", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False)) and str(row.get("structural_trade_template", "")).strip()
+                }
+            )
+        },
         "structural_opportunity_max_score": max(
             [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
             default=0.0,
@@ -832,6 +860,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     for token in row.get("structural_gap_peer_market_ids", [])
                     if str(token).strip()
                 ],
+                "template": str(row.get("structural_trade_template", "")),
+                "anchor_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_anchor_market_ids", [])
+                    if str(token).strip()
+                ],
+                "net_edge_bps": _safe_float(row.get("structural_net_edge_bps", 0.0), 0.0),
             }
             for row in sorted(
                 [

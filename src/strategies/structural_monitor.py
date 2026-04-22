@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import calendar
+import math
 import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
@@ -124,12 +125,25 @@ class _ClaimSignature:
     numeric_thresholds: frozenset[str]
 
 
+@dataclass(slots=True, frozen=True)
+class _StructuralOpportunityContext:
+    gap_bps: float = 0.0
+    gap_peer_market_ids: tuple[str, ...] = ()
+    dislocation_case: str = ""
+    dislocation_summary: str = ""
+    opportunity_score: float = 0.0
+    trade_template: str = ""
+    anchor_market_ids: tuple[str, ...] = ()
+    net_edge_bps: float = 0.0
+
+
 
 def _safe_float(raw: object, default: float = 0.0) -> float:
     try:
-        return float(raw)
+        value = float(raw)
     except (TypeError, ValueError):
         return default
+    return value if math.isfinite(value) else default
 
 
 
@@ -361,6 +375,231 @@ def _classify_relation_pair(left_signature: _ClaimSignature, right_signature: _C
 
 
 
+def _single_threshold(signature: _ClaimSignature) -> float | None:
+    if len(signature.numeric_thresholds) != 1:
+        return None
+    try:
+        return float(next(iter(signature.numeric_thresholds)))
+    except ValueError:
+        return None
+
+
+
+def _single_comparator(signature: _ClaimSignature) -> str:
+    if len(signature.comparators) != 1:
+        return ""
+    return next(iter(signature.comparators))
+
+
+
+def _temporal_point(signature: _ClaimSignature) -> tuple[tuple[int, int, int] | None, str]:
+    family = _temporal_operator_family(signature)
+    if len(signature.deadlines) == 1:
+        month, year = next(iter(signature.deadlines))
+        return (year, month, calendar.monthrange(year, month)[1]), family
+    if len(signature.operator_month_days) == 1:
+        _, month, day = next(iter(signature.operator_month_days))
+        year = next(iter(signature.years)) if len(signature.years) == 1 else 2000
+        return (year, month, day), family
+    if len(signature.operator_months) == 1:
+        _, month = next(iter(signature.operator_months))
+        year = next(iter(signature.years)) if len(signature.years) == 1 else 2000
+        day = calendar.monthrange(year, month)[1] if family == "deadline" else 1
+        return (year, month, day), family
+    if len(signature.months) == 1:
+        month = next(iter(signature.months))
+        year = next(iter(signature.years)) if len(signature.years) == 1 else 2000
+        day = calendar.monthrange(year, month)[1] if family == "deadline" else 1
+        return (year, month, day), family
+    return None, family
+
+
+
+def _compare_threshold_strictness(left: _ClaimSignature, right: _ClaimSignature) -> int:
+    left_threshold = _single_threshold(left)
+    right_threshold = _single_threshold(right)
+    comparator = _single_comparator(left)
+    if left_threshold is None or right_threshold is None or comparator != _single_comparator(right):
+        return 0
+    if comparator in {"gt", "gte"}:
+        if left_threshold > right_threshold:
+            return 1
+        if left_threshold < right_threshold:
+            return -1
+        return 0
+    if comparator in {"lt", "lte"}:
+        if left_threshold < right_threshold:
+            return 1
+        if left_threshold > right_threshold:
+            return -1
+        return 0
+    return 0
+
+
+
+def _compare_comparator_strictness(left: _ClaimSignature, right: _ClaimSignature) -> int:
+    left_threshold = _single_threshold(left)
+    right_threshold = _single_threshold(right)
+    if left_threshold is None or right_threshold is None or left_threshold != right_threshold:
+        return 0
+    pair = (_single_comparator(left), _single_comparator(right))
+    if pair in {("gt", "gte"), ("lt", "lte")}:
+        return 1
+    if pair in {("gte", "gt"), ("lte", "lt")}:
+        return -1
+    return 0
+
+
+
+def _compare_timeframe_strictness(left: _ClaimSignature, right: _ClaimSignature) -> int:
+    left_point, left_family = _temporal_point(left)
+    right_point, right_family = _temporal_point(right)
+    if left_point is None or right_point is None or left_family != right_family:
+        return 0
+    if left_family in {"deadline", "instant"}:
+        if left_point < right_point:
+            return 1
+        if left_point > right_point:
+            return -1
+        return 0
+    if left_family == "after":
+        if left_point > right_point:
+            return 1
+        if left_point < right_point:
+            return -1
+        return 0
+    return 0
+
+
+
+def _score_from_net_edge(net_edge_bps: float) -> float:
+    if net_edge_bps <= 0.0:
+        return 0.0
+    return round(min(0.99, net_edge_bps / 1000.0), 3)
+
+
+
+def _prefer_opportunity_candidate(
+    current: _StructuralOpportunityContext,
+    candidate: _StructuralOpportunityContext,
+) -> _StructuralOpportunityContext:
+    if candidate.net_edge_bps > current.net_edge_bps:
+        return candidate
+    if candidate.net_edge_bps < current.net_edge_bps:
+        return current
+    if candidate.gap_bps > current.gap_bps:
+        return candidate
+    if candidate.gap_bps < current.gap_bps:
+        return current
+    if candidate.anchor_market_ids and candidate.anchor_market_ids < current.anchor_market_ids:
+        return candidate
+    return current
+
+
+
+def _build_structural_opportunity(
+    feature: MarketFeature,
+    *,
+    relation_type: str,
+    peer_ids: list[str],
+    features_by_market: dict[str, MarketFeature],
+    signatures_by_market: dict[str, _ClaimSignature],
+) -> _StructuralOpportunityContext:
+    current_price = _safe_float(feature.reference_price, 0.0)
+    if current_price <= 0.0 or not peer_ids:
+        return _StructuralOpportunityContext()
+
+    best = _StructuralOpportunityContext()
+    current_signature = signatures_by_market.get(feature.market_id)
+    for peer_id in peer_ids:
+        peer_feature = features_by_market.get(peer_id)
+        if peer_feature is None:
+            continue
+        peer_price = _safe_float(peer_feature.reference_price, 0.0)
+        if peer_price <= 0.0:
+            continue
+        execution_cost_bps = _safe_float(feature.spread_bps, 0.0) + _safe_float(peer_feature.spread_bps, 0.0)
+
+        if relation_type == "complementary_action":
+            gap_bps = max(0.0, (current_price + peer_price - 1.0) * 10_000)
+            if gap_bps <= 0.0:
+                continue
+            net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
+            candidate = _StructuralOpportunityContext(
+                gap_bps=gap_bps,
+                gap_peer_market_ids=(peer_id,),
+                dislocation_case="complement_overround",
+                dislocation_summary="conflicting claims sum above 100%",
+                opportunity_score=_score_from_net_edge(net_edge_bps),
+                trade_template="sell_complementary_bundle",
+                anchor_market_ids=(feature.market_id, peer_id),
+                net_edge_bps=net_edge_bps,
+            )
+            best = _prefer_opportunity_candidate(best, candidate)
+            continue
+
+        if relation_type in {"exact_equivalent", "near_equivalent"}:
+            gap_bps = max(0.0, (current_price - peer_price) * 10_000)
+            if gap_bps <= 0.0:
+                continue
+            net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
+            case = "equivalent_price_gap" if relation_type == "exact_equivalent" else "near_equivalent_price_gap"
+            summary = "equivalent claim priced above peer" if relation_type == "exact_equivalent" else "near-equivalent claim priced above peer"
+            candidate = _StructuralOpportunityContext(
+                gap_bps=gap_bps,
+                gap_peer_market_ids=(peer_id,),
+                dislocation_case=case,
+                dislocation_summary=summary,
+                opportunity_score=_score_from_net_edge(net_edge_bps),
+                trade_template="sell_rich_buy_cheap",
+                anchor_market_ids=(feature.market_id, peer_id),
+                net_edge_bps=net_edge_bps,
+            )
+            best = _prefer_opportunity_candidate(best, candidate)
+            continue
+
+        peer_signature = signatures_by_market.get(peer_id)
+        if current_signature is None or peer_signature is None:
+            continue
+
+        if relation_type == "threshold_ladder":
+            strictness = _compare_threshold_strictness(current_signature, peer_signature)
+            case = "strict_threshold_overpriced"
+            summary = "stricter threshold priced above looser threshold"
+        elif relation_type == "comparator_split":
+            strictness = _compare_comparator_strictness(current_signature, peer_signature)
+            case = "strict_comparator_overpriced"
+            summary = "stricter comparator priced above looser comparator"
+        elif relation_type == "timeframe_ladder":
+            strictness = _compare_timeframe_strictness(current_signature, peer_signature)
+            case = "strict_timeframe_overpriced"
+            summary = "stricter timeframe priced above looser timeframe"
+        else:
+            strictness = 0
+            case = ""
+            summary = ""
+
+        if strictness != 1:
+            continue
+        gap_bps = max(0.0, (current_price - peer_price) * 10_000)
+        if gap_bps <= 0.0:
+            continue
+        net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
+        candidate = _StructuralOpportunityContext(
+            gap_bps=gap_bps,
+            gap_peer_market_ids=(peer_id,),
+            dislocation_case=case,
+            dislocation_summary=summary,
+            opportunity_score=_score_from_net_edge(net_edge_bps),
+            trade_template="sell_strict_buy_loose",
+            anchor_market_ids=(feature.market_id, peer_id),
+            net_edge_bps=net_edge_bps,
+        )
+        best = _prefer_opportunity_candidate(best, candidate)
+    return best
+
+
+
 def _collect_relation_evidence(
     features: list[MarketFeature],
 ) -> tuple[
@@ -427,12 +666,21 @@ def _append_monitor_row(
     feature: MarketFeature,
     relation_type: str,
     peer_ids: list[str],
+    features_by_market: dict[str, MarketFeature],
+    signatures_by_market: dict[str, _ClaimSignature],
 ) -> None:
     family = _RELATION_MONITOR_FAMILY.get(relation_type)
     if family is None or not peer_ids:
         return
     peer_bonus = min(0.08, 0.02 * max(0, len(peer_ids) - 1))
     signal_strength = min(0.95, _RELATION_MONITOR_SIGNAL_BASE.get(relation_type, 0.65) + peer_bonus)
+    opportunity = _build_structural_opportunity(
+        feature,
+        relation_type=relation_type,
+        peer_ids=peer_ids,
+        features_by_market=features_by_market,
+        signatures_by_market=signatures_by_market,
+    )
     rows.append(
         {
             "id": f"{family}:{feature.market_id}",
@@ -453,6 +701,15 @@ def _append_monitor_row(
             "spread_bps": _safe_float(feature.spread_bps, 0.0),
             "liquidity_score": _safe_float(feature.liquidity_score, 0.0),
             "volume": _safe_float(feature.volume, 0.0),
+            "structural_gap_bps": opportunity.gap_bps,
+            "structural_gap_peer_market_ids": list(opportunity.gap_peer_market_ids),
+            "structural_dislocation_case": opportunity.dislocation_case,
+            "structural_dislocation_summary": opportunity.dislocation_summary,
+            "structural_opportunity_score": opportunity.opportunity_score,
+            "structural_opportunity_rank": 0,
+            "structural_trade_template": opportunity.trade_template,
+            "structural_anchor_market_ids": list(opportunity.anchor_market_ids),
+            "structural_net_edge_bps": opportunity.net_edge_bps,
             "rule": {
                 "all": [
                     {"feature": "claim_relation_type", "op": "==", "value": relation_type},
@@ -464,18 +721,53 @@ def _append_monitor_row(
 
 
 
+def _apply_opportunity_ranks(rows: list[dict[str, object]]) -> None:
+    ranked_rows = sorted(
+        [row for row in rows if _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0],
+        key=lambda row: (
+            -_safe_float(row.get("structural_opportunity_score", 0.0), 0.0),
+            -_safe_float(row.get("structural_net_edge_bps", 0.0), 0.0),
+            str(row.get("id", "")),
+        ),
+    )
+    ranks = {str(row.get("id", "")): index for index, row in enumerate(ranked_rows, start=1)}
+    for row in rows:
+        row["structural_opportunity_rank"] = ranks.get(str(row.get("id", "")), 0)
+
+
+
 def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict[str, object]]:
     relation_types_by_market, _, relation_type_peers_by_market = _collect_relation_evidence(features)
+    features_by_market = {feature.market_id: feature for feature in features}
+    signatures_by_market = {
+        feature.market_id: _build_claim_signature(_relation_source_text(feature))
+        for feature in features
+    }
     rows: list[dict[str, object]] = []
     for feature in features:
         claim_graph_peer_ids = [str(market_id).strip() for market_id in feature.claim_graph_peer_market_ids if str(market_id).strip()]
         for relation_type in sorted({str(token).strip() for token in feature.claim_graph_relation_types if str(token).strip()}):
-            _append_monitor_row(rows, feature=feature, relation_type=relation_type, peer_ids=claim_graph_peer_ids)
+            _append_monitor_row(
+                rows,
+                feature=feature,
+                relation_type=relation_type,
+                peer_ids=claim_graph_peer_ids,
+                features_by_market=features_by_market,
+                signatures_by_market=signatures_by_market,
+            )
 
         relation_type_peers = relation_type_peers_by_market.get(feature.market_id, {})
         for relation_type in sorted(relation_types_by_market.get(feature.market_id, set())):
             peer_ids = sorted(relation_type_peers.get(relation_type, set()))
-            _append_monitor_row(rows, feature=feature, relation_type=relation_type, peer_ids=peer_ids)
+            _append_monitor_row(
+                rows,
+                feature=feature,
+                relation_type=relation_type,
+                peer_ids=peer_ids,
+                features_by_market=features_by_market,
+                signatures_by_market=signatures_by_market,
+            )
 
+    _apply_opportunity_ranks(rows)
     rows.sort(key=lambda row: (str(row.get("family", "")), str(row.get("market_id", "")), str(row.get("id", ""))))
     return rows
