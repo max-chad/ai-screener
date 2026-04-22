@@ -943,19 +943,37 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
 
     save_guard_state(guard_path, guard_state)
 
+    historical_forecast_horizons = (1, 2, 3)
     historical_forecast_samples = build_forecast_training_samples(
         [entry for entry in storage.list_decision_journal() if entry.cycle_id != record.cycle_id],
-        scanned,
+        current_scan_rows=[],
+        horizons=historical_forecast_horizons,
+        include_current_scan_fallback=False,
     )
     forecast_min_train_size = max(4, int(_safe_float(config.feedback_min_samples, 3.0)) * 2)
-    forecast_eval = None
-    if len(historical_forecast_samples) > forecast_min_train_size:
-        forecast_eval = evaluate_forecast_model(
-            list(historical_forecast_samples),
-            min_train_size=forecast_min_train_size,
-            n_splits=3,
-            cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+    forecast_eval_by_horizon: dict[str, dict[str, object]] = {}
+    for horizon in historical_forecast_horizons:
+        horizon_samples = [sample for sample in historical_forecast_samples if sample.horizon == horizon]
+        if len(horizon_samples) <= forecast_min_train_size:
+            continue
+        forecast_eval_by_horizon[str(horizon)] = asdict(
+            evaluate_forecast_model(
+                list(horizon_samples),
+                min_train_size=forecast_min_train_size,
+                n_splits=3,
+                cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+            )
         )
+    forecast_eval_primary_horizon = None
+    forecast_eval = None
+    for horizon_key in sorted(forecast_eval_by_horizon, key=int):
+        if bool(forecast_eval_by_horizon[horizon_key].get("accepted", False)):
+            forecast_eval_primary_horizon = horizon_key
+            forecast_eval = forecast_eval_by_horizon[horizon_key]
+            break
+    if forecast_eval is None and forecast_eval_by_horizon:
+        forecast_eval_primary_horizon = sorted(forecast_eval_by_horizon, key=int)[0]
+        forecast_eval = forecast_eval_by_horizon[forecast_eval_primary_horizon]
 
     report = build_daily_operator_report(
         metrics=[],
@@ -1496,7 +1514,17 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             family: sum(1 for sample in historical_forecast_samples if sample.feature_vector.family == family)
             for family in sorted({sample.feature_vector.family for sample in historical_forecast_samples})
         },
-        "forecast_eval": asdict(forecast_eval) if forecast_eval is not None else None,
+        "forecast_dataset_horizon_counts": {
+            str(horizon): sum(1 for sample in historical_forecast_samples if sample.horizon == horizon)
+            for horizon in sorted({sample.horizon for sample in historical_forecast_samples})
+        },
+        "forecast_dataset_label_source_counts": {
+            source: sum(1 for sample in historical_forecast_samples if sample.label_source == source)
+            for source in sorted({sample.label_source for sample in historical_forecast_samples})
+        },
+        "forecast_eval_primary_horizon": forecast_eval_primary_horizon,
+        "forecast_eval": forecast_eval,
+        "forecast_eval_by_horizon": forecast_eval_by_horizon or None,
         "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
         "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
         "live_block_reason_counts": {

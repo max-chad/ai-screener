@@ -338,7 +338,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
                 family="positive_family",
                 token_id="tok-pos",
                 trade_side="buy",
-                reference_price=0.58,
+                reference_price=0.58 + index * 0.07,
                 liquidity_score=0.72,
                 volume=12000.0,
                 decision_ts=float(index),
@@ -348,7 +348,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
                 structural_pair_executable_edge_bps=120.0,
                 structural_pair_fill_ratio=0.88,
             )
-            for index in range(1, 5)
+            for index in range(1, 6)
         ]
         + [
             DecisionJournalEntry(
@@ -364,7 +364,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
                 family="negative_family",
                 token_id="tok-neg",
                 trade_side="sell",
-                reference_price=0.42,
+                reference_price=0.42 - index * 0.06,
                 liquidity_score=0.68,
                 volume=9000.0,
                 decision_ts=float(10 + index),
@@ -374,7 +374,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
                 structural_pair_executable_edge_bps=-110.0,
                 structural_pair_fill_ratio=0.44,
             )
-            for index in range(1, 5)
+            for index in range(1, 6)
         ]
     )
 
@@ -386,7 +386,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
                 "market_id": "m-pos",
                 "token_id": "tok-pos",
                 "trade_side": "buy",
-                "reference_price": 0.95,
+                "reference_price": 0.99,
                 "signal_strength": 0.86,
                 "liquidity_score": 0.72,
                 "volume": 12000.0,
@@ -403,7 +403,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
                 "market_id": "m-neg",
                 "token_id": "tok-neg",
                 "trade_side": "sell",
-                "reference_price": 0.05,
+                "reference_price": 0.01,
                 "signal_strength": 0.14,
                 "liquidity_score": 0.68,
                 "volume": 9000.0,
@@ -427,20 +427,30 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         kill_switch=True,
         max_order_notional=2.0,
         allowed_markets=("m-pos", "m-neg"),
+        feedback_min_samples=1,
     )
 
     summary = run_single_cycle(config)
 
-    assert summary["forecast_dataset_rows"] == 8
-    assert summary["forecast_dataset_family_counts"] == {"negative_family": 4, "positive_family": 4}
+    assert summary["forecast_dataset_rows"] == 18
+    assert summary["forecast_dataset_family_counts"] == {"negative_family": 9, "positive_family": 9}
+    assert summary["forecast_dataset_horizon_counts"] == {"1": 8, "2": 6, "3": 4}
+    assert summary["forecast_dataset_label_source_counts"] == {"future_journal": 18}
+    assert summary["forecast_eval_primary_horizon"] == "2"
     assert summary["forecast_eval"] is not None
     assert summary["forecast_eval"]["accepted"] is True
+    assert summary["forecast_eval_by_horizon"] is not None
+    assert set(summary["forecast_eval_by_horizon"]) == {"1", "2"}
+    assert summary["forecast_eval_by_horizon"]["1"]["accepted"] is False
+    assert summary["forecast_eval_by_horizon"]["2"]["accepted"] is True
     assert summary["forecast_eval"]["mean_hybrid_brier"] < summary["forecast_eval"]["mean_baseline_brier"]
 
     artifact_path = config.artifacts_dir / "cycle-99.json"
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
-    assert payload["forecast_dataset_rows"] == 8
-    assert payload["forecast_eval"]["accepted"] is True
+    assert payload["forecast_dataset_rows"] == 18
+    assert payload["forecast_dataset_horizon_counts"] == {"1": 8, "2": 6, "3": 4}
+    assert payload["forecast_eval_primary_horizon"] == "2"
+    assert payload["forecast_eval_by_horizon"]["1"]["accepted"] is False
 
 
 def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:

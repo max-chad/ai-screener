@@ -7,9 +7,11 @@ from src.forecast.hybrid_model import (
     HybridPrediction,
     fit_hybrid_model,
 )
+from src.forecast.labels import ForecastHorizonLabel, build_horizon_label_map
 
 __all__ = [
     "ForecastFeatureVector",
+    "ForecastHorizonLabel",
     "ForecastTrainingSample",
     "HybridModel",
     "HybridModelConfig",
@@ -17,5 +19,6 @@ __all__ = [
     "build_forecast_feature_vector",
     "build_forecast_feature_vectors",
     "build_forecast_training_samples",
+    "build_horizon_label_map",
     "fit_hybrid_model",
 ]

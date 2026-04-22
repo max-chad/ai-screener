@@ -6,6 +6,7 @@ from typing import Iterable
 from src.agents.discovery_agent import Hypothesis
 from src.forecast.features import build_forecast_feature_vector
 from src.forecast.hybrid_model import ForecastTrainingSample
+from src.forecast.labels import build_horizon_label_map
 from src.storage import DecisionJournalEntry
 from src.validation.feedback import FeedbackSummary
 
@@ -18,6 +19,10 @@ def _safe_float(raw: object, default: float = 0.0) -> float:
     return value if math.isfinite(value) else default
 
 
+def _normalized_horizons(horizons: Iterable[int]) -> tuple[int, ...]:
+    return tuple(sorted({int(horizon) for horizon in horizons if int(horizon) > 0})) or (1,)
+
+
 def _build_current_price_map(current_scan_rows: list[dict[str, object]]) -> dict[tuple[str, str], float]:
     prices: dict[tuple[str, str], float] = {}
     for row in current_scan_rows:
@@ -27,6 +32,21 @@ def _build_current_price_map(current_scan_rows: list[dict[str, object]]) -> dict
         if market_id and reference_price > 0.0:
             prices[(market_id, token_id)] = reference_price
     return prices
+
+
+def _lookup_current_price(
+    entry: DecisionJournalEntry,
+    current_prices: dict[tuple[str, str], float],
+) -> float | None:
+    exact_key = (entry.market_id, entry.token_id)
+    current_price = current_prices.get(exact_key)
+    if current_price is not None:
+        return current_price
+    if entry.market_id:
+        fallback_key = next((key for key in current_prices if key[0] == entry.market_id), None)
+        if fallback_key is not None:
+            return current_prices.get(fallback_key)
+    return None
 
 
 def _entry_to_hypothesis(entry: DecisionJournalEntry) -> Hypothesis:
@@ -60,31 +80,53 @@ def _entry_to_hypothesis(entry: DecisionJournalEntry) -> Hypothesis:
 
 def build_forecast_training_samples(
     entries: Iterable[DecisionJournalEntry],
-    current_scan_rows: list[dict[str, object]],
+    current_scan_rows: list[dict[str, object]] | None = None,
     *,
     feedback_summary: FeedbackSummary | None = None,
+    horizons: Iterable[int] = (1,),
+    include_current_scan_fallback: bool = True,
 ) -> tuple[ForecastTrainingSample, ...]:
-    current_prices = _build_current_price_map(current_scan_rows)
+    ordered_entries = sorted(
+        list(entries),
+        key=lambda entry: (entry.decision_ts or float(entry.cycle_id), entry.hypothesis_id),
+    )
+    normalized_horizons = _normalized_horizons(horizons)
+    primary_horizon = min(normalized_horizons)
+    current_prices = _build_current_price_map(current_scan_rows or [])
+    horizon_labels = build_horizon_label_map(ordered_entries, horizons=normalized_horizons)
     samples: list[ForecastTrainingSample] = []
-    ordered_entries = sorted(entries, key=lambda entry: (entry.decision_ts or float(entry.cycle_id), entry.hypothesis_id))
     for entry in ordered_entries:
         if not math.isfinite(entry.reference_price) or entry.reference_price <= 0.0:
             continue
-        current_price = current_prices.get((entry.market_id, entry.token_id))
-        if current_price is None and entry.market_id:
-            fallback_key = next((key for key in current_prices if key[0] == entry.market_id), None)
-            current_price = current_prices.get(fallback_key) if fallback_key is not None else None
-        if current_price is None or current_price <= 0.0:
-            continue
-        timestamp = int(entry.decision_ts) if entry.decision_ts > 0 else int(entry.cycle_id)
-        samples.append(
-            ForecastTrainingSample(
-                timestamp=max(1, timestamp),
-                realized_probability=current_price,
-                feature_vector=build_forecast_feature_vector(
-                    _entry_to_hypothesis(entry),
-                    feedback_summary=feedback_summary,
-                ),
-            )
+        feature_vector = build_forecast_feature_vector(
+            _entry_to_hypothesis(entry),
+            feedback_summary=feedback_summary,
         )
+        timestamp = int(entry.decision_ts) if entry.decision_ts > 0 else int(entry.cycle_id)
+        for horizon in normalized_horizons:
+            label = horizon_labels.get((entry.cycle_id, entry.hypothesis_id, horizon))
+            if label is not None:
+                samples.append(
+                    ForecastTrainingSample(
+                        timestamp=max(1, timestamp),
+                        realized_probability=label.realized_probability,
+                        feature_vector=feature_vector,
+                        horizon=horizon,
+                        label_source=label.label_source,
+                    )
+                )
+                continue
+            if include_current_scan_fallback and horizon == primary_horizon:
+                current_price = _lookup_current_price(entry, current_prices)
+                if current_price is None or current_price <= 0.0:
+                    continue
+                samples.append(
+                    ForecastTrainingSample(
+                        timestamp=max(1, timestamp),
+                        realized_probability=current_price,
+                        feature_vector=feature_vector,
+                        horizon=horizon,
+                        label_source="current_scan",
+                    )
+                )
     return tuple(samples)

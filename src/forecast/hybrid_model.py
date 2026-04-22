@@ -14,6 +14,8 @@ class ForecastTrainingSample:
     realized_probability: float
     feature_vector: ForecastFeatureVector
     sample_weight: float = 1.0
+    horizon: int = 1
+    label_source: str = "current_scan"
 
 
 @dataclass(slots=True, frozen=True)
