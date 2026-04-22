@@ -185,45 +185,44 @@ Completed increments already merged into the active semantic-foundation PR branc
 - structural dislocation interpretation,
 - structural pair scaffolding,
 - structural pair object normalization,
-- structural pair viability scoring.
+- structural pair viability scoring,
+- deterministic structural fill simulation stub,
+- depth-aware structural arb assessment telemetry via `src/strategies/structural_arb_monitor.py`.
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, but Wave 4 is still incomplete because execution-aware structural opportunities are not yet driven by a dedicated fill simulator / depth-aware basket model.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now has its first dedicated execution-aware monitor layer (`fill_simulator.py` + `structural_arb_monitor.py`) with explicit depth/fill telemetry. Full VWAP/depth-aware basket accounting is still incomplete.
 
 ---
 
-## Immediate next execution slice — deterministic structural execution simulation stub
+## Immediate next execution slice — VWAP/depth-aware basket accounting hardening
 
 Files:
-- Create: `src/sim/fill_simulator.py`
+- Modify: `src/sim/fill_simulator.py`
+- Modify: `src/strategies/structural_arb_monitor.py`
 - Modify: `src/strategies/structural_monitor.py`
 - Modify: `src/run_cycle.py`
-- Modify: `src/storage.py`
-- Modify: `src/agents/coordinator.py`
-- Create tests: `tests/sim/test_fill_simulator.py`
-- Update tests: `tests/strategies/test_structural_monitor.py`, `tests/signals/test_scanner.py`, `tests/test_storage_jsonl.py`, `tests/test_run_cycle.py`
+- Update tests: `tests/sim/test_fill_simulator.py`, `tests/strategies/test_structural_arb_monitor.py`, `tests/strategies/test_structural_monitor.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Add a deterministic simulation stub for structural pair rows before any runtime/live influence.
-- Compute per-leg fill assumptions, simple spread/slippage-adjusted realized edge, and pair-level fill confidence.
-- Persist these fields through journal/artifacts while keeping all structural rows monitor-only.
+- Replace proxy depth shares with true per-side basket sizing / VWAP-style cost accounting where book detail is available.
+- Separate displayed edge, crossed-spread cost, slippage reserve, and fee floor using richer deterministic order-book inputs.
+- Keep all outputs monitor-only and fail-closed.
 
 Required outputs for this slice:
-- `structural_leg_fill_assumptions`
-- `structural_pair_fill_confidence`
-- `structural_pair_simulated_edge_bps`
+- per-leg depth-aware sizing / capacity telemetry
+- basket-level VWAP-style executable edge telemetry
+- stricter blocked reasons when realistic basket sizing turns negative
 
 Rules for this slice:
 - No live-submit path changes.
 - No DSPy/LLM usage inside execution math.
-- Deterministic inputs only (`reference_price`, `spread_bps`, `liquidity_score`, `volume`, normalized pair leg plan).
-- Simulation output is advisory telemetry, not a promotion override.
+- Deterministic inputs only from parsed market / order-book state.
+- Execution-aware output remains advisory telemetry, not a promotion override.
 
 Exit criteria:
-- Structural top candidates expose displayed edge vs simulated edge separately.
-- Storage and journal round-trips preserve simulation fields.
-- Tests cover viable vs thin simulation behavior with deterministic fixtures.
+- Structural top candidates expose displayed edge vs executable edge vs simulated edge with depth-aware sizing.
+- Tests cover shallow-book degradation and asymmetric depth cases.
