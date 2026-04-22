@@ -436,6 +436,15 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert summary["forecast_dataset_family_counts"] == {"negative_family": 9, "positive_family": 9}
     assert summary["forecast_dataset_horizon_counts"] == {"1": 8, "2": 6, "3": 4}
     assert summary["forecast_dataset_label_source_counts"] == {"future_journal": 18}
+    assert summary["forecast_coverage_family_horizon_counts"] == {
+        "negative_family": {"1": 4, "2": 3, "3": 2},
+        "positive_family": {"1": 4, "2": 3, "3": 2},
+    }
+    assert summary["forecast_coverage_sparse_slices"] == [
+        {"family": "negative_family", "horizon": "3", "rows": 2},
+        {"family": "positive_family", "horizon": "3", "rows": 2},
+    ]
+    assert summary["forecast_coverage_warning_codes"] == ["sparse_family_horizon_slice"]
     assert summary["forecast_eval_primary_horizon"] == "2"
     assert summary["forecast_eval"] is not None
     assert summary["forecast_eval"]["accepted"] is True
@@ -449,6 +458,10 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["forecast_dataset_rows"] == 18
     assert payload["forecast_dataset_horizon_counts"] == {"1": 8, "2": 6, "3": 4}
+    assert payload["forecast_coverage_sparse_slices"] == [
+        {"family": "negative_family", "horizon": "3", "rows": 2},
+        {"family": "positive_family", "horizon": "3", "rows": 2},
+    ]
     assert payload["forecast_eval_primary_horizon"] == "2"
     assert payload["forecast_eval_by_horizon"]["1"]["accepted"] is False
 

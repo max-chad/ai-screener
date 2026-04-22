@@ -31,6 +31,7 @@ from src.live.polymarket_executor import (
 from src.live.safe_adapter import LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
+from src.forecast.coverage import summarize_forecast_coverage
 from src.forecast.dataset import build_forecast_training_samples
 from src.semantics.dspy_cache import JsonFileDSPyCache
 from src.semantics.dspy_pipeline import DSPySemanticPipeline
@@ -950,6 +951,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         horizons=historical_forecast_horizons,
         include_current_scan_fallback=False,
     )
+    forecast_coverage_summary = summarize_forecast_coverage(
+        historical_forecast_samples,
+        min_rows_per_family_horizon=3,
+        concentration_threshold=0.7,
+    )
     forecast_min_train_size = max(4, int(_safe_float(config.feedback_min_samples, 3.0)) * 2)
     forecast_eval_by_horizon: dict[str, dict[str, object]] = {}
     for horizon in historical_forecast_horizons:
@@ -1522,6 +1528,20 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             source: sum(1 for sample in historical_forecast_samples if sample.label_source == source)
             for source in sorted({sample.label_source for sample in historical_forecast_samples})
         },
+        "forecast_coverage_family_horizon_counts": {
+            family: dict(counts)
+            for family, counts in forecast_coverage_summary.family_horizon_counts.items()
+        },
+        "forecast_coverage_market_counts": dict(forecast_coverage_summary.market_counts),
+        "forecast_coverage_sparse_slices": [
+            {"family": slice_.family, "horizon": str(slice_.horizon), "rows": slice_.rows}
+            for slice_ in forecast_coverage_summary.sparse_family_horizon_slices
+        ],
+        "forecast_coverage_warning_codes": list(forecast_coverage_summary.warning_codes),
+        "forecast_coverage_dominant_family": forecast_coverage_summary.dominant_family,
+        "forecast_coverage_dominant_family_share": round(forecast_coverage_summary.dominant_family_share, 6),
+        "forecast_coverage_dominant_market": forecast_coverage_summary.dominant_market,
+        "forecast_coverage_dominant_market_share": round(forecast_coverage_summary.dominant_market_share, 6),
         "forecast_eval_primary_horizon": forecast_eval_primary_horizon,
         "forecast_eval": forecast_eval,
         "forecast_eval_by_horizon": forecast_eval_by_horizon or None,
