@@ -188,3 +188,93 @@ def test_parse_market_features_skips_empty_market_ids() -> None:
 
     assert len(features) == 1
     assert features[0].market_id == "m-good"
+
+
+def test_parse_market_features_propagate_semantic_market_metadata() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-sem",
+                "slug": "market-sem",
+                "question": "Will X happen?",
+                "rules_text": "Rule text",
+                "resolution_source": "Official source",
+                "end_date": "2026-05-01T00:00:00Z",
+                "event_id": "e-sem",
+                "event_slug": "event-sem",
+                "event_title": "Event title",
+                "neg_risk": True,
+                "neg_risk_augmented": False,
+                "outcome_prices": ["0.5", "0.5"],
+            },
+            "midpoint": 0.5,
+            "spread": 0.01,
+        }
+    ]
+
+    features = parse_market_features(bundles)
+
+    assert len(features) == 1
+    assert features[0].market_slug == "market-sem"
+    assert features[0].question == "Will X happen?"
+    assert features[0].rules_text == "Rule text"
+    assert features[0].resolution_source == "Official source"
+    assert features[0].end_date == "2026-05-01T00:00:00Z"
+    assert features[0].event_id == "e-sem"
+    assert features[0].event_slug == "event-sem"
+    assert features[0].event_title == "Event title"
+    assert features[0].neg_risk is True
+    assert features[0].neg_risk_augmented is False
+
+
+def test_parse_market_features_assesses_resolution_risk_from_semantic_fields() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-risk",
+                "question": "Will candidate X win?",
+                "rules_text": "",
+                "resolution_source": "",
+                "end_date": "",
+                "outcome_prices": ["0.5", "0.5"],
+            },
+            "midpoint": 0.5,
+            "spread": 0.01,
+        }
+    ]
+
+    features = parse_market_features(bundles)
+
+    assert len(features) == 1
+    assert features[0].semantic_risk_blocked is True
+    assert features[0].semantic_risk_level == "blocked"
+    assert "rules_missing" in features[0].semantic_risk_flags
+    assert "resolution_source_missing" in features[0].semantic_risk_flags
+    assert features[0].semantic_risk_score >= 0.7
+
+
+def test_parse_market_features_propagates_title_rules_divergence_flags() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-diverge",
+                "question": "Will the Fed cut rates in June 2026?",
+                "rules_text": (
+                    "This market resolves YES if the Federal Reserve leaves rates unchanged "
+                    "after the July 2026 FOMC meeting."
+                ),
+                "resolution_source": "Federal Reserve statement",
+                "end_date": "2026-07-29T18:00:00Z",
+                "outcome_prices": ["0.5", "0.5"],
+            },
+            "midpoint": 0.5,
+            "spread": 0.01,
+        }
+    ]
+
+    features = parse_market_features(bundles)
+
+    assert len(features) == 1
+    assert features[0].semantic_risk_blocked is True
+    assert "title_rules_action_mismatch" in features[0].semantic_risk_flags
+    assert "title_rules_timeframe_mismatch" in features[0].semantic_risk_flags

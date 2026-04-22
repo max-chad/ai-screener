@@ -62,6 +62,20 @@ def _to_float(value: object, default: float = 0.0) -> float:
     return parsed
 
 
+def _to_bool(value: object, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "y", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "n", "off", ""}:
+            return False
+    return default
+
+
 def _clamp_unit(value: object) -> float:
     return max(0.0, min(1.0, _to_float(value, 0.0)))
 
@@ -102,10 +116,18 @@ def _build_drift_decision(drift_metrics: Mapping[str, float] | None) -> DriftDec
     )
 
 
-def _decision_for_score(score: float, validation_agent: ValidationAgentProtocol) -> ValidationDecision:
+def _decision_for_score(
+    score: float,
+    validation_agent: ValidationAgentProtocol,
+    hypothesis: Hypothesis | None = None,
+) -> ValidationDecision:
     policy = getattr(validation_agent, "policy", None)
     promote_threshold = _to_float(getattr(policy, "promote_threshold", 0.8), 0.8)
     monitor_threshold = _to_float(getattr(policy, "monitor_threshold", 0.5), 0.5)
+    if hypothesis is not None and _to_bool(hypothesis.metadata.get("monitor_only", False), default=False):
+        if score >= monitor_threshold:
+            return "monitor"
+        return "reject"
     if score >= promote_threshold:
         return "promote"
     if score >= monitor_threshold:
@@ -219,6 +241,7 @@ class Coordinator:
                 decision=_decision_for_score(
                     _clamp_unit(row.score * drift_decision.confidence_multiplier),
                     self.validation_agent,
+                    row.hypothesis,
                 ),
                 reason=row.reason
                 if drift_decision.confidence_multiplier == 1.0
@@ -353,6 +376,16 @@ class Coordinator:
                         liquidity_score=_to_float(metadata.get("liquidity_score", 0.0), 0.0),
                         volume=_to_float(metadata.get("volume", 0.0), 0.0),
                         decision_ts=_to_float(metadata.get("decision_ts", 0.0), 0.0),
+                        market_slug=str(metadata.get("market_slug", "")),
+                        question=str(metadata.get("question", "")),
+                        rules_text=str(metadata.get("rules_text", "")),
+                        resolution_source=str(metadata.get("resolution_source", "")),
+                        end_date=str(metadata.get("end_date", "")),
+                        event_id=str(metadata.get("event_id", "")),
+                        event_slug=str(metadata.get("event_slug", "")),
+                        event_title=str(metadata.get("event_title", "")),
+                        neg_risk=_to_bool(metadata.get("neg_risk", False)),
+                        neg_risk_augmented=_to_bool(metadata.get("neg_risk_augmented", False)),
                     )
                 )
             self.storage.save_decision_journal(journal_entries)

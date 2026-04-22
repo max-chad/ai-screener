@@ -1,0 +1,706 @@
+from __future__ import annotations
+
+import sys
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+from src.live.polymarket_submitter import (
+    PolymarketSubmitterConfig,
+    SubmitterRequestError,
+    build_polymarket_submitter,
+)
+
+SIGNER_ADDRESS = "0x1111111111111111111111111111111111111111"
+FUNDER_ADDRESS = "0x2222222222222222222222222222222222222222"
+OTHER_ADDRESS = "0x3333333333333333333333333333333333333333"
+L1_PRIVATE_KEY = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+
+def _payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "market_id": "m-safe",
+        "token_id": "tok-1",
+        "side": "buy",
+        "notional": 2.0,
+        "client_order_id": "cid-1",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _requester_config(**overrides: object) -> PolymarketSubmitterConfig:
+    params = {
+        "api_key": "***",
+        "private_key": "api-secret",
+        "passphrase": "pass-k",
+        "address": SIGNER_ADDRESS,
+        "l1_private_key": L1_PRIVATE_KEY,
+        "client_factory": lambda _config: SimpleNamespace(
+            get_midpoint=lambda token_id: {"mid": 0.5},
+            get_balance_allowance=lambda params=None: {"balance": "10000000", "allowances": {}},
+            get_order_book=lambda token_id: {"min_order_size": "1", "tick_size": "0.001"},
+            create_order=lambda order_args, options=None: order_args,
+            get_order=lambda order_id: {"status": "open"},
+        ),
+    }
+    params.update(overrides)
+    return PolymarketSubmitterConfig(**params)
+
+
+def _install_fake_py_clob_client(monkeypatch, *, signer_address: str = SIGNER_ADDRESS) -> dict[str, object]:
+    captured: dict[str, object] = {}
+
+    package_mod = ModuleType("py_clob_client")
+    package_mod.__path__ = []
+    client_mod = ModuleType("py_clob_client.client")
+    clob_types_mod = ModuleType("py_clob_client.clob_types")
+    signer_mod = ModuleType("py_clob_client.signer")
+
+    class FakeApiCreds:
+        def __init__(self, api_key: str, api_secret: str, api_passphrase: str) -> None:
+            self.api_key = api_key
+            self.api_secret = api_secret
+            self.api_passphrase = api_passphrase
+
+    class FakeClobClient:
+        def __init__(self, **kwargs: object) -> None:
+            captured["client_init"] = kwargs
+
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args: object, options: object = None) -> object:
+            return order_args
+
+        def post_order(self, order: object, orderType: object = None, post_only: bool = False) -> dict[str, str]:
+            return {"order_id": "ord-1"}
+
+        def get_order(self, order_id: str) -> dict[str, str]:
+            return {"status": "open"}
+
+    class FakeSigner:
+        def __init__(self, key: str, chain_id: int) -> None:
+            captured["signer_init"] = {"key": key, "chain_id": chain_id}
+
+        def address(self) -> str:
+            return signer_address
+
+    client_mod.ClobClient = FakeClobClient
+    clob_types_mod.ApiCreds = FakeApiCreds
+    clob_types_mod.OrderArgs = lambda **kwargs: kwargs
+    clob_types_mod.OrderType = SimpleNamespace(GTC="GTC")
+    clob_types_mod.AssetType = SimpleNamespace(COLLATERAL="COLLATERAL", CONDITIONAL="CONDITIONAL")
+    clob_types_mod.BalanceAllowanceParams = lambda **kwargs: SimpleNamespace(**kwargs)
+    signer_mod.Signer = FakeSigner
+
+    monkeypatch.setitem(sys.modules, "py_clob_client", package_mod)
+    monkeypatch.setitem(sys.modules, "py_clob_client.client", client_mod)
+    monkeypatch.setitem(sys.modules, "py_clob_client.clob_types", clob_types_mod)
+    monkeypatch.setitem(sys.modules, "py_clob_client.signer", signer_mod)
+    return captured
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        _payload(token_id=""),
+        _payload(token_id="none"),
+        _payload(side="hold"),
+        _payload(notional=0.0),
+        _payload(notional=float("nan")),
+    ],
+)
+def test_requester_submitter_blocks_invalid_payload_before_http(payload: dict[str, object]) -> None:
+    calls = {"n": 0}
+
+    def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    submitter = build_polymarket_submitter(_requester_config(requester=_requester))
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(payload)
+
+    assert excinfo.value.kind == "payload_invalid"
+    assert calls["n"] == 0
+
+
+def test_build_polymarket_submitter_requires_l1_private_key_for_clob_client(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_polymarket_submitter(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=SIGNER_ADDRESS,
+            )
+        )
+
+    assert excinfo.value.kind == "l1_private_key_missing"
+
+
+def test_build_polymarket_submitter_passes_signer_and_funder_split_to_clob_client(monkeypatch) -> None:
+    captured = _install_fake_py_clob_client(monkeypatch)
+
+    build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS.upper(),
+            funder_address=FUNDER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+        )
+    )
+
+    assert captured["signer_init"] == {"key": L1_PRIVATE_KEY, "chain_id": 137}
+    client_init = captured["client_init"]
+    assert client_init["chain_id"] == 137
+    assert client_init["key"] == L1_PRIVATE_KEY
+    assert client_init["funder"] == FUNDER_ADDRESS
+    creds = client_init["creds"]
+    assert creds.api_key == "api-k"
+    assert creds.api_secret == "api-secret"
+    assert creds.api_passphrase == "pass-k"
+
+
+def test_build_polymarket_submitter_rejects_proxy_wallet_without_funder(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_polymarket_submitter(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=SIGNER_ADDRESS,
+                l1_private_key=L1_PRIVATE_KEY,
+                signature_type=2,
+            )
+        )
+
+    assert excinfo.value.kind == "funder_address_missing"
+
+
+def test_build_polymarket_submitter_rejects_proxy_wallet_with_signer_funder(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_polymarket_submitter(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=SIGNER_ADDRESS,
+                funder_address=SIGNER_ADDRESS,
+                l1_private_key=L1_PRIVATE_KEY,
+                signature_type=2,
+            )
+        )
+
+    assert excinfo.value.kind == "funder_matches_signer"
+
+
+def test_build_polymarket_submitter_rejects_signer_address_mismatch(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch, signer_address=SIGNER_ADDRESS)
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_polymarket_submitter(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=OTHER_ADDRESS,
+                l1_private_key=L1_PRIVATE_KEY,
+            )
+        )
+
+    assert excinfo.value.kind == "signer_address_mismatch"
+
+
+def test_signed_submitter_posts_http_order_with_idempotency_header(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    calls: list[tuple[str, str, dict[str, str], object | None]] = []
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        payload = body.decode("utf-8") if body else None
+        calls.append((method, url, headers, payload))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            return {"order_id": "ord-transport"}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+        )
+    )
+
+    response = submitter(_payload())
+
+    assert response["order_id"] == "ord-transport"
+    assert len(calls) == 2
+    assert calls[0][0] == "GET"
+    assert calls[1][0] == "POST"
+    post_headers = calls[1][2]
+    assert post_headers["X-Idempotency-Key"] == "cid-1"
+    assert post_headers["POLY_API_KEY"] == "api-k"
+    assert post_headers["POLY_PASSPHRASE"] == "pass-k"
+    assert post_headers["POLY_SIGNATURE"]
+    assert '"order"' in str(calls[1][3])
+    assert '"owner":"api-k"' in str(calls[1][3])
+
+
+def test_signed_submitter_blocks_token_market_mismatch_before_post(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    calls: list[tuple[str, str]] = []
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["other-token"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload())
+
+    assert excinfo.value.kind == "token_market_mismatch"
+    assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
+
+
+def test_signed_submitter_blocks_when_market_tokens_cannot_be_verified(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    calls: list[tuple[str, str]] = []
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": []}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload())
+
+    assert excinfo.value.kind == "market_token_unverified"
+    assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
+
+
+def test_signed_submitter_blocks_buy_when_collateral_balance_is_insufficient() -> None:
+    calls: list[tuple[str, str]] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def get_balance_allowance(self, params) -> dict[str, object]:
+            return {"balance": "0", "allowances": {}}
+
+        def create_order(self, order_args, options=None):
+            raise AssertionError("create_order should not run when collateral is insufficient")
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload(side="buy", notional=1.0))
+
+    assert excinfo.value.kind == "collateral_balance_insufficient"
+    assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
+
+
+def test_signed_submitter_blocks_sell_when_conditional_balance_is_insufficient() -> None:
+    calls: list[tuple[str, str]] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def get_balance_allowance(self, params) -> dict[str, object]:
+            return {"balance": "0", "allowances": {}}
+
+        def create_order(self, order_args, options=None):
+            raise AssertionError("create_order should not run when conditional balance is insufficient")
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload(side="sell", notional=1.0))
+
+    assert excinfo.value.kind == "conditional_token_balance_insufficient"
+    assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
+
+
+def test_signed_submitter_accepts_order_book_summary_objects() -> None:
+    calls: list[tuple[str, str]] = []
+    create_order_calls: list[object] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.2}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> object:
+            return SimpleNamespace(min_order_size="5", tick_size="0.001")
+
+        def create_order(self, order_args, options=None):
+            create_order_calls.append(order_args)
+            return order_args
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            return {"order_id": "ord-book-object"}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    response = submitter(_payload(side="buy", notional=1.0))
+
+    assert response["order_id"] == "ord-book-object"
+    assert create_order_calls
+    assert calls == [
+        ("GET", "https://gamma-api.polymarket.com/markets/m-safe"),
+        ("POST", "https://clob.polymarket.com/order"),
+    ]
+
+
+def test_signed_submitter_uses_explicit_limit_price_when_provided() -> None:
+    create_order_calls: list[dict[str, object]] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.2}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            create_order_calls.append(order_args)
+            return order_args
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            return {"order_id": "ord-limit"}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    submitter(_payload(side="buy", notional=1.0, limit_price=0.123))
+
+    assert create_order_calls
+    assert create_order_calls[0]["price"] == pytest.approx(0.123)
+
+
+def test_signed_submitter_rounds_sell_limit_price_up_to_tick() -> None:
+    create_order_calls: list[dict[str, object]] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.2}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            create_order_calls.append(order_args)
+            return order_args
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            return {"order_id": "ord-rounded-sell"}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    submitter(_payload(side="sell", notional=0.32, limit_price=0.031146))
+
+    assert create_order_calls
+    assert create_order_calls[0]["price"] == pytest.approx(0.032)
+
+
+def test_signed_submitter_rejects_sell_limit_price_that_would_round_worse() -> None:
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.2}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            raise AssertionError("create_order should not run when price would round below sell limit")
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload(side="sell", notional=0.5, limit_price=0.9996))
+
+    assert excinfo.value.kind == "payload_invalid"
+
+
+def test_signed_submitter_rejects_buy_limit_price_that_would_round_worse() -> None:
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.2}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            raise AssertionError("create_order should not run when price would round above buy limit")
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload(side="buy", notional=0.5, limit_price=0.0004))
+
+    assert excinfo.value.kind == "payload_invalid"
+
+
+@pytest.mark.parametrize(
+    ("signature_type", "expected_nonce"),
+    [
+        (0, None),
+        (2, 0),
+    ],
+)
+def test_signed_submitter_uses_wallet_compatible_nonce(signature_type: int, expected_nonce: int | None) -> None:
+    create_order_calls: list[dict[str, object]] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.2}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "5", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            create_order_calls.append(order_args)
+            return order_args
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            return {"order_id": "ord-nonce"}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            signature_type=signature_type,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    submitter(_payload(side="buy", notional=1.0, client_order_id="cid-wallet-nonce"))
+
+    assert create_order_calls
+    nonce = create_order_calls[0]["nonce"]
+    if expected_nonce is None:
+        assert nonce != 0
+    else:
+        assert nonce == expected_nonce
+
+
+def test_signed_submitter_blocks_when_order_size_is_below_book_minimum() -> None:
+    calls: list[tuple[str, str]] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.2}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "5", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            raise AssertionError("create_order should not run when order size is below minimum")
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload(side="buy", notional=0.5))
+
+    assert excinfo.value.kind == "order_size_below_minimum"
+    assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]

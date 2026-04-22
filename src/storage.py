@@ -26,6 +26,16 @@ class DecisionJournalEntry:
     liquidity_score: float = 0.0
     volume: float = 0.0
     decision_ts: float = 0.0
+    market_slug: str = ""
+    question: str = ""
+    rules_text: str = ""
+    resolution_source: str = ""
+    end_date: str = ""
+    event_id: str = ""
+    event_slug: str = ""
+    event_title: str = ""
+    neg_risk: bool = False
+    neg_risk_augmented: bool = False
 
 
 @dataclass(slots=True)
@@ -129,6 +139,16 @@ class JsonlStorage:
                 liquidity_score=float(row.get("liquidity_score", 0.0) or 0.0),
                 volume=float(row.get("volume", 0.0) or 0.0),
                 decision_ts=float(row.get("decision_ts", 0.0) or 0.0),
+                market_slug=str(row.get("market_slug", "")),
+                question=str(row.get("question", "")),
+                rules_text=str(row.get("rules_text", "")),
+                resolution_source=str(row.get("resolution_source", "")),
+                end_date=str(row.get("end_date", "")),
+                event_id=str(row.get("event_id", "")),
+                event_slug=str(row.get("event_slug", "")),
+                event_title=str(row.get("event_title", "")),
+                neg_risk=bool(row.get("neg_risk", False)),
+                neg_risk_augmented=bool(row.get("neg_risk_augmented", False)),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue

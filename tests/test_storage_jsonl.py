@@ -28,6 +28,16 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 liquidity_score=0.7,
                 volume=15000.0,
                 decision_ts=1713340000.0,
+                market_slug="market-1",
+                question="Will X happen?",
+                rules_text="Rule text",
+                resolution_source="Official source",
+                end_date="2026-05-01T00:00:00Z",
+                event_id="e-1",
+                event_slug="event-1",
+                event_title="Event title",
+                neg_risk=True,
+                neg_risk_augmented=False,
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -63,3 +73,13 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].liquidity_score == 0.7
     assert restored_cycle[0].volume == 15000.0
     assert restored_cycle[0].decision_ts == 1713340000.0
+    assert restored_cycle[0].market_slug == "market-1"
+    assert restored_cycle[0].question == "Will X happen?"
+    assert restored_cycle[0].rules_text == "Rule text"
+    assert restored_cycle[0].resolution_source == "Official source"
+    assert restored_cycle[0].end_date == "2026-05-01T00:00:00Z"
+    assert restored_cycle[0].event_id == "e-1"
+    assert restored_cycle[0].event_slug == "event-1"
+    assert restored_cycle[0].event_title == "Event title"
+    assert restored_cycle[0].neg_risk is True
+    assert restored_cycle[0].neg_risk_augmented is False

@@ -15,6 +15,22 @@ from src.live.polymarket_submitter import (
 ExecutionMode = Literal["paper", "live_canary"]
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
 Reconciler = Callable[[str], dict[str, Any]]
+BalanceChecker = Callable[["ExecutionRequest"], tuple[str, ...]]
+_PRE_SUBMIT_BLOCK_KINDS = {
+    "collateral_balance_insufficient",
+    "conditional_token_balance_insufficient",
+    "order_size_below_minimum",
+    "book_unavailable",
+    "balance_unavailable",
+    "payload_invalid",
+    "price_unavailable",
+    "market_token_unverified",
+    "token_market_mismatch",
+    "credentials_missing",
+    "l1_private_key_missing",
+    "signer_address_mismatch",
+    "client_dependency_missing",
+}
 
 
 @dataclass(slots=True, frozen=True)
@@ -24,6 +40,12 @@ class PolymarketExecutionConfig:
     dry_run: bool = True
     api_key: str = ""
     private_key: str = ""
+    passphrase: str = ""
+    address: str = ""
+    funder_address: str = ""
+    l1_private_key: str = ""
+    chain_id: int = 137
+    signature_type: int = 0
     error_burst_limit: int = 3
     error_cooldown_seconds: float = 60.0
     submit_max_attempts: int = 3
@@ -48,6 +70,7 @@ class ExecutionRequest:
     side: Literal["buy", "sell"]
     notional: float
     client_order_id: str
+    limit_price: float | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -103,12 +126,20 @@ def _normalize_token_id(raw_token_id: Any) -> str:
     return token_id
 
 
+def _normalize_side(raw_side: Any) -> str:
+    side = str(raw_side or "").strip().lower()
+    if side not in {"buy", "sell"}:
+        return ""
+    return side
+
+
 def execute_live_order(
     request: ExecutionRequest,
     *,
     config: PolymarketExecutionConfig,
     submitter: Submitter | None = None,
     reconciler: Reconciler | None = None,
+    balance_checker: BalanceChecker | None = None,
     guard_state: ExecutionBurstGuardState | None = None,
     now_ts: float | None = None,
     force_block: bool = False,
@@ -154,30 +185,70 @@ def execute_live_order(
     if config.dry_run:
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
-    if not config.api_key or not config.private_key:
+    side = _normalize_side(request.side)
+    if not side:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("trade_side_invalid",))
+
+    if (
+        not config.api_key
+        or not config.private_key
+        or not config.passphrase
+        or not config.address
+        or not config.l1_private_key
+    ):
         return ExecutionResult(submitted=False, status="blocked", reasons=("credentials_missing",))
+
+    normalized_signer = str(config.address or "").strip().lower()
+    normalized_funder = str(config.funder_address or "").strip().lower()
+    normalized_signature_type = max(0, int(config.signature_type))
+    if normalized_signature_type in {1, 2}:
+        if not normalized_funder:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("funder_address_missing",))
+        if normalized_funder == normalized_signer:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("funder_matches_signer",))
 
     submitter_config = PolymarketSubmitterConfig(
         api_key=config.api_key,
         private_key=config.private_key,
+        passphrase=config.passphrase,
+        address=config.address,
+        funder_address=config.funder_address,
+        l1_private_key=config.l1_private_key,
+        chain_id=max(1, int(config.chain_id)),
+        signature_type=max(0, int(config.signature_type)),
         submit_max_attempts=max(1, int(config.submit_max_attempts)),
         reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
         submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
     )
+
+    try:
+        inventory_reasons = tuple(balance_checker(request)) if balance_checker is not None else ()
+    except Exception as exc:
+        return ExecutionResult(
+            submitted=False,
+            status="blocked",
+            reasons=_error_reason("inventory", exc, "inventory_check_error"),
+        )
+    if inventory_reasons:
+        return ExecutionResult(submitted=False, status="blocked", reasons=inventory_reasons)
+
     active_submitter = submitter or build_polymarket_submitter(submitter_config)
-    active_reconciler = reconciler or build_polymarket_reconciler(submitter_config)
 
     payload = {
         "market_id": request.market_id,
         "token_id": token_id,
-        "side": request.side,
+        "side": side,
         "notional": request.notional,
         "client_order_id": request.client_order_id,
     }
+    if request.limit_price is not None:
+        payload["limit_price"] = request.limit_price
     try:
         response = active_submitter(payload)
     except Exception as exc:
+        if isinstance(exc, SubmitterRequestError) and exc.kind in _PRE_SUBMIT_BLOCK_KINDS:
+            return ExecutionResult(submitted=False, status="blocked", reasons=(exc.kind,))
         _guard_register(
             guard_state,
             outcome="submit_error",
@@ -199,6 +270,7 @@ def execute_live_order(
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
     try:
+        active_reconciler = reconciler or build_polymarket_reconciler(submitter_config)
         reconcile_payload = active_reconciler(order_id)
     except Exception as exc:
         _guard_register(

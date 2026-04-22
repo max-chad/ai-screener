@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from src.live.polymarket_executor import (
     ExecutionBurstGuardState,
     ExecutionRequest,
@@ -22,6 +24,26 @@ def _request() -> ExecutionRequest:
         notional=2.0,
         client_order_id="cid-1",
     )
+
+
+def _fake_client_factory(_config):
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            return order_args
+
+        def get_order(self, order_id: str) -> dict[str, str]:
+            return {"status": "open"}
+
+    return _FakeClient()
 
 
 def test_executor_blocks_when_disabled() -> None:
@@ -68,6 +90,51 @@ def test_executor_live_canary_requires_credentials_when_not_dry_run() -> None:
     assert "credentials_missing" in result.reasons
 
 
+def test_executor_blocks_proxy_wallet_without_explicit_funder() -> None:
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            funder_address="",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            signature_type=2,
+        ),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("funder_address_missing",)
+
+
+def test_executor_blocks_proxy_wallet_when_funder_matches_signer() -> None:
+    signer = "0x1111111111111111111111111111111111111111"
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address=signer,
+            funder_address=signer,
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            signature_type=2,
+        ),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("funder_matches_signer",)
+
+
 def test_executor_live_canary_submits_via_submitter() -> None:
     called_payload = {}
 
@@ -83,6 +150,9 @@ def test_executor_live_canary_submits_via_submitter() -> None:
             dry_run=False,
             api_key="k",
             private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         ),
         submitter=_submitter,
     )
@@ -91,6 +161,40 @@ def test_executor_live_canary_submits_via_submitter() -> None:
     assert result.status == "submitted"
     assert result.order_id == "ord-123"
     assert called_payload["token_id"] == "token-1"
+
+
+def test_executor_passes_limit_price_to_submitter_payload() -> None:
+    called_payload = {}
+
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        called_payload.update(payload)
+        return {"order_id": "ord-limit"}
+
+    result = execute_live_order(
+        ExecutionRequest(
+            market_id="m-safe",
+            token_id="token-1",
+            side="sell",
+            notional=1.0,
+            client_order_id="cid-limit",
+            limit_price=0.42,
+        ),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submitter,
+        balance_checker=lambda request: (),
+    )
+
+    assert result.submitted is True
+    assert called_payload["limit_price"] == pytest.approx(0.42)
 
 
 def test_executor_blocks_missing_token_id_in_live_canary() -> None:
@@ -103,12 +207,140 @@ def test_executor_blocks_missing_token_id_in_live_canary() -> None:
                 notional=2.0,
                 client_order_id="cid-1",
             ),
-            config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p"),
+            config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
         )
 
         assert result.submitted is False
         assert result.status == "blocked"
         assert "token_id_missing" in result.reasons
+
+
+def test_executor_blocks_invalid_side_before_submit() -> None:
+    submit_calls = {"n": 0}
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        return {"status": "open"}
+
+    result = execute_live_order(
+        ExecutionRequest(
+            market_id="m-safe",
+            token_id="token-1",
+            side="hold",
+            notional=2.0,
+            client_order_id="cid-1",
+        ),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("trade_side_invalid",)
+    assert submit_calls["n"] == 0
+
+
+def test_executor_blocks_when_inventory_check_fails_before_submit() -> None:
+    submit_calls = {"n": 0}
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        ExecutionRequest(
+            market_id="m-safe",
+            token_id="token-1",
+            side="sell",
+            notional=2.0,
+            client_order_id="cid-1",
+        ),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        balance_checker=lambda request: ("conditional_token_balance_insufficient",),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("conditional_token_balance_insufficient",)
+    assert submit_calls["n"] == 0
+
+
+def test_executor_blocks_invalid_notional_before_submit() -> None:
+    for raw_notional in (0.0, -1.0, float("nan"), float("inf")):
+        submit_calls = {"n": 0}
+
+        def _submit(payload: dict[str, object]) -> dict[str, object]:
+            submit_calls["n"] += 1
+            return {"order_id": "ord-unexpected"}
+
+        result = execute_live_order(
+            ExecutionRequest(
+                market_id="m-safe",
+                token_id="token-1",
+                side="buy",
+                notional=raw_notional,
+                client_order_id="cid-1",
+            ),
+            config=PolymarketExecutionConfig(
+                enabled=True,
+                mode="live_canary",
+                dry_run=False,
+                api_key="k",
+                private_key="p",
+                passphrase="pp",
+                address="0x1111111111111111111111111111111111111111",
+                l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            ),
+            submitter=_submit,
+        )
+
+        assert result.submitted is False
+        assert result.status == "blocked"
+        assert "order_notional_invalid" in result.reasons
+        assert submit_calls["n"] == 0
+
+
+def test_executor_live_canary_requires_l1_signer_key_when_not_dry_run() -> None:
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+        ),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("credentials_missing",)
 
 
 def test_executor_uses_default_submitter_builder_when_not_injected(monkeypatch) -> None:
@@ -127,7 +359,8 @@ def test_executor_uses_default_submitter_builder_when_not_injected(monkeypatch) 
 
     result = execute_live_order(
         _request(),
-        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p"),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
     )
 
     assert result.submitted is True
@@ -146,7 +379,8 @@ def test_executor_reconciles_submitted_order_status() -> None:
 
     result = execute_live_order(
         _request(),
-        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p"),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
         submitter=_submit,
         reconciler=_reconcile,
     )
@@ -158,22 +392,27 @@ def test_executor_reconciles_submitted_order_status() -> None:
 
 
 def test_build_polymarket_submitter_sets_idempotency_header() -> None:
-    captured: dict[str, object] = {}
+    calls: list[tuple[str, str, dict[str, str], str | None]] = []
 
     def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
-        captured["method"] = method
-        captured["url"] = url
-        captured["headers"] = headers
-        captured["body"] = body.decode("utf-8") if body else None
-        captured["timeout"] = timeout
-        return {"order_id": "ord-9"}
+        payload = body.decode("utf-8") if body else None
+        calls.append((method, url, headers, payload))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            return {"order_id": "ord-9"}
+        raise AssertionError(f"unexpected request {method} {url}")
 
     submitter = build_polymarket_submitter(
         PolymarketSubmitterConfig(
             clob_base="https://clob.polymarket.com",
             api_key="api-k",
             private_key="pk-k",
+            passphrase="pass-k",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
             requester=_requester,
+            client_factory=_fake_client_factory,
         )
     )
 
@@ -188,13 +427,16 @@ def test_build_polymarket_submitter_sets_idempotency_header() -> None:
     )
 
     assert response["order_id"] == "ord-9"
-    assert captured["method"] == "POST"
-    assert str(captured["url"]).endswith("/orders")
-    headers = captured["headers"]
+    assert calls[0][0] == "GET"
+    assert calls[1][0] == "POST"
+    assert calls[1][1].endswith("/order")
+    headers = calls[1][2]
     assert headers["X-Idempotency-Key"] == "cid-xyz"
-    assert headers["POLYMARKET-API-KEY"] == "api-k"
-    assert headers["POLYMARKET-TIMESTAMP"]
-    assert headers["POLYMARKET-SIGNATURE"]
+    assert headers["POLY_API_KEY"] == "api-k"
+    assert headers["POLY_TIMESTAMP"]
+    assert headers["POLY_SIGNATURE"]
+    assert headers["POLY_PASSPHRASE"] == "pass-k"
+    assert headers["POLY_ADDRESS"] == "0x1111111111111111111111111111111111111111"
     assert "POLYMARKET-PRIVATE-KEY" not in headers
 
 
@@ -207,7 +449,8 @@ def test_executor_keeps_submission_but_marks_reconcile_error() -> None:
 
     result = execute_live_order(
         _request(),
-        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p"),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
         submitter=_submit,
         reconciler=_reconcile,
     )
@@ -220,11 +463,14 @@ def test_executor_keeps_submission_but_marks_reconcile_error() -> None:
 
 
 def test_build_polymarket_submitter_retries_transient_failures() -> None:
-    calls = {"n": 0}
+    calls = {"post": 0, "get": 0}
 
     def _flaky_requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
-        calls["n"] += 1
-        if calls["n"] < 3:
+        if method == "GET":
+            calls["get"] += 1
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        calls["post"] += 1
+        if calls["post"] < 3:
             raise RuntimeError("transient")
         return {"order_id": "ord-retry"}
 
@@ -232,7 +478,11 @@ def test_build_polymarket_submitter_retries_transient_failures() -> None:
         PolymarketSubmitterConfig(
             api_key="api-k",
             private_key="pk-k",
+            passphrase="pass-k",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
             requester=_flaky_requester,
+            client_factory=_fake_client_factory,
             submit_max_attempts=3,
             submit_backoff_seconds=0.0,
         )
@@ -248,13 +498,15 @@ def test_build_polymarket_submitter_retries_transient_failures() -> None:
     response = submitter(payload)
 
     assert response["order_id"] == "ord-retry"
-    assert calls["n"] == 3
+    assert calls == {"get": 1, "post": 3}
 
 
 def test_build_polymarket_submitter_adds_signature_headers() -> None:
     captured: dict[str, object] = {}
 
     def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET":
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
         captured["headers"] = headers
         return {"order_id": "ord-signed"}
 
@@ -262,7 +514,11 @@ def test_build_polymarket_submitter_adds_signature_headers() -> None:
         PolymarketSubmitterConfig(
             api_key="api-k",
             private_key="pk-k",
+            passphrase="pass-k",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
             requester=_requester,
+            client_factory=_fake_client_factory,
             timestamp_provider=lambda: 1700000000,
         )
     )
@@ -278,9 +534,11 @@ def test_build_polymarket_submitter_adds_signature_headers() -> None:
     )
 
     headers = captured["headers"]
-    assert headers["POLYMARKET-API-KEY"] == "api-k"
-    assert headers["POLYMARKET-TIMESTAMP"] == "1700000000"
-    assert headers["POLYMARKET-SIGNATURE"]
+    assert headers["POLY_API_KEY"] == "api-k"
+    assert headers["POLY_TIMESTAMP"] == "1700000000"
+    assert headers["POLY_SIGNATURE"]
+    assert headers["POLY_PASSPHRASE"] == "pass-k"
+    assert headers["POLY_ADDRESS"] == "0x1111111111111111111111111111111111111111"
     assert "POLYMARKET-PRIVATE-KEY" not in headers
 
 
@@ -298,6 +556,9 @@ def test_executor_trips_burst_kill_switch_after_repeated_errors() -> None:
         dry_run=False,
         api_key="k",
         private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         error_burst_limit=2,
     )
 
@@ -315,11 +576,15 @@ def test_executor_trips_burst_kill_switch_after_repeated_errors() -> None:
 def test_submitter_uses_separate_retry_policies_for_submit_and_reconcile() -> None:
     submit_calls = {"n": 0}
     reconcile_calls = {"n": 0}
+    market_calls = {"n": 0}
 
     def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
         if method == "POST":
             submit_calls["n"] += 1
             return {"order_id": "ord-ok"}
+        if url.endswith("/markets/m-safe"):
+            market_calls["n"] += 1
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
         reconcile_calls["n"] += 1
         if reconcile_calls["n"] < 4:
             raise RuntimeError("reconcile transient")
@@ -328,7 +593,11 @@ def test_submitter_uses_separate_retry_policies_for_submit_and_reconcile() -> No
     cfg = PolymarketSubmitterConfig(
         api_key="api-k",
         private_key="pk-k",
+        passphrase="pass-k",
+        address="0x1111111111111111111111111111111111111111",
+        l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         requester=_requester,
+        client_factory=_fake_client_factory,
         submit_max_attempts=1,
         reconcile_max_attempts=4,
         submit_backoff_seconds=0.0,
@@ -351,6 +620,7 @@ def test_submitter_uses_separate_retry_policies_for_submit_and_reconcile() -> No
     assert submit_resp["order_id"] == "ord-ok"
     assert reconcile_resp["status"] == "open"
     assert submit_calls["n"] == 1
+    assert market_calls["n"] == 1
     assert reconcile_calls["n"] == 4
 
 
@@ -360,13 +630,46 @@ def test_executor_surfaces_error_taxonomy_reason_from_submitter() -> None:
 
     result = execute_live_order(
         _request(),
-        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p"),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
         submitter=_submitter,
     )
 
     assert result.submitted is False
     assert result.status == "error"
     assert "submit_rate_limited" in result.reasons
+
+
+def test_executor_treats_min_order_size_failure_as_pre_submit_block() -> None:
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        raise SubmitterRequestError(kind="order_size_below_minimum", retriable=False)
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
+        submitter=_submitter,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("order_size_below_minimum",)
+
+
+def test_executor_treats_book_lookup_failures_as_pre_submit_block() -> None:
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        raise SubmitterRequestError(kind="book_unavailable", retriable=False)
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
+        submitter=_submitter,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("book_unavailable",)
 
 
 def test_executor_auto_cooldown_untrips_after_window() -> None:
@@ -377,6 +680,9 @@ def test_executor_auto_cooldown_untrips_after_window() -> None:
         dry_run=False,
         api_key="k",
         private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         error_burst_limit=2,
         error_cooldown_seconds=60.0,
     )
@@ -430,6 +736,9 @@ def test_executor_tracks_submit_and_reconcile_streaks_separately() -> None:
         dry_run=False,
         api_key="k",
         private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         error_burst_limit=5,
     )
 

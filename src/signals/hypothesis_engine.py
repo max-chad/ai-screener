@@ -12,6 +12,27 @@ class HypothesisRule:
     family: str
     market_id: str
     token_id: str
+    market_slug: str
+    question: str
+    rules_text: str
+    resolution_source: str
+    end_date: str
+    event_id: str
+    event_slug: str
+    event_title: str
+    neg_risk: bool
+    neg_risk_augmented: bool
+    semantic_risk_score: float
+    semantic_risk_level: str
+    semantic_risk_flags: tuple[str, ...]
+    semantic_risk_blocked: bool
+    claim_cluster_id: str
+    claim_graph_peer_count: int
+    claim_graph_peer_market_ids: tuple[str, ...]
+    claim_graph_flags: tuple[str, ...]
+    claim_relation_count: int
+    claim_relation_peer_market_ids: tuple[str, ...]
+    claim_relation_types: tuple[str, ...]
     trade_side: str
     signal_strength: float
     reference_price: float
@@ -136,6 +157,27 @@ def _append_rule(
             family=family,
             market_id=feature.market_id,
             token_id=feature.token_id,
+            market_slug=feature.market_slug,
+            question=feature.question,
+            rules_text=feature.rules_text,
+            resolution_source=feature.resolution_source,
+            end_date=feature.end_date,
+            event_id=feature.event_id,
+            event_slug=feature.event_slug,
+            event_title=feature.event_title,
+            neg_risk=feature.neg_risk,
+            neg_risk_augmented=feature.neg_risk_augmented,
+            semantic_risk_score=feature.semantic_risk_score,
+            semantic_risk_level=feature.semantic_risk_level,
+            semantic_risk_flags=feature.semantic_risk_flags,
+            semantic_risk_blocked=feature.semantic_risk_blocked,
+            claim_cluster_id=feature.claim_cluster_id,
+            claim_graph_peer_count=feature.claim_graph_peer_count,
+            claim_graph_peer_market_ids=feature.claim_graph_peer_market_ids,
+            claim_graph_flags=feature.claim_graph_flags,
+            claim_relation_count=feature.claim_relation_count,
+            claim_relation_peer_market_ids=feature.claim_relation_peer_market_ids,
+            claim_relation_types=feature.claim_relation_types,
             trade_side=_infer_trade_side(family, feature),
             signal_strength=_signal_strength(family, feature, thresholds=thresholds),
             reference_price=float(feature.reference_price or 0.0),
@@ -292,6 +334,27 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "family": h.family,
             "market_id": h.market_id,
             "token_id": h.token_id,
+            "slug": h.market_slug,
+            "question": h.question,
+            "rules_text": h.rules_text,
+            "resolution_source": h.resolution_source,
+            "end_date": h.end_date,
+            "event_id": h.event_id,
+            "event_slug": h.event_slug,
+            "event_title": h.event_title,
+            "neg_risk": h.neg_risk,
+            "neg_risk_augmented": h.neg_risk_augmented,
+            "semantic_risk_score": h.semantic_risk_score,
+            "semantic_risk_level": h.semantic_risk_level,
+            "semantic_risk_flags": list(h.semantic_risk_flags),
+            "semantic_risk_blocked": h.semantic_risk_blocked,
+            "claim_cluster_id": h.claim_cluster_id,
+            "claim_graph_peer_count": h.claim_graph_peer_count,
+            "claim_graph_peer_market_ids": list(h.claim_graph_peer_market_ids),
+            "claim_graph_flags": list(h.claim_graph_flags),
+            "claim_relation_count": h.claim_relation_count,
+            "claim_relation_peer_market_ids": list(h.claim_relation_peer_market_ids),
+            "claim_relation_types": list(h.claim_relation_types),
             "trade_side": h.trade_side,
             "signal_strength": h.signal_strength,
             "reference_price": h.reference_price,
