@@ -135,6 +135,10 @@ class _StructuralOpportunityContext:
     trade_template: str = ""
     anchor_market_ids: tuple[str, ...] = ()
     net_edge_bps: float = 0.0
+    pair_id: str = ""
+    leg_plan: tuple[dict[str, str], ...] = ()
+    pair_notional_hint: float = 0.0
+    pair_cost_floor_bps: float = 0.0
 
 
 
@@ -479,6 +483,39 @@ def _score_from_net_edge(net_edge_bps: float) -> float:
 
 
 
+def _build_structural_pair_id(template: str, anchor_market_ids: tuple[str, ...]) -> str:
+    normalized_anchors = tuple(sorted(str(token).strip() for token in anchor_market_ids if str(token).strip()))
+    if not template or len(normalized_anchors) < 2:
+        return ""
+    return f"structural_pair:{template}:{':'.join(normalized_anchors)}"
+
+
+
+def _build_structural_leg_plan(template: str, anchor_market_ids: tuple[str, ...]) -> tuple[dict[str, str], ...]:
+    if template == "sell_rich_buy_cheap" or template == "sell_strict_buy_loose":
+        if len(anchor_market_ids) < 2:
+            return ()
+        return (
+            {"market_id": anchor_market_ids[0], "action": "sell", "role": "primary"},
+            {"market_id": anchor_market_ids[1], "action": "buy", "role": "hedge"},
+        )
+    if template == "sell_complementary_bundle":
+        normalized_anchors = tuple(sorted(str(token).strip() for token in anchor_market_ids if str(token).strip()))
+        if len(normalized_anchors) < 2:
+            return ()
+        return tuple(
+            {"market_id": market_id, "action": "sell", "role": "bundle_leg"}
+            for market_id in normalized_anchors
+        )
+    return ()
+
+
+
+def _pair_notional_hint(template: str) -> float:
+    return 2.0 if template else 0.0
+
+
+
 def _prefer_opportunity_candidate(
     current: _StructuralOpportunityContext,
     candidate: _StructuralOpportunityContext,
@@ -525,15 +562,21 @@ def _build_structural_opportunity(
             if gap_bps <= 0.0:
                 continue
             net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
+            anchor_market_ids = tuple(sorted((feature.market_id, peer_id)))
+            trade_template = "sell_complementary_bundle"
             candidate = _StructuralOpportunityContext(
                 gap_bps=gap_bps,
                 gap_peer_market_ids=(peer_id,),
                 dislocation_case="complement_overround",
                 dislocation_summary="conflicting claims sum above 100%",
                 opportunity_score=_score_from_net_edge(net_edge_bps),
-                trade_template="sell_complementary_bundle",
-                anchor_market_ids=(feature.market_id, peer_id),
+                trade_template=trade_template,
+                anchor_market_ids=anchor_market_ids,
                 net_edge_bps=net_edge_bps,
+                pair_id=_build_structural_pair_id(trade_template, anchor_market_ids),
+                leg_plan=_build_structural_leg_plan(trade_template, anchor_market_ids),
+                pair_notional_hint=_pair_notional_hint(trade_template),
+                pair_cost_floor_bps=execution_cost_bps,
             )
             best = _prefer_opportunity_candidate(best, candidate)
             continue
@@ -545,15 +588,21 @@ def _build_structural_opportunity(
             net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
             case = "equivalent_price_gap" if relation_type == "exact_equivalent" else "near_equivalent_price_gap"
             summary = "equivalent claim priced above peer" if relation_type == "exact_equivalent" else "near-equivalent claim priced above peer"
+            trade_template = "sell_rich_buy_cheap"
+            anchor_market_ids = (feature.market_id, peer_id)
             candidate = _StructuralOpportunityContext(
                 gap_bps=gap_bps,
                 gap_peer_market_ids=(peer_id,),
                 dislocation_case=case,
                 dislocation_summary=summary,
                 opportunity_score=_score_from_net_edge(net_edge_bps),
-                trade_template="sell_rich_buy_cheap",
-                anchor_market_ids=(feature.market_id, peer_id),
+                trade_template=trade_template,
+                anchor_market_ids=anchor_market_ids,
                 net_edge_bps=net_edge_bps,
+                pair_id=_build_structural_pair_id(trade_template, anchor_market_ids),
+                leg_plan=_build_structural_leg_plan(trade_template, anchor_market_ids),
+                pair_notional_hint=_pair_notional_hint(trade_template),
+                pair_cost_floor_bps=execution_cost_bps,
             )
             best = _prefer_opportunity_candidate(best, candidate)
             continue
@@ -585,15 +634,21 @@ def _build_structural_opportunity(
         if gap_bps <= 0.0:
             continue
         net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
+        trade_template = "sell_strict_buy_loose"
+        anchor_market_ids = (feature.market_id, peer_id)
         candidate = _StructuralOpportunityContext(
             gap_bps=gap_bps,
             gap_peer_market_ids=(peer_id,),
             dislocation_case=case,
             dislocation_summary=summary,
             opportunity_score=_score_from_net_edge(net_edge_bps),
-            trade_template="sell_strict_buy_loose",
-            anchor_market_ids=(feature.market_id, peer_id),
+            trade_template=trade_template,
+            anchor_market_ids=anchor_market_ids,
             net_edge_bps=net_edge_bps,
+            pair_id=_build_structural_pair_id(trade_template, anchor_market_ids),
+            leg_plan=_build_structural_leg_plan(trade_template, anchor_market_ids),
+            pair_notional_hint=_pair_notional_hint(trade_template),
+            pair_cost_floor_bps=execution_cost_bps,
         )
         best = _prefer_opportunity_candidate(best, candidate)
     return best
@@ -710,6 +765,10 @@ def _append_monitor_row(
             "structural_trade_template": opportunity.trade_template,
             "structural_anchor_market_ids": list(opportunity.anchor_market_ids),
             "structural_net_edge_bps": opportunity.net_edge_bps,
+            "structural_pair_id": opportunity.pair_id,
+            "structural_leg_plan": [dict(leg) for leg in opportunity.leg_plan],
+            "structural_pair_notional_hint": opportunity.pair_notional_hint,
+            "structural_pair_cost_floor_bps": opportunity.pair_cost_floor_bps,
             "rule": {
                 "all": [
                     {"feature": "claim_relation_type", "op": "==", "value": relation_type},

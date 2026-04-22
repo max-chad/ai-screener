@@ -281,8 +281,19 @@ def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivale
     assert rich_row["structural_anchor_market_ids"] == ["m-rich", "m-cheap"]
     assert rich_row["structural_net_edge_bps"] > 0.0
     assert rich_row["structural_opportunity_rank"] == 1
+    assert rich_row["structural_pair_id"] == "structural_pair:sell_rich_buy_cheap:m-cheap:m-rich"
+    assert rich_row["structural_leg_plan"] == [
+        {"market_id": "m-rich", "action": "sell", "role": "primary"},
+        {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+    ]
+    assert rich_row["structural_pair_notional_hint"] == 2.0
+    assert rich_row["structural_pair_cost_floor_bps"] == 21.0
     assert cheap_row["structural_trade_template"] == ""
     assert cheap_row["structural_net_edge_bps"] == 0.0
+    assert cheap_row["structural_pair_id"] == ""
+    assert cheap_row["structural_leg_plan"] == []
+    assert cheap_row["structural_pair_notional_hint"] == 0.0
+    assert cheap_row["structural_pair_cost_floor_bps"] == 0.0
 
     subset_features = annotate_structural_relations(
         [
@@ -318,6 +329,13 @@ def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivale
     assert strict_row["structural_trade_template"] == "sell_strict_buy_loose"
     assert strict_row["structural_anchor_market_ids"] == ["m-50", "m-25"]
     assert strict_row["structural_net_edge_bps"] > 0.0
+    assert strict_row["structural_pair_id"] == "structural_pair:sell_strict_buy_loose:m-25:m-50"
+    assert strict_row["structural_leg_plan"] == [
+        {"market_id": "m-50", "action": "sell", "role": "primary"},
+        {"market_id": "m-25", "action": "buy", "role": "hedge"},
+    ]
+    assert strict_row["structural_pair_notional_hint"] == 2.0
+    assert strict_row["structural_pair_cost_floor_bps"] == 27.0
     assert loose_row["structural_trade_template"] == ""
     assert loose_row["structural_net_edge_bps"] == 0.0
 
@@ -358,5 +376,14 @@ def test_generate_structural_monitor_rows_adds_sell_bundle_template_for_compleme
     assert cut_row["structural_trade_template"] == "sell_complementary_bundle"
     assert cut_row["structural_anchor_market_ids"] == ["m-cut", "m-hold"]
     assert cut_row["structural_net_edge_bps"] > 0.0
+    assert cut_row["structural_pair_id"] == "structural_pair:sell_complementary_bundle:m-cut:m-hold"
+    assert cut_row["structural_leg_plan"] == [
+        {"market_id": "m-cut", "action": "sell", "role": "bundle_leg"},
+        {"market_id": "m-hold", "action": "sell", "role": "bundle_leg"},
+    ]
+    assert cut_row["structural_pair_notional_hint"] == 2.0
+    assert cut_row["structural_pair_cost_floor_bps"] == 21.0
     assert hold_row["structural_trade_template"] == "sell_complementary_bundle"
     assert hold_row["structural_net_edge_bps"] > 0.0
+    assert hold_row["structural_pair_id"] == cut_row["structural_pair_id"]
+    assert hold_row["structural_leg_plan"] == cut_row["structural_leg_plan"]

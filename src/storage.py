@@ -66,6 +66,10 @@ class DecisionJournalEntry:
     structural_trade_template: str = ""
     structural_anchor_market_ids: str = ""
     structural_net_edge_bps: float = 0.0
+    structural_pair_id: str = ""
+    structural_leg_plan: str = ""
+    structural_pair_notional_hint: float = 0.0
+    structural_pair_cost_floor_bps: float = 0.0
 
 
 @dataclass(slots=True)
@@ -209,6 +213,10 @@ class JsonlStorage:
                 structural_trade_template=str(row.get("structural_trade_template", "")),
                 structural_anchor_market_ids=str(row.get("structural_anchor_market_ids", "")),
                 structural_net_edge_bps=float(row.get("structural_net_edge_bps", 0.0) or 0.0),
+                structural_pair_id=str(row.get("structural_pair_id", "")),
+                structural_leg_plan=str(row.get("structural_leg_plan", "")),
+                structural_pair_notional_hint=float(row.get("structural_pair_notional_hint", 0.0) or 0.0),
+                structural_pair_cost_floor_bps=float(row.get("structural_pair_cost_floor_bps", 0.0) or 0.0),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue

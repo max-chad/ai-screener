@@ -68,6 +68,10 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 structural_trade_template="sell_strict_buy_loose",
                 structural_anchor_market_ids="m1,m2",
                 structural_net_edge_bps=1074.0,
+                structural_pair_id="structural_pair:sell_strict_buy_loose:m1:m2",
+                structural_leg_plan='[{"action":"sell","market_id":"m1","role":"primary"},{"action":"buy","market_id":"m2","role":"hedge"}]',
+                structural_pair_notional_hint=2.0,
+                structural_pair_cost_floor_bps=26.0,
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -136,3 +140,7 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].structural_trade_template == "sell_strict_buy_loose"
     assert restored_cycle[0].structural_anchor_market_ids == "m1,m2"
     assert restored_cycle[0].structural_net_edge_bps == 1074.0
+    assert restored_cycle[0].structural_pair_id == "structural_pair:sell_strict_buy_loose:m1:m2"
+    assert restored_cycle[0].structural_leg_plan == '[{"action":"sell","market_id":"m1","role":"primary"},{"action":"buy","market_id":"m2","role":"hedge"}]'
+    assert restored_cycle[0].structural_pair_notional_hint == 2.0
+    assert restored_cycle[0].structural_pair_cost_floor_bps == 26.0

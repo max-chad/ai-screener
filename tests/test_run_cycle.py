@@ -1421,6 +1421,13 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 "structural_trade_template": "sell_rich_buy_cheap",
                 "structural_anchor_market_ids": ["m-rich", "m-cheap"],
                 "structural_net_edge_bps": 879.0,
+                "structural_pair_id": "structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
+                "structural_leg_plan": [
+                    {"market_id": "m-rich", "action": "sell", "role": "primary"},
+                    {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+                ],
+                "structural_pair_notional_hint": 2.0,
+                "structural_pair_cost_floor_bps": 21.0,
                 "rule": [],
             }
         ]
@@ -1440,6 +1447,7 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
     summary = run_single_cycle(config)
 
     assert summary["structural_trade_template_counts"] == {"sell_rich_buy_cheap": 1}
+    assert summary["structural_pair_candidates"] == 1
     assert summary["structural_opportunity_top_candidates"] == [
         {
             "row_id": "structural_exact_equivalent_monitor:m-rich",
@@ -1453,5 +1461,12 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             "template": "sell_rich_buy_cheap",
             "anchor_market_ids": ["m-rich", "m-cheap"],
             "net_edge_bps": 879.0,
+            "pair_id": "structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
+            "leg_plan": [
+                {"market_id": "m-rich", "action": "sell", "role": "primary"},
+                {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+            ],
+            "pair_notional_hint": 2.0,
+            "pair_cost_floor_bps": 21.0,
         }
     ]

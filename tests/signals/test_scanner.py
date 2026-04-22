@@ -581,3 +581,10 @@ def test_scanner_wires_pair_trade_templates_for_structural_monitor_rows() -> Non
     assert row["structural_trade_template"] == "sell_rich_buy_cheap"
     assert row["structural_anchor_market_ids"] == ["m-rich", "m-cheap"]
     assert row["structural_net_edge_bps"] > 0.0
+    assert row["structural_pair_id"] == "structural_pair:sell_rich_buy_cheap:m-cheap:m-rich"
+    assert row["structural_leg_plan"] == [
+        {"market_id": "m-rich", "action": "sell", "role": "primary"},
+        {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+    ]
+    assert row["structural_pair_notional_hint"] == 2.0
+    assert row["structural_pair_cost_floor_bps"] > 0.0

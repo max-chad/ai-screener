@@ -400,6 +400,15 @@ def _build_hypotheses(
                         str(token).strip() for token in row.get("structural_anchor_market_ids", []) if str(token).strip()
                     ),
                     "structural_net_edge_bps": str(_safe_float(row.get("structural_net_edge_bps", 0.0), 0.0)),
+                    "structural_pair_id": str(row.get("structural_pair_id", "")),
+                    "structural_leg_plan": json.dumps(
+                        row.get("structural_leg_plan", []),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    ),
+                    "structural_pair_notional_hint": str(_safe_float(row.get("structural_pair_notional_hint", 0.0), 0.0)),
+                    "structural_pair_cost_floor_bps": str(_safe_float(row.get("structural_pair_cost_floor_bps", 0.0), 0.0)),
                     "order_notional": "2",
                     "decision_ts": str(decision_ts),
                 },
@@ -842,6 +851,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 }
             )
         },
+        "structural_pair_candidates": sum(
+            1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_id", "")).strip()
+        ),
         "structural_opportunity_max_score": max(
             [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
             default=0.0,
@@ -867,6 +879,18 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     if str(token).strip()
                 ],
                 "net_edge_bps": _safe_float(row.get("structural_net_edge_bps", 0.0), 0.0),
+                "pair_id": str(row.get("structural_pair_id", "")),
+                "leg_plan": [
+                    {
+                        "market_id": str(leg.get("market_id", "")).strip(),
+                        "action": str(leg.get("action", "")).strip(),
+                        "role": str(leg.get("role", "")).strip(),
+                    }
+                    for leg in row.get("structural_leg_plan", [])
+                    if isinstance(leg, dict)
+                ],
+                "pair_notional_hint": _safe_float(row.get("structural_pair_notional_hint", 0.0), 0.0),
+                "pair_cost_floor_bps": _safe_float(row.get("structural_pair_cost_floor_bps", 0.0), 0.0),
             }
             for row in sorted(
                 [
