@@ -33,6 +33,7 @@ from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
 from src.forecast.coverage import summarize_forecast_coverage
 from src.forecast.dataset import build_forecast_training_samples
+from src.forecast.scorecards import build_forecast_scorecards
 from src.semantics.dspy_cache import JsonFileDSPyCache
 from src.semantics.dspy_pipeline import DSPySemanticPipeline
 from src.signals.scanner import InefficiencyScanner
@@ -957,6 +958,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         concentration_threshold=0.7,
     )
     forecast_min_train_size = max(4, int(_safe_float(config.feedback_min_samples, 3.0)) * 2)
+    forecast_scorecard_summary = build_forecast_scorecards(
+        historical_forecast_samples,
+        min_rows_per_slice=3,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+    )
     forecast_eval_by_horizon: dict[str, dict[str, object]] = {}
     for horizon in historical_forecast_horizons:
         horizon_samples = [sample for sample in historical_forecast_samples if sample.horizon == horizon]
@@ -1542,6 +1550,32 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_coverage_dominant_family_share": round(forecast_coverage_summary.dominant_family_share, 6),
         "forecast_coverage_dominant_market": forecast_coverage_summary.dominant_market,
         "forecast_coverage_dominant_market_share": round(forecast_coverage_summary.dominant_market_share, 6),
+        "forecast_scorecards": [
+            {
+                "family": scorecard.family,
+                "horizon": str(scorecard.horizon),
+                "rows": scorecard.rows,
+                "accepted": scorecard.evaluation.accepted,
+                "mean_baseline_brier": scorecard.evaluation.mean_baseline_brier,
+                "mean_hybrid_brier": scorecard.evaluation.mean_hybrid_brier,
+                "mean_baseline_log_loss": scorecard.evaluation.mean_baseline_log_loss,
+                "mean_hybrid_log_loss": scorecard.evaluation.mean_hybrid_log_loss,
+                "mean_baseline_net_pnl_bps": scorecard.evaluation.mean_baseline_net_pnl_bps,
+                "mean_hybrid_net_pnl_bps": scorecard.evaluation.mean_hybrid_net_pnl_bps,
+            }
+            for scorecard in forecast_scorecard_summary.scorecards
+        ],
+        "forecast_scorecard_accepted_segments": list(forecast_scorecard_summary.accepted_segment_keys),
+        "forecast_scorecard_rejected_segments": list(forecast_scorecard_summary.rejected_segment_keys),
+        "forecast_scorecard_skipped_slices": [
+            {
+                "family": skipped.family,
+                "horizon": str(skipped.horizon),
+                "rows": skipped.rows,
+                "reason": skipped.reason,
+            }
+            for skipped in forecast_scorecard_summary.skipped_slices
+        ],
         "forecast_eval_primary_horizon": forecast_eval_primary_horizon,
         "forecast_eval": forecast_eval,
         "forecast_eval_by_horizon": forecast_eval_by_horizon or None,

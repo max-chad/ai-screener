@@ -445,6 +445,17 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         {"family": "positive_family", "horizon": "3", "rows": 2},
     ]
     assert summary["forecast_coverage_warning_codes"] == ["sparse_family_horizon_slice"]
+    assert {(card["family"], card["horizon"], card["rows"]) for card in summary["forecast_scorecards"]} == {
+        ("negative_family", "1", 4),
+        ("negative_family", "2", 3),
+        ("positive_family", "1", 4),
+        ("positive_family", "2", 3),
+    }
+    assert summary["forecast_scorecard_skipped_slices"] == [
+        {"family": "negative_family", "horizon": "3", "rows": 2, "reason": "insufficient_rows"},
+        {"family": "positive_family", "horizon": "3", "rows": 2, "reason": "insufficient_rows"},
+    ]
+    assert len(summary["forecast_scorecard_accepted_segments"] + summary["forecast_scorecard_rejected_segments"]) == 4
     assert summary["forecast_eval_primary_horizon"] == "2"
     assert summary["forecast_eval"] is not None
     assert summary["forecast_eval"]["accepted"] is True
