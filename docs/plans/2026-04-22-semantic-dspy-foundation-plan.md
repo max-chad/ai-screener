@@ -200,36 +200,39 @@ Completed increments already merged into the active semantic-foundation PR branc
 - generalized structural bundle composition telemetry (`composition_mode`, `composition_leg_count`, `composition_market_ids`) for multi-market complementary sets,
 - admissible sub-basket search telemetry (`search_leg_count`, `search_market_ids`, `excluded_market_ids`, `selection_reason`, `admissible_combination_count`) for cross-leg complementary composition search,
 - bundle-vs-subset comparison telemetry (`comparison_mode`, reference composition fields, score/notional/edge deltas, degraded-market ids, comparison reasons) for mixed-depth complementary execution tradeoffs,
-- generalized stress-driver diagnostics (`stress_leg_market_ids`, `stress_driver_reasons`, reference stress attribution) plus cycle-level comparison/stress aggregation telemetry for repeated degraded-leg patterns.
+- generalized stress-driver diagnostics (`stress_leg_market_ids`, `stress_driver_reasons`, reference stress attribution) plus cycle-level comparison/stress aggregation telemetry for repeated degraded-leg patterns,
+- Wave 5 bootstrap forecast modules (`src/forecast/features.py`, `src/forecast/hybrid_model.py`, `src/validation/forecast_eval.py`) for deterministic residual modeling over market priors,
+- walk-forward offline forecast evaluation hooks in `src/validation/backtester.py`,
+- feedback snapshot helpers in `src/validation/feedback.py` for reusing family/market priors inside forecast feature extraction.
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Remaining Wave 4 work is now relatively small and mostly operational: runtime deployment alignment, artifact/dashboard consumption, and any follow-on telemetry polish discovered during live shadow usage.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 has now started in an offline-only way: deterministic forecast feature extraction, market-prior residual hybrid-model scaffolding, and walk-forward evaluation utilities exist, but they still stay completely outside runtime promotion and live submit decisions.
 
 ---
 
-## Immediate next execution slice — Wave 5 bootstrap: forecast feature substrate and offline evaluation scaffold
+## Immediate next execution slice — Wave 5 continuation: label plumbing and artifactized offline forecast eval
 
 Files:
-- Create: `src/forecast/features.py`
-- Create: `src/forecast/hybrid_model.py`
-- Create: `src/validation/forecast_eval.py`
+- Create: `src/forecast/dataset.py`
 - Modify: `src/validation/backtester.py`
 - Modify: `src/validation/feedback.py`
-- Create/update tests: `tests/forecast/test_hybrid_model.py`, `tests/validation/test_forecast_eval.py`, `tests/validation/test_backtester.py`, `tests/validation/test_feedback.py`
+- Modify: `src/storage.py`
+- Modify: `src/run_cycle.py`
+- Create/update tests: `tests/forecast/test_dataset.py`, `tests/validation/test_backtester.py`, `tests/validation/test_feedback.py`, `tests/test_run_cycle.py`, `tests/test_storage_jsonl.py`
 
 Objective:
-- Start Wave 5 without touching runtime promotion logic.
-- Add offline-only market-prior residual feature extraction and evaluation scaffolding.
-- Keep all forecast/model outputs out of the live path until out-of-sample benefit is proven.
+- Move Wave 5 from synthetic/offline scaffolding toward deterministic historical dataset reconstruction.
+- Build forecast training rows from journaled decisions plus stored scan/artifact context.
+- Emit artifact-level offline eval summaries without changing runtime promotion logic.
 
 Required outputs for this slice:
-- deterministic forecast feature schema tied to existing semantic + microstructure metadata
-- baseline hybrid model scaffold that is explicitly offline-only
-- walk-forward style evaluation/reporting hooks for comparing against market-price baseline
+- deterministic forecast dataset rows tied back to journal/storage history
+- artifact-visible baseline vs hybrid eval summaries
+- reproducible label plumbing for walk-forward tests over stored historical inputs
 
 Rules for this slice:
 - No live-submit path changes.
@@ -238,5 +241,5 @@ Rules for this slice:
 - All new evaluation stays reproducible from stored historical data.
 
 Exit criteria:
-- Forecast modules exist with tests and can run offline evaluation against stored/historical inputs.
-- The repo can quantify whether forecast residual modeling beats a simple market baseline before any runtime integration.
+- Forecast dataset generation works against stored history and passes deterministic tests.
+- Artifacts can surface offline baseline-vs-hybrid results without affecting live/runtime decisions.
