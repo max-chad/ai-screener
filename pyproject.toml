@@ -8,6 +8,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+dev = [
+    "pytest>=8,<10",
+    "ruff>=0.15,<0.16",
+]
 semantic = [
     "dspy>=2.6,<3",
     "openai>=1,<2",
