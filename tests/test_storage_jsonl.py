@@ -51,6 +51,10 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 claim_graph_peer_count=1,
                 claim_graph_peer_market_ids="m2",
                 claim_graph_relation_types="exact_equivalent",
+                monitor_only=True,
+                claim_relation_type="exact_equivalent",
+                claim_relation_peer_count=1,
+                claim_relation_peer_market_ids="m2",
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -102,3 +106,7 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].claim_graph_peer_count == 1
     assert restored_cycle[0].claim_graph_peer_market_ids == "m2"
     assert restored_cycle[0].claim_graph_relation_types == "exact_equivalent"
+    assert restored_cycle[0].monitor_only is True
+    assert restored_cycle[0].claim_relation_type == "exact_equivalent"
+    assert restored_cycle[0].claim_relation_peer_count == 1
+    assert restored_cycle[0].claim_relation_peer_market_ids == "m2"

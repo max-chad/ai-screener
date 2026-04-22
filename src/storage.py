@@ -49,6 +49,10 @@ class DecisionJournalEntry:
     claim_graph_peer_count: int = 0
     claim_graph_peer_market_ids: str = ""
     claim_graph_relation_types: str = ""
+    monitor_only: bool = False
+    claim_relation_type: str = ""
+    claim_relation_peer_count: int = 0
+    claim_relation_peer_market_ids: str = ""
 
 
 @dataclass(slots=True)
@@ -175,6 +179,10 @@ class JsonlStorage:
                 claim_graph_peer_count=int(row.get("claim_graph_peer_count", 0) or 0),
                 claim_graph_peer_market_ids=str(row.get("claim_graph_peer_market_ids", "")),
                 claim_graph_relation_types=str(row.get("claim_graph_relation_types", "")),
+                monitor_only=bool(row.get("monitor_only", False)),
+                claim_relation_type=str(row.get("claim_relation_type", "")),
+                claim_relation_peer_count=int(row.get("claim_relation_peer_count", 0) or 0),
+                claim_relation_peer_market_ids=str(row.get("claim_relation_peer_market_ids", "")),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue

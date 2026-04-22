@@ -7,6 +7,7 @@ from src.semantics.claim_graph import annotate_claim_graph
 from src.semantics.dspy_pipeline import annotate_feature_semantics
 from src.signals.hypothesis_engine import generate_hypotheses
 from src.signals.scenario_parser import parse_market_features
+from src.strategies.structural_monitor import generate_structural_monitor_rows
 
 
 class IngestorProtocol(Protocol):
@@ -24,4 +25,6 @@ class InefficiencyScanner:
         features = parse_market_features(bundles)
         features = annotate_feature_semantics(features, self.semantic_pipeline)
         features = annotate_claim_graph(features)
-        return generate_hypotheses(features)
+        hypotheses = generate_hypotheses(features)
+        structural_rows = generate_structural_monitor_rows(features)
+        return [*hypotheses, *structural_rows]

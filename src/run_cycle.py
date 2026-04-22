@@ -93,6 +93,8 @@ _FAMILY_CONFIDENCE = {
     "liquidity_vacuum_dislocation": 0.77,
     "momentum_exhaustion_reversal": 0.76,
     "outcome_parity_mispricing": 0.75,
+    "structural_exact_equivalent_monitor": 0.74,
+    "structural_near_equivalent_monitor": 0.68,
 }
 
 # Raw spread_bps is computed relative to token reference price. For deep ITM/OTM
@@ -366,6 +368,12 @@ def _build_hypotheses(
                     ),
                     "claim_graph_relation_types": ",".join(
                         str(token).strip() for token in row.get("claim_graph_relation_types", []) if str(token).strip()
+                    ),
+                    "monitor_only": str(bool(row.get("monitor_only", False))).lower(),
+                    "claim_relation_type": str(row.get("claim_relation_type", "")),
+                    "claim_relation_peer_count": str(int(_safe_float(row.get("claim_relation_peer_count", 0.0), 0.0))),
+                    "claim_relation_peer_market_ids": ",".join(
+                        str(token).strip() for token in row.get("claim_relation_peer_market_ids", []) if str(token).strip()
                     ),
                     "order_notional": "2",
                     "decision_ts": str(decision_ts),
@@ -734,6 +742,24 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     for row in scanned
                     for token in row.get("claim_graph_relation_types", [])
                     if str(token).strip()
+                }
+            )
+        },
+        "structural_monitor_rows": sum(
+            1 for row in scanned if bool(row.get("monitor_only", False))
+        ),
+        "structural_relation_type_counts": {
+            relation_type: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("claim_relation_type", "")).strip() == relation_type
+            )
+            for relation_type in sorted(
+                {
+                    str(row.get("claim_relation_type", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False)) and str(row.get("claim_relation_type", "")).strip()
                 }
             )
         },

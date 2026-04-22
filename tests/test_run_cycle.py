@@ -90,6 +90,30 @@ def test_build_hypotheses_propagates_claim_graph_metadata_from_scan_rows() -> No
     assert built[0].metadata["claim_graph_relation_types"] == "exact_equivalent"
 
 
+def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows() -> None:
+    rows = [
+        {
+            "id": "structural-exact:m-graph",
+            "family": "structural_exact_equivalent_monitor",
+            "market_id": "m-graph",
+            "token_id": "tok-graph",
+            "monitor_only": True,
+            "claim_relation_type": "exact_equivalent",
+            "claim_relation_peer_count": 1,
+            "claim_relation_peer_market_ids": ["m-peer"],
+            "rule": [],
+        }
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 1
+    assert built[0].metadata["monitor_only"] == "true"
+    assert built[0].metadata["claim_relation_type"] == "exact_equivalent"
+    assert built[0].metadata["claim_relation_peer_count"] == "1"
+    assert built[0].metadata["claim_relation_peer_market_ids"] == "m-peer"
+
+
 def test_build_hypotheses_propagates_semantic_shadow_metadata_from_scan_rows() -> None:
     rows = [
         {
@@ -1153,3 +1177,69 @@ def test_run_single_cycle_reports_claim_graph_relation_counts_and_journal_fields
     assert journal_rows[0].claim_graph_peer_count == 1
     assert journal_rows[0].claim_graph_peer_market_ids == "m-graph-b"
     assert journal_rows[0].claim_graph_relation_types == "exact_equivalent"
+
+
+def test_run_single_cycle_reports_structural_monitor_summary_and_caps_monitor_only_rows(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "structural_exact_equivalent_monitor:m-graph-a",
+                "family": "structural_exact_equivalent_monitor",
+                "market_id": "m-graph-a",
+                "token_id": "tok-a",
+                "monitor_only": True,
+                "claim_relation_type": "exact_equivalent",
+                "claim_relation_peer_count": 1,
+                "claim_relation_peer_market_ids": ["m-graph-b"],
+                "rule": [],
+            }
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="structural_exact_equivalent_monitor:m-graph-a",
+                title="structural monitor",
+                rationale="r",
+                confidence=0.91,
+                metadata={
+                    "market_id": "m-graph-a",
+                    "token_id": "tok-a",
+                    "trade_side": "",
+                    "family": "structural_exact_equivalent_monitor",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.91",
+                    "monitor_only": "true",
+                    "claim_relation_type": "exact_equivalent",
+                    "claim_relation_peer_count": "1",
+                    "claim_relation_peer_market_ids": "m-graph-b",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=79,
+        enable_live=False,
+        kill_switch=True,
+        promote_threshold=0.75,
+        monitor_threshold=0.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["structural_monitor_rows"] == 1
+    assert summary["structural_relation_type_counts"] == {"exact_equivalent": 1}
+    assert summary["promoted"] == 0
+    assert summary["monitored"] == 1
+
+    journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=79)
+    assert len(journal_rows) == 1
+    assert journal_rows[0].monitor_only is True
+    assert journal_rows[0].claim_relation_type == "exact_equivalent"
+    assert journal_rows[0].claim_relation_peer_count == 1
+    assert journal_rows[0].claim_relation_peer_market_ids == "m-graph-b"

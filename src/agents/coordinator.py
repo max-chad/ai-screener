@@ -116,10 +116,19 @@ def _build_drift_decision(drift_metrics: Mapping[str, float] | None) -> DriftDec
     )
 
 
-def _decision_for_score(score: float, validation_agent: ValidationAgentProtocol) -> ValidationDecision:
+def _decision_for_score(
+    score: float,
+    validation_agent: ValidationAgentProtocol,
+    hypothesis: Hypothesis | None = None,
+) -> ValidationDecision:
     policy = getattr(validation_agent, "policy", None)
     promote_threshold = _to_float(getattr(policy, "promote_threshold", 0.8), 0.8)
     monitor_threshold = _to_float(getattr(policy, "monitor_threshold", 0.5), 0.5)
+    monitor_only = _to_bool(getattr(hypothesis, "metadata", {}).get("monitor_only", False), default=False)
+    if monitor_only:
+        if score >= monitor_threshold:
+            return "monitor"
+        return "reject"
     if score >= promote_threshold:
         return "promote"
     if score >= monitor_threshold:
@@ -233,6 +242,7 @@ class Coordinator:
                 decision=_decision_for_score(
                     _clamp_unit(row.score * drift_decision.confidence_multiplier),
                     self.validation_agent,
+                    row.hypothesis,
                 ),
                 reason=row.reason
                 if drift_decision.confidence_multiplier == 1.0
@@ -390,6 +400,10 @@ class Coordinator:
                         claim_graph_peer_count=int(_to_float(metadata.get("claim_graph_peer_count", 0.0), 0.0)),
                         claim_graph_peer_market_ids=str(metadata.get("claim_graph_peer_market_ids", "")),
                         claim_graph_relation_types=str(metadata.get("claim_graph_relation_types", "")),
+                        monitor_only=_to_bool(metadata.get("monitor_only", False), default=False),
+                        claim_relation_type=str(metadata.get("claim_relation_type", "")),
+                        claim_relation_peer_count=int(_to_float(metadata.get("claim_relation_peer_count", 0.0), 0.0)),
+                        claim_relation_peer_market_ids=str(metadata.get("claim_relation_peer_market_ids", "")),
                     )
                 )
             self.storage.save_decision_journal(journal_entries)

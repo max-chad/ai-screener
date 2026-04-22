@@ -8,6 +8,12 @@ from src.agents.discovery_agent import Hypothesis
 ValidationDecision = Literal["promote", "monitor", "reject"]
 
 
+def _metadata_bool(raw: object) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(slots=True)
 class ValidationPolicy:
     promote_threshold: float = 0.8
@@ -46,8 +52,16 @@ class ValidationAgent:
         results: list[ValidationResult] = []
         for hypothesis in hypotheses:
             score = max(0.0, min(1.0, hypothesis.confidence))
-            if score >= self.policy.promote_threshold:
-                decision: ValidationDecision = "promote"
+            monitor_only = _metadata_bool(hypothesis.metadata.get("monitor_only", False))
+            if monitor_only:
+                if score >= self.policy.monitor_threshold:
+                    decision: ValidationDecision = "monitor"
+                    reason = "monitor_only capped to monitor"
+                else:
+                    decision = "reject"
+                    reason = "monitor_only below monitor threshold"
+            elif score >= self.policy.promote_threshold:
+                decision = "promote"
                 reason = "score met promote threshold"
             elif score >= self.policy.monitor_threshold:
                 decision = "monitor"
