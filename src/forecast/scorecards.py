@@ -178,6 +178,24 @@ class ForecastFamilySupportCoreOverlapRow:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastFamilySupportBasketStabilityRow:
+    family: str
+    full_history_horizon_count: int
+    recent_history_horizon_count: int
+    full_history_support_market_ids: tuple[str, ...]
+    recent_history_support_market_ids: tuple[str, ...]
+    stable_support_core_market_ids: tuple[str, ...]
+    full_history_mean_dominant_market_share: float
+    recent_history_mean_dominant_market_share: float | None
+    dominant_market_share_delta: float | None
+    full_history_dominance_warning_share: float
+    recent_history_dominance_warning_share: float | None
+    dominance_warning_share_delta: float | None
+    dominant_market_changed_with_stable_support_core: bool | None
+    support_basket_stability_label: str
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSummary:
     scorecards: tuple[ForecastScorecard, ...]
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
@@ -207,6 +225,9 @@ class ForecastScorecardSummary:
     family_support_core_overlap: tuple[ForecastFamilySupportCoreOverlapRow, ...] = ()
     top_support_rotation_families: tuple[str, ...] = ()
     top_stable_support_core_families: tuple[str, ...] = ()
+    family_support_basket_stability: tuple[ForecastFamilySupportBasketStabilityRow, ...] = ()
+    top_weight_rotation_families: tuple[str, ...] = ()
+    top_stable_balance_families: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
@@ -868,6 +889,74 @@ def _build_family_support_core_overlap(
     )
 
 
+def _build_family_support_basket_stability(
+    *,
+    support_core_rows: Iterable[ForecastFamilySupportCoreOverlapRow],
+    concentration_rows: Iterable[ForecastFamilyConcentrationDriftRow],
+) -> tuple[tuple[ForecastFamilySupportBasketStabilityRow, ...], tuple[str, ...], tuple[str, ...]]:
+    concentration_by_family = {row.family: row for row in concentration_rows}
+    stability_rows: list[ForecastFamilySupportBasketStabilityRow] = []
+    for support_row in support_core_rows:
+        concentration_row = concentration_by_family.get(support_row.family)
+        if concentration_row is None:
+            continue
+        label = "insufficient_recent_window"
+        if support_row.support_core_overlap_label == "stable_support_core":
+            dominant_share_delta = concentration_row.dominant_market_share_delta
+            warning_share_delta = concentration_row.dominance_warning_share_delta
+            if (
+                support_row.dominant_market_changed_with_stable_support_core
+                or abs(dominant_share_delta or 0.0) >= 0.2
+                or abs(warning_share_delta or 0.0) >= 0.5
+            ):
+                label = "support_weight_rotation"
+            else:
+                label = "stable_support_balance"
+        elif support_row.support_core_overlap_label == "support_rotation":
+            label = "support_rotation"
+        stability_rows.append(
+            ForecastFamilySupportBasketStabilityRow(
+                family=support_row.family,
+                full_history_horizon_count=support_row.full_history_horizon_count,
+                recent_history_horizon_count=support_row.recent_history_horizon_count,
+                full_history_support_market_ids=support_row.full_history_support_market_ids,
+                recent_history_support_market_ids=support_row.recent_history_support_market_ids,
+                stable_support_core_market_ids=support_row.stable_support_core_market_ids,
+                full_history_mean_dominant_market_share=concentration_row.full_history_mean_dominant_market_share,
+                recent_history_mean_dominant_market_share=concentration_row.recent_history_mean_dominant_market_share,
+                dominant_market_share_delta=concentration_row.dominant_market_share_delta,
+                full_history_dominance_warning_share=concentration_row.full_history_dominance_warning_share,
+                recent_history_dominance_warning_share=concentration_row.recent_history_dominance_warning_share,
+                dominance_warning_share_delta=concentration_row.dominance_warning_share_delta,
+                dominant_market_changed_with_stable_support_core=support_row.dominant_market_changed_with_stable_support_core,
+                support_basket_stability_label=label,
+            )
+        )
+
+    weight_rotation_rows = [row for row in stability_rows if row.support_basket_stability_label == "support_weight_rotation"]
+    weight_rotation_rows.sort(
+        key=lambda row: (
+            -(1 if row.dominant_market_changed_with_stable_support_core else 0),
+            -(abs(row.dominant_market_share_delta or 0.0)),
+            -(abs(row.dominance_warning_share_delta or 0.0)),
+            row.family,
+        )
+    )
+    stable_balance_rows = [row for row in stability_rows if row.support_basket_stability_label == "stable_support_balance"]
+    stable_balance_rows.sort(
+        key=lambda row: (
+            abs(row.dominant_market_share_delta or 0.0),
+            abs(row.dominance_warning_share_delta or 0.0),
+            row.family,
+        )
+    )
+    return (
+        tuple(stability_rows),
+        tuple(row.family for row in weight_rotation_rows),
+        tuple(row.family for row in stable_balance_rows),
+    )
+
+
 def build_forecast_scorecards(
     samples: Iterable[ForecastTrainingSample],
     *,
@@ -1065,6 +1154,9 @@ def build_forecast_scorecards(
     family_support_core_overlap: tuple[ForecastFamilySupportCoreOverlapRow, ...] = ()
     top_support_rotation_families: tuple[str, ...] = ()
     top_stable_support_core_families: tuple[str, ...] = ()
+    family_support_basket_stability: tuple[ForecastFamilySupportBasketStabilityRow, ...] = ()
+    top_weight_rotation_families: tuple[str, ...] = ()
+    top_stable_balance_families: tuple[str, ...] = ()
     if include_family_trends and scorecards:
         recent_samples = _select_recent_family_samples(
             grouped,
@@ -1121,6 +1213,14 @@ def build_forecast_scorecards(
             full_scorecards=scorecards,
             recent_scorecards=recent_summary.scorecards,
         )
+        (
+            family_support_basket_stability,
+            top_weight_rotation_families,
+            top_stable_balance_families,
+        ) = _build_family_support_basket_stability(
+            support_core_rows=family_support_core_overlap,
+            concentration_rows=family_concentration_drift,
+        )
 
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
@@ -1151,5 +1251,8 @@ def build_forecast_scorecards(
         family_support_core_overlap=family_support_core_overlap,
         top_support_rotation_families=top_support_rotation_families,
         top_stable_support_core_families=top_stable_support_core_families,
+        family_support_basket_stability=family_support_basket_stability,
+        top_weight_rotation_families=top_weight_rotation_families,
+        top_stable_balance_families=top_stable_balance_families,
         skipped_market_slices=tuple(skipped_market_slices),
     )

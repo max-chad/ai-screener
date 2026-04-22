@@ -1764,6 +1764,41 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
             for row in forecast_scorecard_summary.family_support_core_overlap
         ],
+        "forecast_scorecard_family_support_basket_stability": [
+            {
+                "family": row.family,
+                "full_history_horizon_count": row.full_history_horizon_count,
+                "recent_history_horizon_count": row.recent_history_horizon_count,
+                "full_history_support_market_ids": list(row.full_history_support_market_ids),
+                "recent_history_support_market_ids": list(row.recent_history_support_market_ids),
+                "stable_support_core_market_ids": list(row.stable_support_core_market_ids),
+                "full_history_mean_dominant_market_share": round(row.full_history_mean_dominant_market_share, 6),
+                "recent_history_mean_dominant_market_share": (
+                    round(row.recent_history_mean_dominant_market_share, 6)
+                    if row.recent_history_mean_dominant_market_share is not None
+                    else None
+                ),
+                "dominant_market_share_delta": (
+                    round(row.dominant_market_share_delta, 6)
+                    if row.dominant_market_share_delta is not None
+                    else None
+                ),
+                "full_history_dominance_warning_share": round(row.full_history_dominance_warning_share, 6),
+                "recent_history_dominance_warning_share": (
+                    round(row.recent_history_dominance_warning_share, 6)
+                    if row.recent_history_dominance_warning_share is not None
+                    else None
+                ),
+                "dominance_warning_share_delta": (
+                    round(row.dominance_warning_share_delta, 6)
+                    if row.dominance_warning_share_delta is not None
+                    else None
+                ),
+                "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
+                "support_basket_stability_label": row.support_basket_stability_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_stability
+        ],
         "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
         "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
         "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
@@ -1776,6 +1811,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_top_stable_core_families": list(forecast_scorecard_summary.top_stable_core_families),
         "forecast_scorecard_top_support_rotation_families": list(forecast_scorecard_summary.top_support_rotation_families),
         "forecast_scorecard_top_stable_support_core_families": list(forecast_scorecard_summary.top_stable_support_core_families),
+        "forecast_scorecard_top_weight_rotation_families": list(forecast_scorecard_summary.top_weight_rotation_families),
+        "forecast_scorecard_top_stable_balance_families": list(forecast_scorecard_summary.top_stable_balance_families),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,
