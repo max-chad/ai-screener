@@ -207,7 +207,7 @@ Completed increments already merged into the active semantic-foundation PR branc
 - deterministic forecast dataset reconstruction from decision journal history plus current scan prices via `src/forecast/dataset.py`,
 - multi-horizon forecast labels from journal history via `src/forecast/labels.py`,
 - dataset-coverage diagnostics via `src/forecast/coverage.py` (family/horizon counts, concentration warnings, sparse-slice detection),
-- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, and dominant-market warnings,
+- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, dominant-market warnings, and accepted-segment market rollups for top contributing markets,
 - artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_dataset_horizon_counts`, `forecast_dataset_label_source_counts`, `forecast_eval`, `forecast_eval_by_horizon`, `forecast_eval_primary_horizon`, `forecast_coverage_*`, `forecast_scorecard_*`) without touching runtime promotion or live submit logic.
 
 Important implementation note:
@@ -215,11 +215,11 @@ Important implementation note:
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, and dominant-market filters all exist, while runtime promotion and live submit decisions remain untouched.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, and accepted-segment market rollups all exist, while runtime promotion and live submit decisions remain untouched.
 
 ---
 
-## Immediate next execution slice — Wave 5 continuation: market-level rollups inside strong family/horizon segments
+## Immediate next execution slice — Wave 5 continuation: recency-aware scorecard stability diagnostics
 
 Files:
 - Modify: `src/forecast/scorecards.py`
@@ -227,14 +227,14 @@ Files:
 - Create/update tests: `tests/forecast/test_scorecards.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Go one level deeper than dominant-market warnings by surfacing market-level rollups for segments that already look strong.
-- Show whether a segment has one obvious carry market or a small cluster of reliable markets.
+- Add recency-aware diagnostics on top of segment scorecards and market rollups.
+- Distinguish segments that still look healthy in recent history from segments that only score well because of older samples.
 - Keep the whole layer deterministic, offline-only, and advisory.
 
 Required outputs for this slice:
-- market-level rollups nested under family/horizon scorecards
-- summaries of top contributing markets inside each segment
-- deterministic filtering so undersized market slices do not pollute artifacts
+- recent-vs-legacy row splits nested under family/horizon scorecards
+- deterministic staleness flags for segments with weak recent support
+- summary fields showing which accepted segments still have enough recent evidence
 
 Rules for this slice:
 - No live-submit path changes.
@@ -243,5 +243,5 @@ Rules for this slice:
 - Diagnostics must derive only from stored historical data.
 
 Exit criteria:
-- Artifacts can explain not only that a segment is strong and dominated, but which markets inside that segment account for the evidence.
-- Tests prove market rollups remain deterministic and skip undersized slices.
+- Artifacts can explain not only which segments and markets look strong, but whether that evidence is still recent enough to trust.
+- Tests prove recent/legacy splits remain deterministic and neutral on sparse history.
