@@ -1799,6 +1799,32 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
             for row in forecast_scorecard_summary.family_support_basket_stability
         ],
+        "forecast_scorecard_family_support_basket_balance_leaderboard": [
+            {
+                "family": row.family,
+                "support_basket_stability_label": row.support_basket_stability_label,
+                "stable_support_core_size": row.stable_support_core_size,
+                "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
+                "dominant_market_share_delta": (
+                    round(row.dominant_market_share_delta, 6)
+                    if row.dominant_market_share_delta is not None
+                    else None
+                ),
+                "dominance_warning_share_delta": (
+                    round(row.dominance_warning_share_delta, 6)
+                    if row.dominance_warning_share_delta is not None
+                    else None
+                ),
+                "balance_instability_score": (
+                    round(row.balance_instability_score, 6)
+                    if row.balance_instability_score is not None
+                    else None
+                ),
+                "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                "balance_leaderboard_rank": row.balance_leaderboard_rank,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_balance_leaderboard
+        ],
         "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
         "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
         "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),

@@ -703,6 +703,20 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert summary["forecast_scorecard_top_stable_balance_families"] == [
         str(row["family"]) for row in summary["forecast_scorecard_family_support_basket_stability"]
     ]
+    assert summary["forecast_scorecard_family_support_basket_balance_leaderboard"] == [
+        {
+            "family": str(row["family"]),
+            "support_basket_stability_label": "stable_support_balance",
+            "stable_support_core_size": 1,
+            "dominant_market_changed_with_stable_support_core": False,
+            "dominant_market_share_delta": 0.0,
+            "dominance_warning_share_delta": 0.0,
+            "balance_instability_score": 0.0,
+            "balance_leaderboard_tier": "stable_balance_leader",
+            "balance_leaderboard_rank": index + 1,
+        }
+        for index, row in enumerate(summary["forecast_scorecard_family_support_basket_stability"])
+    ]
     assert summary["forecast_scorecard_skipped_market_slices"] == []
     for card in summary["forecast_scorecards"]:
         assert card["skipped_market_slices"] == []
@@ -780,6 +794,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_family_dominant_market_churn"] == summary["forecast_scorecard_family_dominant_market_churn"]
     assert payload["forecast_scorecard_family_support_core_overlap"] == summary["forecast_scorecard_family_support_core_overlap"]
     assert payload["forecast_scorecard_family_support_basket_stability"] == summary["forecast_scorecard_family_support_basket_stability"]
+    assert payload["forecast_scorecard_family_support_basket_balance_leaderboard"] == summary["forecast_scorecard_family_support_basket_balance_leaderboard"]
     assert payload["forecast_scorecard_top_robust_families"] == summary["forecast_scorecard_top_robust_families"]
     assert payload["forecast_scorecard_top_warning_prone_families"] == summary["forecast_scorecard_top_warning_prone_families"]
     assert payload["forecast_scorecard_top_improving_families"] == summary["forecast_scorecard_top_improving_families"]

@@ -196,6 +196,19 @@ class ForecastFamilySupportBasketStabilityRow:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastFamilySupportBasketBalanceLeaderboardRow:
+    family: str
+    support_basket_stability_label: str
+    stable_support_core_size: int
+    dominant_market_changed_with_stable_support_core: bool | None
+    dominant_market_share_delta: float | None
+    dominance_warning_share_delta: float | None
+    balance_instability_score: float | None
+    balance_leaderboard_tier: str
+    balance_leaderboard_rank: int
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSummary:
     scorecards: tuple[ForecastScorecard, ...]
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
@@ -226,6 +239,7 @@ class ForecastScorecardSummary:
     top_support_rotation_families: tuple[str, ...] = ()
     top_stable_support_core_families: tuple[str, ...] = ()
     family_support_basket_stability: tuple[ForecastFamilySupportBasketStabilityRow, ...] = ()
+    family_support_basket_balance_leaderboard: tuple[ForecastFamilySupportBasketBalanceLeaderboardRow, ...] = ()
     top_weight_rotation_families: tuple[str, ...] = ()
     top_stable_balance_families: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
@@ -957,6 +971,92 @@ def _build_family_support_basket_stability(
     )
 
 
+def _build_family_support_basket_balance_leaderboard(
+    stability_rows: Iterable[ForecastFamilySupportBasketStabilityRow],
+) -> tuple[
+    tuple[ForecastFamilySupportBasketBalanceLeaderboardRow, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    def _instability_score(row: ForecastFamilySupportBasketStabilityRow) -> float | None:
+        if row.support_basket_stability_label == "insufficient_recent_window":
+            return None
+        base_score = {
+            "stable_support_balance": 0.0,
+            "support_weight_rotation": 0.0,
+            "support_rotation": 2.0,
+        }.get(row.support_basket_stability_label, 3.0)
+        return (
+            base_score
+            + abs(row.dominant_market_share_delta or 0.0)
+            + abs(row.dominance_warning_share_delta or 0.0)
+            + (0.5 if row.dominant_market_changed_with_stable_support_core else 0.0)
+        )
+
+    def _leaderboard_tier(
+        row: ForecastFamilySupportBasketStabilityRow,
+        score: float | None,
+    ) -> str:
+        if row.support_basket_stability_label == "insufficient_recent_window":
+            return "insufficient_recent_window"
+        if row.support_basket_stability_label == "stable_support_balance":
+            return "stable_balance_leader" if (score or 0.0) <= 0.1 else "stable_balance_watch"
+        if row.support_basket_stability_label == "support_weight_rotation":
+            return "weight_rotation_watch" if (score or 0.0) < 2.0 else "weight_rotation_warning"
+        return "support_rotation_warning"
+
+    scored_rows: list[tuple[float | None, ForecastFamilySupportBasketStabilityRow]] = [
+        (_instability_score(row), row) for row in stability_rows
+    ]
+    scored_rows.sort(
+        key=lambda item: (
+            item[0] is None,
+            item[0] if item[0] is not None else float("inf"),
+            item[1].family,
+        )
+    )
+
+    leaderboard_rows: list[ForecastFamilySupportBasketBalanceLeaderboardRow] = []
+    for index, (score, row) in enumerate(scored_rows, start=1):
+        leaderboard_rows.append(
+            ForecastFamilySupportBasketBalanceLeaderboardRow(
+                family=row.family,
+                support_basket_stability_label=row.support_basket_stability_label,
+                stable_support_core_size=len(row.stable_support_core_market_ids),
+                dominant_market_changed_with_stable_support_core=row.dominant_market_changed_with_stable_support_core,
+                dominant_market_share_delta=row.dominant_market_share_delta,
+                dominance_warning_share_delta=row.dominance_warning_share_delta,
+                balance_instability_score=score,
+                balance_leaderboard_tier=_leaderboard_tier(row, score),
+                balance_leaderboard_rank=index,
+            )
+        )
+
+    stable_balance_leaders = [
+        row for row in leaderboard_rows if row.support_basket_stability_label == "stable_support_balance"
+    ]
+    stable_balance_leaders.sort(
+        key=lambda row: (
+            row.balance_instability_score if row.balance_instability_score is not None else float("inf"),
+            row.family,
+        )
+    )
+    weight_rotation_leaders = [
+        row for row in leaderboard_rows if row.support_basket_stability_label == "support_weight_rotation"
+    ]
+    weight_rotation_leaders.sort(
+        key=lambda row: (
+            -(row.balance_instability_score or 0.0),
+            row.family,
+        )
+    )
+    return (
+        tuple(leaderboard_rows),
+        tuple(row.family for row in weight_rotation_leaders),
+        tuple(row.family for row in stable_balance_leaders),
+    )
+
+
 def build_forecast_scorecards(
     samples: Iterable[ForecastTrainingSample],
     *,
@@ -1155,6 +1255,7 @@ def build_forecast_scorecards(
     top_support_rotation_families: tuple[str, ...] = ()
     top_stable_support_core_families: tuple[str, ...] = ()
     family_support_basket_stability: tuple[ForecastFamilySupportBasketStabilityRow, ...] = ()
+    family_support_basket_balance_leaderboard: tuple[ForecastFamilySupportBasketBalanceLeaderboardRow, ...] = ()
     top_weight_rotation_families: tuple[str, ...] = ()
     top_stable_balance_families: tuple[str, ...] = ()
     if include_family_trends and scorecards:
@@ -1221,6 +1322,13 @@ def build_forecast_scorecards(
             support_core_rows=family_support_core_overlap,
             concentration_rows=family_concentration_drift,
         )
+        (
+            family_support_basket_balance_leaderboard,
+            top_weight_rotation_families,
+            top_stable_balance_families,
+        ) = _build_family_support_basket_balance_leaderboard(
+            family_support_basket_stability,
+        )
 
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
@@ -1252,6 +1360,7 @@ def build_forecast_scorecards(
         top_support_rotation_families=top_support_rotation_families,
         top_stable_support_core_families=top_stable_support_core_families,
         family_support_basket_stability=family_support_basket_stability,
+        family_support_basket_balance_leaderboard=family_support_basket_balance_leaderboard,
         top_weight_rotation_families=top_weight_rotation_families,
         top_stable_balance_families=top_stable_balance_families,
         skipped_market_slices=tuple(skipped_market_slices),

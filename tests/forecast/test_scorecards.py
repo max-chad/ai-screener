@@ -1211,6 +1211,44 @@ def test_build_forecast_scorecards_tracks_family_support_basket_stability() -> N
     assert narrowing.dominant_market_changed_with_stable_support_core is False
     assert narrowing.support_basket_stability_label == "support_rotation"
 
+    leaderboard_rows = tuple(summary.family_support_basket_balance_leaderboard)
+    assert tuple(row.family for row in leaderboard_rows) == (
+        "stable_family",
+        "broadening_family",
+        "narrowing_family",
+    )
+    leaderboard_by_family = {row.family: row for row in leaderboard_rows}
+
+    stable_leader = leaderboard_by_family["stable_family"]
+    assert stable_leader.support_basket_stability_label == "stable_support_balance"
+    assert stable_leader.stable_support_core_size == 2
+    assert stable_leader.dominant_market_changed_with_stable_support_core is False
+    assert stable_leader.dominant_market_share_delta == 0.0
+    assert stable_leader.dominance_warning_share_delta == 0.0
+    assert stable_leader.balance_instability_score == 0.0
+    assert stable_leader.balance_leaderboard_tier == "stable_balance_leader"
+    assert stable_leader.balance_leaderboard_rank == 1
+
+    broadening_leader = leaderboard_by_family["broadening_family"]
+    assert broadening_leader.support_basket_stability_label == "support_weight_rotation"
+    assert broadening_leader.stable_support_core_size == 2
+    assert broadening_leader.dominant_market_changed_with_stable_support_core is True
+    assert broadening_leader.dominant_market_share_delta == -0.25
+    assert broadening_leader.dominance_warning_share_delta == -1.0
+    assert broadening_leader.balance_instability_score == 1.75
+    assert broadening_leader.balance_leaderboard_tier == "weight_rotation_watch"
+    assert broadening_leader.balance_leaderboard_rank == 2
+
+    narrowing_leader = leaderboard_by_family["narrowing_family"]
+    assert narrowing_leader.support_basket_stability_label == "support_rotation"
+    assert narrowing_leader.stable_support_core_size == 1
+    assert narrowing_leader.dominant_market_changed_with_stable_support_core is False
+    assert narrowing_leader.dominant_market_share_delta == 0.5
+    assert narrowing_leader.dominance_warning_share_delta == 1.0
+    assert narrowing_leader.balance_instability_score == 3.5
+    assert narrowing_leader.balance_leaderboard_tier == "support_rotation_warning"
+    assert narrowing_leader.balance_leaderboard_rank == 3
+
     assert summary.top_weight_rotation_families == ("broadening_family",)
     assert summary.top_stable_balance_families == ("stable_family",)
 
@@ -1252,5 +1290,16 @@ def test_build_forecast_scorecards_keeps_family_support_basket_stability_neutral
     assert stability.dominance_warning_share_delta is None
     assert stability.dominant_market_changed_with_stable_support_core is None
     assert stability.support_basket_stability_label == "insufficient_recent_window"
+    assert len(summary.family_support_basket_balance_leaderboard) == 1
+    leaderboard = summary.family_support_basket_balance_leaderboard[0]
+    assert leaderboard.family == "stable_family"
+    assert leaderboard.support_basket_stability_label == "insufficient_recent_window"
+    assert leaderboard.stable_support_core_size == 0
+    assert leaderboard.dominant_market_changed_with_stable_support_core is None
+    assert leaderboard.dominant_market_share_delta is None
+    assert leaderboard.dominance_warning_share_delta is None
+    assert leaderboard.balance_instability_score is None
+    assert leaderboard.balance_leaderboard_tier == "insufficient_recent_window"
+    assert leaderboard.balance_leaderboard_rank == 1
     assert summary.top_weight_rotation_families == ()
     assert summary.top_stable_balance_families == ()
