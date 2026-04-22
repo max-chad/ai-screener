@@ -481,9 +481,17 @@ class Coordinator:
                             metadata.get("structural_pair_comparison_degraded_market_ids", "")
                         ),
                         structural_pair_comparison_reasons=str(metadata.get("structural_pair_comparison_reasons", "")),
+                        structural_pair_comparison_reference_stress_leg_market_ids=str(
+                            metadata.get("structural_pair_comparison_reference_stress_leg_market_ids", "")
+                        ),
+                        structural_pair_comparison_reference_stress_driver_reasons=str(
+                            metadata.get("structural_pair_comparison_reference_stress_driver_reasons", "")
+                        ),
                         structural_pair_depth_asymmetry_ratio=_to_float(metadata.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
                         structural_pair_resize_driver=str(metadata.get("structural_pair_resize_driver", "")),
                         structural_pair_resize_driver_market_ids=str(metadata.get("structural_pair_resize_driver_market_ids", "")),
+                        structural_pair_stress_leg_market_ids=str(metadata.get("structural_pair_stress_leg_market_ids", "")),
+                        structural_pair_stress_driver_reasons=str(metadata.get("structural_pair_stress_driver_reasons", "")),
                         structural_pair_viability_status=str(metadata.get("structural_pair_viability_status", "")),
                         structural_pair_viability_reasons=str(metadata.get("structural_pair_viability_reasons", "")),
                         structural_leg_fill_assumptions=str(metadata.get("structural_leg_fill_assumptions", "")),

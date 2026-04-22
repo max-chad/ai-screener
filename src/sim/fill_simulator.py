@@ -38,6 +38,7 @@ class StructuralFillSimulation:
     resize_driver: str = ""
     resize_driver_market_ids: tuple[str, ...] = ()
     stress_leg_market_ids: tuple[str, ...] = ()
+    stress_driver_reasons: tuple[str, ...] = ()
     capacity_bottleneck_market_ids: tuple[str, ...] = ()
     depth_capacity_notional: float = 0.0
     depth_utilization: float = 0.0
@@ -371,8 +372,44 @@ def _stress_leg_market_ids(
     return tuple(sorted({*resize_driver_market_ids, *capacity_bottleneck_market_ids}))
 
 
+def _stress_driver_reasons(
+    *,
+    partial_fill_status: str,
+    resize_driver: str,
+    depth_asymmetry_ratio: float,
+    depth_utilization: float,
+) -> tuple[str, ...]:
+    reasons: list[str] = []
+    if partial_fill_status == "blocked":
+        reasons.append("capacity_blocked")
+    elif partial_fill_status == "clipped":
+        reasons.append("capacity_clipped")
+
+    resize_reason = {
+        "blocked_no_capacity": "resize_blocked_no_capacity",
+        "hard_clip_to_bottleneck": "resize_hard_clip_to_bottleneck",
+        "utilization_buffer": "resize_utilization_buffer",
+        "asymmetric_bundle_buffer": "resize_asymmetric_bundle_buffer",
+    }.get(resize_driver, "")
+    if resize_reason:
+        reasons.append(resize_reason)
+
+    if depth_asymmetry_ratio >= 2.0:
+        reasons.append("depth_asymmetry")
+
+    if math.isfinite(depth_utilization):
+        if depth_utilization > 1.0:
+            reasons.append("depth_utilization_exceeded")
+        elif depth_utilization >= 0.6:
+            reasons.append("depth_utilization_buffered")
+        elif depth_utilization > 0.45:
+            reasons.append("depth_utilization_thin")
+
+    return tuple(dict.fromkeys(reasons))
+
 
 def simulate_structural_pair_fill(
+
     *,
     pair_id: str,
     trade_template: str,
@@ -459,6 +496,12 @@ def simulate_structural_pair_fill(
         resize_driver_market_ids=resize_driver_market_ids,
         capacity_bottleneck_market_ids=capacity_bottleneck_market_ids,
     )
+    stress_driver_reasons = _stress_driver_reasons(
+        partial_fill_status=partial_fill_status,
+        resize_driver=resize_driver,
+        depth_asymmetry_ratio=depth_asymmetry_ratio,
+        depth_utilization=depth_utilization,
+    )
     effective_spread_bps = round(sum(leg.effective_spread_bps for leg in frozen_leg_fills), 3)
     slippage_reserve_bps = round(sum(leg.slippage_bps for leg in frozen_leg_fills), 3)
     return StructuralFillSimulation(
@@ -473,6 +516,7 @@ def simulate_structural_pair_fill(
         resize_driver=resize_driver,
         resize_driver_market_ids=resize_driver_market_ids,
         stress_leg_market_ids=stress_leg_market_ids,
+        stress_driver_reasons=stress_driver_reasons,
         capacity_bottleneck_market_ids=capacity_bottleneck_market_ids,
         depth_capacity_notional=round(depth_capacity_notional, 6),
         depth_utilization=round(depth_utilization, 6) if math.isfinite(depth_utilization) else float("inf"),

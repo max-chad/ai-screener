@@ -137,9 +137,13 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
             "structural_pair_comparison_recommended_edge_bps_delta": -776.6,
             "structural_pair_comparison_degraded_market_ids": ["m-fourth"],
             "structural_pair_comparison_reasons": ["selected_subset_preserves_notional", "full_bundle_partial_fill_worse"],
+            "structural_pair_comparison_reference_stress_leg_market_ids": ["m-fourth"],
+            "structural_pair_comparison_reference_stress_driver_reasons": ["capacity_clipped"],
             "structural_pair_depth_asymmetry_ratio": 2.4,
             "structural_pair_resize_driver": "asymmetric_bundle_buffer",
             "structural_pair_resize_driver_market_ids": ["m-peer"],
+            "structural_pair_stress_leg_market_ids": ["m-peer"],
+            "structural_pair_stress_driver_reasons": ["resize_asymmetric_bundle_buffer", "depth_asymmetry"],
             "rule": [],
         }
     ]
@@ -186,9 +190,13 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
     assert built[0].metadata["structural_pair_comparison_recommended_edge_bps_delta"] == "-776.6"
     assert built[0].metadata["structural_pair_comparison_degraded_market_ids"] == "m-fourth"
     assert built[0].metadata["structural_pair_comparison_reasons"] == "selected_subset_preserves_notional,full_bundle_partial_fill_worse"
+    assert built[0].metadata["structural_pair_comparison_reference_stress_leg_market_ids"] == "m-fourth"
+    assert built[0].metadata["structural_pair_comparison_reference_stress_driver_reasons"] == "capacity_clipped"
     assert built[0].metadata["structural_pair_depth_asymmetry_ratio"] == "2.4"
     assert built[0].metadata["structural_pair_resize_driver"] == "asymmetric_bundle_buffer"
     assert built[0].metadata["structural_pair_resize_driver_market_ids"] == "m-peer"
+    assert built[0].metadata["structural_pair_stress_leg_market_ids"] == "m-peer"
+    assert built[0].metadata["structural_pair_stress_driver_reasons"] == "resize_asymmetric_bundle_buffer,depth_asymmetry"
 
 
 def test_build_hypotheses_propagates_semantic_risk_monitor_metadata_from_scan_rows() -> None:
@@ -2016,9 +2024,13 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                     "selected_subset_improves_viability",
                     "full_bundle_partial_fill_worse",
                 ],
+                "structural_pair_comparison_reference_stress_leg_market_ids": ["m-thin"],
+                "structural_pair_comparison_reference_stress_driver_reasons": ["capacity_clipped"],
                 "structural_pair_depth_asymmetry_ratio": 1.0,
                 "structural_pair_resize_driver": "none",
                 "structural_pair_resize_driver_market_ids": [],
+                "structural_pair_stress_leg_market_ids": [],
+                "structural_pair_stress_driver_reasons": [],
                 "structural_pair_viability_status": "viable",
                 "structural_pair_viability_reasons": [],
                 "structural_leg_fill_assumptions": [
@@ -2082,6 +2094,14 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
     assert summary["structural_pair_composition_mode_counts"] == {"pair": 1}
     assert summary["structural_pair_selection_reason_counts"] == {"admissible_sub_basket": 1}
     assert summary["structural_pair_comparison_mode_counts"] == {"selected_subset_vs_full_bundle": 1}
+    assert summary["structural_pair_stress_driver_reason_counts"] == {}
+    assert summary["structural_pair_comparison_reason_counts"] == {
+        "full_bundle_partial_fill_worse": 1,
+        "selected_subset_improves_viability": 1,
+        "selected_subset_preserves_notional": 1,
+    }
+    assert summary["structural_pair_comparison_degraded_market_counts"] == {"m-thin": 1}
+    assert summary["structural_pair_comparison_reference_stress_driver_reason_counts"] == {"capacity_clipped": 1}
     assert summary["structural_opportunity_top_candidates"] == [
         {
             "row_id": "structural_exact_equivalent_monitor:m-rich",
@@ -2142,9 +2162,13 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 "selected_subset_improves_viability",
                 "full_bundle_partial_fill_worse",
             ],
+            "pair_comparison_reference_stress_leg_market_ids": ["m-thin"],
+            "pair_comparison_reference_stress_driver_reasons": ["capacity_clipped"],
             "pair_depth_asymmetry_ratio": 1.0,
             "pair_resize_driver": "none",
             "pair_resize_driver_market_ids": [],
+            "pair_stress_leg_market_ids": [],
+            "pair_stress_driver_reasons": [],
             "pair_viability_status": "viable",
             "pair_viability_reasons": [],
             "simulated_edge_bps": 889.24,

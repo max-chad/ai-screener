@@ -639,6 +639,10 @@ def test_generate_structural_monitor_rows_compares_selected_subset_against_full_
     assert cut_row["structural_pair_comparison_recommended_notional_delta"] == pytest.approx(16.0, abs=0.001)
     assert cut_row["structural_pair_comparison_recommended_edge_bps_delta"] == pytest.approx(-758.667, abs=0.01)
     assert cut_row["structural_pair_comparison_degraded_market_ids"] == ["m-hike"]
+    assert cut_row["structural_pair_stress_leg_market_ids"] == []
+    assert cut_row["structural_pair_stress_driver_reasons"] == []
+    assert cut_row["structural_pair_comparison_reference_stress_leg_market_ids"] == ["m-hike"]
+    assert "capacity_clipped" in cut_row["structural_pair_comparison_reference_stress_driver_reasons"]
     assert "selected_subset_preserves_notional" in cut_row["structural_pair_comparison_reasons"]
     assert "selected_subset_improves_viability" in cut_row["structural_pair_comparison_reasons"]
     assert "full_bundle_partial_fill_worse" in cut_row["structural_pair_comparison_reasons"]

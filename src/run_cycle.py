@@ -537,10 +537,26 @@ def _build_hypotheses(
                     "structural_pair_comparison_reasons": ",".join(
                         str(token).strip() for token in row.get("structural_pair_comparison_reasons", []) if str(token).strip()
                     ),
+                    "structural_pair_comparison_reference_stress_leg_market_ids": ",".join(
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reference_stress_leg_market_ids", [])
+                        if str(token).strip()
+                    ),
+                    "structural_pair_comparison_reference_stress_driver_reasons": ",".join(
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                        if str(token).strip()
+                    ),
                     "structural_pair_depth_asymmetry_ratio": str(_safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0)),
                     "structural_pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
                     "structural_pair_resize_driver_market_ids": ",".join(
                         str(token).strip() for token in row.get("structural_pair_resize_driver_market_ids", []) if str(token).strip()
+                    ),
+                    "structural_pair_stress_leg_market_ids": ",".join(
+                        str(token).strip() for token in row.get("structural_pair_stress_leg_market_ids", []) if str(token).strip()
+                    ),
+                    "structural_pair_stress_driver_reasons": ",".join(
+                        str(token).strip() for token in row.get("structural_pair_stress_driver_reasons", []) if str(token).strip()
                     ),
                     "structural_pair_capacity_bottleneck_market_ids": ",".join(
                         str(token).strip() for token in row.get("structural_pair_capacity_bottleneck_market_ids", []) if str(token).strip()
@@ -1152,6 +1168,90 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 }
             )
         },
+        "structural_pair_stress_driver_reason_counts": {
+            reason: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and reason in {
+                    str(token).strip()
+                    for token in row.get("structural_pair_stress_driver_reasons", [])
+                    if str(token).strip()
+                }
+            )
+            for reason in sorted(
+                {
+                    str(token).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    for token in row.get("structural_pair_stress_driver_reasons", [])
+                    if str(token).strip()
+                }
+            )
+        },
+        "structural_pair_comparison_reason_counts": {
+            reason: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and reason in {
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_reasons", [])
+                    if str(token).strip()
+                }
+            )
+            for reason in sorted(
+                {
+                    str(token).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    for token in row.get("structural_pair_comparison_reasons", [])
+                    if str(token).strip()
+                }
+            )
+        },
+        "structural_pair_comparison_degraded_market_counts": {
+            market_id: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and market_id in {
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_degraded_market_ids", [])
+                    if str(token).strip()
+                }
+            )
+            for market_id in sorted(
+                {
+                    str(token).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    for token in row.get("structural_pair_comparison_degraded_market_ids", [])
+                    if str(token).strip()
+                }
+            )
+        },
+        "structural_pair_comparison_reference_stress_driver_reason_counts": {
+            reason: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and reason in {
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                    if str(token).strip()
+                }
+            )
+            for reason in sorted(
+                {
+                    str(token).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                    if str(token).strip()
+                }
+            )
+        },
         "structural_opportunity_max_score": max(
             [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
             default=0.0,
@@ -1262,11 +1362,31 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     for token in row.get("structural_pair_comparison_reasons", [])
                     if str(token).strip()
                 ],
+                "pair_comparison_reference_stress_leg_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_reference_stress_leg_market_ids", [])
+                    if str(token).strip()
+                ],
+                "pair_comparison_reference_stress_driver_reasons": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                    if str(token).strip()
+                ],
                 "pair_depth_asymmetry_ratio": _safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
                 "pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
                 "pair_resize_driver_market_ids": [
                     str(token).strip()
                     for token in row.get("structural_pair_resize_driver_market_ids", [])
+                    if str(token).strip()
+                ],
+                "pair_stress_leg_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_stress_leg_market_ids", [])
+                    if str(token).strip()
+                ],
+                "pair_stress_driver_reasons": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_stress_driver_reasons", [])
                     if str(token).strip()
                 ],
                 "pair_capacity_bottleneck_market_ids": [
