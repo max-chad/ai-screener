@@ -188,18 +188,19 @@ Completed increments already merged into the active semantic-foundation PR branc
 - structural pair viability scoring,
 - deterministic structural fill simulation stub,
 - depth-aware structural arb assessment telemetry via `src/strategies/structural_arb_monitor.py`,
-- parsed bid/ask order-book ladders plus VWAP-style leg fill telemetry (`levels_consumed`, `filled_notional`, `unfilled_notional`).
+- parsed bid/ask order-book ladders plus VWAP-style leg fill telemetry (`levels_consumed`, `filled_notional`, `unfilled_notional`),
+- requested vs executable basket notional telemetry (`executable_notional`, `fill_ratio`, `partial_fill_status`, bottleneck markets).
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now has explicit order-book ladder parsing plus VWAP-style execution telemetry for structural pairs. Remaining Wave 4 work is mostly about basket-sizing hardening, partial-fill semantics, and more realistic multi-leg capacity accounting.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, and explicit basket clipping / partial-fill semantics for structural pairs. Remaining Wave 4 work is mostly about adaptive basket resizing, clipped-notional ranking, and richer multi-leg bundle rescaling.
 
 ---
 
-## Immediate next execution slice — basket-size / partial-fill hardening
+## Immediate next execution slice — adaptive basket resizing and clipped-notional ranking
 
 Files:
 - Modify: `src/sim/fill_simulator.py`
@@ -209,14 +210,14 @@ Files:
 - Update tests: `tests/sim/test_fill_simulator.py`, `tests/strategies/test_structural_arb_monitor.py`, `tests/strategies/test_structural_monitor_vwap.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Add basket-size aware sizing decisions on top of the current per-leg VWAP telemetry.
-- Model partial-fill semantics explicitly when one leg cannot support the requested pair notional.
-- Improve complementary/multi-leg bundle accounting so pair/basket viability reflects the weakest executable basket, not just per-leg proxies.
+- Convert current clip detection into explicit resized executable basket suggestions.
+- Re-rank structural candidates on clipped executable notional, not only requested-notional edge telemetry.
+- Improve multi-leg bundle handling so asymmetric books can degrade basket size without pretending the requested basket was feasible.
 
 Required outputs for this slice:
-- requested vs executable basket notional telemetry
-- explicit partial-fill / capacity bottleneck reasons for structural pairs
-- stronger multi-leg bundle degradation logic under asymmetric books
+- recommended executable basket size / resized notional hint
+- clipped-notional-aware structural ranking telemetry
+- stronger bundle-level rescaling for complementary / ladder baskets
 
 Rules for this slice:
 - No live-submit path changes.
@@ -225,5 +226,5 @@ Rules for this slice:
 - Execution-aware output remains advisory telemetry, not a promotion override.
 
 Exit criteria:
-- Structural top candidates expose when basket size had to be clipped vs when the requested notional was fully executable.
-- Tests cover asymmetric complementary bundles and explicit partial-fill cases.
+- Structural top candidates distinguish requested size, executable size, and recommended resized basket size.
+- Tests cover cases where candidate ranking changes after clipped-notional rescaling.
