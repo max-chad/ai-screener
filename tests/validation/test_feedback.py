@@ -1,9 +1,17 @@
 from __future__ import annotations
 
 import math
+from types import MappingProxyType
 
 from src.storage import DecisionJournalEntry
-from src.validation.feedback import score_hypothesis, select_dynamic_allowlist, summarize_feedback
+from src.validation.feedback import (
+    FeedbackStats,
+    FeedbackSummary,
+    build_feedback_feature_snapshot,
+    score_hypothesis,
+    select_dynamic_allowlist,
+    summarize_feedback,
+)
 
 
 def test_summarize_feedback_computes_directional_markout_scores() -> None:
@@ -134,3 +142,30 @@ def test_summarize_feedback_sanitizes_non_finite_fee_bps() -> None:
 
     assert "m-buy" in summary.market
     assert math.isfinite(summary.market["m-buy"].mean_markout_bps)
+
+
+def test_build_feedback_feature_snapshot_returns_neutral_defaults_when_missing() -> None:
+    summary = FeedbackSummary(
+        family=MappingProxyType(
+            {
+                "spread_dislocation_mean_reversion": FeedbackStats(
+                    samples=3,
+                    mean_markout_bps=20.0,
+                    win_rate=2 / 3,
+                    score=0.64,
+                )
+            }
+        ),
+        market=MappingProxyType({}),
+    )
+
+    snapshot = build_feedback_feature_snapshot(
+        family="missing_family",
+        market_id="missing_market",
+        summary=summary,
+    )
+
+    assert snapshot.family_score == 0.5
+    assert snapshot.market_score == 0.5
+    assert snapshot.family_samples == 0
+    assert snapshot.market_samples == 0
