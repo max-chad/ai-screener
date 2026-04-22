@@ -193,18 +193,19 @@ Completed increments already merged into the active semantic-foundation PR branc
 - adaptive basket resize hints plus clipped-notional-aware structural ranking telemetry (`recommended_notional`, `recommended_edge_bps`),
 - asymmetric bundle resize diagnostics (`depth_asymmetry_ratio`, `resize_driver`, resize-driver market ids) for complementary / multi-leg structural baskets,
 - generalized structural bundle composition telemetry (`composition_mode`, `composition_leg_count`, `composition_market_ids`) for multi-market complementary sets,
-- admissible sub-basket search telemetry (`search_leg_count`, `search_market_ids`, `excluded_market_ids`, `selection_reason`, `admissible_combination_count`) for cross-leg complementary composition search.
+- admissible sub-basket search telemetry (`search_leg_count`, `search_market_ids`, `excluded_market_ids`, `selection_reason`, `admissible_combination_count`) for cross-leg complementary composition search,
+- bundle-vs-subset comparison telemetry (`comparison_mode`, reference composition fields, score/notional/edge deltas, degraded-market ids, comparison reasons) for mixed-depth complementary execution tradeoffs.
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, and cross-leg admissible sub-basket search for competing complementary compositions. Remaining Wave 4 work is mostly about mixed-depth bundle-vs-subset comparison telemetry, generalized stress diagnostics in the simulator / structural arb layer, and eventually conflict cleanup against `main`.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, and mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles. Remaining Wave 4 work is mostly about generalized stress-driver diagnostics in the simulator / structural arb layer, richer comparison-reason aggregation in artifacts, and eventually conflict cleanup against `main`.
 
 ---
 
-## Immediate next execution slice — mixed-depth bundle-vs-subset comparison telemetry
+## Immediate next execution slice — generalized stress-driver diagnostics and comparison aggregation
 
 Files:
 - Modify: `src/sim/fill_simulator.py`
@@ -214,14 +215,14 @@ Files:
 - Update tests: `tests/sim/test_fill_simulator.py`, `tests/strategies/test_structural_arb_monitor.py`, `tests/strategies/test_structural_monitor.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Compare a generalized bundle against the chosen admissible subset under actual depth-aware fill assumptions, not just raw overround.
-- Explain when composition choice is driven by mixed depth / shallow-leg stress rather than purely by price gap.
+- Generalize the current mixed-depth diagnostics beyond one rejected full bundle by exposing stable stress-driver attribution for the worst legs / depth bottlenecks.
+- Aggregate comparison reasons so artifacts can show which stress patterns dominate across cycles.
 - Keep all outputs monitor-only and deterministic.
 
 Required outputs for this slice:
-- bundle-vs-subset comparison telemetry
-- mixed-depth / degraded-leg stress reasons in structural assessments
-- richer diagnostics for why a rejected full bundle lost to the selected subset
+- generalized stress-driver telemetry in simulator / structural arb assessment
+- comparison-reason aggregation in cycle artifacts
+- clearer attribution when the losing composition is rejected because of one or two specific degraded legs
 
 Rules for this slice:
 - No live-submit path changes.
@@ -230,5 +231,5 @@ Rules for this slice:
 - Execution-aware output remains advisory telemetry, not a promotion override.
 
 Exit criteria:
-- Structural telemetry can explain not only which subset composition wins, but why the rejected full bundle is execution-worse under current depth assumptions.
-- Tests cover cases where raw bundle edge exists but mixed depth makes a smaller admissible subset the safer monitor candidate.
+- Structural telemetry can explain not only why one subset beat one full bundle, but which stress drivers dominate repeatedly across candidate sets.
+- Tests cover repeated degraded-leg attribution and comparison-reason aggregation without changing monitor ranking semantics.
