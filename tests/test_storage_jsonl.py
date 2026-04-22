@@ -28,16 +28,94 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 liquidity_score=0.7,
                 volume=15000.0,
                 decision_ts=1713340000.0,
-                market_slug="market-1",
-                question="Will X happen?",
-                rules_text="Rule text",
-                resolution_source="Official source",
-                end_date="2026-05-01T00:00:00Z",
-                event_id="e-1",
-                event_slug="event-1",
-                event_title="Event title",
-                neg_risk=True,
-                neg_risk_augmented=False,
+                rules_hash="abc123",
+                rules_snapshot_ts="2026-04-22T08:11:00Z",
+                source_type="official",
+                clarification_seen=True,
+                revised_data_sensitive=False,
+                late_resolution_source_exposure=True,
+                semantic_claim_id="claim-cpi-apr-2026",
+                semantic_claim_subject="us cpi",
+                semantic_claim_comparator="gt",
+                semantic_claim_threshold="3%",
+                semantic_claim_time_scope="2026-04",
+                semantic_claim_resolution_authority="Official BLS CPI release",
+                semantic_claim_confidence=0.82,
+                semantic_claim_provider="dspy",
+                semantic_ambiguity_score=0.21,
+                semantic_ambiguity_level="low",
+                semantic_ambiguity_flags="shadow_safe",
+                semantic_ambiguity_blocked=False,
+                semantic_ambiguity_provider="dspy",
+                claim_cluster_id="semantic:claim-cpi-apr-2026",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids="m2",
+                claim_graph_relation_types="exact_equivalent",
+                monitor_only=True,
+                claim_relation_type="exact_equivalent",
+                claim_relation_peer_count=1,
+                claim_relation_peer_market_ids="m2",
+                semantic_risk_type="resolution_risk",
+                semantic_risk_score=0.55,
+                semantic_risk_level="high",
+                semantic_risk_flags="clarification_seen,revised_data_sensitive",
+                structural_gap_bps=1100.0,
+                structural_gap_peer_market_ids="m2",
+                structural_dislocation_case="strict_threshold_overpriced",
+                structural_dislocation_summary="stricter threshold priced above looser threshold",
+                structural_opportunity_score=0.468,
+                structural_opportunity_rank=2,
+                structural_trade_template="sell_strict_buy_loose",
+                structural_anchor_market_ids="m1,m2",
+                structural_net_edge_bps=1074.0,
+                structural_pair_id="structural_pair:sell_strict_buy_loose:m1:m2",
+                structural_leg_plan='[{"action":"sell","market_id":"m1","role":"primary"},{"action":"buy","market_id":"m2","role":"hedge"}]',
+                structural_pair_notional_hint=2.0,
+                structural_pair_cost_floor_bps=26.0,
+                structural_pair_displayed_edge_bps=1100.0,
+                structural_pair_effective_spread_bps=13.0,
+                structural_pair_slippage_reserve_bps=7.0,
+                structural_pair_fee_floor_bps=12.0,
+                structural_pair_target_notional=25.0,
+                structural_pair_executable_notional=19.5,
+                structural_pair_unfilled_notional=5.5,
+                structural_pair_fill_ratio=0.78,
+                structural_pair_partial_fill_status="clipped",
+                structural_pair_capacity_bottleneck_market_ids="m2",
+                structural_pair_depth_capacity_notional=80.0,
+                structural_pair_depth_utilization=0.312,
+                structural_pair_executable_edge_bps=1048.0,
+                structural_pair_recommended_notional=19.5,
+                structural_pair_recommended_edge_bps=1048.0,
+                structural_pair_composition_mode="generalized_bundle",
+                structural_pair_composition_leg_count=3,
+                structural_pair_composition_market_ids="m1,m2,m3",
+                structural_pair_search_leg_count=4,
+                structural_pair_search_market_ids="m0,m1,m2,m3",
+                structural_pair_excluded_market_ids="m0",
+                structural_pair_selection_reason="admissible_sub_basket",
+                structural_pair_admissible_combination_count=3,
+                structural_pair_comparison_mode="selected_subset_vs_full_bundle",
+                structural_pair_comparison_reference_market_ids="m0,m1,m2,m3",
+                structural_pair_comparison_reference_leg_count=4,
+                structural_pair_comparison_reference_partial_fill_status="clipped",
+                structural_pair_comparison_reference_viability_status="thin",
+                structural_pair_comparison_reference_score=0.244,
+                structural_pair_comparison_reference_recommended_notional=6.0,
+                structural_pair_comparison_reference_recommended_edge_bps=980.0,
+                structural_pair_comparison_score_delta=0.224,
+                structural_pair_comparison_recommended_notional_delta=13.5,
+                structural_pair_comparison_recommended_edge_bps_delta=68.0,
+                structural_pair_comparison_degraded_market_ids="m0",
+                structural_pair_comparison_reasons="selected_subset_preserves_notional,full_bundle_partial_fill_worse",
+                structural_pair_depth_asymmetry_ratio=2.4,
+                structural_pair_resize_driver="asymmetric_bundle_buffer",
+                structural_pair_resize_driver_market_ids="m2",
+                structural_pair_viability_status="viable",
+                structural_pair_viability_reasons="",
+                structural_leg_fill_assumptions='[{"action":"sell","assumed_fill_price":0.61,"available_depth_notional":95.0,"depth_penalty_bps":1.0,"depth_utilization":0.263,"effective_spread_bps":6.0,"half_spread_bps":6.0,"market_id":"m1","reference_price":0.62,"slippage_bps":4.0,"target_notional":25.0},{"action":"buy","assumed_fill_price":0.50,"available_depth_notional":80.0,"depth_penalty_bps":0.5,"depth_utilization":0.312,"effective_spread_bps":5.0,"half_spread_bps":5.0,"market_id":"m2","reference_price":0.49,"slippage_bps":3.5,"target_notional":25.0}]',
+                structural_pair_fill_confidence=0.71,
+                structural_pair_simulated_edge_bps=910.0,
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -73,13 +151,84 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].liquidity_score == 0.7
     assert restored_cycle[0].volume == 15000.0
     assert restored_cycle[0].decision_ts == 1713340000.0
-    assert restored_cycle[0].market_slug == "market-1"
-    assert restored_cycle[0].question == "Will X happen?"
-    assert restored_cycle[0].rules_text == "Rule text"
-    assert restored_cycle[0].resolution_source == "Official source"
-    assert restored_cycle[0].end_date == "2026-05-01T00:00:00Z"
-    assert restored_cycle[0].event_id == "e-1"
-    assert restored_cycle[0].event_slug == "event-1"
-    assert restored_cycle[0].event_title == "Event title"
-    assert restored_cycle[0].neg_risk is True
-    assert restored_cycle[0].neg_risk_augmented is False
+    assert restored_cycle[0].rules_hash == "abc123"
+    assert restored_cycle[0].rules_snapshot_ts == "2026-04-22T08:11:00Z"
+    assert restored_cycle[0].source_type == "official"
+    assert restored_cycle[0].clarification_seen is True
+    assert restored_cycle[0].revised_data_sensitive is False
+    assert restored_cycle[0].late_resolution_source_exposure is True
+    assert restored_cycle[0].semantic_claim_id == "claim-cpi-apr-2026"
+    assert restored_cycle[0].semantic_claim_provider == "dspy"
+    assert restored_cycle[0].semantic_ambiguity_score == 0.21
+    assert restored_cycle[0].semantic_ambiguity_level == "low"
+    assert restored_cycle[0].semantic_ambiguity_flags == "shadow_safe"
+    assert restored_cycle[0].semantic_ambiguity_provider == "dspy"
+    assert restored_cycle[0].claim_cluster_id == "semantic:claim-cpi-apr-2026"
+    assert restored_cycle[0].claim_graph_peer_count == 1
+    assert restored_cycle[0].claim_graph_peer_market_ids == "m2"
+    assert restored_cycle[0].claim_graph_relation_types == "exact_equivalent"
+    assert restored_cycle[0].monitor_only is True
+    assert restored_cycle[0].claim_relation_type == "exact_equivalent"
+    assert restored_cycle[0].claim_relation_peer_count == 1
+    assert restored_cycle[0].claim_relation_peer_market_ids == "m2"
+    assert restored_cycle[0].semantic_risk_type == "resolution_risk"
+    assert restored_cycle[0].semantic_risk_score == 0.55
+    assert restored_cycle[0].semantic_risk_level == "high"
+    assert restored_cycle[0].semantic_risk_flags == "clarification_seen,revised_data_sensitive"
+    assert restored_cycle[0].structural_gap_bps == 1100.0
+    assert restored_cycle[0].structural_gap_peer_market_ids == "m2"
+    assert restored_cycle[0].structural_dislocation_case == "strict_threshold_overpriced"
+    assert restored_cycle[0].structural_dislocation_summary == "stricter threshold priced above looser threshold"
+    assert restored_cycle[0].structural_opportunity_score == 0.468
+    assert restored_cycle[0].structural_opportunity_rank == 2
+    assert restored_cycle[0].structural_trade_template == "sell_strict_buy_loose"
+    assert restored_cycle[0].structural_anchor_market_ids == "m1,m2"
+    assert restored_cycle[0].structural_net_edge_bps == 1074.0
+    assert restored_cycle[0].structural_pair_id == "structural_pair:sell_strict_buy_loose:m1:m2"
+    assert restored_cycle[0].structural_leg_plan == '[{"action":"sell","market_id":"m1","role":"primary"},{"action":"buy","market_id":"m2","role":"hedge"}]'
+    assert restored_cycle[0].structural_pair_notional_hint == 2.0
+    assert restored_cycle[0].structural_pair_cost_floor_bps == 26.0
+    assert restored_cycle[0].structural_pair_displayed_edge_bps == 1100.0
+    assert restored_cycle[0].structural_pair_effective_spread_bps == 13.0
+    assert restored_cycle[0].structural_pair_slippage_reserve_bps == 7.0
+    assert restored_cycle[0].structural_pair_fee_floor_bps == 12.0
+    assert restored_cycle[0].structural_pair_target_notional == 25.0
+    assert restored_cycle[0].structural_pair_executable_notional == 19.5
+    assert restored_cycle[0].structural_pair_unfilled_notional == 5.5
+    assert restored_cycle[0].structural_pair_fill_ratio == 0.78
+    assert restored_cycle[0].structural_pair_partial_fill_status == "clipped"
+    assert restored_cycle[0].structural_pair_capacity_bottleneck_market_ids == "m2"
+    assert restored_cycle[0].structural_pair_depth_capacity_notional == 80.0
+    assert restored_cycle[0].structural_pair_depth_utilization == 0.312
+    assert restored_cycle[0].structural_pair_executable_edge_bps == 1048.0
+    assert restored_cycle[0].structural_pair_recommended_notional == 19.5
+    assert restored_cycle[0].structural_pair_recommended_edge_bps == 1048.0
+    assert restored_cycle[0].structural_pair_composition_mode == "generalized_bundle"
+    assert restored_cycle[0].structural_pair_composition_leg_count == 3
+    assert restored_cycle[0].structural_pair_composition_market_ids == "m1,m2,m3"
+    assert restored_cycle[0].structural_pair_search_leg_count == 4
+    assert restored_cycle[0].structural_pair_search_market_ids == "m0,m1,m2,m3"
+    assert restored_cycle[0].structural_pair_excluded_market_ids == "m0"
+    assert restored_cycle[0].structural_pair_selection_reason == "admissible_sub_basket"
+    assert restored_cycle[0].structural_pair_admissible_combination_count == 3
+    assert restored_cycle[0].structural_pair_comparison_mode == "selected_subset_vs_full_bundle"
+    assert restored_cycle[0].structural_pair_comparison_reference_market_ids == "m0,m1,m2,m3"
+    assert restored_cycle[0].structural_pair_comparison_reference_leg_count == 4
+    assert restored_cycle[0].structural_pair_comparison_reference_partial_fill_status == "clipped"
+    assert restored_cycle[0].structural_pair_comparison_reference_viability_status == "thin"
+    assert restored_cycle[0].structural_pair_comparison_reference_score == 0.244
+    assert restored_cycle[0].structural_pair_comparison_reference_recommended_notional == 6.0
+    assert restored_cycle[0].structural_pair_comparison_reference_recommended_edge_bps == 980.0
+    assert restored_cycle[0].structural_pair_comparison_score_delta == 0.224
+    assert restored_cycle[0].structural_pair_comparison_recommended_notional_delta == 13.5
+    assert restored_cycle[0].structural_pair_comparison_recommended_edge_bps_delta == 68.0
+    assert restored_cycle[0].structural_pair_comparison_degraded_market_ids == "m0"
+    assert restored_cycle[0].structural_pair_comparison_reasons == "selected_subset_preserves_notional,full_bundle_partial_fill_worse"
+    assert restored_cycle[0].structural_pair_depth_asymmetry_ratio == 2.4
+    assert restored_cycle[0].structural_pair_resize_driver == "asymmetric_bundle_buffer"
+    assert restored_cycle[0].structural_pair_resize_driver_market_ids == "m2"
+    assert restored_cycle[0].structural_pair_viability_status == "viable"
+    assert restored_cycle[0].structural_pair_viability_reasons == ""
+    assert restored_cycle[0].structural_leg_fill_assumptions == '[{"action":"sell","assumed_fill_price":0.61,"available_depth_notional":95.0,"depth_penalty_bps":1.0,"depth_utilization":0.263,"effective_spread_bps":6.0,"half_spread_bps":6.0,"market_id":"m1","reference_price":0.62,"slippage_bps":4.0,"target_notional":25.0},{"action":"buy","assumed_fill_price":0.50,"available_depth_notional":80.0,"depth_penalty_bps":0.5,"depth_utilization":0.312,"effective_spread_bps":5.0,"half_spread_bps":5.0,"market_id":"m2","reference_price":0.49,"slippage_bps":3.5,"target_notional":25.0}]'
+    assert restored_cycle[0].structural_pair_fill_confidence == 0.71
+    assert restored_cycle[0].structural_pair_simulated_edge_bps == 910.0

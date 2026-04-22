@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 from typing import Any
 
@@ -72,8 +73,13 @@ class PolymarketIngestor:
         if first is None and token_data:
             primary_token_id, first = next(iter(token_data.items()))
 
+        snapshot_ts = str(market.get("updated_at", "") or "").strip()
+        if not snapshot_ts:
+            snapshot_ts = dt.datetime.now(tz=dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
         return {
             "market": market,
+            "snapshot_ts": snapshot_ts,
             "token_id": primary_token_id,
             "token_data": token_data,
             "book": first["book"] if first else {},

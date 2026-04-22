@@ -17,9 +17,9 @@ def _hypothesis(*, confidence: float, monitor_only: str = "false") -> Hypothesis
 def test_validation_agent_caps_monitor_only_rows_to_monitor() -> None:
     result = ValidationAgent(
         policy=ValidationPolicy(promote_threshold=0.75, monitor_threshold=0.5)
-    ).evaluate([_hypothesis(confidence=0.766, monitor_only="true")])[0]
+    ).evaluate([_hypothesis(confidence=0.91, monitor_only="true")])[0]
 
-    assert result.score == 0.766
+    assert result.score == 0.91
     assert result.decision == "monitor"
     assert result.reason == "monitor_only capped to monitor"
 

@@ -5,7 +5,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from src.semantics import assess_resolution_risk
+from src.semantics.rules_snapshot import build_rules_snapshot
 from src.signals.features import MarketFeature
 
 
@@ -15,6 +15,11 @@ class ScenarioSnapshot:
     token_id: str
     reference_price: float
     volume: float
+    bid_depth_notional: float
+    ask_depth_notional: float
+    book_depth_notional: float
+    bid_book_levels: tuple[tuple[float, float], ...]
+    ask_book_levels: tuple[tuple[float, float], ...]
     oracle_lag_seconds: float
     spread_bps: float
     dislocation_bps: float
@@ -38,22 +43,16 @@ def _to_float(value: Any, default: float = 0.0) -> float:
     return parsed
 
 
-def _to_bool(value: Any, default: bool = False) -> bool:
+def _clamp(value: float, low: float, high: float) -> float:
+    return min(high, max(low, value))
+
+
+def _to_bool(value: Any) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
         return bool(value)
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes", "y", "on"}:
-            return True
-        if normalized in {"false", "0", "no", "n", "off", ""}:
-            return False
-    return default
-
-
-def _clamp(value: float, low: float, high: float) -> float:
-    return min(high, max(low, value))
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _extract_token_entries(bundle: dict[str, Any]) -> list[dict[str, Any]]:
@@ -148,6 +147,27 @@ def _sum_depth(levels: Any, depth: int = 5) -> float:
     if not isinstance(levels, list):
         return 0.0
     return sum(_level_notional(level) for level in levels[:depth])
+
+
+def _normalize_book_levels(levels: Any, *, side: str, depth: int = 5) -> tuple[tuple[float, float], ...]:
+    if not isinstance(levels, list):
+        return ()
+    normalized: list[tuple[float, float]] = []
+    for level in levels:
+        if isinstance(level, (list, tuple)) and len(level) >= 2:
+            price = _to_float(level[0], 0.0)
+            size = abs(_to_float(level[1], 0.0))
+        elif isinstance(level, dict):
+            price = _to_float(level.get("price", level.get("px", 0.0)), 0.0)
+            size = abs(_to_float(level.get("size", level.get("sz", level.get("quantity", 0.0))), 0.0))
+        else:
+            continue
+        if price <= 0.0 or size <= 0.0:
+            continue
+        normalized.append((price, size))
+    reverse = side == "bid"
+    normalized.sort(key=lambda item: item[0], reverse=reverse)
+    return tuple(normalized[:depth])
 
 
 def _extract_trade_side(trade: dict[str, Any]) -> str:
@@ -346,8 +366,10 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
     outcome_parity_gap_bps = (parity_sum - 1.0) * 10_000 if parity_sum > 0 else 0.0
 
     book = _extract_book(bundle)
-    bids_depth = _sum_depth(book.get("bids", []), depth=5)
-    asks_depth = _sum_depth(book.get("asks", []), depth=5)
+    bid_book_levels = _normalize_book_levels(book.get("bids", []), side="bid", depth=5)
+    ask_book_levels = _normalize_book_levels(book.get("asks", []), side="ask", depth=5)
+    bids_depth = _sum_depth(list(bid_book_levels), depth=5)
+    asks_depth = _sum_depth(list(ask_book_levels), depth=5)
     depth_total = bids_depth + asks_depth
     raw_imbalance = (bids_depth - asks_depth) / depth_total if depth_total > 0 else 0.0
     orderbook_imbalance_ratio = _clamp(raw_imbalance, -1.0, 1.0)
@@ -383,6 +405,11 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
         token_id=token_id,
         reference_price=midpoint,
         volume=volume,
+        bid_depth_notional=bids_depth,
+        ask_depth_notional=asks_depth,
+        book_depth_notional=depth_total,
+        bid_book_levels=bid_book_levels,
+        ask_book_levels=ask_book_levels,
         oracle_lag_seconds=oracle_lag_seconds,
         spread_bps=spread_bps,
         dislocation_bps=dislocation_bps,
@@ -404,32 +431,44 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
         if not snap.market_id:
             continue
         market = bundle.get("market") if isinstance(bundle.get("market"), dict) else {}
-        resolution_risk = assess_resolution_risk(
-            question=str(market.get("question", "") or "").strip(),
-            rules_text=str(market.get("rules_text", "") or "").strip(),
-            resolution_source=str(market.get("resolution_source", "") or "").strip(),
-            end_date=str(market.get("end_date", "") or "").strip(),
+        question = str(market.get("question", "") or "").strip()
+        rules_text = str(market.get("rules_text", "") or "").strip()
+        resolution_source = str(market.get("resolution_source", "") or "").strip()
+        end_date = str(market.get("end_date", "") or "").strip()
+        snapshot = build_rules_snapshot(
+            question=question,
+            rules_text=rules_text,
+            resolution_source=resolution_source,
+            end_date=end_date,
+            snapshot_ts=str(bundle.get("snapshot_ts", "") or market.get("updated_at", "") or "").strip(),
         )
         features.append(
             MarketFeature(
                 market_id=snap.market_id,
                 token_id=snap.token_id,
                 market_slug=str(market.get("slug", "") or "").strip(),
-                question=str(market.get("question", "") or "").strip(),
-                rules_text=str(market.get("rules_text", "") or "").strip(),
-                resolution_source=str(market.get("resolution_source", "") or "").strip(),
-                end_date=str(market.get("end_date", "") or "").strip(),
+                question=question,
+                rules_text=rules_text,
+                resolution_source=resolution_source,
+                end_date=end_date,
                 event_id=str(market.get("event_id", "") or "").strip(),
                 event_slug=str(market.get("event_slug", "") or "").strip(),
                 event_title=str(market.get("event_title", "") or "").strip(),
                 neg_risk=_to_bool(market.get("neg_risk", False)),
                 neg_risk_augmented=_to_bool(market.get("neg_risk_augmented", False)),
-                semantic_risk_score=resolution_risk.score,
-                semantic_risk_level=resolution_risk.level,
-                semantic_risk_flags=resolution_risk.flags,
-                semantic_risk_blocked=resolution_risk.blocked,
+                rules_hash=snapshot.rules_hash,
+                rules_snapshot_ts=snapshot.rules_snapshot_ts,
+                source_type=snapshot.source_type,
+                clarification_seen=snapshot.clarification_seen,
+                revised_data_sensitive=snapshot.revised_data_sensitive,
+                late_resolution_source_exposure=snapshot.late_resolution_source_exposure,
                 reference_price=snap.reference_price,
                 volume=snap.volume,
+                bid_depth_notional=snap.bid_depth_notional,
+                ask_depth_notional=snap.ask_depth_notional,
+                book_depth_notional=snap.book_depth_notional,
+                bid_book_levels=snap.bid_book_levels,
+                ask_book_levels=snap.ask_book_levels,
                 oracle_lag_seconds=snap.oracle_lag_seconds,
                 spread_bps=snap.spread_bps,
                 dislocation_bps=snap.dislocation_bps,

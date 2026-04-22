@@ -35,15 +35,47 @@ def test_http_get_sets_user_agent_header(monkeypatch) -> None:
 
 def test_parse_market_handles_double_encoded_fields() -> None:
     client = PolymarketClient(requester=lambda *_: {})
-    parsed = client.parse_market({
-        "id": "m1",
-        "outcomes": '["Yes", "No"]',
-        "outcomePrices": '["0.52", "0.48"]',
-        "clobTokenIds": '["t_yes", "t_no"]',
-    })
+    parsed = client.parse_market(
+        {
+            "id": "m1",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.52", "0.48"]',
+            "clobTokenIds": '["t_yes", "t_no"]',
+        }
+    )
     assert parsed["outcomes"] == ["Yes", "No"]
     assert parsed["outcome_prices"] == ["0.52", "0.48"]
     assert parsed["clob_token_ids"] == ["t_yes", "t_no"]
+
+
+def test_parse_market_preserves_semantic_fields_for_point_in_time_snapshots() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+    parsed = client.parse_market(
+        {
+            "id": "m-sem",
+            "slug": "cpi-apr-2026",
+            "question": "Will CPI exceed 3% in April 2026?",
+            "description": "Resolves according to the official BLS CPI release.",
+            "resolutionSource": "Official BLS CPI release",
+            "endDate": "2026-05-13T12:30:00Z",
+            "eventId": "evt-cpi",
+            "eventSlug": "us-cpi",
+            "eventTitle": "US CPI",
+            "updatedAt": "2026-04-22T08:11:00Z",
+            "negRisk": True,
+            "negRiskAugmented": False,
+        }
+    )
+
+    assert parsed["rules_text"] == "Resolves according to the official BLS CPI release."
+    assert parsed["resolution_source"] == "Official BLS CPI release"
+    assert parsed["end_date"] == "2026-05-13T12:30:00Z"
+    assert parsed["event_id"] == "evt-cpi"
+    assert parsed["event_slug"] == "us-cpi"
+    assert parsed["event_title"] == "US CPI"
+    assert parsed["updated_at"] == "2026-04-22T08:11:00Z"
+    assert parsed["neg_risk"] is True
+    assert parsed["neg_risk_augmented"] is False
 
 
 def test_parse_market_extracts_semantic_metadata_and_event_fallbacks() -> None:
@@ -85,6 +117,21 @@ def test_parse_market_extracts_semantic_metadata_and_event_fallbacks() -> None:
     assert parsed["neg_risk_augmented"] is False
 
 
+def test_parse_market_preserves_market_boolean_metadata_over_event_fallbacks() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+    parsed = client.parse_market(
+        {
+            "id": "m-bool",
+            "negRisk": False,
+            "neg_risk_augmented": "false",
+            "events": [{"negRisk": True, "negRiskAugmented": True}],
+        }
+    )
+
+    assert parsed["neg_risk"] is False
+    assert parsed["neg_risk_augmented"] is False
+
+
 def test_client_endpoints_and_retry() -> None:
     calls = {"n": 0}
 
@@ -121,10 +168,13 @@ def test_client_endpoints_and_retry() -> None:
 def test_non_transient_http_error_no_retry() -> None:
     class E(Exception):
         pass
+
     n = {"n": 0}
+
     def requester(_u, _t):
         n["n"] += 1
         raise ValueError("bad")
+
     client = PolymarketClient(requester=requester, max_attempts=3)
     with pytest.raises(ValueError):
         client.get_markets()

@@ -1,35 +1,109 @@
 from __future__ import annotations
 
 import calendar
+from itertools import combinations
 import math
+import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
-from src.semantics.title_rules_divergence import (
-    _ACTION_GROUP_PATTERNS,
-    _COMPARATOR_GROUP_PATTERNS,
-    _CONFLICTING_ACTION_GROUPS,
-    _collect_groups,
-    _extract_equivalent_month_deadlines,
-    _extract_months,
-    _extract_numeric_thresholds,
-    _extract_operator_month_day_markers,
-    _extract_operator_month_markers,
-    _extract_years,
-    _normalize_text,
-)
 from src.signals.features import MarketFeature
+from src.strategies.structural_arb_monitor import (
+    compare_structural_assessments,
+    assess_structural_pair,
+)
+
+_ACTION_GROUP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("win", re.compile(r"\b(win|wins|won|victory|victorious|elected|re-elected|reelected)\b")),
+    ("nominate", re.compile(r"\b(nominate|nominates|nominee|nomination|nominated)\b")),
+    ("leave", re.compile(r"\b(resign|resigns|resigned|resignation|withdraw|withdraws|withdrew|step down|steps down|leave office|removed|ousted)\b")),
+    ("cut", re.compile(r"\b(cut|cuts|lower|lowers|reduce|reduces|reduced)\b")),
+    ("hold", re.compile(r"\b(hold|holds|held|unchanged|maintain|maintains|maintained)\b")),
+    ("hike", re.compile(r"\b(hike|hikes|raise|raises|raised|increase|increases|increased)\b")),
+    ("approve", re.compile(r"\b(approve|approves|approved|pass|passes|passed|enact|enacts|enacted|signed)\b")),
+)
+
+_COMPARATOR_GROUP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("gte", re.compile(r"\b(at least|no less than|not below)\b")),
+    ("gt", re.compile(r"\b(above|over|exceed|exceeds|greater than|more than)\b")),
+    ("lte", re.compile(r"\b(at most|no more than|not above)\b")),
+    ("lt", re.compile(r"\b(below|under|less than|fewer than)\b")),
+)
+
+_CONTEXT_MONTH_PATTERN = re.compile(
+    r"\b(in|by|before|after|during|through|until|on)\s+"
+    r"(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b"
+)
+_CONTEXT_MONTH_DAY_PATTERN = re.compile(
+    r"\b(in|by|before|after|during|through|until|on)\s+"
+    r"(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+"
+    r"(\d{1,2})(?:st|nd|rd|th)?\b"
+)
+_MONTH_YEAR_PATTERN = re.compile(
+    r"\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+((?:19|20)\d{2})\b"
+)
+_MONTH_DAY_YEAR_PATTERN = re.compile(
+    r"\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2}(?:st|nd|rd|th)?(?:,)?\s+((?:19|20)\d{2})\b"
+)
+_MONTH_TO_NUMBER = {
+    "january": 1,
+    "jan": 1,
+    "february": 2,
+    "feb": 2,
+    "march": 3,
+    "mar": 3,
+    "april": 4,
+    "apr": 4,
+    "may": 5,
+    "june": 6,
+    "jun": 6,
+    "july": 7,
+    "jul": 7,
+    "august": 8,
+    "aug": 8,
+    "september": 9,
+    "sep": 9,
+    "sept": 9,
+    "october": 10,
+    "oct": 10,
+    "november": 11,
+    "nov": 11,
+    "december": 12,
+    "dec": 12,
+}
+_YEAR_PATTERN = re.compile(r"\b(?:19|20)\d{2}\b")
+_TIME_PATTERN = re.compile(r"\b\d{1,2}:\d{2}(?:\s*(?:am|pm))?\b")
+_NUMBER_PATTERN = re.compile(r"(?<!\w)[+-]?\d[\d,]*(?:\.\d+)?%?\b")
+_BY_MONTH_YEAR_PATTERN = re.compile(
+    r"\bby\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+((?:19|20)\d{2})\b"
+)
+_BEFORE_MONTH_FIRST_PATTERN = re.compile(
+    r"\bbefore\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+1(?:st)?(?:,)?\s+((?:19|20)\d{2})\b"
+)
+_CONFLICTING_ACTION_GROUPS: dict[str, set[str]] = {
+    "win": {"leave"},
+    "nominate": {"leave"},
+    "leave": {"win", "nominate", "approve"},
+    "cut": {"hold", "hike"},
+    "hold": {"cut", "hike"},
+    "hike": {"cut", "hold"},
+    "approve": {"leave"},
+}
 
 _DEADLINE_OPERATOR_FAMILY = frozenset({"by", "before", "until", "through"})
 _INSTANT_OPERATOR_FAMILY = frozenset({"in", "on", "during"})
 _AFTER_OPERATOR_FAMILY = frozenset({"after"})
-_RELATION_MONITOR_FAMILY_BY_TYPE = {
+_RELATION_MONITOR_FAMILY = {
+    "exact_equivalent": "structural_exact_equivalent_monitor",
+    "near_equivalent": "structural_near_equivalent_monitor",
     "complementary_action": "structural_complementary_action_monitor",
     "timeframe_ladder": "structural_timeframe_ladder_monitor",
     "threshold_ladder": "structural_threshold_ladder_monitor",
     "comparator_split": "structural_comparator_split_monitor",
 }
 _RELATION_MONITOR_SIGNAL_BASE = {
+    "exact_equivalent": 0.74,
+    "near_equivalent": 0.68,
     "complementary_action": 0.74,
     "timeframe_ladder": 0.71,
     "threshold_ladder": 0.69,
@@ -54,6 +128,163 @@ class _ClaimSignature:
     operator_month_days: frozenset[tuple[str, int, int]]
     deadlines: frozenset[tuple[int, int]]
     numeric_thresholds: frozenset[str]
+
+
+@dataclass(slots=True, frozen=True)
+class _StructuralOpportunityContext:
+    gap_bps: float = 0.0
+    gap_peer_market_ids: tuple[str, ...] = ()
+    dislocation_case: str = ""
+    dislocation_summary: str = ""
+    opportunity_score: float = 0.0
+    trade_template: str = ""
+    anchor_market_ids: tuple[str, ...] = ()
+    net_edge_bps: float = 0.0
+    pair_id: str = ""
+    leg_plan: tuple[dict[str, str], ...] = ()
+    pair_notional_hint: float = 0.0
+    pair_cost_floor_bps: float = 0.0
+    pair_displayed_edge_bps: float = 0.0
+    pair_effective_spread_bps: float = 0.0
+    pair_slippage_reserve_bps: float = 0.0
+    pair_fee_floor_bps: float = 0.0
+    pair_target_notional: float = 0.0
+    pair_executable_notional: float = 0.0
+    pair_unfilled_notional: float = 0.0
+    pair_fill_ratio: float = 0.0
+    pair_partial_fill_status: str = ""
+    pair_recommended_notional: float = 0.0
+    pair_composition_mode: str = ""
+    pair_composition_leg_count: int = 0
+    pair_composition_market_ids: tuple[str, ...] = ()
+    pair_search_leg_count: int = 0
+    pair_search_market_ids: tuple[str, ...] = ()
+    pair_excluded_market_ids: tuple[str, ...] = ()
+    pair_selection_reason: str = ""
+    pair_admissible_combination_count: int = 0
+    pair_comparison_mode: str = ""
+    pair_comparison_reference_market_ids: tuple[str, ...] = ()
+    pair_comparison_reference_leg_count: int = 0
+    pair_comparison_reference_partial_fill_status: str = ""
+    pair_comparison_reference_viability_status: str = ""
+    pair_comparison_reference_score: float = 0.0
+    pair_comparison_reference_recommended_notional: float = 0.0
+    pair_comparison_reference_recommended_edge_bps: float = 0.0
+    pair_comparison_score_delta: float = 0.0
+    pair_comparison_recommended_notional_delta: float = 0.0
+    pair_comparison_recommended_edge_bps_delta: float = 0.0
+    pair_comparison_degraded_market_ids: tuple[str, ...] = ()
+    pair_comparison_reasons: tuple[str, ...] = ()
+    pair_depth_asymmetry_ratio: float = 0.0
+    pair_resize_driver: str = ""
+    pair_resize_driver_market_ids: tuple[str, ...] = ()
+    pair_capacity_bottleneck_market_ids: tuple[str, ...] = ()
+    pair_depth_capacity_notional: float = 0.0
+    pair_depth_utilization: float = 0.0
+    pair_executable_edge_bps: float = 0.0
+    pair_recommended_edge_bps: float = 0.0
+    pair_viability_status: str = ""
+    pair_viability_reasons: tuple[str, ...] = ()
+    leg_fill_assumptions: tuple[dict[str, object], ...] = ()
+    pair_fill_confidence: float = 0.0
+    pair_simulated_edge_bps: float = 0.0
+
+
+
+def _safe_float(raw: object, default: float = 0.0) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) else default
+
+
+
+def _normalize_market_ids(market_ids: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    return tuple(sorted({str(token).strip() for token in market_ids if str(token).strip()}))
+
+
+
+def _normalize_text(value: object) -> str:
+    return " ".join(str(value or "").strip().lower().split())
+
+
+
+def _collect_groups(text: str, patterns: tuple[tuple[str, re.Pattern[str]], ...]) -> set[str]:
+    return {name for name, pattern in patterns if pattern.search(text)}
+
+
+
+def _extract_months(text: str) -> set[int]:
+    matches = list(_MONTH_YEAR_PATTERN.findall(text)) + list(_MONTH_DAY_YEAR_PATTERN.findall(text))
+    contextual = _CONTEXT_MONTH_PATTERN.findall(text)
+    contextual_days = _CONTEXT_MONTH_DAY_PATTERN.findall(text)
+    months = {_MONTH_TO_NUMBER[month] for month, _ in matches}
+    months.update(_MONTH_TO_NUMBER[month] for _, month in contextual)
+    months.update(_MONTH_TO_NUMBER[month] for _, month, _ in contextual_days)
+    return months
+
+
+
+def _extract_operator_month_markers(text: str) -> set[tuple[str, int]]:
+    markers = {(operator, _MONTH_TO_NUMBER[month]) for operator, month in _CONTEXT_MONTH_PATTERN.findall(text)}
+    markers.update((operator, _MONTH_TO_NUMBER[month]) for operator, month, _ in _CONTEXT_MONTH_DAY_PATTERN.findall(text))
+    return markers
+
+
+
+def _extract_operator_month_day_markers(text: str) -> set[tuple[str, int, int]]:
+    return {
+        (operator, _MONTH_TO_NUMBER[month], int(day))
+        for operator, month, day in _CONTEXT_MONTH_DAY_PATTERN.findall(text)
+    }
+
+
+
+def _extract_years(text: str) -> set[int]:
+    years = {int(year) for _, year in _MONTH_YEAR_PATTERN.findall(text)}
+    years.update(int(year) for _, year in _MONTH_DAY_YEAR_PATTERN.findall(text))
+    if years:
+        return years
+    return {int(match) for match in _YEAR_PATTERN.findall(text)}
+
+
+
+def _strip_date_expressions(text: str) -> str:
+    without_times = _TIME_PATTERN.sub(" ", text)
+    without_contextual_month_day = _CONTEXT_MONTH_DAY_PATTERN.sub(" ", without_times)
+    without_month_day_year = _MONTH_DAY_YEAR_PATTERN.sub(" ", without_contextual_month_day)
+    return _MONTH_YEAR_PATTERN.sub(" ", without_month_day_year)
+
+
+
+def _extract_equivalent_month_deadlines(text: str) -> set[tuple[int, int]]:
+    deadlines: set[tuple[int, int]] = set()
+    for month, year in _BY_MONTH_YEAR_PATTERN.findall(text):
+        deadlines.add((_MONTH_TO_NUMBER[month], int(year)))
+    for month, year_text in _BEFORE_MONTH_FIRST_PATTERN.findall(text):
+        month_number = _MONTH_TO_NUMBER[month]
+        year = int(year_text)
+        if month_number == 1:
+            deadlines.add((12, year - 1))
+        else:
+            deadlines.add((month_number - 1, year))
+    return deadlines
+
+
+
+def _extract_numeric_thresholds(text: str) -> set[str]:
+    values: set[str] = set()
+    stripped = _strip_date_expressions(text)
+    for raw in _NUMBER_PATTERN.findall(stripped):
+        token = raw.rstrip("%").replace(",", "")
+        if _YEAR_PATTERN.fullmatch(token):
+            continue
+        try:
+            values.add(f"{float(token):g}")
+        except ValueError:
+            continue
+    return values
 
 
 
@@ -202,288 +433,657 @@ def _classify_relation_pair(left_signature: _ClaimSignature, right_signature: _C
 
 
 
-def _clamp_probability(raw: object) -> float:
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return 0.0
-    if not math.isfinite(value):
-        return 0.0
-    return min(1.0, max(0.0, value))
-
-
-
-def _single_numeric_threshold(signature: _ClaimSignature) -> float | None:
+def _single_threshold(signature: _ClaimSignature) -> float | None:
     if len(signature.numeric_thresholds) != 1:
         return None
-    raw_value = next(iter(signature.numeric_thresholds))
     try:
-        value = float(raw_value)
-    except (TypeError, ValueError):
+        return float(next(iter(signature.numeric_thresholds)))
+    except ValueError:
         return None
-    if not math.isfinite(value):
-        return None
-    return value
 
 
 
-def _single_comparator(signature: _ClaimSignature) -> str | None:
+def _single_comparator(signature: _ClaimSignature) -> str:
     if len(signature.comparators) != 1:
-        return None
+        return ""
     return next(iter(signature.comparators))
 
 
 
-def _time_order_key(signature: _ClaimSignature, *, operator_family: str) -> tuple[int, int, int, int] | None:
-    years = sorted(signature.years)
-    if len(signature.operator_month_days) == 1:
-        if len(years) != 1:
-            return None
-        operator, month, day = next(iter(signature.operator_month_days))
-        if operator_family == "deadline" and operator == "before" and day == 1:
-            if month == 1:
-                normalized_year = years[0] - 1
-                normalized_month = 12
-            else:
-                normalized_year = years[0]
-                normalized_month = month - 1
-            normalized_day = calendar.monthrange(normalized_year, normalized_month)[1]
-            return (normalized_year, normalized_month, normalized_day, 1)
-        operator_rank = 0
-        if operator_family == "deadline":
-            operator_rank = 0 if operator == "before" else 1
-        return (years[0], month, day, operator_rank)
+def _temporal_point(signature: _ClaimSignature) -> tuple[tuple[int, int, int] | None, str]:
+    family = _temporal_operator_family(signature)
     if len(signature.deadlines) == 1:
-        month, deadline_year = next(iter(signature.deadlines))
-        operator_rank = 1 if operator_family == "deadline" else 0
-        return (deadline_year, month, calendar.monthrange(deadline_year, month)[1], operator_rank)
+        month, year = next(iter(signature.deadlines))
+        return (year, month, calendar.monthrange(year, month)[1]), family
+    if len(signature.operator_month_days) == 1:
+        _, month, day = next(iter(signature.operator_month_days))
+        year = next(iter(signature.years)) if len(signature.years) == 1 else 2000
+        return (year, month, day), family
     if len(signature.operator_months) == 1:
-        if len(years) != 1:
-            return None
-        operator, month = next(iter(signature.operator_months))
-        default_day = calendar.monthrange(years[0], month)[1] if operator_family in {"deadline", "after"} else 0
-        operator_rank = 1 if operator_family == "deadline" else 0
-        if operator_family == "deadline" and operator == "before":
-            operator_rank = 0
-        return (years[0], month, default_day, operator_rank)
-    if len(signature.months) == 1 and len(years) == 1:
+        _, month = next(iter(signature.operator_months))
+        year = next(iter(signature.years)) if len(signature.years) == 1 else 2000
+        day = calendar.monthrange(year, month)[1] if family == "deadline" else 1
+        return (year, month, day), family
+    if len(signature.months) == 1:
         month = next(iter(signature.months))
-        default_day = calendar.monthrange(years[0], month)[1] if operator_family in {"deadline", "after"} else 0
-        operator_rank = 1 if operator_family == "deadline" else 0
-        return (years[0], month, default_day, operator_rank)
-    return None
+        year = next(iter(signature.years)) if len(signature.years) == 1 else 2000
+        day = calendar.monthrange(year, month)[1] if family == "deadline" else 1
+        return (year, month, day), family
+    return None, family
 
 
 
-def _strict_vs_loose_gap_bps(*, strict_probability: float, loose_probability: float) -> float:
-    return max(0.0, strict_probability - loose_probability) * 10_000.0
+def _compare_threshold_strictness(left: _ClaimSignature, right: _ClaimSignature) -> int:
+    left_threshold = _single_threshold(left)
+    right_threshold = _single_threshold(right)
+    comparator = _single_comparator(left)
+    if left_threshold is None or right_threshold is None or comparator != _single_comparator(right):
+        return 0
+    if comparator in {"gt", "gte"}:
+        if left_threshold > right_threshold:
+            return 1
+        if left_threshold < right_threshold:
+            return -1
+        return 0
+    if comparator in {"lt", "lte"}:
+        if left_threshold < right_threshold:
+            return 1
+        if left_threshold > right_threshold:
+            return -1
+        return 0
+    return 0
 
 
 
-def _threshold_ladder_gap_bps(
-    left_signature: _ClaimSignature,
-    right_signature: _ClaimSignature,
+def _compare_comparator_strictness(left: _ClaimSignature, right: _ClaimSignature) -> int:
+    left_threshold = _single_threshold(left)
+    right_threshold = _single_threshold(right)
+    if left_threshold is None or right_threshold is None or left_threshold != right_threshold:
+        return 0
+    pair = (_single_comparator(left), _single_comparator(right))
+    if pair in {("gt", "gte"), ("lt", "lte")}:
+        return 1
+    if pair in {("gte", "gt"), ("lte", "lt")}:
+        return -1
+    return 0
+
+
+
+def _compare_timeframe_strictness(left: _ClaimSignature, right: _ClaimSignature) -> int:
+    left_point, left_family = _temporal_point(left)
+    right_point, right_family = _temporal_point(right)
+    if left_point is None or right_point is None or left_family != right_family:
+        return 0
+    if left_family in {"deadline", "instant"}:
+        if left_point < right_point:
+            return 1
+        if left_point > right_point:
+            return -1
+        return 0
+    if left_family == "after":
+        if left_point > right_point:
+            return 1
+        if left_point < right_point:
+            return -1
+        return 0
+    return 0
+
+
+
+def _score_from_executable_capacity(
     *,
-    left_probability: float,
-    right_probability: float,
+    recommended_edge_bps: float,
+    recommended_notional: float,
+    target_notional: float,
 ) -> float:
-    comparator = _single_comparator(left_signature)
-    if comparator is None or comparator != _single_comparator(right_signature):
+    if recommended_edge_bps <= 0.0 or recommended_notional <= 0.0 or target_notional <= 0.0:
         return 0.0
-    left_threshold = _single_numeric_threshold(left_signature)
-    right_threshold = _single_numeric_threshold(right_signature)
-    if left_threshold is None or right_threshold is None or left_threshold == right_threshold:
-        return 0.0
-    if comparator in {"gte", "gt"}:
-        left_is_strict = left_threshold > right_threshold
-    elif comparator in {"lte", "lt"}:
-        left_is_strict = left_threshold < right_threshold
-    else:
-        return 0.0
-    if left_is_strict:
-        return _strict_vs_loose_gap_bps(strict_probability=left_probability, loose_probability=right_probability)
-    return _strict_vs_loose_gap_bps(strict_probability=right_probability, loose_probability=left_probability)
+    size_ratio = min(1.0, recommended_notional / target_notional)
+    return round(min(0.99, (recommended_edge_bps / 1000.0) * size_ratio), 3)
 
 
 
-def _comparator_split_gap_bps(
-    left_signature: _ClaimSignature,
-    right_signature: _ClaimSignature,
+def _build_structural_pair_id(template: str, anchor_market_ids: tuple[str, ...]) -> str:
+    normalized_anchors = tuple(sorted(str(token).strip() for token in anchor_market_ids if str(token).strip()))
+    if not template or len(normalized_anchors) < 2:
+        return ""
+    return f"structural_pair:{template}:{':'.join(normalized_anchors)}"
+
+
+
+def _build_structural_leg_plan(template: str, anchor_market_ids: tuple[str, ...]) -> tuple[dict[str, str], ...]:
+    if template == "sell_rich_buy_cheap" or template == "sell_strict_buy_loose":
+        if len(anchor_market_ids) < 2:
+            return ()
+        return (
+            {"market_id": anchor_market_ids[0], "action": "sell", "role": "primary"},
+            {"market_id": anchor_market_ids[1], "action": "buy", "role": "hedge"},
+        )
+    if template == "sell_complementary_bundle":
+        normalized_anchors = tuple(sorted(str(token).strip() for token in anchor_market_ids if str(token).strip()))
+        if len(normalized_anchors) < 2:
+            return ()
+        return tuple(
+            {"market_id": market_id, "action": "sell", "role": "bundle_leg"}
+            for market_id in normalized_anchors
+        )
+    return ()
+
+
+def _composition_mode(
+    trade_template: str,
+    anchor_market_ids: tuple[str, ...],
     *,
-    left_probability: float,
-    right_probability: float,
-) -> float:
-    left_comparator = _single_comparator(left_signature)
-    right_comparator = _single_comparator(right_signature)
-    if left_comparator is None or right_comparator is None or left_comparator == right_comparator:
-        return 0.0
-    comparators = {left_comparator, right_comparator}
-    if comparators == {"gte", "gt"}:
-        left_is_strict = left_comparator == "gt"
-    elif comparators == {"lte", "lt"}:
-        left_is_strict = left_comparator == "lt"
-    else:
-        return 0.0
-    if left_is_strict:
-        return _strict_vs_loose_gap_bps(strict_probability=left_probability, loose_probability=right_probability)
-    return _strict_vs_loose_gap_bps(strict_probability=right_probability, loose_probability=left_probability)
+    search_market_ids: tuple[str, ...] = (),
+) -> str:
+    normalized_search = _normalize_market_ids(search_market_ids) or anchor_market_ids
+    if trade_template == "sell_complementary_bundle" and len(anchor_market_ids) > 2:
+        if len(anchor_market_ids) < len(normalized_search):
+            return "admissible_sub_bundle"
+        return "generalized_bundle"
+    if len(anchor_market_ids) >= 2:
+        return "pair"
+    return ""
 
 
 
-def _timeframe_ladder_gap_bps(
-    left_signature: _ClaimSignature,
-    right_signature: _ClaimSignature,
+def _selection_reason(
+    trade_template: str,
+    anchor_market_ids: tuple[str, ...],
     *,
-    left_probability: float,
-    right_probability: float,
-) -> float:
-    operator_family = _temporal_operator_family(left_signature)
-    if operator_family != _temporal_operator_family(right_signature):
-        return 0.0
-    if operator_family not in {"deadline", "after"}:
-        return 0.0
-    left_key = _time_order_key(left_signature, operator_family=operator_family)
-    right_key = _time_order_key(right_signature, operator_family=operator_family)
-    if left_key is None or right_key is None or left_key == right_key:
-        return 0.0
-    if operator_family == "deadline":
-        left_is_strict = left_key < right_key
-    else:
-        left_is_strict = left_key > right_key
-    if left_is_strict:
-        return _strict_vs_loose_gap_bps(strict_probability=left_probability, loose_probability=right_probability)
-    return _strict_vs_loose_gap_bps(strict_probability=right_probability, loose_probability=left_probability)
+    search_market_ids: tuple[str, ...] = (),
+) -> str:
+    normalized_search = _normalize_market_ids(search_market_ids) or anchor_market_ids
+    if not anchor_market_ids:
+        return ""
+    if trade_template == "sell_complementary_bundle":
+        if len(anchor_market_ids) < len(normalized_search):
+            return "admissible_sub_basket"
+        if len(anchor_market_ids) > 2:
+            return "full_bundle"
+    if len(anchor_market_ids) >= 2:
+        return "pair_only"
+    return ""
 
 
 
-@dataclass(slots=True, frozen=True)
-class _DirectionalDislocation:
-    gap_bps: float = 0.0
-    case: str = ""
-    summary: str = ""
+def _is_complementary_clique(
+    market_ids: tuple[str, ...],
+    relation_type_peers_by_market: dict[str, dict[str, set[str]]],
+) -> bool:
+    if len(market_ids) < 2:
+        return False
+    for left_id, right_id in combinations(market_ids, 2):
+        if right_id not in relation_type_peers_by_market.get(left_id, {}).get("complementary_action", set()):
+            return False
+    return True
 
 
 
-def _relation_dislocation_pair(
-    relation_type: str,
-    left_feature: MarketFeature,
-    right_feature: MarketFeature,
-    left_signature: _ClaimSignature,
-    right_signature: _ClaimSignature,
-) -> tuple[_DirectionalDislocation, _DirectionalDislocation]:
-    empty = (_DirectionalDislocation(), _DirectionalDislocation())
-    left_probability = _clamp_probability(left_feature.reference_price)
-    right_probability = _clamp_probability(right_feature.reference_price)
-    if relation_type == "complementary_action":
-        gap_bps = max(0.0, left_probability + right_probability - 1.0) * 10_000.0
-        if gap_bps <= 0.0:
-            return empty
-        shared = _DirectionalDislocation(
-            gap_bps=gap_bps,
-            case="complement_overround",
-            summary="mutually exclusive pair sums above 100%",
-        )
-        return shared, shared
-    if relation_type == "threshold_ladder":
-        comparator = _single_comparator(left_signature)
-        if comparator is None or comparator != _single_comparator(right_signature):
-            return empty
-        left_threshold = _single_numeric_threshold(left_signature)
-        right_threshold = _single_numeric_threshold(right_signature)
-        if left_threshold is None or right_threshold is None or left_threshold == right_threshold:
-            return empty
-        if comparator in {"gte", "gt"}:
-            left_is_strict = left_threshold > right_threshold
-        elif comparator in {"lte", "lt"}:
-            left_is_strict = left_threshold < right_threshold
-        else:
-            return empty
-        gap_bps = _strict_vs_loose_gap_bps(
-            strict_probability=left_probability if left_is_strict else right_probability,
-            loose_probability=right_probability if left_is_strict else left_probability,
-        )
-        if gap_bps <= 0.0:
-            return empty
-        strict = _DirectionalDislocation(
-            gap_bps=gap_bps,
-            case="strict_threshold_overpriced",
-            summary="stricter threshold priced above looser threshold",
-        )
-        return (strict, _DirectionalDislocation()) if left_is_strict else (_DirectionalDislocation(), strict)
-    if relation_type == "comparator_split":
-        left_comparator = _single_comparator(left_signature)
-        right_comparator = _single_comparator(right_signature)
-        if left_comparator is None or right_comparator is None or left_comparator == right_comparator:
-            return empty
-        comparators = {left_comparator, right_comparator}
-        if comparators == {"gte", "gt"}:
-            left_is_strict = left_comparator == "gt"
-        elif comparators == {"lte", "lt"}:
-            left_is_strict = left_comparator == "lt"
-        else:
-            return empty
-        gap_bps = _strict_vs_loose_gap_bps(
-            strict_probability=left_probability if left_is_strict else right_probability,
-            loose_probability=right_probability if left_is_strict else left_probability,
-        )
-        if gap_bps <= 0.0:
-            return empty
-        strict = _DirectionalDislocation(
-            gap_bps=gap_bps,
-            case="strict_comparator_overpriced",
-            summary="stricter comparator priced above looser comparator",
-        )
-        return (strict, _DirectionalDislocation()) if left_is_strict else (_DirectionalDislocation(), strict)
-    if relation_type == "timeframe_ladder":
-        operator_family = _temporal_operator_family(left_signature)
-        if operator_family != _temporal_operator_family(right_signature):
-            return empty
-        if operator_family not in {"deadline", "after"}:
-            return empty
-        left_key = _time_order_key(left_signature, operator_family=operator_family)
-        right_key = _time_order_key(right_signature, operator_family=operator_family)
-        if left_key is None or right_key is None or left_key == right_key:
-            return empty
-        if operator_family == "deadline":
-            left_is_strict = left_key < right_key
-            summary = "earlier deadline priced above later deadline"
-        else:
-            left_is_strict = left_key > right_key
-            summary = "later after-window priced above earlier after-window"
-        gap_bps = _strict_vs_loose_gap_bps(
-            strict_probability=left_probability if left_is_strict else right_probability,
-            loose_probability=right_probability if left_is_strict else left_probability,
-        )
-        if gap_bps <= 0.0:
-            return empty
-        strict = _DirectionalDislocation(
-            gap_bps=gap_bps,
-            case="strict_timeframe_overpriced",
-            summary=summary,
-        )
-        return (strict, _DirectionalDislocation()) if left_is_strict else (_DirectionalDislocation(), strict)
-    return empty
+def _admissible_complementary_bundle_market_ids(
+    *,
+    feature_market_id: str,
+    peer_ids: list[str],
+    relation_type_peers_by_market: dict[str, dict[str, set[str]]],
+) -> tuple[tuple[str, ...], tuple[tuple[str, ...], ...]]:
+    search_market_ids = _normalize_market_ids((feature_market_id, *peer_ids))
+    if len(search_market_ids) < 2:
+        return search_market_ids, ()
+    other_market_ids = tuple(market_id for market_id in search_market_ids if market_id != feature_market_id)
+    admissible: list[tuple[str, ...]] = []
+    for subset_size in range(1, len(other_market_ids) + 1):
+        for subset_market_ids in combinations(other_market_ids, subset_size):
+            candidate_market_ids = _normalize_market_ids((feature_market_id, *subset_market_ids))
+            if _is_complementary_clique(candidate_market_ids, relation_type_peers_by_market):
+                admissible.append(candidate_market_ids)
+    return search_market_ids, tuple(sorted(set(admissible), key=lambda market_ids: (len(market_ids), market_ids)))
 
 
 
-def _structural_opportunity_score(feature: MarketFeature, *, structural_gap_bps: float) -> float:
-    if structural_gap_bps <= 0.0 or feature.semantic_risk_blocked:
-        return 0.0
-    gap_component = min(1.0, max(0.0, structural_gap_bps) / 2_500.0)
-    liquidity_component = _clamp_probability(feature.liquidity_score)
-    volume_component = min(1.0, max(0.0, float(feature.volume or 0.0)) / 25_000.0)
-    risk_penalty = 1.0 - min(0.8, _clamp_probability(feature.semantic_risk_score) * 0.6)
-    raw_score = (0.7 * gap_component) + (0.2 * liquidity_component) + (0.1 * volume_component)
-    return round(min(1.0, max(0.0, raw_score * risk_penalty)), 6)
+def _candidate_score(arb: _StructuralOpportunityContext) -> float:
+    return arb.opportunity_score
 
-
-
-def _structural_trade_template(case: str) -> str:
+def _pair_assessment_context(
+    *,
+    arb: _StructuralOpportunityContext,
+    anchor_market_ids: tuple[str, ...],
+    trade_template: str,
+    execution_cost_bps: float,
+    search_market_ids: tuple[str, ...] = (),
+    admissible_combination_count: int = 1,
+) -> dict[str, object]:
+    normalized_search_market_ids = _normalize_market_ids(search_market_ids) or anchor_market_ids
+    normalized_anchor_market_ids = _normalize_market_ids(anchor_market_ids)
     return {
-        "strict_threshold_overpriced": "sell_strict_buy_loose_threshold",
-        "strict_comparator_overpriced": "sell_strict_buy_loose_comparator",
-        "strict_timeframe_overpriced": "sell_strict_buy_loose_timeframe",
-    }.get(case, "")
+        "pair_notional_hint": arb.pair_notional_hint,
+        "pair_cost_floor_bps": execution_cost_bps,
+        "pair_displayed_edge_bps": arb.pair_displayed_edge_bps,
+        "pair_effective_spread_bps": arb.pair_effective_spread_bps,
+        "pair_slippage_reserve_bps": arb.pair_slippage_reserve_bps,
+        "pair_fee_floor_bps": arb.pair_fee_floor_bps,
+        "pair_target_notional": arb.pair_target_notional,
+        "pair_executable_notional": arb.pair_executable_notional,
+        "pair_unfilled_notional": arb.pair_unfilled_notional,
+        "pair_fill_ratio": arb.pair_fill_ratio,
+        "pair_partial_fill_status": arb.pair_partial_fill_status,
+        "pair_recommended_notional": arb.pair_recommended_notional,
+        "pair_composition_mode": _composition_mode(
+            trade_template,
+            normalized_anchor_market_ids,
+            search_market_ids=normalized_search_market_ids,
+        ),
+        "pair_composition_leg_count": len(normalized_anchor_market_ids),
+        "pair_composition_market_ids": normalized_anchor_market_ids,
+        "pair_search_leg_count": len(normalized_search_market_ids),
+        "pair_search_market_ids": normalized_search_market_ids,
+        "pair_excluded_market_ids": tuple(
+            market_id for market_id in normalized_search_market_ids if market_id not in normalized_anchor_market_ids
+        ),
+        "pair_selection_reason": _selection_reason(
+            trade_template,
+            normalized_anchor_market_ids,
+            search_market_ids=normalized_search_market_ids,
+        ),
+        "pair_admissible_combination_count": max(0, int(admissible_combination_count)),
+        "pair_comparison_mode": arb.pair_comparison_mode,
+        "pair_comparison_reference_market_ids": arb.pair_comparison_reference_market_ids,
+        "pair_comparison_reference_leg_count": arb.pair_comparison_reference_leg_count,
+        "pair_comparison_reference_partial_fill_status": arb.pair_comparison_reference_partial_fill_status,
+        "pair_comparison_reference_viability_status": arb.pair_comparison_reference_viability_status,
+        "pair_comparison_reference_score": arb.pair_comparison_reference_score,
+        "pair_comparison_reference_recommended_notional": arb.pair_comparison_reference_recommended_notional,
+        "pair_comparison_reference_recommended_edge_bps": arb.pair_comparison_reference_recommended_edge_bps,
+        "pair_comparison_score_delta": arb.pair_comparison_score_delta,
+        "pair_comparison_recommended_notional_delta": arb.pair_comparison_recommended_notional_delta,
+        "pair_comparison_recommended_edge_bps_delta": arb.pair_comparison_recommended_edge_bps_delta,
+        "pair_comparison_degraded_market_ids": arb.pair_comparison_degraded_market_ids,
+        "pair_comparison_reasons": arb.pair_comparison_reasons,
+        "pair_depth_asymmetry_ratio": arb.pair_depth_asymmetry_ratio,
+        "pair_resize_driver": arb.pair_resize_driver,
+        "pair_resize_driver_market_ids": arb.pair_resize_driver_market_ids,
+        "pair_capacity_bottleneck_market_ids": arb.pair_capacity_bottleneck_market_ids,
+        "pair_depth_capacity_notional": arb.pair_depth_capacity_notional,
+        "pair_depth_utilization": arb.pair_depth_utilization,
+        "pair_executable_edge_bps": arb.pair_executable_edge_bps,
+        "pair_recommended_edge_bps": arb.pair_recommended_edge_bps,
+        "pair_viability_status": arb.pair_viability_status,
+        "pair_viability_reasons": arb.pair_viability_reasons,
+        "leg_fill_assumptions": arb.leg_fill_assumptions,
+        "pair_fill_confidence": arb.pair_fill_confidence,
+        "pair_simulated_edge_bps": arb.pair_simulated_edge_bps,
+    }
+
+
+
+def _pair_notional_hint(template: str) -> float:
+    return 2.0 if template else 0.0
+
+
+
+def _assess_structural_arb(
+    *,
+    pair_id: str,
+    trade_template: str,
+    displayed_edge_bps: float,
+    leg_plan: tuple[dict[str, str], ...],
+    features_by_market: dict[str, MarketFeature],
+) -> tuple[_StructuralOpportunityContext, object]:
+    assessment = assess_structural_pair(
+        pair_id=pair_id,
+        trade_template=trade_template,
+        displayed_edge_bps=displayed_edge_bps,
+        leg_plan=leg_plan,
+        features_by_market=features_by_market,
+    )
+    return (
+        _StructuralOpportunityContext(
+            pair_notional_hint=assessment.notional_hint,
+            pair_displayed_edge_bps=assessment.displayed_edge_bps,
+            pair_effective_spread_bps=assessment.effective_spread_bps,
+            pair_slippage_reserve_bps=assessment.slippage_reserve_bps,
+            pair_fee_floor_bps=assessment.fee_floor_bps,
+            pair_target_notional=assessment.target_notional,
+            pair_executable_notional=assessment.executable_notional,
+            pair_unfilled_notional=assessment.unfilled_notional,
+            pair_fill_ratio=assessment.fill_ratio,
+            pair_partial_fill_status=assessment.partial_fill_status,
+            pair_recommended_notional=assessment.recommended_notional,
+            pair_depth_asymmetry_ratio=assessment.depth_asymmetry_ratio,
+            pair_resize_driver=assessment.resize_driver,
+            pair_resize_driver_market_ids=assessment.resize_driver_market_ids,
+            pair_capacity_bottleneck_market_ids=assessment.capacity_bottleneck_market_ids,
+            pair_depth_capacity_notional=assessment.depth_capacity_notional,
+            pair_depth_utilization=assessment.depth_utilization,
+            pair_executable_edge_bps=assessment.executable_edge_bps,
+            pair_recommended_edge_bps=assessment.recommended_edge_bps,
+            pair_viability_status=assessment.viability_status,
+            pair_viability_reasons=assessment.viability_reasons,
+            leg_fill_assumptions=assessment.leg_fill_assumptions,
+            pair_fill_confidence=assessment.fill_confidence,
+            pair_simulated_edge_bps=assessment.simulated_edge_bps,
+        ),
+        assessment,
+    )
+
+
+
+def _prefer_opportunity_candidate(
+    current: _StructuralOpportunityContext,
+    candidate: _StructuralOpportunityContext,
+) -> _StructuralOpportunityContext:
+    if candidate.opportunity_score > current.opportunity_score:
+        return candidate
+    if candidate.opportunity_score < current.opportunity_score:
+        return current
+    if candidate.pair_recommended_notional > current.pair_recommended_notional:
+        return candidate
+    if candidate.pair_recommended_notional < current.pair_recommended_notional:
+        return current
+    if candidate.gap_bps > current.gap_bps:
+        return candidate
+    if candidate.gap_bps < current.gap_bps:
+        return current
+    if candidate.anchor_market_ids and candidate.anchor_market_ids < current.anchor_market_ids:
+        return candidate
+    return current
+
+
+
+def _with_reference_bundle_comparison(
+    *,
+    selected: _StructuralOpportunityContext,
+    selected_assessment: _StructuralOpportunityContext,
+    reference: _StructuralOpportunityContext,
+    reference_assessment: _StructuralOpportunityContext,
+) -> _StructuralOpportunityContext:
+    comparison = compare_structural_assessments(
+        selected_market_ids=selected.anchor_market_ids,
+        selected_score=selected.opportunity_score,
+        selected=selected_assessment,
+        reference_market_ids=reference.anchor_market_ids,
+        reference_score=reference.opportunity_score,
+        reference=reference_assessment,
+    )
+    if not comparison.mode:
+        return selected
+    return replace(
+        selected,
+        pair_comparison_mode=comparison.mode,
+        pair_comparison_reference_market_ids=comparison.reference_market_ids,
+        pair_comparison_reference_leg_count=comparison.reference_leg_count,
+        pair_comparison_reference_partial_fill_status=comparison.reference_partial_fill_status,
+        pair_comparison_reference_viability_status=comparison.reference_viability_status,
+        pair_comparison_reference_score=comparison.reference_score,
+        pair_comparison_reference_recommended_notional=comparison.reference_recommended_notional,
+        pair_comparison_reference_recommended_edge_bps=comparison.reference_recommended_edge_bps,
+        pair_comparison_score_delta=comparison.score_delta,
+        pair_comparison_recommended_notional_delta=comparison.recommended_notional_delta,
+        pair_comparison_recommended_edge_bps_delta=comparison.recommended_edge_bps_delta,
+        pair_comparison_degraded_market_ids=comparison.degraded_market_ids,
+        pair_comparison_reasons=comparison.reasons,
+    )
+
+
+
+def _build_structural_opportunity(
+    feature: MarketFeature,
+    *,
+    relation_type: str,
+    peer_ids: list[str],
+    features_by_market: dict[str, MarketFeature],
+    signatures_by_market: dict[str, _ClaimSignature],
+    relation_type_peers_by_market: dict[str, dict[str, set[str]]],
+) -> _StructuralOpportunityContext:
+    current_price = _safe_float(feature.reference_price, 0.0)
+    if current_price <= 0.0 or not peer_ids:
+        return _StructuralOpportunityContext()
+
+    best = _StructuralOpportunityContext()
+    current_signature = signatures_by_market.get(feature.market_id)
+    if relation_type == "complementary_action":
+        search_market_ids, admissible_bundle_market_ids = _admissible_complementary_bundle_market_ids(
+            feature_market_id=feature.market_id,
+            peer_ids=peer_ids,
+            relation_type_peers_by_market=relation_type_peers_by_market,
+        )
+        candidates_by_anchor_market_ids: dict[tuple[str, ...], _StructuralOpportunityContext] = {}
+        assessments_by_anchor_market_ids: dict[tuple[str, ...], object] = {}
+        for anchor_market_ids in admissible_bundle_market_ids:
+            bundle_features = [features_by_market.get(market_id) for market_id in anchor_market_ids]
+            if any(bundle_feature is None for bundle_feature in bundle_features):
+                continue
+            bundle_price_sum = sum(
+                _safe_float(bundle_feature.reference_price, 0.0)
+                for bundle_feature in bundle_features
+                if bundle_feature is not None
+            )
+            gap_bps = max(0.0, (bundle_price_sum - 1.0) * 10_000)
+            if gap_bps <= 0.0:
+                continue
+            execution_cost_bps = sum(
+                _safe_float(bundle_feature.spread_bps, 0.0)
+                for bundle_feature in bundle_features
+                if bundle_feature is not None
+            )
+            trade_template = "sell_complementary_bundle"
+            pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
+            leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+            arb, assessment = _assess_structural_arb(
+                pair_id=pair_id,
+                trade_template=trade_template,
+                displayed_edge_bps=gap_bps,
+                leg_plan=leg_plan,
+                features_by_market=features_by_market,
+            )
+            candidate = _StructuralOpportunityContext(
+                gap_bps=gap_bps,
+                gap_peer_market_ids=tuple(market_id for market_id in anchor_market_ids if market_id != feature.market_id),
+                dislocation_case="complement_overround",
+                dislocation_summary=(
+                    "conflicting bundle sum above 100%"
+                    if len(anchor_market_ids) > 2
+                    else "conflicting claims sum above 100%"
+                ),
+                opportunity_score=_score_from_executable_capacity(
+                    recommended_edge_bps=arb.pair_recommended_edge_bps,
+                    recommended_notional=arb.pair_recommended_notional,
+                    target_notional=arb.pair_target_notional,
+                ),
+                trade_template=trade_template,
+                anchor_market_ids=anchor_market_ids,
+                net_edge_bps=max(0.0, gap_bps - execution_cost_bps),
+                pair_id=pair_id,
+                leg_plan=leg_plan,
+                **_pair_assessment_context(
+                    arb=arb,
+                    anchor_market_ids=anchor_market_ids,
+                    trade_template=trade_template,
+                    execution_cost_bps=execution_cost_bps,
+                    search_market_ids=search_market_ids,
+                    admissible_combination_count=len(admissible_bundle_market_ids),
+                ),
+            )
+            candidates_by_anchor_market_ids[anchor_market_ids] = candidate
+            assessments_by_anchor_market_ids[anchor_market_ids] = assessment
+            best = _prefer_opportunity_candidate(best, candidate)
+        full_bundle_candidate = candidates_by_anchor_market_ids.get(search_market_ids)
+        full_bundle_assessment = assessments_by_anchor_market_ids.get(search_market_ids)
+        selected_assessment = assessments_by_anchor_market_ids.get(best.anchor_market_ids)
+        if (
+            full_bundle_candidate is not None
+            and full_bundle_assessment is not None
+            and selected_assessment is not None
+            and best.anchor_market_ids != search_market_ids
+            and len(search_market_ids) > len(best.anchor_market_ids)
+        ):
+            best = _with_reference_bundle_comparison(
+                selected=best,
+                selected_assessment=selected_assessment,
+                reference=full_bundle_candidate,
+                reference_assessment=full_bundle_assessment,
+            )
+        return best
+    for peer_id in peer_ids:
+        peer_feature = features_by_market.get(peer_id)
+        if peer_feature is None:
+            continue
+        peer_price = _safe_float(peer_feature.reference_price, 0.0)
+        if peer_price <= 0.0:
+            continue
+        execution_cost_bps = _safe_float(feature.spread_bps, 0.0) + _safe_float(peer_feature.spread_bps, 0.0)
+
+        if relation_type == "complementary_action":
+            gap_bps = max(0.0, (current_price + peer_price - 1.0) * 10_000)
+            if gap_bps <= 0.0:
+                continue
+            net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
+            anchor_market_ids = tuple(sorted((feature.market_id, peer_id)))
+            trade_template = "sell_complementary_bundle"
+            pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
+            leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+            arb, _ = _assess_structural_arb(
+                pair_id=pair_id,
+                trade_template=trade_template,
+                displayed_edge_bps=gap_bps,
+                leg_plan=leg_plan,
+                features_by_market=features_by_market,
+            )
+            candidate = _StructuralOpportunityContext(
+                gap_bps=gap_bps,
+                gap_peer_market_ids=(peer_id,),
+                dislocation_case="complement_overround",
+                dislocation_summary="conflicting claims sum above 100%",
+                opportunity_score=_score_from_executable_capacity(
+                    recommended_edge_bps=arb.pair_recommended_edge_bps,
+                    recommended_notional=arb.pair_recommended_notional,
+                    target_notional=arb.pair_target_notional,
+                ),
+                trade_template=trade_template,
+                anchor_market_ids=anchor_market_ids,
+                net_edge_bps=net_edge_bps,
+                pair_id=pair_id,
+                leg_plan=leg_plan,
+                **_pair_assessment_context(
+                    arb=arb,
+                    anchor_market_ids=anchor_market_ids,
+                    trade_template=trade_template,
+                    execution_cost_bps=execution_cost_bps,
+                    search_market_ids=anchor_market_ids,
+                    admissible_combination_count=1,
+                ),
+            )
+            best = _prefer_opportunity_candidate(best, candidate)
+            continue
+
+        if relation_type in {"exact_equivalent", "near_equivalent"}:
+            gap_bps = max(0.0, (current_price - peer_price) * 10_000)
+            if gap_bps <= 0.0:
+                continue
+            net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
+            case = "equivalent_price_gap" if relation_type == "exact_equivalent" else "near_equivalent_price_gap"
+            summary = "equivalent claim priced above peer" if relation_type == "exact_equivalent" else "near-equivalent claim priced above peer"
+            trade_template = "sell_rich_buy_cheap"
+            anchor_market_ids = (feature.market_id, peer_id)
+            pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
+            leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+            arb, _ = _assess_structural_arb(
+                pair_id=pair_id,
+                trade_template=trade_template,
+                displayed_edge_bps=gap_bps,
+                leg_plan=leg_plan,
+                features_by_market=features_by_market,
+            )
+            candidate = _StructuralOpportunityContext(
+                gap_bps=gap_bps,
+                gap_peer_market_ids=(peer_id,),
+                dislocation_case=case,
+                dislocation_summary=summary,
+                opportunity_score=_score_from_executable_capacity(
+                    recommended_edge_bps=arb.pair_recommended_edge_bps,
+                    recommended_notional=arb.pair_recommended_notional,
+                    target_notional=arb.pair_target_notional,
+                ),
+                trade_template=trade_template,
+                anchor_market_ids=anchor_market_ids,
+                net_edge_bps=net_edge_bps,
+                pair_id=pair_id,
+                leg_plan=leg_plan,
+                **_pair_assessment_context(
+                    arb=arb,
+                    anchor_market_ids=anchor_market_ids,
+                    trade_template=trade_template,
+                    execution_cost_bps=execution_cost_bps,
+                    search_market_ids=anchor_market_ids,
+                    admissible_combination_count=1,
+                ),
+            )
+            best = _prefer_opportunity_candidate(best, candidate)
+            continue
+
+        peer_signature = signatures_by_market.get(peer_id)
+        if current_signature is None or peer_signature is None:
+            continue
+
+        if relation_type == "threshold_ladder":
+            strictness = _compare_threshold_strictness(current_signature, peer_signature)
+            case = "strict_threshold_overpriced"
+            summary = "stricter threshold priced above looser threshold"
+        elif relation_type == "comparator_split":
+            strictness = _compare_comparator_strictness(current_signature, peer_signature)
+            case = "strict_comparator_overpriced"
+            summary = "stricter comparator priced above looser comparator"
+        elif relation_type == "timeframe_ladder":
+            strictness = _compare_timeframe_strictness(current_signature, peer_signature)
+            case = "strict_timeframe_overpriced"
+            summary = "stricter timeframe priced above looser timeframe"
+        else:
+            strictness = 0
+            case = ""
+            summary = ""
+
+        if strictness != 1:
+            continue
+        gap_bps = max(0.0, (current_price - peer_price) * 10_000)
+        if gap_bps <= 0.0:
+            continue
+        net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
+        trade_template = "sell_strict_buy_loose"
+        anchor_market_ids = (feature.market_id, peer_id)
+        pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
+        leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+        arb, _ = _assess_structural_arb(
+            pair_id=pair_id,
+            trade_template=trade_template,
+            displayed_edge_bps=gap_bps,
+            leg_plan=leg_plan,
+            features_by_market=features_by_market,
+        )
+        candidate = _StructuralOpportunityContext(
+            gap_bps=gap_bps,
+            gap_peer_market_ids=(peer_id,),
+            dislocation_case=case,
+            dislocation_summary=summary,
+            opportunity_score=_score_from_executable_capacity(
+                recommended_edge_bps=arb.pair_recommended_edge_bps,
+                recommended_notional=arb.pair_recommended_notional,
+                target_notional=arb.pair_target_notional,
+            ),
+            trade_template=trade_template,
+            anchor_market_ids=anchor_market_ids,
+            net_edge_bps=net_edge_bps,
+            pair_id=pair_id,
+            leg_plan=leg_plan,
+            **_pair_assessment_context(
+                arb=arb,
+                anchor_market_ids=anchor_market_ids,
+                trade_template=trade_template,
+                execution_cost_bps=execution_cost_bps,
+                search_market_ids=anchor_market_ids,
+                admissible_combination_count=1,
+            ),
+        )
+        best = _prefer_opportunity_candidate(best, candidate)
+    return best
 
 
 
@@ -493,13 +1093,8 @@ def _collect_relation_evidence(
     dict[str, set[str]],
     dict[str, set[str]],
     dict[str, dict[str, set[str]]],
-    dict[str, dict[str, float]],
-    dict[str, dict[str, set[str]]],
-    dict[str, dict[str, str]],
-    dict[str, dict[str, str]],
 ]:
     features_by_cluster: dict[str, list[MarketFeature]] = defaultdict(list)
-    features_by_market = {feature.market_id: feature for feature in features}
     signatures_by_market = {
         feature.market_id: _build_claim_signature(_relation_source_text(feature))
         for feature in features
@@ -511,19 +1106,16 @@ def _collect_relation_evidence(
     relation_types_by_market: dict[str, set[str]] = defaultdict(set)
     relation_peers_by_market: dict[str, set[str]] = defaultdict(set)
     relation_type_peers_by_market: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-    relation_gap_bps_by_market: dict[str, dict[str, float]] = defaultdict(dict)
-    relation_gap_peers_by_market: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-    relation_case_by_market: dict[str, dict[str, str]] = defaultdict(dict)
-    relation_summary_by_market: dict[str, dict[str, str]] = defaultdict(dict)
 
     for cluster_features in features_by_cluster.values():
         if len(cluster_features) < 2:
             continue
         for index, left_feature in enumerate(cluster_features):
             for right_feature in cluster_features[index + 1 :]:
-                left_signature = signatures_by_market[left_feature.market_id]
-                right_signature = signatures_by_market[right_feature.market_id]
-                relation_types = _classify_relation_pair(left_signature, right_signature)
+                relation_types = _classify_relation_pair(
+                    signatures_by_market[left_feature.market_id],
+                    signatures_by_market[right_feature.market_id],
+                )
                 if not relation_types:
                     continue
                 relation_types_by_market[left_feature.market_id].update(relation_types)
@@ -533,219 +1125,12 @@ def _collect_relation_evidence(
                 for relation_type in relation_types:
                     relation_type_peers_by_market[left_feature.market_id][relation_type].add(right_feature.market_id)
                     relation_type_peers_by_market[right_feature.market_id][relation_type].add(left_feature.market_id)
-                    left_dislocation, right_dislocation = _relation_dislocation_pair(
-                        relation_type,
-                        left_feature,
-                        right_feature,
-                        left_signature,
-                        right_signature,
-                    )
-                    existing_left_gap = relation_gap_bps_by_market[left_feature.market_id].get(relation_type, 0.0)
-                    existing_right_gap = relation_gap_bps_by_market[right_feature.market_id].get(relation_type, 0.0)
-                    existing_left_peers = relation_gap_peers_by_market[left_feature.market_id].get(relation_type, set())
-                    existing_right_peers = relation_gap_peers_by_market[right_feature.market_id].get(relation_type, set())
-                    existing_left_peer_id = min(existing_left_peers) if existing_left_peers else ""
-                    existing_right_peer_id = min(existing_right_peers) if existing_right_peers else ""
-                    own_left_spread = max(0.0, float(left_feature.spread_bps or 0.0))
-                    own_right_spread = max(0.0, float(right_feature.spread_bps or 0.0))
-                    existing_left_peer_spread = (
-                        max(0.0, float(features_by_market.get(existing_left_peer_id, MarketFeature(market_id=existing_left_peer_id)).spread_bps or 0.0))
-                        if existing_left_peer_id
-                        else math.inf
-                    )
-                    existing_right_peer_spread = (
-                        max(0.0, float(features_by_market.get(existing_right_peer_id, MarketFeature(market_id=existing_right_peer_id)).spread_bps or 0.0))
-                        if existing_right_peer_id
-                        else math.inf
-                    )
-                    existing_left_net_edge = max(0.0, existing_left_gap - own_left_spread - existing_left_peer_spread)
-                    existing_right_net_edge = max(0.0, existing_right_gap - own_right_spread - existing_right_peer_spread)
-                    candidate_left_peer_id = right_feature.market_id
-                    candidate_right_peer_id = left_feature.market_id
-                    candidate_left_peer_spread = max(0.0, float(right_feature.spread_bps or 0.0))
-                    candidate_right_peer_spread = max(0.0, float(left_feature.spread_bps or 0.0))
-                    candidate_left_net_edge = max(0.0, left_dislocation.gap_bps - own_left_spread - candidate_left_peer_spread)
-                    candidate_right_net_edge = max(0.0, right_dislocation.gap_bps - own_right_spread - candidate_right_peer_spread)
-                    if left_dislocation.gap_bps > 0.0 and (
-                        candidate_left_net_edge > existing_left_net_edge
-                        or (
-                            candidate_left_net_edge == existing_left_net_edge
-                            and (
-                                left_dislocation.gap_bps > existing_left_gap
-                                or (
-                                    left_dislocation.gap_bps == existing_left_gap
-                                    and (
-                                        candidate_left_peer_spread < existing_left_peer_spread
-                                        or (
-                                            candidate_left_peer_spread == existing_left_peer_spread
-                                            and candidate_left_peer_id < existing_left_peer_id
-                                        )
-                                    )
-                                )
-                            )
-                        )
-                    ):
-                        relation_gap_bps_by_market[left_feature.market_id][relation_type] = left_dislocation.gap_bps
-                        relation_case_by_market[left_feature.market_id][relation_type] = left_dislocation.case
-                        relation_summary_by_market[left_feature.market_id][relation_type] = left_dislocation.summary
-                        relation_gap_peers_by_market[left_feature.market_id][relation_type] = {candidate_left_peer_id}
-                    if right_dislocation.gap_bps > 0.0 and (
-                        candidate_right_net_edge > existing_right_net_edge
-                        or (
-                            candidate_right_net_edge == existing_right_net_edge
-                            and (
-                                right_dislocation.gap_bps > existing_right_gap
-                                or (
-                                    right_dislocation.gap_bps == existing_right_gap
-                                    and (
-                                        candidate_right_peer_spread < existing_right_peer_spread
-                                        or (
-                                            candidate_right_peer_spread == existing_right_peer_spread
-                                            and candidate_right_peer_id < existing_right_peer_id
-                                        )
-                                    )
-                                )
-                            )
-                        )
-                    ):
-                        relation_gap_bps_by_market[right_feature.market_id][relation_type] = right_dislocation.gap_bps
-                        relation_case_by_market[right_feature.market_id][relation_type] = right_dislocation.case
-                        relation_summary_by_market[right_feature.market_id][relation_type] = right_dislocation.summary
-                        relation_gap_peers_by_market[right_feature.market_id][relation_type] = {candidate_right_peer_id}
-    return (
-        relation_types_by_market,
-        relation_peers_by_market,
-        relation_type_peers_by_market,
-        relation_gap_bps_by_market,
-        relation_gap_peers_by_market,
-        relation_case_by_market,
-        relation_summary_by_market,
-    )
-
-
-
-def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict[str, object]]:
-    (
-        relation_types_by_market,
-        _,
-        relation_type_peers_by_market,
-        relation_gap_bps_by_market,
-        relation_gap_peers_by_market,
-        relation_case_by_market,
-        relation_summary_by_market,
-    ) = _collect_relation_evidence(features)
-    features_by_market = {feature.market_id: feature for feature in features}
-    rows: list[dict[str, object]] = []
-    for feature in features:
-        relation_type_peers = relation_type_peers_by_market.get(feature.market_id, {})
-        relation_type_gap_bps = relation_gap_bps_by_market.get(feature.market_id, {})
-        relation_type_gap_peers = relation_gap_peers_by_market.get(feature.market_id, {})
-        relation_type_cases = relation_case_by_market.get(feature.market_id, {})
-        relation_type_summaries = relation_summary_by_market.get(feature.market_id, {})
-        for relation_type in sorted(relation_types_by_market.get(feature.market_id, set())):
-            peer_market_ids = sorted(relation_type_peers.get(relation_type, set()))
-            if not peer_market_ids:
-                continue
-            structural_gap_bps = round(max(0.0, float(relation_type_gap_bps.get(relation_type, 0.0))), 6)
-            structural_gap_peer_market_ids = sorted(relation_type_gap_peers.get(relation_type, set()))
-            structural_dislocation_case = str(relation_type_cases.get(relation_type, "") or "")
-            structural_dislocation_summary = str(relation_type_summaries.get(relation_type, "") or "")
-            structural_anchor_market_ids = structural_gap_peer_market_ids
-            structural_trade_template = _structural_trade_template(structural_dislocation_case)
-            anchor_spread_bps = sum(
-                max(0.0, float(features_by_market.get(peer_market_id, MarketFeature(market_id=peer_market_id)).spread_bps or 0.0))
-                for peer_market_id in structural_anchor_market_ids
-            )
-            structural_net_edge_bps = round(
-                max(0.0, structural_gap_bps - max(0.0, float(feature.spread_bps or 0.0)) - anchor_spread_bps),
-                6,
-            )
-            structural_opportunity_score = _structural_opportunity_score(
-                feature,
-                structural_gap_bps=structural_gap_bps,
-            )
-            peer_bonus = min(0.08, 0.04 * max(0, len(peer_market_ids) - 1))
-            gap_bonus = min(0.2, structural_gap_bps / 10_000.0)
-            family = _RELATION_MONITOR_FAMILY_BY_TYPE.get(relation_type)
-            if family is None:
-                continue
-            signal_strength = min(
-                0.95,
-                _RELATION_MONITOR_SIGNAL_BASE.get(relation_type, 0.65) + peer_bonus + gap_bonus,
-            )
-            rows.append(
-                {
-                    "id": f"{family}:{feature.market_id}",
-                    "family": family,
-                    "market_id": feature.market_id,
-                    "token_id": feature.token_id,
-                    "slug": feature.market_slug,
-                    "question": feature.question,
-                    "rules_text": feature.rules_text,
-                    "resolution_source": feature.resolution_source,
-                    "end_date": feature.end_date,
-                    "event_id": feature.event_id,
-                    "event_slug": feature.event_slug,
-                    "event_title": feature.event_title,
-                    "neg_risk": feature.neg_risk,
-                    "neg_risk_augmented": feature.neg_risk_augmented,
-                    "semantic_risk_score": feature.semantic_risk_score,
-                    "semantic_risk_level": feature.semantic_risk_level,
-                    "semantic_risk_flags": list(feature.semantic_risk_flags),
-                    "semantic_risk_blocked": feature.semantic_risk_blocked,
-                    "claim_cluster_id": feature.claim_cluster_id,
-                    "claim_graph_peer_count": feature.claim_graph_peer_count,
-                    "claim_graph_peer_market_ids": list(feature.claim_graph_peer_market_ids),
-                    "claim_graph_flags": list(feature.claim_graph_flags),
-                    "claim_relation_count": len(peer_market_ids),
-                    "claim_relation_peer_market_ids": peer_market_ids,
-                    "claim_relation_types": [relation_type],
-                    "structural_relation_type": relation_type,
-                    "structural_gap_bps": structural_gap_bps,
-                    "structural_gap_peer_market_ids": structural_gap_peer_market_ids,
-                    "structural_dislocation_case": structural_dislocation_case,
-                    "structural_dislocation_summary": structural_dislocation_summary,
-                    "structural_trade_template": structural_trade_template,
-                    "structural_anchor_market_ids": structural_anchor_market_ids,
-                    "structural_net_edge_bps": structural_net_edge_bps,
-                    "structural_opportunity_score": structural_opportunity_score,
-                    "structural_opportunity_rank": 0,
-                    "trade_side": "",
-                    "signal_strength": signal_strength,
-                    "reference_price": float(feature.reference_price or 0.0),
-                    "spread_bps": float(feature.spread_bps or 0.0),
-                    "liquidity_score": float(feature.liquidity_score or 0.0),
-                    "volume": float(feature.volume or 0.0),
-                    "monitor_only": True,
-                    "rule": {
-                        "all": [
-                            {"feature": "claim_relation_type", "op": "==", "value": relation_type},
-                            {"feature": "monitor_only", "op": "==", "value": True},
-                        ]
-                    },
-                }
-            )
-    ranked_rows = sorted(
-        (
-            row
-            for row in rows
-            if float(row.get("structural_opportunity_score", 0.0) or 0.0) > 0.0
-        ),
-        key=lambda row: (
-            -float(row.get("structural_opportunity_score", 0.0) or 0.0),
-            -float(row.get("structural_gap_bps", 0.0) or 0.0),
-            str(row.get("family", "") or ""),
-            str(row.get("market_id", "") or ""),
-        ),
-    )
-    for rank, row in enumerate(ranked_rows, start=1):
-        row["structural_opportunity_rank"] = rank
-    return rows
+    return relation_types_by_market, relation_peers_by_market, relation_type_peers_by_market
 
 
 
 def annotate_structural_relations(features: list[MarketFeature]) -> list[MarketFeature]:
-    relation_types_by_market, relation_peers_by_market, _, _, _, _, _ = _collect_relation_evidence(features)
+    relation_types_by_market, relation_peers_by_market, _ = _collect_relation_evidence(features)
     annotated: list[MarketFeature] = []
     for feature in features:
         peer_market_ids = tuple(sorted(relation_peers_by_market.get(feature.market_id, set())))
@@ -759,3 +1144,170 @@ def annotate_structural_relations(features: list[MarketFeature]) -> list[MarketF
             )
         )
     return annotated
+
+
+
+def _append_monitor_row(
+    rows: list[dict[str, object]],
+    *,
+    feature: MarketFeature,
+    relation_type: str,
+    peer_ids: list[str],
+    features_by_market: dict[str, MarketFeature],
+    signatures_by_market: dict[str, _ClaimSignature],
+    relation_type_peers_by_market: dict[str, dict[str, set[str]]],
+) -> None:
+    family = _RELATION_MONITOR_FAMILY.get(relation_type)
+    if family is None or not peer_ids:
+        return
+    peer_bonus = min(0.08, 0.02 * max(0, len(peer_ids) - 1))
+    signal_strength = min(0.95, _RELATION_MONITOR_SIGNAL_BASE.get(relation_type, 0.65) + peer_bonus)
+    opportunity = _build_structural_opportunity(
+        feature,
+        relation_type=relation_type,
+        peer_ids=peer_ids,
+        features_by_market=features_by_market,
+        signatures_by_market=signatures_by_market,
+        relation_type_peers_by_market=relation_type_peers_by_market,
+    )
+    rows.append(
+        {
+            "id": f"{family}:{feature.market_id}",
+            "family": family,
+            "market_id": feature.market_id,
+            "token_id": feature.token_id,
+            "claim_cluster_id": feature.claim_cluster_id,
+            "claim_graph_peer_count": feature.claim_graph_peer_count,
+            "claim_graph_peer_market_ids": list(feature.claim_graph_peer_market_ids),
+            "claim_graph_relation_types": list(feature.claim_graph_relation_types),
+            "monitor_only": True,
+            "claim_relation_type": relation_type,
+            "claim_relation_peer_count": len(peer_ids),
+            "claim_relation_peer_market_ids": list(peer_ids),
+            "trade_side": "",
+            "signal_strength": signal_strength,
+            "reference_price": _safe_float(feature.reference_price, 0.0),
+            "spread_bps": _safe_float(feature.spread_bps, 0.0),
+            "liquidity_score": _safe_float(feature.liquidity_score, 0.0),
+            "volume": _safe_float(feature.volume, 0.0),
+            "structural_gap_bps": opportunity.gap_bps,
+            "structural_gap_peer_market_ids": list(opportunity.gap_peer_market_ids),
+            "structural_dislocation_case": opportunity.dislocation_case,
+            "structural_dislocation_summary": opportunity.dislocation_summary,
+            "structural_opportunity_score": opportunity.opportunity_score,
+            "structural_opportunity_rank": 0,
+            "structural_trade_template": opportunity.trade_template,
+            "structural_anchor_market_ids": list(opportunity.anchor_market_ids),
+            "structural_net_edge_bps": opportunity.net_edge_bps,
+            "structural_pair_id": opportunity.pair_id,
+            "structural_leg_plan": [dict(leg) for leg in opportunity.leg_plan],
+            "structural_pair_notional_hint": opportunity.pair_notional_hint,
+            "structural_pair_cost_floor_bps": opportunity.pair_cost_floor_bps,
+            "structural_pair_displayed_edge_bps": opportunity.pair_displayed_edge_bps,
+            "structural_pair_effective_spread_bps": opportunity.pair_effective_spread_bps,
+            "structural_pair_slippage_reserve_bps": opportunity.pair_slippage_reserve_bps,
+            "structural_pair_fee_floor_bps": opportunity.pair_fee_floor_bps,
+            "structural_pair_target_notional": opportunity.pair_target_notional,
+            "structural_pair_executable_notional": opportunity.pair_executable_notional,
+            "structural_pair_unfilled_notional": opportunity.pair_unfilled_notional,
+            "structural_pair_fill_ratio": opportunity.pair_fill_ratio,
+            "structural_pair_partial_fill_status": opportunity.pair_partial_fill_status,
+            "structural_pair_recommended_notional": opportunity.pair_recommended_notional,
+            "structural_pair_composition_mode": opportunity.pair_composition_mode,
+            "structural_pair_composition_leg_count": opportunity.pair_composition_leg_count,
+            "structural_pair_composition_market_ids": list(opportunity.pair_composition_market_ids),
+            "structural_pair_search_leg_count": opportunity.pair_search_leg_count,
+            "structural_pair_search_market_ids": list(opportunity.pair_search_market_ids),
+            "structural_pair_excluded_market_ids": list(opportunity.pair_excluded_market_ids),
+            "structural_pair_selection_reason": opportunity.pair_selection_reason,
+            "structural_pair_admissible_combination_count": opportunity.pair_admissible_combination_count,
+            "structural_pair_comparison_mode": opportunity.pair_comparison_mode,
+            "structural_pair_comparison_reference_market_ids": list(opportunity.pair_comparison_reference_market_ids),
+            "structural_pair_comparison_reference_leg_count": opportunity.pair_comparison_reference_leg_count,
+            "structural_pair_comparison_reference_partial_fill_status": opportunity.pair_comparison_reference_partial_fill_status,
+            "structural_pair_comparison_reference_viability_status": opportunity.pair_comparison_reference_viability_status,
+            "structural_pair_comparison_reference_score": opportunity.pair_comparison_reference_score,
+            "structural_pair_comparison_reference_recommended_notional": opportunity.pair_comparison_reference_recommended_notional,
+            "structural_pair_comparison_reference_recommended_edge_bps": opportunity.pair_comparison_reference_recommended_edge_bps,
+            "structural_pair_comparison_score_delta": opportunity.pair_comparison_score_delta,
+            "structural_pair_comparison_recommended_notional_delta": opportunity.pair_comparison_recommended_notional_delta,
+            "structural_pair_comparison_recommended_edge_bps_delta": opportunity.pair_comparison_recommended_edge_bps_delta,
+            "structural_pair_comparison_degraded_market_ids": list(opportunity.pair_comparison_degraded_market_ids),
+            "structural_pair_comparison_reasons": list(opportunity.pair_comparison_reasons),
+            "structural_pair_depth_asymmetry_ratio": opportunity.pair_depth_asymmetry_ratio,
+            "structural_pair_resize_driver": opportunity.pair_resize_driver,
+            "structural_pair_resize_driver_market_ids": list(opportunity.pair_resize_driver_market_ids),
+            "structural_pair_capacity_bottleneck_market_ids": list(opportunity.pair_capacity_bottleneck_market_ids),
+            "structural_pair_depth_capacity_notional": opportunity.pair_depth_capacity_notional,
+            "structural_pair_depth_utilization": opportunity.pair_depth_utilization,
+            "structural_pair_executable_edge_bps": opportunity.pair_executable_edge_bps,
+            "structural_pair_recommended_edge_bps": opportunity.pair_recommended_edge_bps,
+            "structural_pair_viability_status": opportunity.pair_viability_status,
+            "structural_pair_viability_reasons": list(opportunity.pair_viability_reasons),
+            "structural_leg_fill_assumptions": [dict(leg) for leg in opportunity.leg_fill_assumptions],
+            "structural_pair_fill_confidence": opportunity.pair_fill_confidence,
+            "structural_pair_simulated_edge_bps": opportunity.pair_simulated_edge_bps,
+            "rule": {
+                "all": [
+                    {"feature": "claim_relation_type", "op": "==", "value": relation_type},
+                    {"feature": "monitor_only", "op": "==", "value": True},
+                ]
+            },
+        }
+    )
+
+
+
+def _apply_opportunity_ranks(rows: list[dict[str, object]]) -> None:
+    ranked_rows = sorted(
+        [row for row in rows if _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0],
+        key=lambda row: (
+            -_safe_float(row.get("structural_opportunity_score", 0.0), 0.0),
+            -_safe_float(row.get("structural_pair_recommended_notional", 0.0), 0.0),
+            -_safe_float(row.get("structural_net_edge_bps", 0.0), 0.0),
+            str(row.get("id", "")),
+        ),
+    )
+    ranks = {str(row.get("id", "")): index for index, row in enumerate(ranked_rows, start=1)}
+    for row in rows:
+        row["structural_opportunity_rank"] = ranks.get(str(row.get("id", "")), 0)
+
+
+
+def generate_structural_monitor_rows(features: list[MarketFeature]) -> list[dict[str, object]]:
+    relation_types_by_market, _, relation_type_peers_by_market = _collect_relation_evidence(features)
+    features_by_market = {feature.market_id: feature for feature in features}
+    signatures_by_market = {
+        feature.market_id: _build_claim_signature(_relation_source_text(feature))
+        for feature in features
+    }
+    rows: list[dict[str, object]] = []
+    for feature in features:
+        claim_graph_peer_ids = [str(market_id).strip() for market_id in feature.claim_graph_peer_market_ids if str(market_id).strip()]
+        for relation_type in sorted({str(token).strip() for token in feature.claim_graph_relation_types if str(token).strip()}):
+            _append_monitor_row(
+                rows,
+                feature=feature,
+                relation_type=relation_type,
+                peer_ids=claim_graph_peer_ids,
+                features_by_market=features_by_market,
+                signatures_by_market=signatures_by_market,
+                relation_type_peers_by_market=relation_type_peers_by_market,
+            )
+
+        relation_type_peers = relation_type_peers_by_market.get(feature.market_id, {})
+        for relation_type in sorted(relation_types_by_market.get(feature.market_id, set())):
+            peer_ids = sorted(relation_type_peers.get(relation_type, set()))
+            _append_monitor_row(
+                rows,
+                feature=feature,
+                relation_type=relation_type,
+                peer_ids=peer_ids,
+                features_by_market=features_by_market,
+                signatures_by_market=signatures_by_market,
+                relation_type_peers_by_market=relation_type_peers_by_market,
+            )
+
+    _apply_opportunity_ranks(rows)
+    rows.sort(key=lambda row: (str(row.get("family", "")), str(row.get("market_id", "")), str(row.get("id", ""))))
+    return rows

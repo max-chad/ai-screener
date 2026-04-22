@@ -124,7 +124,8 @@ def _decision_for_score(
     policy = getattr(validation_agent, "policy", None)
     promote_threshold = _to_float(getattr(policy, "promote_threshold", 0.8), 0.8)
     monitor_threshold = _to_float(getattr(policy, "monitor_threshold", 0.5), 0.5)
-    if hypothesis is not None and _to_bool(hypothesis.metadata.get("monitor_only", False), default=False):
+    monitor_only = _to_bool(getattr(hypothesis, "metadata", {}).get("monitor_only", False), default=False)
+    if monitor_only:
         if score >= monitor_threshold:
             return "monitor"
         return "reject"
@@ -376,16 +377,118 @@ class Coordinator:
                         liquidity_score=_to_float(metadata.get("liquidity_score", 0.0), 0.0),
                         volume=_to_float(metadata.get("volume", 0.0), 0.0),
                         decision_ts=_to_float(metadata.get("decision_ts", 0.0), 0.0),
-                        market_slug=str(metadata.get("market_slug", "")),
-                        question=str(metadata.get("question", "")),
-                        rules_text=str(metadata.get("rules_text", "")),
-                        resolution_source=str(metadata.get("resolution_source", "")),
-                        end_date=str(metadata.get("end_date", "")),
-                        event_id=str(metadata.get("event_id", "")),
-                        event_slug=str(metadata.get("event_slug", "")),
-                        event_title=str(metadata.get("event_title", "")),
-                        neg_risk=_to_bool(metadata.get("neg_risk", False)),
-                        neg_risk_augmented=_to_bool(metadata.get("neg_risk_augmented", False)),
+                        rules_hash=str(metadata.get("rules_hash", "")),
+                        rules_snapshot_ts=str(metadata.get("rules_snapshot_ts", "")),
+                        source_type=str(metadata.get("source_type", "missing")),
+                        clarification_seen=_to_bool(metadata.get("clarification_seen", False), default=False),
+                        revised_data_sensitive=_to_bool(metadata.get("revised_data_sensitive", False), default=False),
+                        late_resolution_source_exposure=_to_bool(metadata.get("late_resolution_source_exposure", False), default=False),
+                        semantic_claim_id=str(metadata.get("semantic_claim_id", "")),
+                        semantic_claim_subject=str(metadata.get("semantic_claim_subject", "")),
+                        semantic_claim_comparator=str(metadata.get("semantic_claim_comparator", "unknown")),
+                        semantic_claim_threshold=str(metadata.get("semantic_claim_threshold", "")),
+                        semantic_claim_time_scope=str(metadata.get("semantic_claim_time_scope", "")),
+                        semantic_claim_resolution_authority=str(metadata.get("semantic_claim_resolution_authority", "")),
+                        semantic_claim_confidence=_to_float(metadata.get("semantic_claim_confidence", 0.0), 0.0),
+                        semantic_claim_provider=str(metadata.get("semantic_claim_provider", "")),
+                        semantic_ambiguity_score=_to_float(metadata.get("semantic_ambiguity_score", 0.0), 0.0),
+                        semantic_ambiguity_level=str(metadata.get("semantic_ambiguity_level", "low")),
+                        semantic_ambiguity_flags=str(metadata.get("semantic_ambiguity_flags", "")),
+                        semantic_ambiguity_blocked=_to_bool(metadata.get("semantic_ambiguity_blocked", False), default=False),
+                        semantic_ambiguity_provider=str(metadata.get("semantic_ambiguity_provider", "")),
+                        claim_cluster_id=str(metadata.get("claim_cluster_id", "")),
+                        claim_graph_peer_count=int(_to_float(metadata.get("claim_graph_peer_count", 0.0), 0.0)),
+                        claim_graph_peer_market_ids=str(metadata.get("claim_graph_peer_market_ids", "")),
+                        claim_graph_relation_types=str(metadata.get("claim_graph_relation_types", "")),
+                        monitor_only=_to_bool(metadata.get("monitor_only", False), default=False),
+                        claim_relation_type=str(metadata.get("claim_relation_type", "")),
+                        claim_relation_peer_count=int(_to_float(metadata.get("claim_relation_peer_count", 0.0), 0.0)),
+                        claim_relation_peer_market_ids=str(metadata.get("claim_relation_peer_market_ids", "")),
+                        semantic_risk_type=str(metadata.get("semantic_risk_type", "")),
+                        semantic_risk_score=_to_float(metadata.get("semantic_risk_score", 0.0), 0.0),
+                        semantic_risk_level=str(metadata.get("semantic_risk_level", "")),
+                        semantic_risk_flags=str(metadata.get("semantic_risk_flags", "")),
+                        structural_gap_bps=_to_float(metadata.get("structural_gap_bps", 0.0), 0.0),
+                        structural_gap_peer_market_ids=str(metadata.get("structural_gap_peer_market_ids", "")),
+                        structural_dislocation_case=str(metadata.get("structural_dislocation_case", "")),
+                        structural_dislocation_summary=str(metadata.get("structural_dislocation_summary", "")),
+                        structural_opportunity_score=_to_float(metadata.get("structural_opportunity_score", 0.0), 0.0),
+                        structural_opportunity_rank=int(_to_float(metadata.get("structural_opportunity_rank", 0.0), 0.0)),
+                        structural_trade_template=str(metadata.get("structural_trade_template", "")),
+                        structural_anchor_market_ids=str(metadata.get("structural_anchor_market_ids", "")),
+                        structural_net_edge_bps=_to_float(metadata.get("structural_net_edge_bps", 0.0), 0.0),
+                        structural_pair_id=str(metadata.get("structural_pair_id", "")),
+                        structural_leg_plan=str(metadata.get("structural_leg_plan", "")),
+                        structural_pair_notional_hint=_to_float(metadata.get("structural_pair_notional_hint", 0.0), 0.0),
+                        structural_pair_cost_floor_bps=_to_float(metadata.get("structural_pair_cost_floor_bps", 0.0), 0.0),
+                        structural_pair_displayed_edge_bps=_to_float(metadata.get("structural_pair_displayed_edge_bps", 0.0), 0.0),
+                        structural_pair_effective_spread_bps=_to_float(metadata.get("structural_pair_effective_spread_bps", 0.0), 0.0),
+                        structural_pair_slippage_reserve_bps=_to_float(metadata.get("structural_pair_slippage_reserve_bps", 0.0), 0.0),
+                        structural_pair_fee_floor_bps=_to_float(metadata.get("structural_pair_fee_floor_bps", 0.0), 0.0),
+                        structural_pair_target_notional=_to_float(metadata.get("structural_pair_target_notional", 0.0), 0.0),
+                        structural_pair_executable_notional=_to_float(metadata.get("structural_pair_executable_notional", 0.0), 0.0),
+                        structural_pair_unfilled_notional=_to_float(metadata.get("structural_pair_unfilled_notional", 0.0), 0.0),
+                        structural_pair_fill_ratio=_to_float(metadata.get("structural_pair_fill_ratio", 0.0), 0.0),
+                        structural_pair_partial_fill_status=str(metadata.get("structural_pair_partial_fill_status", "")),
+                        structural_pair_capacity_bottleneck_market_ids=str(metadata.get("structural_pair_capacity_bottleneck_market_ids", "")),
+                        structural_pair_depth_capacity_notional=_to_float(metadata.get("structural_pair_depth_capacity_notional", 0.0), 0.0),
+                        structural_pair_depth_utilization=_to_float(metadata.get("structural_pair_depth_utilization", 0.0), 0.0),
+                        structural_pair_executable_edge_bps=_to_float(metadata.get("structural_pair_executable_edge_bps", 0.0), 0.0),
+                        structural_pair_recommended_notional=_to_float(metadata.get("structural_pair_recommended_notional", 0.0), 0.0),
+                        structural_pair_recommended_edge_bps=_to_float(metadata.get("structural_pair_recommended_edge_bps", 0.0), 0.0),
+                        structural_pair_composition_mode=str(metadata.get("structural_pair_composition_mode", "")),
+                        structural_pair_composition_leg_count=int(_to_float(metadata.get("structural_pair_composition_leg_count", 0.0), 0.0)),
+                        structural_pair_composition_market_ids=str(metadata.get("structural_pair_composition_market_ids", "")),
+                        structural_pair_search_leg_count=int(_to_float(metadata.get("structural_pair_search_leg_count", 0.0), 0.0)),
+                        structural_pair_search_market_ids=str(metadata.get("structural_pair_search_market_ids", "")),
+                        structural_pair_excluded_market_ids=str(metadata.get("structural_pair_excluded_market_ids", "")),
+                        structural_pair_selection_reason=str(metadata.get("structural_pair_selection_reason", "")),
+                        structural_pair_admissible_combination_count=int(
+                            _to_float(metadata.get("structural_pair_admissible_combination_count", 0.0), 0.0)
+                        ),
+                        structural_pair_comparison_mode=str(metadata.get("structural_pair_comparison_mode", "")),
+                        structural_pair_comparison_reference_market_ids=str(
+                            metadata.get("structural_pair_comparison_reference_market_ids", "")
+                        ),
+                        structural_pair_comparison_reference_leg_count=int(
+                            _to_float(metadata.get("structural_pair_comparison_reference_leg_count", 0.0), 0.0)
+                        ),
+                        structural_pair_comparison_reference_partial_fill_status=str(
+                            metadata.get("structural_pair_comparison_reference_partial_fill_status", "")
+                        ),
+                        structural_pair_comparison_reference_viability_status=str(
+                            metadata.get("structural_pair_comparison_reference_viability_status", "")
+                        ),
+                        structural_pair_comparison_reference_score=_to_float(
+                            metadata.get("structural_pair_comparison_reference_score", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_reference_recommended_notional=_to_float(
+                            metadata.get("structural_pair_comparison_reference_recommended_notional", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_reference_recommended_edge_bps=_to_float(
+                            metadata.get("structural_pair_comparison_reference_recommended_edge_bps", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_score_delta=_to_float(
+                            metadata.get("structural_pair_comparison_score_delta", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_recommended_notional_delta=_to_float(
+                            metadata.get("structural_pair_comparison_recommended_notional_delta", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_recommended_edge_bps_delta=_to_float(
+                            metadata.get("structural_pair_comparison_recommended_edge_bps_delta", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_degraded_market_ids=str(
+                            metadata.get("structural_pair_comparison_degraded_market_ids", "")
+                        ),
+                        structural_pair_comparison_reasons=str(metadata.get("structural_pair_comparison_reasons", "")),
+                        structural_pair_depth_asymmetry_ratio=_to_float(metadata.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
+                        structural_pair_resize_driver=str(metadata.get("structural_pair_resize_driver", "")),
+                        structural_pair_resize_driver_market_ids=str(metadata.get("structural_pair_resize_driver_market_ids", "")),
+                        structural_pair_viability_status=str(metadata.get("structural_pair_viability_status", "")),
+                        structural_pair_viability_reasons=str(metadata.get("structural_pair_viability_reasons", "")),
+                        structural_leg_fill_assumptions=str(metadata.get("structural_leg_fill_assumptions", "")),
+                        structural_pair_fill_confidence=_to_float(metadata.get("structural_pair_fill_confidence", 0.0), 0.0),
+                        structural_pair_simulated_edge_bps=_to_float(metadata.get("structural_pair_simulated_edge_bps", 0.0), 0.0),
                     )
                 )
             self.storage.save_decision_journal(journal_entries)

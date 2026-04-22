@@ -7,5 +7,12 @@ dependencies = [
     "py-clob-client>=0.34.6,<0.35",
 ]
 
+[project.optional-dependencies]
+semantic = [
+    "dspy>=2.6,<3",
+    "openai>=1,<2",
+    "anthropic>=0.40,<1",
+]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]

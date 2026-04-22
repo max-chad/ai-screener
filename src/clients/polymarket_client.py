@@ -29,11 +29,11 @@ def _clean_text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _first_text(*values: Any) -> str:
+def _first_non_empty(*values: Any) -> str:
     for value in values:
-        text = _clean_text(value)
-        if text:
-            return text
+        normalized = _clean_text(value)
+        if normalized:
+            return normalized
     return ""
 
 
@@ -104,37 +104,85 @@ class PolymarketClient:
         clob_token_ids = _to_list(market.get("clobTokenIds", market.get("clob_token_ids", [])))
         events = market.get("events") if isinstance(market.get("events"), list) else []
         primary_event = next((row for row in events if isinstance(row, dict)), {})
-        description = _first_text(market.get("description"), market.get("rules"))
-        event_description = _first_text(primary_event.get("description"), primary_event.get("rules"))
+
+        neg_risk_value = market.get("negRisk")
+        if neg_risk_value is None:
+            neg_risk_value = market.get("neg_risk")
+        if neg_risk_value is None:
+            neg_risk_value = primary_event.get("negRisk", primary_event.get("neg_risk"))
+
+        neg_risk_augmented_value = market.get("negRiskAugmented")
+        if neg_risk_augmented_value is None:
+            neg_risk_augmented_value = market.get("neg_risk_augmented")
+        if neg_risk_augmented_value is None:
+            neg_risk_augmented_value = primary_event.get(
+                "negRiskAugmented", primary_event.get("neg_risk_augmented")
+            )
+
         return {
             "id": str(market.get("id", market.get("slug", ""))),
             "slug": str(market.get("slug", "")),
             "question": str(market.get("question", "")),
-            "condition_id": str(market.get("conditionId", market.get("condition_id", ""))),
-            "outcomes": outcomes,
-            "outcome_prices": outcome_prices,
-            "clob_token_ids": clob_token_ids,
-            "volume": float(market.get("volume", 0.0) or 0.0),
-            "rules_text": description or event_description,
-            "resolution_source": _first_text(
+            "rules_text": _first_non_empty(
+                market.get("rules_text"),
+                market.get("rules"),
+                market.get("description"),
+                market.get("descriptionMarkdown"),
+                market.get("resolutionCriteria"),
+                market.get("resolution_criteria"),
+                primary_event.get("description"),
+                primary_event.get("rules"),
+                primary_event.get("descriptionMarkdown"),
+                primary_event.get("resolutionCriteria"),
+                primary_event.get("resolution_criteria"),
+            ),
+            "resolution_source": _first_non_empty(
                 market.get("resolutionSource"),
                 market.get("resolution_source"),
+                market.get("resolutionSourceName"),
                 primary_event.get("resolutionSource"),
                 primary_event.get("resolution_source"),
+                primary_event.get("resolutionSourceName"),
             ),
-            "end_date": _first_text(
+            "end_date": _first_non_empty(
                 market.get("endDate"),
                 market.get("end_date"),
                 primary_event.get("endDate"),
                 primary_event.get("end_date"),
             ),
-            "event_id": _clean_text(primary_event.get("id")),
-            "event_slug": _clean_text(primary_event.get("slug")),
-            "event_title": _clean_text(primary_event.get("title")),
-            "neg_risk": _to_bool(market.get("negRisk", primary_event.get("negRisk", False))),
-            "neg_risk_augmented": _to_bool(
-                market.get("negRiskAugmented", primary_event.get("negRiskAugmented", False))
+            "event_id": _first_non_empty(
+                market.get("eventId"),
+                market.get("event_id"),
+                primary_event.get("id"),
+                primary_event.get("eventId"),
+                primary_event.get("event_id"),
             ),
+            "event_slug": _first_non_empty(
+                market.get("eventSlug"),
+                market.get("event_slug"),
+                primary_event.get("slug"),
+                primary_event.get("eventSlug"),
+                primary_event.get("event_slug"),
+            ),
+            "event_title": _first_non_empty(
+                market.get("eventTitle"),
+                market.get("event_title"),
+                primary_event.get("title"),
+                primary_event.get("name"),
+            ),
+            "updated_at": _first_non_empty(
+                market.get("updatedAt"),
+                market.get("updated_at"),
+                primary_event.get("updatedAt"),
+                primary_event.get("updated_at"),
+            ),
+            "neg_risk": _to_bool(neg_risk_value, default=False),
+            "neg_risk_augmented": _to_bool(neg_risk_augmented_value, default=False),
+            "condition_id": str(market.get("conditionId", market.get("condition_id", ""))),
+            "outcomes": outcomes,
+            "outcome_prices": outcome_prices,
+            "clob_token_ids": clob_token_ids,
+            "volume": float(market.get("volume", 0.0) or 0.0),
         }
 
     def _extract_items(self, payload: Json, preferred_keys: tuple[str, ...]) -> list[dict[str, Any]]:

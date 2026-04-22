@@ -106,70 +106,27 @@ def test_generate_hypotheses_emits_direction_and_signal_strength_when_inferable(
     assert 0.0 < row["signal_strength"] <= 1.0
 
 
-def test_generate_hypotheses_propagates_semantic_risk_metadata() -> None:
+def test_generate_hypotheses_propagates_rules_snapshot_metadata() -> None:
     out = generate_hypotheses(
         [
             MarketFeature(
-                market_id="m-risk",
-                token_id="tok-risk",
+                market_id="m-sem",
                 oracle_lag_seconds=180,
-                semantic_risk_score=0.82,
-                semantic_risk_level="blocked",
-                semantic_risk_flags=("rules_missing", "resolution_source_missing"),
-                semantic_risk_blocked=True,
+                rules_hash="abc123",
+                rules_snapshot_ts="2026-04-22T08:11:00Z",
+                source_type="official",
+                clarification_seen=True,
+                revised_data_sensitive=False,
+                late_resolution_source_exposure=True,
             )
         ]
     )
 
     assert len(out) == 1
     row = out[0]
-    assert row["semantic_risk_score"] == 0.82
-    assert row["semantic_risk_level"] == "blocked"
-    assert row["semantic_risk_flags"] == ["rules_missing", "resolution_source_missing"]
-    assert row["semantic_risk_blocked"] is True
-
-
-
-def test_generate_hypotheses_propagates_claim_graph_metadata() -> None:
-    out = generate_hypotheses(
-        [
-            MarketFeature(
-                market_id="m-graph",
-                token_id="tok-graph",
-                oracle_lag_seconds=180,
-                claim_cluster_id="event:e-fed",
-                claim_graph_peer_count=2,
-                claim_graph_peer_market_ids=("m-peer-a", "m-peer-b"),
-                claim_graph_flags=("event_cluster_multi_market", "event_cluster_neg_risk"),
-            )
-        ]
-    )
-
-    assert len(out) == 1
-    row = out[0]
-    assert row["claim_cluster_id"] == "event:e-fed"
-    assert row["claim_graph_peer_count"] == 2
-    assert row["claim_graph_peer_market_ids"] == ["m-peer-a", "m-peer-b"]
-    assert row["claim_graph_flags"] == ["event_cluster_multi_market", "event_cluster_neg_risk"]
-
-
-
-def test_generate_hypotheses_propagates_claim_relation_metadata() -> None:
-    out = generate_hypotheses(
-        [
-            MarketFeature(
-                market_id="m-rel",
-                token_id="tok-rel",
-                oracle_lag_seconds=180,
-                claim_relation_count=2,
-                claim_relation_peer_market_ids=("m-peer-a", "m-peer-b"),
-                claim_relation_types=("comparator_split", "threshold_ladder"),
-            )
-        ]
-    )
-
-    assert len(out) == 1
-    row = out[0]
-    assert row["claim_relation_count"] == 2
-    assert row["claim_relation_peer_market_ids"] == ["m-peer-a", "m-peer-b"]
-    assert row["claim_relation_types"] == ["comparator_split", "threshold_ladder"]
+    assert row["rules_hash"] == "abc123"
+    assert row["rules_snapshot_ts"] == "2026-04-22T08:11:00Z"
+    assert row["source_type"] == "official"
+    assert row["clarification_seen"] is True
+    assert row["revised_data_sensitive"] is False
+    assert row["late_resolution_source_exposure"] is True

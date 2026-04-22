@@ -91,131 +91,517 @@ def test_scanner_uses_token_data_fallback_path() -> None:
 
 
 
-def test_scanner_propagates_claim_graph_metadata_for_same_event_markets() -> None:
+def test_scanner_wires_semantic_shadow_outputs_when_pipeline_provided() -> None:
     bundles = [
         {
             "market": {
-                "id": "m-fed-a",
-                "question": "Will the Fed cut rates in June 2026?",
-                "event_id": "e-fed",
-                "event_slug": "fed-2026",
-                "event_title": "Fed 2026",
-                "outcome_prices": ["0.50", "0.50"],
-                "clob_token_ids": ["tok-fed-a"],
+                "id": "m-sem",
+                "question": "Will CPI exceed 3% in April 2026?",
+                "rules_text": "Resolves according to the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-sem"],
             },
-            "midpoint": 0.50,
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
             "spread": 0.01,
             "oracle_lag_seconds": 180,
+            "book": {
+                "bids": [[0.50, 900]],
+                "asks": [[0.51, 100]],
+            },
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        }
+    ]
+
+    class _FakePipeline:
+        def canonicalize_claim(self, **_: object):
+            from src.semantics.dspy_pipeline import CanonicalClaimResult
+
+            return CanonicalClaimResult(
+                canonical_claim_id="claim-cpi-apr-2026",
+                subject="us cpi",
+                comparator="gt",
+                threshold="3%",
+                time_scope="2026-04",
+                resolution_authority="Official BLS CPI release",
+                source_type="official",
+                rules_hash="hash-sem",
+                confidence=0.82,
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+        def assess_resolution_ambiguity(self, **_: object):
+            from src.semantics.dspy_pipeline import ResolutionAmbiguityResult
+
+            return ResolutionAmbiguityResult(
+                risk_score=0.21,
+                risk_level="low",
+                flags=("shadow_safe",),
+                blocked=False,
+                source_type="official",
+                rules_hash="hash-sem",
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles), semantic_pipeline=_FakePipeline())
+    hypotheses = scanner.scan(limit=10)
+
+    assert hypotheses
+    row = hypotheses[0]
+    assert row["semantic_claim_id"] == "claim-cpi-apr-2026"
+    assert row["semantic_claim_provider"] == "dspy"
+    assert row["semantic_claim_confidence"] == 0.82
+    assert row["semantic_ambiguity_score"] == 0.21
+    assert row["semantic_ambiguity_level"] == "low"
+    assert row["semantic_ambiguity_flags"] == ["shadow_safe"]
+
+
+
+def test_scanner_wires_claim_graph_metadata_from_semantic_identity() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-graph-a",
+                "question": "Will CPI exceed 3% in April 2026?",
+                "rules_text": "Resolves according to the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-a"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
         },
         {
             "market": {
-                "id": "m-fed-b",
-                "question": "Will the Fed hold rates in June 2026?",
-                "event_id": "e-fed",
-                "event_slug": "fed-2026",
-                "event_title": "Fed 2026",
-                "outcome_prices": ["0.50", "0.50"],
-                "clob_token_ids": ["tok-fed-b"],
+                "id": "m-graph-b",
+                "question": "Will April 2026 CPI be above 3 percent?",
+                "rules_text": "Resolution uses the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.54", "0.48"],
+                "clob_token_ids": ["tok-b"],
             },
-            "midpoint": 0.50,
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.51,
             "spread": 0.01,
             "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.51, 900]], "asks": [[0.52, 100]]},
+            "trades": [{"side": "buy", "price": 0.51, "size": 50}],
         },
+    ]
+
+    class _FakePipeline:
+        def canonicalize_claim(self, **_: object):
+            from src.semantics.dspy_pipeline import CanonicalClaimResult
+
+            return CanonicalClaimResult(
+                canonical_claim_id="claim-cpi-apr-2026",
+                subject="us cpi",
+                comparator="gt",
+                threshold="3%",
+                time_scope="2026-04",
+                resolution_authority="Official BLS CPI release",
+                source_type="official",
+                rules_hash="hash-sem",
+                confidence=0.82,
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+        def assess_resolution_ambiguity(self, **_: object):
+            from src.semantics.dspy_pipeline import ResolutionAmbiguityResult
+
+            return ResolutionAmbiguityResult(
+                risk_score=0.21,
+                risk_level="low",
+                flags=("shadow_safe",),
+                blocked=False,
+                source_type="official",
+                rules_hash="hash-sem",
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles), semantic_pipeline=_FakePipeline())
+    hypotheses = scanner.scan(limit=10)
+
+    graph_rows = [row for row in hypotheses if row["market_id"] == "m-graph-a"]
+    assert graph_rows
+    assert graph_rows[0]["claim_cluster_id"] == "semantic:claim-cpi-apr-2026"
+    assert graph_rows[0]["claim_graph_peer_count"] == 1
+    assert graph_rows[0]["claim_graph_peer_market_ids"] == ["m-graph-b"]
+    assert graph_rows[0]["claim_graph_relation_types"] == ["exact_equivalent"]
+
+
+def test_scanner_emits_monitor_only_structural_rows_for_claim_graph_relations() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-graph-a",
+                "question": "Will CPI exceed 3% in April 2026?",
+                "rules_text": "Resolves according to the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-a"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+        {
+            "market": {
+                "id": "m-graph-b",
+                "question": "Will April 2026 CPI be above 3 percent?",
+                "rules_text": "Resolution uses the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.54", "0.48"],
+                "clob_token_ids": ["tok-b"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.51,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.51, 900]], "asks": [[0.52, 100]]},
+            "trades": [{"side": "buy", "price": 0.51, "size": 50}],
+        },
+    ]
+
+    class _FakePipeline:
+        def canonicalize_claim(self, **_: object):
+            from src.semantics.dspy_pipeline import CanonicalClaimResult
+
+            return CanonicalClaimResult(
+                canonical_claim_id="claim-cpi-apr-2026",
+                subject="us cpi",
+                comparator="gt",
+                threshold="3%",
+                time_scope="2026-04",
+                resolution_authority="Official BLS CPI release",
+                source_type="official",
+                rules_hash="hash-sem",
+                confidence=0.82,
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+        def assess_resolution_ambiguity(self, **_: object):
+            from src.semantics.dspy_pipeline import ResolutionAmbiguityResult
+
+            return ResolutionAmbiguityResult(
+                risk_score=0.21,
+                risk_level="low",
+                flags=("shadow_safe",),
+                blocked=False,
+                source_type="official",
+                rules_hash="hash-sem",
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles), semantic_pipeline=_FakePipeline())
+    hypotheses = scanner.scan(limit=10)
+
+    structural_rows = [row for row in hypotheses if row["family"] == "structural_exact_equivalent_monitor"]
+    assert structural_rows
+    row = next(row for row in structural_rows if row["market_id"] == "m-graph-a")
+    assert row["monitor_only"] is True
+    assert row["trade_side"] == ""
+    assert row["claim_relation_type"] == "exact_equivalent"
+    assert row["claim_relation_peer_count"] == 1
+    assert row["claim_relation_peer_market_ids"] == ["m-graph-b"]
+
+
+def test_scanner_emits_semantic_risk_monitor_rows() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-risk",
+                "question": "Will CPI exceed 3% in April 2026?",
+                "rules_text": "This market resolves YES if April 2026 CPI is below 3% according to the official BLS release. Clarifications may be issued and revised data may be used.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-risk"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        }
     ]
 
     scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles))
     hypotheses = scanner.scan(limit=10)
-    rows = {row["market_id"]: row for row in hypotheses}
 
-    assert rows["m-fed-a"]["claim_cluster_id"] == "event:e-fed"
-    assert rows["m-fed-b"]["claim_cluster_id"] == "event:e-fed"
-    assert rows["m-fed-a"]["claim_graph_peer_count"] == 1
-    assert rows["m-fed-a"]["claim_graph_peer_market_ids"] == ["m-fed-b"]
-    assert "event_cluster_multi_market" in rows["m-fed-a"]["claim_graph_flags"]
-    assert rows["m-fed-a"]["claim_relation_count"] == 1
-    assert rows["m-fed-a"]["claim_relation_peer_market_ids"] == ["m-fed-b"]
-    assert rows["m-fed-a"]["claim_relation_types"] == ["complementary_action"]
+    families = {row["family"] for row in hypotheses}
+    assert "semantic_resolution_risk_monitor" in families
+    assert "semantic_title_rules_divergence_monitor" in families
+
+    resolution_row = next(row for row in hypotheses if row["family"] == "semantic_resolution_risk_monitor")
+    divergence_row = next(row for row in hypotheses if row["family"] == "semantic_title_rules_divergence_monitor")
+
+    assert resolution_row["monitor_only"] is True
+    assert resolution_row["semantic_risk_type"] == "resolution_risk"
+    assert resolution_row["semantic_risk_level"] == "medium"
+    assert "clarification_seen" in resolution_row["semantic_risk_flags"]
+    assert "revised_data_sensitive" in resolution_row["semantic_risk_flags"]
+
+    assert divergence_row["monitor_only"] is True
+    assert divergence_row["semantic_risk_type"] == "title_rules_divergence"
+    assert divergence_row["semantic_risk_flags"] == ["comparator_conflict"]
 
 
-
-def test_scanner_emits_structural_monitor_rows_for_typed_relations() -> None:
+def test_scanner_emits_structural_relation_monitor_rows_for_same_cluster_claims() -> None:
     bundles = [
         {
             "market": {
-                "id": "m-fed-a",
-                "question": "Will the Fed cut rates in June 2026?",
-                "event_id": "e-fed",
-                "event_slug": "fed-2026",
-                "event_title": "Fed 2026",
-                "outcome_prices": ["0.50", "0.50"],
-                "clob_token_ids": ["tok-fed-a"],
+                "id": "m-cut",
+                "question": "Will the Fed cut rates by at least 25 bps by June 2026?",
+                "rules_text": "Resolves according to the official FOMC decision.",
+                "resolution_source": "Official FOMC decision",
+                "end_date": "2026-06-30T23:59:59Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-cut"],
             },
-            "midpoint": 0.50,
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
             "spread": 0.01,
             "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
         },
         {
             "market": {
-                "id": "m-fed-b",
-                "question": "Will the Fed hold rates in June 2026?",
-                "event_id": "e-fed",
-                "event_slug": "fed-2026",
-                "event_title": "Fed 2026",
-                "outcome_prices": ["0.50", "0.50"],
-                "clob_token_ids": ["tok-fed-b"],
+                "id": "m-hold",
+                "question": "Will the Fed hold rates by at least 25 bps by June 2026?",
+                "rules_text": "Resolves according to the official FOMC decision.",
+                "resolution_source": "Official FOMC decision",
+                "end_date": "2026-06-30T23:59:59Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-hold"],
             },
-            "midpoint": 0.50,
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
             "spread": 0.01,
             "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+        {
+            "market": {
+                "id": "m-cut-50",
+                "question": "Will the Fed cut rates by at least 50 bps by June 2026?",
+                "rules_text": "Resolves according to the official FOMC decision.",
+                "resolution_source": "Official FOMC decision",
+                "end_date": "2026-06-30T23:59:59Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-cut-50"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+        {
+            "market": {
+                "id": "m-cut-over",
+                "question": "Will the Fed cut rates by above 25 bps by June 2026?",
+                "rules_text": "Resolves according to the official FOMC decision.",
+                "resolution_source": "Official FOMC decision",
+                "end_date": "2026-06-30T23:59:59Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-cut-over"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+        {
+            "market": {
+                "id": "m-cut-july",
+                "question": "Will the Fed cut rates by at least 25 bps by July 2026?",
+                "rules_text": "Resolves according to the official FOMC decision.",
+                "resolution_source": "Official FOMC decision",
+                "end_date": "2026-07-31T23:59:59Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-cut-july"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
         },
     ]
 
-    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles))
-    hypotheses = scanner.scan(limit=10)
-    structural_rows = [row for row in hypotheses if row["family"] == "structural_complementary_action_monitor"]
+    class _FakePipeline:
+        def canonicalize_claim(self, **_: object):
+            from src.semantics.dspy_pipeline import CanonicalClaimResult
 
-    assert len(structural_rows) == 2
-    assert all(row["monitor_only"] is True for row in structural_rows)
-    assert all(row["trade_side"] == "" for row in structural_rows)
-    assert {row["market_id"] for row in structural_rows} == {"m-fed-a", "m-fed-b"}
+            return CanonicalClaimResult(
+                canonical_claim_id="claim-fed-rates-2026",
+                subject="fed rates",
+                comparator="mixed",
+                threshold="",
+                time_scope="2026",
+                resolution_authority="Official FOMC decision",
+                source_type="official",
+                rules_hash="hash-fed",
+                confidence=0.82,
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+        def assess_resolution_ambiguity(self, **_: object):
+            from src.semantics.dspy_pipeline import ResolutionAmbiguityResult
+
+            return ResolutionAmbiguityResult(
+                risk_score=0.1,
+                risk_level="low",
+                flags=("shadow_safe",),
+                blocked=False,
+                source_type="official",
+                rules_hash="hash-fed",
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles), semantic_pipeline=_FakePipeline())
+    hypotheses = scanner.scan(limit=20)
+
+    families = {row["family"] for row in hypotheses}
+    assert "structural_complementary_action_monitor" in families
+    assert "structural_threshold_ladder_monitor" in families
+    assert "structural_comparator_split_monitor" in families
+    assert "structural_timeframe_ladder_monitor" in families
 
 
 
-def test_scanner_propagates_structural_gap_bps_for_dislocated_relations() -> None:
+def test_scanner_wires_pair_trade_templates_for_structural_monitor_rows() -> None:
     bundles = [
         {
             "market": {
-                "id": "m-fed-cut",
-                "question": "Will the Fed cut rates in June 2026?",
-                "event_id": "e-fed-overlap",
-                "event_slug": "fed-overlap-2026",
-                "event_title": "Fed Overlap 2026",
-                "outcome_prices": ["0.62", "0.38"],
-                "clob_token_ids": ["tok-fed-cut"],
+                "id": "m-rich",
+                "question": "Will CPI exceed 3% in April 2026?",
+                "rules_text": "Resolves according to the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.63", "0.39"],
+                "clob_token_ids": ["tok-rich"],
             },
-            "midpoint": 0.62,
-            "spread": 0.01,
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.63,
+            "spread": 0.006,
             "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.62, 900]], "asks": [[0.63, 100]]},
+            "trades": [{"side": "buy", "price": 0.63, "size": 50}],
         },
         {
             "market": {
-                "id": "m-fed-hold",
-                "question": "Will the Fed hold rates in June 2026?",
-                "event_id": "e-fed-overlap",
-                "event_slug": "fed-overlap-2026",
-                "event_title": "Fed Overlap 2026",
-                "outcome_prices": ["0.55", "0.45"],
-                "clob_token_ids": ["tok-fed-hold"],
+                "id": "m-cheap",
+                "question": "Will CPI exceed 3% in April 2026?",
+                "rules_text": "Resolves according to the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.54", "0.48"],
+                "clob_token_ids": ["tok-cheap"],
             },
-            "midpoint": 0.55,
-            "spread": 0.01,
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.54,
+            "spread": 0.004,
             "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.53, 900]], "asks": [[0.54, 100]]},
+            "trades": [{"side": "buy", "price": 0.54, "size": 50}],
         },
     ]
 
-    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles))
-    hypotheses = scanner.scan(limit=10)
-    row = next(row for row in hypotheses if row["id"] == "structural_complementary_action_monitor:m-fed-cut")
+    class _FakePipeline:
+        def canonicalize_claim(self, **_: object):
+            from src.semantics.dspy_pipeline import CanonicalClaimResult
 
-    assert row["structural_gap_bps"] == 1700.0
-    assert row["structural_gap_peer_market_ids"] == ["m-fed-hold"]
+            return CanonicalClaimResult(
+                canonical_claim_id="claim-cpi-apr-2026",
+                subject="us cpi",
+                comparator="gt",
+                threshold="3%",
+                time_scope="2026-04",
+                resolution_authority="Official BLS CPI release",
+                source_type="official",
+                rules_hash="hash-cpi",
+                confidence=0.84,
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+        def assess_resolution_ambiguity(self, **_: object):
+            from src.semantics.dspy_pipeline import ResolutionAmbiguityResult
+
+            return ResolutionAmbiguityResult(
+                risk_score=0.1,
+                risk_level="low",
+                flags=("shadow_safe",),
+                blocked=False,
+                source_type="official",
+                rules_hash="hash-cpi",
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles), semantic_pipeline=_FakePipeline())
+    hypotheses = scanner.scan(limit=10)
+
+    row = next(
+        hypothesis
+        for hypothesis in hypotheses
+        if hypothesis["family"] == "structural_exact_equivalent_monitor" and hypothesis["market_id"] == "m-rich"
+    )
+    assert row["monitor_only"] is True
+    assert row["structural_trade_template"] == "sell_rich_buy_cheap"
+    assert row["structural_anchor_market_ids"] == ["m-rich", "m-cheap"]
+    assert row["structural_net_edge_bps"] > 0.0
+    assert row["structural_pair_id"] == "structural_pair:sell_rich_buy_cheap:m-cheap:m-rich"
+    assert row["structural_leg_plan"] == [
+        {"market_id": "m-rich", "action": "sell", "role": "primary"},
+        {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+    ]
+    assert row["structural_pair_notional_hint"] >= 0.0
+    assert row["structural_pair_cost_floor_bps"] > 0.0
+    assert row["structural_pair_displayed_edge_bps"] > 0.0
+    assert row["structural_pair_effective_spread_bps"] > 0.0
+    assert row["structural_pair_slippage_reserve_bps"] >= 0.0
+    assert row["structural_pair_fee_floor_bps"] > 0.0
+    assert row["structural_pair_target_notional"] > 0.0
+    assert row["structural_pair_depth_capacity_notional"] > 0.0
+    assert row["structural_pair_depth_utilization"] > 0.0
+    assert row["structural_pair_executable_edge_bps"] >= 0.0
+    assert row["structural_pair_viability_status"] in {"viable", "thin", "blocked"}
+    assert isinstance(row["structural_pair_viability_reasons"], list)
+    assert row["structural_pair_simulated_edge_bps"] > 0.0
+    assert row["structural_pair_fill_confidence"] > 0.0
+    assert len(row["structural_leg_fill_assumptions"]) == 2
+    assert row["structural_leg_fill_assumptions"][0]["levels_consumed"] > 0
+    assert row["structural_leg_fill_assumptions"][0]["filled_notional"] > 0.0
+    assert row["structural_leg_fill_assumptions"][1]["levels_consumed"] > 0
+    assert row["structural_leg_fill_assumptions"][1]["filled_notional"] > 0.0
