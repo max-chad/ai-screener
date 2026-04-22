@@ -189,18 +189,19 @@ Completed increments already merged into the active semantic-foundation PR branc
 - deterministic structural fill simulation stub,
 - depth-aware structural arb assessment telemetry via `src/strategies/structural_arb_monitor.py`,
 - parsed bid/ask order-book ladders plus VWAP-style leg fill telemetry (`levels_consumed`, `filled_notional`, `unfilled_notional`),
-- requested vs executable basket notional telemetry (`executable_notional`, `fill_ratio`, `partial_fill_status`, bottleneck markets).
+- requested vs executable basket notional telemetry (`executable_notional`, `fill_ratio`, `partial_fill_status`, bottleneck markets),
+- adaptive basket resize hints plus clipped-notional-aware structural ranking telemetry (`recommended_notional`, `recommended_edge_bps`).
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, and explicit basket clipping / partial-fill semantics for structural pairs. Remaining Wave 4 work is mostly about adaptive basket resizing, clipped-notional ranking, and richer multi-leg bundle rescaling.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, and adaptive resized-basket guidance. Remaining Wave 4 work is mostly about richer multi-leg bundle rescaling, cross-leg basket composition rules, and stronger asymmetric-depth stress handling.
 
 ---
 
-## Immediate next execution slice — adaptive basket resizing and clipped-notional ranking
+## Immediate next execution slice — multi-leg bundle rescaling and asymmetric-depth hardening
 
 Files:
 - Modify: `src/sim/fill_simulator.py`
@@ -210,14 +211,14 @@ Files:
 - Update tests: `tests/sim/test_fill_simulator.py`, `tests/strategies/test_structural_arb_monitor.py`, `tests/strategies/test_structural_monitor_vwap.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Convert current clip detection into explicit resized executable basket suggestions.
-- Re-rank structural candidates on clipped executable notional, not only requested-notional edge telemetry.
-- Improve multi-leg bundle handling so asymmetric books can degrade basket size without pretending the requested basket was feasible.
+- Extend current resize hints from pair-level clipping into richer multi-leg bundle rescaling rules.
+- Handle asymmetric complementary / ladder books without assuming the weakest leg alone fully defines safe basket composition.
+- Surface which basket legs dominate resized recommendations under cross-leg depth mismatch.
 
 Required outputs for this slice:
-- recommended executable basket size / resized notional hint
-- clipped-notional-aware structural ranking telemetry
-- stronger bundle-level rescaling for complementary / ladder baskets
+- richer multi-leg resize diagnostics beyond a single bottleneck id
+- bundle-composition-aware resized basket telemetry
+- stronger asymmetric-depth blocked/thin reasons for complex structural bundles
 
 Rules for this slice:
 - No live-submit path changes.
@@ -226,5 +227,5 @@ Rules for this slice:
 - Execution-aware output remains advisory telemetry, not a promotion override.
 
 Exit criteria:
-- Structural top candidates distinguish requested size, executable size, and recommended resized basket size.
-- Tests cover cases where candidate ranking changes after clipped-notional rescaling.
+- Structural top candidates explain resized basket guidance for multi-leg bundles, not just 2-leg pairs.
+- Tests cover asymmetric bundle cases where resized composition differs from the naive weakest-leg clip.
