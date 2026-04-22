@@ -654,6 +654,29 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert summary["forecast_scorecard_top_stable_core_families"] == [
         str(row["family"]) for row in summary["forecast_scorecard_family_dominant_market_churn"]
     ]
+    support_core_rows = {
+        row["family"]: row for row in summary["forecast_scorecard_family_support_core_overlap"]
+    }
+    assert set(support_core_rows) == set(family_cards)
+    for family in family_cards:
+        support_row = support_core_rows[family]
+        assert support_row == {
+            "family": family,
+            "full_history_horizon_count": len(family_cards[family]),
+            "recent_history_horizon_count": len(family_cards[family]),
+            "full_history_support_market_ids": [expected_market_by_family[family]],
+            "recent_history_support_market_ids": [expected_market_by_family[family]],
+            "stable_support_core_market_ids": [expected_market_by_family[family]],
+            "support_market_overlap_count": 1,
+            "support_market_turnover_count": 0,
+            "support_market_overlap_share": 1.0,
+            "dominant_market_changed_with_stable_support_core": False,
+            "support_core_overlap_label": "stable_support_core",
+        }
+    assert summary["forecast_scorecard_top_support_rotation_families"] == []
+    assert summary["forecast_scorecard_top_stable_support_core_families"] == [
+        str(row["family"]) for row in summary["forecast_scorecard_family_support_core_overlap"]
+    ]
     assert summary["forecast_scorecard_skipped_market_slices"] == []
     for card in summary["forecast_scorecards"]:
         assert card["skipped_market_slices"] == []
@@ -729,6 +752,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_family_trends"] == summary["forecast_scorecard_family_trends"]
     assert payload["forecast_scorecard_family_concentration_drift"] == summary["forecast_scorecard_family_concentration_drift"]
     assert payload["forecast_scorecard_family_dominant_market_churn"] == summary["forecast_scorecard_family_dominant_market_churn"]
+    assert payload["forecast_scorecard_family_support_core_overlap"] == summary["forecast_scorecard_family_support_core_overlap"]
     assert payload["forecast_scorecard_top_robust_families"] == summary["forecast_scorecard_top_robust_families"]
     assert payload["forecast_scorecard_top_warning_prone_families"] == summary["forecast_scorecard_top_warning_prone_families"]
     assert payload["forecast_scorecard_top_improving_families"] == summary["forecast_scorecard_top_improving_families"]
@@ -737,6 +761,8 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_top_narrowing_families"] == summary["forecast_scorecard_top_narrowing_families"]
     assert payload["forecast_scorecard_top_rotating_families"] == summary["forecast_scorecard_top_rotating_families"]
     assert payload["forecast_scorecard_top_stable_core_families"] == summary["forecast_scorecard_top_stable_core_families"]
+    assert payload["forecast_scorecard_top_support_rotation_families"] == summary["forecast_scorecard_top_support_rotation_families"]
+    assert payload["forecast_scorecard_top_stable_support_core_families"] == summary["forecast_scorecard_top_stable_support_core_families"]
     assert payload["forecast_scorecard_skipped_market_slices"] == []
     assert [
         (

@@ -958,3 +958,145 @@ def test_build_forecast_scorecards_keeps_family_dominant_market_churn_neutral_wh
     assert churn.dominant_market_churn_label == "insufficient_recent_window"
     assert summary.top_rotating_families == ()
     assert summary.top_stable_core_families == ()
+
+
+def test_build_forecast_scorecards_tracks_family_support_core_overlap() -> None:
+    samples = [
+        _sample(1, family="stable_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),
+        _sample(2, family="stable_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-beta"),
+        _sample(3, family="stable_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-alpha"),
+        _sample(4, family="stable_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-beta"),
+        _sample(5, family="stable_family", horizon=1, prior=0.56, realized=1.0, signal_edge=0.16, feedback_edge=0.17, structural_edge=0.19, market_id="market-alpha"),
+        _sample(6, family="stable_family", horizon=1, prior=0.44, realized=0.0, signal_edge=-0.16, feedback_edge=-0.17, structural_edge=-0.19, market_id="market-beta"),
+        _sample(7, family="stable_family", horizon=1, prior=0.55, realized=1.0, signal_edge=0.15, feedback_edge=0.16, structural_edge=0.18, market_id="market-alpha"),
+        _sample(8, family="stable_family", horizon=1, prior=0.45, realized=0.0, signal_edge=-0.15, feedback_edge=-0.16, structural_edge=-0.18, market_id="market-beta"),
+        _sample(11, family="stable_family", horizon=2, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),
+        _sample(12, family="stable_family", horizon=2, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-beta"),
+        _sample(13, family="stable_family", horizon=2, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-alpha"),
+        _sample(14, family="stable_family", horizon=2, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-beta"),
+        _sample(15, family="stable_family", horizon=2, prior=0.56, realized=1.0, signal_edge=0.16, feedback_edge=0.17, structural_edge=0.19, market_id="market-alpha"),
+        _sample(16, family="stable_family", horizon=2, prior=0.44, realized=0.0, signal_edge=-0.16, feedback_edge=-0.17, structural_edge=-0.19, market_id="market-beta"),
+        _sample(17, family="stable_family", horizon=2, prior=0.55, realized=1.0, signal_edge=0.15, feedback_edge=0.16, structural_edge=0.18, market_id="market-alpha"),
+        _sample(18, family="stable_family", horizon=2, prior=0.45, realized=0.0, signal_edge=-0.15, feedback_edge=-0.16, structural_edge=-0.18, market_id="market-beta"),
+        _sample(101, family="broadening_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),
+        _sample(102, family="broadening_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-alpha"),
+        _sample(103, family="broadening_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-alpha"),
+        _sample(104, family="broadening_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-alpha"),
+        _sample(105, family="broadening_family", horizon=1, prior=0.56, realized=1.0, signal_edge=0.16, feedback_edge=0.17, structural_edge=0.19, market_id="market-alpha"),
+        _sample(106, family="broadening_family", horizon=1, prior=0.44, realized=0.0, signal_edge=-0.16, feedback_edge=-0.17, structural_edge=-0.19, market_id="market-beta"),
+        _sample(107, family="broadening_family", horizon=1, prior=0.55, realized=1.0, signal_edge=0.15, feedback_edge=0.16, structural_edge=0.18, market_id="market-alpha"),
+        _sample(108, family="broadening_family", horizon=1, prior=0.45, realized=0.0, signal_edge=-0.15, feedback_edge=-0.16, structural_edge=-0.18, market_id="market-beta"),
+        _sample(111, family="broadening_family", horizon=2, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),
+        _sample(112, family="broadening_family", horizon=2, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-alpha"),
+        _sample(113, family="broadening_family", horizon=2, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-alpha"),
+        _sample(114, family="broadening_family", horizon=2, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-alpha"),
+        _sample(115, family="broadening_family", horizon=2, prior=0.56, realized=1.0, signal_edge=0.16, feedback_edge=0.17, structural_edge=0.19, market_id="market-alpha"),
+        _sample(116, family="broadening_family", horizon=2, prior=0.44, realized=0.0, signal_edge=-0.16, feedback_edge=-0.17, structural_edge=-0.19, market_id="market-beta"),
+        _sample(117, family="broadening_family", horizon=2, prior=0.55, realized=1.0, signal_edge=0.15, feedback_edge=0.16, structural_edge=0.18, market_id="market-alpha"),
+        _sample(118, family="broadening_family", horizon=2, prior=0.45, realized=0.0, signal_edge=-0.15, feedback_edge=-0.16, structural_edge=-0.18, market_id="market-beta"),
+        _sample(201, family="narrowing_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-beta"),
+        _sample(202, family="narrowing_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-beta"),
+        _sample(203, family="narrowing_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-beta"),
+        _sample(204, family="narrowing_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-beta"),
+        _sample(205, family="narrowing_family", horizon=1, prior=0.56, realized=1.0, signal_edge=0.16, feedback_edge=0.17, structural_edge=0.19, market_id="market-alpha"),
+        _sample(206, family="narrowing_family", horizon=1, prior=0.44, realized=0.0, signal_edge=-0.16, feedback_edge=-0.17, structural_edge=-0.19, market_id="market-alpha"),
+        _sample(207, family="narrowing_family", horizon=1, prior=0.55, realized=1.0, signal_edge=0.15, feedback_edge=0.16, structural_edge=0.18, market_id="market-alpha"),
+        _sample(208, family="narrowing_family", horizon=1, prior=0.45, realized=0.0, signal_edge=-0.15, feedback_edge=-0.16, structural_edge=-0.18, market_id="market-alpha"),
+        _sample(211, family="narrowing_family", horizon=2, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-beta"),
+        _sample(212, family="narrowing_family", horizon=2, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-beta"),
+        _sample(213, family="narrowing_family", horizon=2, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-beta"),
+        _sample(214, family="narrowing_family", horizon=2, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-beta"),
+        _sample(215, family="narrowing_family", horizon=2, prior=0.56, realized=1.0, signal_edge=0.16, feedback_edge=0.17, structural_edge=0.19, market_id="market-alpha"),
+        _sample(216, family="narrowing_family", horizon=2, prior=0.44, realized=0.0, signal_edge=-0.16, feedback_edge=-0.17, structural_edge=-0.19, market_id="market-alpha"),
+        _sample(217, family="narrowing_family", horizon=2, prior=0.55, realized=1.0, signal_edge=0.15, feedback_edge=0.16, structural_edge=0.18, market_id="market-alpha"),
+        _sample(218, family="narrowing_family", horizon=2, prior=0.45, realized=0.0, signal_edge=-0.15, feedback_edge=-0.16, structural_edge=-0.18, market_id="market-alpha"),
+    ]
+
+    summary = build_forecast_scorecards(
+        samples,
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=4.0,
+        trend_recent_window_rows=4,
+    )
+
+    overlap_rows = {row.family: row for row in summary.family_support_core_overlap}
+    assert set(overlap_rows) == {"broadening_family", "narrowing_family", "stable_family"}
+
+    stable = overlap_rows["stable_family"]
+    assert stable.full_history_horizon_count == 2
+    assert stable.recent_history_horizon_count == 2
+    assert stable.full_history_support_market_ids == ("market-alpha", "market-beta")
+    assert stable.recent_history_support_market_ids == ("market-alpha", "market-beta")
+    assert stable.stable_support_core_market_ids == ("market-alpha", "market-beta")
+    assert stable.support_market_overlap_count == 2
+    assert stable.support_market_turnover_count == 0
+    assert stable.support_market_overlap_share == 1.0
+    assert stable.dominant_market_changed_with_stable_support_core is False
+    assert stable.support_core_overlap_label == "stable_support_core"
+
+    broadening = overlap_rows["broadening_family"]
+    assert broadening.full_history_horizon_count == 2
+    assert broadening.recent_history_horizon_count == 2
+    assert broadening.full_history_support_market_ids == ("market-alpha", "market-beta")
+    assert broadening.recent_history_support_market_ids == ("market-alpha", "market-beta")
+    assert broadening.stable_support_core_market_ids == ("market-alpha", "market-beta")
+    assert broadening.support_market_overlap_count == 2
+    assert broadening.support_market_turnover_count == 0
+    assert broadening.support_market_overlap_share == 1.0
+    assert broadening.dominant_market_changed_with_stable_support_core is True
+    assert broadening.support_core_overlap_label == "stable_support_core"
+
+    narrowing = overlap_rows["narrowing_family"]
+    assert narrowing.full_history_horizon_count == 2
+    assert narrowing.recent_history_horizon_count == 2
+    assert narrowing.full_history_support_market_ids == ("market-alpha", "market-beta")
+    assert narrowing.recent_history_support_market_ids == ("market-alpha",)
+    assert narrowing.stable_support_core_market_ids == ("market-alpha",)
+    assert narrowing.support_market_overlap_count == 1
+    assert narrowing.support_market_turnover_count == 1
+    assert narrowing.support_market_overlap_share == 0.5
+    assert narrowing.dominant_market_changed_with_stable_support_core is False
+    assert narrowing.support_core_overlap_label == "support_rotation"
+
+    assert summary.top_support_rotation_families == ("narrowing_family",)
+    assert summary.top_stable_support_core_families == ("broadening_family", "stable_family")
+
+
+def test_build_forecast_scorecards_keeps_family_support_core_overlap_neutral_when_recent_window_is_too_small() -> None:
+    samples = [
+        _sample(1, family="stable_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),
+        _sample(2, family="stable_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-beta"),
+        _sample(3, family="stable_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-alpha"),
+        _sample(4, family="stable_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-beta"),
+        _sample(5, family="stable_family", horizon=2, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),
+        _sample(6, family="stable_family", horizon=2, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-beta"),
+        _sample(7, family="stable_family", horizon=2, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-alpha"),
+        _sample(8, family="stable_family", horizon=2, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-beta"),
+    ]
+
+    summary = build_forecast_scorecards(
+        samples,
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=4.0,
+        trend_recent_window_rows=3,
+    )
+
+    assert len(summary.family_support_core_overlap) == 1
+    overlap = summary.family_support_core_overlap[0]
+    assert overlap.family == "stable_family"
+    assert overlap.full_history_horizon_count == 2
+    assert overlap.recent_history_horizon_count == 0
+    assert overlap.full_history_support_market_ids == ("market-alpha", "market-beta")
+    assert overlap.recent_history_support_market_ids == ()
+    assert overlap.stable_support_core_market_ids == ()
+    assert overlap.support_market_overlap_count is None
+    assert overlap.support_market_turnover_count is None
+    assert overlap.support_market_overlap_share is None
+    assert overlap.dominant_market_changed_with_stable_support_core is None
+    assert overlap.support_core_overlap_label == "insufficient_recent_window"
+    assert summary.top_support_rotation_families == ()
+    assert summary.top_stable_support_core_families == ()

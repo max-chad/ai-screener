@@ -1744,6 +1744,26 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
             for row in forecast_scorecard_summary.family_dominant_market_churn
         ],
+        "forecast_scorecard_family_support_core_overlap": [
+            {
+                "family": row.family,
+                "full_history_horizon_count": row.full_history_horizon_count,
+                "recent_history_horizon_count": row.recent_history_horizon_count,
+                "full_history_support_market_ids": list(row.full_history_support_market_ids),
+                "recent_history_support_market_ids": list(row.recent_history_support_market_ids),
+                "stable_support_core_market_ids": list(row.stable_support_core_market_ids),
+                "support_market_overlap_count": row.support_market_overlap_count,
+                "support_market_turnover_count": row.support_market_turnover_count,
+                "support_market_overlap_share": (
+                    round(row.support_market_overlap_share, 6)
+                    if row.support_market_overlap_share is not None
+                    else None
+                ),
+                "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
+                "support_core_overlap_label": row.support_core_overlap_label,
+            }
+            for row in forecast_scorecard_summary.family_support_core_overlap
+        ],
         "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
         "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
         "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
@@ -1754,6 +1774,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_top_narrowing_families": list(forecast_scorecard_summary.top_narrowing_families),
         "forecast_scorecard_top_rotating_families": list(forecast_scorecard_summary.top_rotating_families),
         "forecast_scorecard_top_stable_core_families": list(forecast_scorecard_summary.top_stable_core_families),
+        "forecast_scorecard_top_support_rotation_families": list(forecast_scorecard_summary.top_support_rotation_families),
+        "forecast_scorecard_top_stable_support_core_families": list(forecast_scorecard_summary.top_stable_support_core_families),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,

@@ -163,6 +163,21 @@ class ForecastFamilyDominantMarketChurnRow:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastFamilySupportCoreOverlapRow:
+    family: str
+    full_history_horizon_count: int
+    recent_history_horizon_count: int
+    full_history_support_market_ids: tuple[str, ...]
+    recent_history_support_market_ids: tuple[str, ...]
+    stable_support_core_market_ids: tuple[str, ...]
+    support_market_overlap_count: int | None
+    support_market_turnover_count: int | None
+    support_market_overlap_share: float | None
+    dominant_market_changed_with_stable_support_core: bool | None
+    support_core_overlap_label: str
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSummary:
     scorecards: tuple[ForecastScorecard, ...]
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
@@ -189,6 +204,9 @@ class ForecastScorecardSummary:
     family_dominant_market_churn: tuple[ForecastFamilyDominantMarketChurnRow, ...] = ()
     top_rotating_families: tuple[str, ...] = ()
     top_stable_core_families: tuple[str, ...] = ()
+    family_support_core_overlap: tuple[ForecastFamilySupportCoreOverlapRow, ...] = ()
+    top_support_rotation_families: tuple[str, ...] = ()
+    top_stable_support_core_families: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
@@ -756,6 +774,100 @@ def _build_family_dominant_market_churn(
     )
 
 
+def _build_family_support_core_overlap(
+    *,
+    full_scorecards: Iterable[ForecastScorecard],
+    recent_scorecards: Iterable[ForecastScorecard],
+) -> tuple[tuple[ForecastFamilySupportCoreOverlapRow, ...], tuple[str, ...], tuple[str, ...]]:
+    grouped_full: dict[str, list[ForecastScorecard]] = {}
+    grouped_recent: dict[str, list[ForecastScorecard]] = {}
+    for scorecard in full_scorecards:
+        grouped_full.setdefault(scorecard.family, []).append(scorecard)
+    for scorecard in recent_scorecards:
+        grouped_recent.setdefault(scorecard.family, []).append(scorecard)
+
+    overlap_rows: list[ForecastFamilySupportCoreOverlapRow] = []
+    for family in sorted(grouped_full):
+        ordered_full = sorted(grouped_full[family], key=lambda item: item.horizon)
+        ordered_recent = sorted(grouped_recent.get(family, []), key=lambda item: item.horizon)
+        full_horizon_count = len(ordered_full)
+        recent_horizon_count = len(ordered_recent)
+        full_support_market_ids = _family_market_ids(ordered_full)
+        full_primary_dominant_market = _primary_dominant_market(ordered_full)
+
+        if recent_horizon_count < full_horizon_count or not ordered_recent:
+            overlap_rows.append(
+                ForecastFamilySupportCoreOverlapRow(
+                    family=family,
+                    full_history_horizon_count=full_horizon_count,
+                    recent_history_horizon_count=recent_horizon_count,
+                    full_history_support_market_ids=full_support_market_ids,
+                    recent_history_support_market_ids=(),
+                    stable_support_core_market_ids=(),
+                    support_market_overlap_count=None,
+                    support_market_turnover_count=None,
+                    support_market_overlap_share=None,
+                    dominant_market_changed_with_stable_support_core=None,
+                    support_core_overlap_label="insufficient_recent_window",
+                )
+            )
+            continue
+
+        recent_support_market_ids = _family_market_ids(ordered_recent)
+        recent_primary_dominant_market = _primary_dominant_market(ordered_recent)
+        stable_support_core_market_ids = tuple(sorted(set(full_support_market_ids) & set(recent_support_market_ids)))
+        support_market_overlap_count = len(stable_support_core_market_ids)
+        support_market_turnover_count = len(set(full_support_market_ids) ^ set(recent_support_market_ids))
+        support_union_count = len(set(full_support_market_ids) | set(recent_support_market_ids))
+        support_market_overlap_share = support_market_overlap_count / support_union_count if support_union_count else 0.0
+        support_core_overlap_label = (
+            "stable_support_core"
+            if support_market_turnover_count == 0 and support_market_overlap_share == 1.0
+            else "support_rotation"
+        )
+        dominant_market_changed_with_stable_support_core = (
+            support_core_overlap_label == "stable_support_core"
+            and recent_primary_dominant_market != full_primary_dominant_market
+        )
+        overlap_rows.append(
+            ForecastFamilySupportCoreOverlapRow(
+                family=family,
+                full_history_horizon_count=full_horizon_count,
+                recent_history_horizon_count=recent_horizon_count,
+                full_history_support_market_ids=full_support_market_ids,
+                recent_history_support_market_ids=recent_support_market_ids,
+                stable_support_core_market_ids=stable_support_core_market_ids,
+                support_market_overlap_count=support_market_overlap_count,
+                support_market_turnover_count=support_market_turnover_count,
+                support_market_overlap_share=support_market_overlap_share,
+                dominant_market_changed_with_stable_support_core=dominant_market_changed_with_stable_support_core,
+                support_core_overlap_label=support_core_overlap_label,
+            )
+        )
+
+    support_rotation_rows = [row for row in overlap_rows if row.support_core_overlap_label == "support_rotation"]
+    support_rotation_rows.sort(
+        key=lambda row: (
+            -(row.support_market_turnover_count or 0),
+            row.support_market_overlap_share if row.support_market_overlap_share is not None else 1.0,
+            row.family,
+        )
+    )
+    stable_support_rows = [row for row in overlap_rows if row.support_core_overlap_label == "stable_support_core"]
+    stable_support_rows.sort(
+        key=lambda row: (
+            -(1 if row.dominant_market_changed_with_stable_support_core else 0),
+            -(row.support_market_overlap_share or 0.0),
+            row.family,
+        )
+    )
+    return (
+        tuple(overlap_rows),
+        tuple(row.family for row in support_rotation_rows),
+        tuple(row.family for row in stable_support_rows),
+    )
+
+
 def build_forecast_scorecards(
     samples: Iterable[ForecastTrainingSample],
     *,
@@ -950,6 +1062,9 @@ def build_forecast_scorecards(
     family_dominant_market_churn: tuple[ForecastFamilyDominantMarketChurnRow, ...] = ()
     top_rotating_families: tuple[str, ...] = ()
     top_stable_core_families: tuple[str, ...] = ()
+    family_support_core_overlap: tuple[ForecastFamilySupportCoreOverlapRow, ...] = ()
+    top_support_rotation_families: tuple[str, ...] = ()
+    top_stable_support_core_families: tuple[str, ...] = ()
     if include_family_trends and scorecards:
         recent_samples = _select_recent_family_samples(
             grouped,
@@ -998,6 +1113,14 @@ def build_forecast_scorecards(
             full_scorecards=scorecards,
             recent_scorecards=recent_summary.scorecards,
         )
+        (
+            family_support_core_overlap,
+            top_support_rotation_families,
+            top_stable_support_core_families,
+        ) = _build_family_support_core_overlap(
+            full_scorecards=scorecards,
+            recent_scorecards=recent_summary.scorecards,
+        )
 
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
@@ -1025,5 +1148,8 @@ def build_forecast_scorecards(
         family_dominant_market_churn=family_dominant_market_churn,
         top_rotating_families=top_rotating_families,
         top_stable_core_families=top_stable_core_families,
+        family_support_core_overlap=family_support_core_overlap,
+        top_support_rotation_families=top_support_rotation_families,
+        top_stable_support_core_families=top_stable_support_core_families,
         skipped_market_slices=tuple(skipped_market_slices),
     )
