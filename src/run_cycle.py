@@ -1335,11 +1335,22 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     )
     execution_results: list[ExecutionResult] = []
     execution_result_sides: list[str] = []
+    execution_result_families: list[str] = []
 
-    def _record_execution_result(result: ExecutionResult, trade_side: str) -> None:
+    def _record_execution_result(
+        result: ExecutionResult,
+        trade_side: str,
+        family: str | None = None,
+        *,
+        is_managed_exit: bool = False,
+    ) -> None:
         normalized_side = trade_side if trade_side in {"buy", "sell"} else "unknown"
+        normalized_family = str(family or "").strip()
+        if not normalized_family:
+            normalized_family = "managed_exit" if is_managed_exit else "unknown"
         execution_results.append(result)
         execution_result_sides.append(normalized_side)
+        execution_result_families.append(normalized_family)
 
     guard_path = config.storage_dir / "execution_guard.json"
     loaded_guard = load_guard_state(guard_path)
@@ -1389,7 +1400,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     managed_exit_blocked = 0
     reserved_sell_quantity_by_token: dict[str, float] = defaultdict(float)
 
-    def _execute_request(request: ExecutionRequest, *, trade_side: str, is_managed_exit: bool = False) -> ExecutionResult:
+    def _execute_request(
+        request: ExecutionRequest,
+        *,
+        trade_side: str,
+        family: str | None = None,
+        is_managed_exit: bool = False,
+    ) -> ExecutionResult:
         nonlocal live_submit_attempts_in_cycle
         nonlocal live_submit_notional_attempted
         nonlocal executions_cycle_cap_blocked
@@ -1411,7 +1428,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 status="blocked",
                 reasons=runtime_live_decision.reasons,
             )
-            _record_execution_result(result, trade_side)
+            _record_execution_result(result, trade_side, family, is_managed_exit=is_managed_exit)
             if is_managed_exit:
                 managed_exit_blocked += 1
             return result
@@ -1424,7 +1441,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     status="blocked",
                     reasons=("cycle_submit_cap_reached",),
                 )
-                _record_execution_result(result, trade_side)
+                _record_execution_result(result, trade_side, family, is_managed_exit=is_managed_exit)
                 if is_managed_exit:
                     managed_exit_blocked += 1
                 return result
@@ -1437,7 +1454,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     status="blocked",
                     reasons=("cycle_notional_cap_reached",),
                 )
-                _record_execution_result(result, trade_side)
+                _record_execution_result(result, trade_side, family, is_managed_exit=is_managed_exit)
                 if is_managed_exit:
                     managed_exit_blocked += 1
                 return result
@@ -1448,7 +1465,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             guard_state=guard_state,
             force_block=config.executor_force_block,
         )
-        _record_execution_result(result, trade_side)
+        _record_execution_result(result, trade_side, family, is_managed_exit=is_managed_exit)
 
         if is_managed_exit:
             if result.submitted:
@@ -1470,11 +1487,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         return result
 
     for request in managed_exit_requests:
-        _execute_request(request, trade_side=request.side, is_managed_exit=True)
+        _execute_request(request, trade_side=request.side, family="managed_exit", is_managed_exit=True)
 
     for idx, hypothesis in enumerate(record.promoted):
         metadata = dict(hypothesis.metadata)
         market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
+        family = str(metadata.get("family", "") or "").strip()
         trade_side = str(metadata.get("trade_side", "")).strip().lower()
         if trade_side not in {"buy", "sell"}:
             executions_side_blocked += 1
@@ -1485,6 +1503,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     reasons=("trade_side_invalid",),
                 ),
                 trade_side,
+                family,
             )
             continue
 
@@ -1500,6 +1519,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     reasons=("token_id_missing",),
                 ),
                 trade_side,
+                family,
             )
             continue
         trace = next(trace for trace in record.decision_traces if trace.hypothesis_id == hypothesis.hypothesis_id)
@@ -1526,6 +1546,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                         reasons=("conditional_token_balance_insufficient",),
                     ),
                     side,
+                    family,
                 )
                 continue
             reserved_quantity = reserved_sell_quantity_by_token.get(token_id, 0.0)
@@ -1538,6 +1559,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                         reasons=("conditional_token_balance_insufficient",),
                     ),
                     side,
+                    family,
                 )
                 continue
             if position.midpoint <= 0.0 or position.midpoint + 1e-12 < position.avg_cost:
@@ -1548,6 +1570,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                         reasons=("sell_below_cost_basis",),
                     ),
                     side,
+                    family,
                 )
                 continue
             notional = min(notional, available_quantity * position.midpoint)
@@ -1559,7 +1582,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             notional=notional,
             client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
         )
-        _execute_request(request, trade_side=side)
+        _execute_request(request, trade_side=side, family=family)
 
     save_guard_state(guard_path, guard_state)
 
@@ -1619,8 +1642,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     ]
 
     promoted_live_allow_rate = round(live_allowed / len(record.promoted), 6) if record.promoted else 0.0
-    execution_rows = list(zip(execution_results, execution_result_sides, strict=True))
-    execution_reasons = sorted({reason for row, _ in execution_rows for reason in row.reasons})
+    execution_rows = list(zip(execution_results, execution_result_sides, execution_result_families, strict=True))
+    execution_reasons = sorted({reason for row, _, _ in execution_rows for reason in row.reasons})
     semantic_risk_flag_counts: Counter[str] = Counter()
     semantic_risk_blocked_candidates = 0
     claim_graph_flag_counts: Counter[str] = Counter()
@@ -1834,8 +1857,15 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         },
         "execution_reason_side_counts": {
             reason: {
-                side: sum(1 for row, row_side in execution_rows if row_side == side and reason in row.reasons)
-                for side in sorted({row_side for row, row_side in execution_rows if reason in row.reasons})
+                side: sum(1 for row, row_side, _ in execution_rows if row_side == side and reason in row.reasons)
+                for side in sorted({row_side for row, row_side, _ in execution_rows if reason in row.reasons})
+            }
+            for reason in execution_reasons
+        },
+        "execution_reason_family_counts": {
+            reason: {
+                family: sum(1 for row, _, row_family in execution_rows if row_family == family and reason in row.reasons)
+                for family in sorted({row_family for row, _, row_family in execution_rows if reason in row.reasons})
             }
             for reason in execution_reasons
         },

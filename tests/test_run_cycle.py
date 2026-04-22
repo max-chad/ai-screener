@@ -2922,6 +2922,75 @@ def test_run_single_cycle_records_execution_reason_side_counts(tmp_path, monkeyp
     }
 
 
+def test_run_single_cycle_records_execution_reason_family_counts(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-submitted",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-submit",
+                "token_id": "tok-submit",
+                "trade_side": "buy",
+                "reference_price": 0.61,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "rule": [],
+            },
+            {
+                "id": "h-cap-blocked",
+                "family": "orderbook_imbalance_reversion",
+                "market_id": "m-cap",
+                "token_id": "tok-cap",
+                "trade_side": "buy",
+                "reference_price": 0.60,
+                "signal_strength": 0.9,
+                "liquidity_score": 0.8,
+                "volume": 12000,
+                "rule": [],
+            },
+        ]
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h-submitted": 1.0, "h-cap-blocked": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        return ExecutionResult(submitted=True, status="submitted", reasons=(), order_id="ord-cap", reconciliation_status="accepted")
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=4713,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-submit", "m-cap"),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        polymarket_api_key="key",
+        polymarket_private_key="priv",
+        max_order_notional=2.0,
+        allocation_bankroll=4.0,
+        allocation_max_notional_per_market=2.0,
+        allocation_max_notional_per_family=4.0,
+        feedback_min_samples=1,
+        promote_threshold=0.7,
+        executor_max_live_submits_per_cycle=1,
+        executor_max_live_notional_per_cycle=10.0,
+        execution_min_adjusted_score=0.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["execution_reason_counts"].get("cycle_submit_cap_reached", 0) == 1
+    assert summary["execution_reason_family_counts"] == {
+        "cycle_submit_cap_reached": {"orderbook_imbalance_reversion": 1}
+    }
+
+
 def test_run_single_cycle_caps_real_submit_notional_per_cycle(tmp_path, monkeypatch) -> None:
     captured_requests = []
 
