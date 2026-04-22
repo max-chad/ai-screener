@@ -207,41 +207,42 @@ Completed increments already merged into the active semantic-foundation PR branc
 - deterministic forecast dataset reconstruction from decision journal history plus current scan prices via `src/forecast/dataset.py`,
 - multi-horizon forecast labels from journal history via `src/forecast/labels.py`,
 - dataset-coverage diagnostics via `src/forecast/coverage.py` (family/horizon counts, concentration warnings, sparse-slice detection),
-- artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_dataset_horizon_counts`, `forecast_dataset_label_source_counts`, `forecast_eval`, `forecast_eval_by_horizon`, `forecast_eval_primary_horizon`, `forecast_coverage_*`) without touching runtime promotion or live submit logic.
+- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries and undersized-slice skips,
+- artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_dataset_horizon_counts`, `forecast_dataset_label_source_counts`, `forecast_eval`, `forecast_eval_by_horizon`, `forecast_eval_primary_horizon`, `forecast_coverage_*`, `forecast_scorecard_*`) without touching runtime promotion or live submit logic.
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, and artifact-visible per-horizon eval + coverage summaries all exist, while runtime promotion and live submit decisions remain untouched.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, and per-family/horizon scorecards all exist, while runtime promotion and live submit decisions remain untouched.
 
 ---
 
-## Immediate next execution slice — Wave 5 continuation: per-family/horizon forecast scorecards
+## Immediate next execution slice — Wave 5 continuation: market-level scorecards and dominance filters
 
 Files:
+- Modify: `src/forecast/coverage.py`
+- Modify: `src/forecast/scorecards.py`
 - Modify: `src/run_cycle.py`
-- Modify: `src/validation/forecast_eval.py`
-- Create: `src/forecast/scorecards.py`
 - Create/update tests: `tests/forecast/test_coverage.py`, `tests/forecast/test_scorecards.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Go beyond coverage counts and show which family/horizon slices actually perform, not just which ones exist.
-- Add deterministic scorecards for slices with enough data so artifact readers can distinguish broad but weak evidence from narrow but strong pockets.
-- Keep all scorecards strictly offline and advisory.
+- Break out forecast evidence one level deeper than family/horizon by surfacing market-level outliers.
+- Distinguish a genuinely broad family win from a family scorecard that is carried by one dominant market.
+- Keep all diagnostics deterministic, offline-only, and advisory.
 
 Required outputs for this slice:
-- per-family/horizon scorecards gated by minimum sample size
-- artifact-level summaries of strong/weak forecast segments
-- deterministic sparse-slice exclusions for segments with insufficient evidence
+- market-level scorecards or rollups for slices with enough evidence
+- dominance filters / warnings when one market dominates an otherwise good family/horizon scorecard
+- artifact summaries that separate broad segments from single-market concentration
 
 Rules for this slice:
 - No live-submit path changes.
 - No runtime dependency on model inference.
 - No hidden fallback from forecast outputs into validation/promotion.
-- Scorecards must derive only from stored historical data.
+- Diagnostics must derive only from stored historical data.
 
 Exit criteria:
-- Artifacts show not only coverage breadth, but which family/horizon slices actually clear offline quality bars.
-- Tests prove segment scorecards stay deterministic and ignore undersized slices.
+- Artifacts can explain whether a strong family/horizon segment is broad or actually carried by one market.
+- Tests prove dominance warnings and market rollups remain deterministic.
