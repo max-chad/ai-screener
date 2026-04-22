@@ -203,43 +203,43 @@ Completed increments already merged into the active semantic-foundation PR branc
 - generalized stress-driver diagnostics (`stress_leg_market_ids`, `stress_driver_reasons`, reference stress attribution) plus cycle-level comparison/stress aggregation telemetry for repeated degraded-leg patterns,
 - Wave 5 bootstrap forecast modules (`src/forecast/features.py`, `src/forecast/hybrid_model.py`, `src/validation/forecast_eval.py`) for deterministic residual modeling over market priors,
 - walk-forward offline forecast evaluation hooks in `src/validation/backtester.py`,
-- feedback snapshot helpers in `src/validation/feedback.py` for reusing family/market priors inside forecast feature extraction.
+- feedback snapshot helpers in `src/validation/feedback.py` for reusing family/market priors inside forecast feature extraction,
+- deterministic forecast dataset reconstruction from decision journal history plus current scan prices via `src/forecast/dataset.py`,
+- artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_eval`) without touching runtime promotion or live submit logic.
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 has now started in an offline-only way: deterministic forecast feature extraction, market-prior residual hybrid-model scaffolding, and walk-forward evaluation utilities exist, but they still stay completely outside runtime promotion and live submit decisions.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, and artifact-visible eval summaries all exist, while runtime promotion and live submit decisions remain untouched.
 
 ---
 
-## Immediate next execution slice — Wave 5 continuation: label plumbing and artifactized offline forecast eval
+## Immediate next execution slice — Wave 5 continuation: multi-horizon label substrate from artifact history
 
 Files:
-- Create: `src/forecast/dataset.py`
-- Modify: `src/validation/backtester.py`
-- Modify: `src/validation/feedback.py`
-- Modify: `src/storage.py`
+- Create: `src/forecast/labels.py`
+- Modify: `src/forecast/dataset.py`
 - Modify: `src/run_cycle.py`
-- Create/update tests: `tests/forecast/test_dataset.py`, `tests/validation/test_backtester.py`, `tests/validation/test_feedback.py`, `tests/test_run_cycle.py`, `tests/test_storage_jsonl.py`
+- Create/update tests: `tests/forecast/test_dataset.py`, `tests/forecast/test_labels.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Move Wave 5 from synthetic/offline scaffolding toward deterministic historical dataset reconstruction.
-- Build forecast training rows from journaled decisions plus stored scan/artifact context.
-- Emit artifact-level offline eval summaries without changing runtime promotion logic.
+- Replace the current single-snapshot markout proxy with deterministic multi-horizon labels reconstructed from artifact/journal history.
+- Support horizons such as next-cycle / N-cycle markout without introducing any runtime dependency.
+- Keep forecast evaluation strictly offline and artifact/reporting only.
 
 Required outputs for this slice:
-- deterministic forecast dataset rows tied back to journal/storage history
-- artifact-visible baseline vs hybrid eval summaries
-- reproducible label plumbing for walk-forward tests over stored historical inputs
+- horizon-aware forecast labels built from stored cycle history
+- ability to compare baseline vs hybrid quality across more than one deterministic horizon
+- artifact summaries that show which horizon(s) actually hold up
 
 Rules for this slice:
 - No live-submit path changes.
 - No runtime dependency on model inference.
 - No hidden fallback from forecast outputs into validation/promotion.
-- All new evaluation stays reproducible from stored historical data.
+- Label generation must be deterministic from stored historical data only.
 
 Exit criteria:
-- Forecast dataset generation works against stored history and passes deterministic tests.
-- Artifacts can surface offline baseline-vs-hybrid results without affecting live/runtime decisions.
+- Forecast evaluation no longer depends only on the latest scan snapshot as the sole pseudo-label source.
+- Tests prove reproducible multi-horizon label generation and artifact summary propagation.
