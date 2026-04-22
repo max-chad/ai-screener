@@ -414,6 +414,14 @@ def _build_hypotheses(
                     "structural_pair_viability_reasons": ",".join(
                         str(token).strip() for token in row.get("structural_pair_viability_reasons", []) if str(token).strip()
                     ),
+                    "structural_leg_fill_assumptions": json.dumps(
+                        row.get("structural_leg_fill_assumptions", []),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    ),
+                    "structural_pair_fill_confidence": str(_safe_float(row.get("structural_pair_fill_confidence", 0.0), 0.0)),
+                    "structural_pair_simulated_edge_bps": str(_safe_float(row.get("structural_pair_simulated_edge_bps", 0.0), 0.0)),
                     "order_notional": "2",
                     "decision_ts": str(decision_ts),
                 },
@@ -917,6 +925,20 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     str(token).strip()
                     for token in row.get("structural_pair_viability_reasons", [])
                     if str(token).strip()
+                ],
+                "simulated_edge_bps": _safe_float(row.get("structural_pair_simulated_edge_bps", 0.0), 0.0),
+                "fill_confidence": _safe_float(row.get("structural_pair_fill_confidence", 0.0), 0.0),
+                "leg_fill_assumptions": [
+                    {
+                        "market_id": str(leg.get("market_id", "")).strip(),
+                        "action": str(leg.get("action", "")).strip(),
+                        "reference_price": _safe_float(leg.get("reference_price", 0.0), 0.0),
+                        "assumed_fill_price": _safe_float(leg.get("assumed_fill_price", 0.0), 0.0),
+                        "half_spread_bps": _safe_float(leg.get("half_spread_bps", 0.0), 0.0),
+                        "slippage_bps": _safe_float(leg.get("slippage_bps", 0.0), 0.0),
+                    }
+                    for leg in row.get("structural_leg_fill_assumptions", [])
+                    if isinstance(leg, dict)
                 ],
             }
             for row in sorted(

@@ -1431,6 +1431,26 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 "structural_pair_executable_edge_bps": 867.0,
                 "structural_pair_viability_status": "viable",
                 "structural_pair_viability_reasons": [],
+                "structural_leg_fill_assumptions": [
+                    {
+                        "market_id": "m-rich",
+                        "action": "sell",
+                        "reference_price": 0.63,
+                        "assumed_fill_price": 0.629383,
+                        "half_spread_bps": 6.0,
+                        "slippage_bps": 3.8,
+                    },
+                    {
+                        "market_id": "m-cheap",
+                        "action": "buy",
+                        "reference_price": 0.54,
+                        "assumed_fill_price": 0.540459,
+                        "half_spread_bps": 4.5,
+                        "slippage_bps": 4.0,
+                    },
+                ],
+                "structural_pair_fill_confidence": 0.694,
+                "structural_pair_simulated_edge_bps": 889.24,
                 "rule": [],
             }
         ]
@@ -1475,5 +1495,25 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             "pair_executable_edge_bps": 867.0,
             "pair_viability_status": "viable",
             "pair_viability_reasons": [],
+            "simulated_edge_bps": 889.24,
+            "fill_confidence": 0.694,
+            "leg_fill_assumptions": [
+                {
+                    "market_id": "m-rich",
+                    "action": "sell",
+                    "reference_price": 0.63,
+                    "assumed_fill_price": 0.629383,
+                    "half_spread_bps": 6.0,
+                    "slippage_bps": 3.8,
+                },
+                {
+                    "market_id": "m-cheap",
+                    "action": "buy",
+                    "reference_price": 0.54,
+                    "assumed_fill_price": 0.540459,
+                    "half_spread_bps": 4.5,
+                    "slippage_bps": 4.0,
+                },
+            ],
         }
     ]

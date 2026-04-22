@@ -424,6 +424,9 @@ class Coordinator:
                         structural_pair_executable_edge_bps=_to_float(metadata.get("structural_pair_executable_edge_bps", 0.0), 0.0),
                         structural_pair_viability_status=str(metadata.get("structural_pair_viability_status", "")),
                         structural_pair_viability_reasons=str(metadata.get("structural_pair_viability_reasons", "")),
+                        structural_leg_fill_assumptions=str(metadata.get("structural_leg_fill_assumptions", "")),
+                        structural_pair_fill_confidence=_to_float(metadata.get("structural_pair_fill_confidence", 0.0), 0.0),
+                        structural_pair_simulated_edge_bps=_to_float(metadata.get("structural_pair_simulated_edge_bps", 0.0), 0.0),
                     )
                 )
             self.storage.save_decision_journal(journal_entries)

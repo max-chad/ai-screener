@@ -7,6 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 
 from src.signals.features import MarketFeature
+from src.sim.fill_simulator import simulate_structural_pair_fill
 
 _ACTION_GROUP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("win", re.compile(r"\b(win|wins|won|victory|victorious|elected|re-elected|reelected)\b")),
@@ -142,6 +143,9 @@ class _StructuralOpportunityContext:
     pair_executable_edge_bps: float = 0.0
     pair_viability_status: str = ""
     pair_viability_reasons: tuple[str, ...] = ()
+    leg_fill_assumptions: tuple[dict[str, object], ...] = ()
+    pair_fill_confidence: float = 0.0
+    pair_simulated_edge_bps: float = 0.0
 
 
 
@@ -561,6 +565,34 @@ def _assess_pair_viability(
 
 
 
+def _simulate_pair_execution(
+    *,
+    pair_id: str,
+    trade_template: str,
+    leg_plan: tuple[dict[str, str], ...],
+    features_by_market: dict[str, MarketFeature],
+) -> tuple[tuple[dict[str, object], ...], float, float]:
+    simulation = simulate_structural_pair_fill(
+        pair_id=pair_id,
+        trade_template=trade_template,
+        leg_plan=leg_plan,
+        features_by_market=features_by_market,
+    )
+    leg_fill_assumptions = tuple(
+        {
+            "market_id": leg.market_id,
+            "action": leg.action,
+            "reference_price": leg.reference_price,
+            "assumed_fill_price": leg.assumed_fill_price,
+            "half_spread_bps": leg.half_spread_bps,
+            "slippage_bps": leg.slippage_bps,
+        }
+        for leg in simulation.leg_fills
+    )
+    return leg_fill_assumptions, simulation.fill_confidence, simulation.simulated_edge_bps
+
+
+
 def _prefer_opportunity_candidate(
     current: _StructuralOpportunityContext,
     candidate: _StructuralOpportunityContext,
@@ -611,6 +643,12 @@ def _build_structural_opportunity(
             trade_template = "sell_complementary_bundle"
             pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
             leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+            leg_fill_assumptions, pair_fill_confidence, pair_simulated_edge_bps = _simulate_pair_execution(
+                pair_id=pair_id,
+                trade_template=trade_template,
+                leg_plan=leg_plan,
+                features_by_market=features_by_market,
+            )
             executable_edge_bps, pair_notional_hint, pair_viability_status, pair_viability_reasons = _assess_pair_viability(
                 template=trade_template,
                 anchor_market_ids=anchor_market_ids,
@@ -634,6 +672,9 @@ def _build_structural_opportunity(
                 pair_executable_edge_bps=executable_edge_bps,
                 pair_viability_status=pair_viability_status,
                 pair_viability_reasons=pair_viability_reasons,
+                leg_fill_assumptions=leg_fill_assumptions,
+                pair_fill_confidence=pair_fill_confidence,
+                pair_simulated_edge_bps=pair_simulated_edge_bps,
             )
             best = _prefer_opportunity_candidate(best, candidate)
             continue
@@ -649,6 +690,12 @@ def _build_structural_opportunity(
             anchor_market_ids = (feature.market_id, peer_id)
             pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
             leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+            leg_fill_assumptions, pair_fill_confidence, pair_simulated_edge_bps = _simulate_pair_execution(
+                pair_id=pair_id,
+                trade_template=trade_template,
+                leg_plan=leg_plan,
+                features_by_market=features_by_market,
+            )
             executable_edge_bps, pair_notional_hint, pair_viability_status, pair_viability_reasons = _assess_pair_viability(
                 template=trade_template,
                 anchor_market_ids=anchor_market_ids,
@@ -672,6 +719,9 @@ def _build_structural_opportunity(
                 pair_executable_edge_bps=executable_edge_bps,
                 pair_viability_status=pair_viability_status,
                 pair_viability_reasons=pair_viability_reasons,
+                leg_fill_assumptions=leg_fill_assumptions,
+                pair_fill_confidence=pair_fill_confidence,
+                pair_simulated_edge_bps=pair_simulated_edge_bps,
             )
             best = _prefer_opportunity_candidate(best, candidate)
             continue
@@ -707,6 +757,12 @@ def _build_structural_opportunity(
         anchor_market_ids = (feature.market_id, peer_id)
         pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
         leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+        leg_fill_assumptions, pair_fill_confidence, pair_simulated_edge_bps = _simulate_pair_execution(
+            pair_id=pair_id,
+            trade_template=trade_template,
+            leg_plan=leg_plan,
+            features_by_market=features_by_market,
+        )
         executable_edge_bps, pair_notional_hint, pair_viability_status, pair_viability_reasons = _assess_pair_viability(
             template=trade_template,
             anchor_market_ids=anchor_market_ids,
@@ -730,6 +786,9 @@ def _build_structural_opportunity(
             pair_executable_edge_bps=executable_edge_bps,
             pair_viability_status=pair_viability_status,
             pair_viability_reasons=pair_viability_reasons,
+            leg_fill_assumptions=leg_fill_assumptions,
+            pair_fill_confidence=pair_fill_confidence,
+            pair_simulated_edge_bps=pair_simulated_edge_bps,
         )
         best = _prefer_opportunity_candidate(best, candidate)
     return best
@@ -853,6 +912,9 @@ def _append_monitor_row(
             "structural_pair_executable_edge_bps": opportunity.pair_executable_edge_bps,
             "structural_pair_viability_status": opportunity.pair_viability_status,
             "structural_pair_viability_reasons": list(opportunity.pair_viability_reasons),
+            "structural_leg_fill_assumptions": [dict(leg) for leg in opportunity.leg_fill_assumptions],
+            "structural_pair_fill_confidence": opportunity.pair_fill_confidence,
+            "structural_pair_simulated_edge_bps": opportunity.pair_simulated_edge_bps,
             "rule": {
                 "all": [
                     {"feature": "claim_relation_type", "op": "==", "value": relation_type},

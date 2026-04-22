@@ -75,6 +75,9 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 structural_pair_executable_edge_bps=1048.0,
                 structural_pair_viability_status="viable",
                 structural_pair_viability_reasons="",
+                structural_leg_fill_assumptions='[{"action":"sell","assumed_fill_price":0.61,"half_spread_bps":6.0,"market_id":"m1","reference_price":0.62,"slippage_bps":4.0},{"action":"buy","assumed_fill_price":0.50,"half_spread_bps":5.0,"market_id":"m2","reference_price":0.49,"slippage_bps":3.5}]',
+                structural_pair_fill_confidence=0.71,
+                structural_pair_simulated_edge_bps=910.0,
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -150,3 +153,6 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].structural_pair_executable_edge_bps == 1048.0
     assert restored_cycle[0].structural_pair_viability_status == "viable"
     assert restored_cycle[0].structural_pair_viability_reasons == ""
+    assert restored_cycle[0].structural_leg_fill_assumptions == '[{"action":"sell","assumed_fill_price":0.61,"half_spread_bps":6.0,"market_id":"m1","reference_price":0.62,"slippage_bps":4.0},{"action":"buy","assumed_fill_price":0.50,"half_spread_bps":5.0,"market_id":"m2","reference_price":0.49,"slippage_bps":3.5}]'
+    assert restored_cycle[0].structural_pair_fill_confidence == 0.71
+    assert restored_cycle[0].structural_pair_simulated_edge_bps == 910.0

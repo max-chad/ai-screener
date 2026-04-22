@@ -1,3 +1,5 @@
+import pytest
+
 from src.signals.features import MarketFeature
 from src.strategies.structural_monitor import (
     annotate_structural_relations,
@@ -291,6 +293,26 @@ def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivale
     assert rich_row["structural_pair_executable_edge_bps"] == 867.0
     assert rich_row["structural_pair_viability_status"] == "viable"
     assert rich_row["structural_pair_viability_reasons"] == []
+    assert rich_row["structural_pair_simulated_edge_bps"] == pytest.approx(889.24, abs=0.001)
+    assert rich_row["structural_pair_fill_confidence"] == pytest.approx(0.693, abs=0.001)
+    assert rich_row["structural_leg_fill_assumptions"] == [
+        {
+            "market_id": "m-rich",
+            "action": "sell",
+            "reference_price": 0.63,
+            "assumed_fill_price": pytest.approx(0.629383, abs=0.000001),
+            "half_spread_bps": 6.0,
+            "slippage_bps": pytest.approx(3.8, abs=0.001),
+        },
+        {
+            "market_id": "m-cheap",
+            "action": "buy",
+            "reference_price": 0.54,
+            "assumed_fill_price": pytest.approx(0.540459, abs=0.000001),
+            "half_spread_bps": 4.5,
+            "slippage_bps": pytest.approx(4.0, abs=0.001),
+        },
+    ]
     assert cheap_row["structural_trade_template"] == ""
     assert cheap_row["structural_net_edge_bps"] == 0.0
     assert cheap_row["structural_pair_id"] == ""
@@ -392,6 +414,9 @@ def test_generate_structural_monitor_rows_adds_sell_bundle_template_for_compleme
     assert cut_row["structural_pair_executable_edge_bps"] == 767.0
     assert cut_row["structural_pair_viability_status"] == "viable"
     assert cut_row["structural_pair_viability_reasons"] == []
+    assert cut_row["structural_pair_simulated_edge_bps"] == pytest.approx(789.71, abs=0.001)
+    assert cut_row["structural_pair_fill_confidence"] == pytest.approx(0.692, abs=0.001)
+    assert len(cut_row["structural_leg_fill_assumptions"]) == 2
     assert hold_row["structural_trade_template"] == "sell_complementary_bundle"
     assert hold_row["structural_net_edge_bps"] > 0.0
     assert hold_row["structural_pair_id"] == cut_row["structural_pair_id"]

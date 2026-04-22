@@ -591,3 +591,6 @@ def test_scanner_wires_pair_trade_templates_for_structural_monitor_rows() -> Non
     assert row["structural_pair_executable_edge_bps"] >= 0.0
     assert row["structural_pair_viability_status"] in {"viable", "thin", "blocked"}
     assert isinstance(row["structural_pair_viability_reasons"], list)
+    assert row["structural_pair_simulated_edge_bps"] > 0.0
+    assert row["structural_pair_fill_confidence"] > 0.0
+    assert len(row["structural_leg_fill_assumptions"]) == 2
