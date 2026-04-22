@@ -207,7 +207,7 @@ Completed increments already merged into the active semantic-foundation PR branc
 - deterministic forecast dataset reconstruction from decision journal history plus current scan prices via `src/forecast/dataset.py`,
 - multi-horizon forecast labels from journal history via `src/forecast/labels.py`,
 - dataset-coverage diagnostics via `src/forecast/coverage.py` (family/horizon counts, concentration warnings, sparse-slice detection),
-- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, dominant-market warnings, accepted-segment market rollups for top contributing markets, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family robustness trend diagnostics, family concentration drift diagnostics, and dominant-market churn diagnostics,
+- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, dominant-market warnings, accepted-segment market rollups for top contributing markets, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family robustness trend diagnostics, family concentration drift diagnostics, dominant-market churn diagnostics, and support-core overlap diagnostics,
 - artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_dataset_horizon_counts`, `forecast_dataset_label_source_counts`, `forecast_eval`, `forecast_eval_by_horizon`, `forecast_eval_primary_horizon`, `forecast_coverage_*`, `forecast_scorecard_*`) without touching runtime promotion or live submit logic.
 
 Important implementation note:
@@ -215,11 +215,11 @@ Important implementation note:
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, accepted-segment market rollups, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family trend diagnostics, family concentration drift diagnostics, and dominant-market churn diagnostics all exist, while runtime promotion and live submit decisions remain untouched.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, accepted-segment market rollups, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family trend diagnostics, family concentration drift diagnostics, dominant-market churn diagnostics, and support-core overlap diagnostics all exist, while runtime promotion and live submit decisions remain untouched.
 
 ---
 
-## Immediate next execution slice — Wave 5 continuation: family support-core overlap diagnostics
+## Immediate next execution slice — Wave 5 continuation: family support-basket stability diagnostics
 
 Files:
 - Modify: `src/forecast/scorecards.py`
@@ -227,14 +227,14 @@ Files:
 - Create/update tests: `tests/forecast/test_scorecards.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Compare full-history versus recent-history support-market overlap beyond only the dominant market.
-- Surface which families preserve the same support core even when the dominant market rotates versus families whose whole market support basket is changing.
+- Compare whether the full support basket weights stay balanced when the same support core survives into the recent window.
+- Surface which families keep a stable support core but materially reshuffle emphasis across those same markets versus families with stable market composition and stable weights.
 - Keep the whole layer deterministic, offline-only, and advisory.
 
 Required outputs for this slice:
-- recent-vs-full-history support-core overlap / turnover diagnostics
-- deterministic stable-support-core vs support-rotation flags derived from existing family market-id sets
-- summary fields for top support-rotation families and top stable-support-core families
+- recent-vs-full-history support-basket weight-shift diagnostics
+- deterministic stable-support-balance vs support-weight-rotation flags derived from existing market rollups and dominant-share deltas
+- summary fields for top weight-rotation families and top stable-balance families
 
 Rules for this slice:
 - No live-submit path changes.
@@ -243,5 +243,5 @@ Rules for this slice:
 - Diagnostics must derive only from stored historical data.
 
 Exit criteria:
-- Artifacts can explain not only dominant-market churn, but whether the broader supporting market basket stayed intact underneath that churn.
-- Tests prove support-core overlap diagnostics remain deterministic and neutral when recent windows are too small.
+- Artifacts can explain not only whether the support core stayed intact, but whether weight moved materially inside that same core.
+- Tests prove support-basket stability diagnostics remain deterministic and neutral when recent windows are too small.
