@@ -206,41 +206,42 @@ Completed increments already merged into the active semantic-foundation PR branc
 - feedback snapshot helpers in `src/validation/feedback.py` for reusing family/market priors inside forecast feature extraction,
 - deterministic forecast dataset reconstruction from decision journal history plus current scan prices via `src/forecast/dataset.py`,
 - multi-horizon forecast labels from journal history via `src/forecast/labels.py`,
-- artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_dataset_horizon_counts`, `forecast_dataset_label_source_counts`, `forecast_eval`, `forecast_eval_by_horizon`, `forecast_eval_primary_horizon`) without touching runtime promotion or live submit logic.
+- dataset-coverage diagnostics via `src/forecast/coverage.py` (family/horizon counts, concentration warnings, sparse-slice detection),
+- artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_dataset_horizon_counts`, `forecast_dataset_label_source_counts`, `forecast_eval`, `forecast_eval_by_horizon`, `forecast_eval_primary_horizon`, `forecast_coverage_*`) without touching runtime promotion or live submit logic.
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, and artifact-visible per-horizon eval summaries all exist, while runtime promotion and live submit decisions remain untouched.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, and artifact-visible per-horizon eval + coverage summaries all exist, while runtime promotion and live submit decisions remain untouched.
 
 ---
 
-## Immediate next execution slice — Wave 5 continuation: dataset coverage and label-quality diagnostics
+## Immediate next execution slice — Wave 5 continuation: per-family/horizon forecast scorecards
 
 Files:
-- Modify: `src/forecast/dataset.py`
 - Modify: `src/run_cycle.py`
-- Create: `src/forecast/coverage.py`
-- Create/update tests: `tests/forecast/test_dataset.py`, `tests/forecast/test_coverage.py`, `tests/test_run_cycle.py`
+- Modify: `src/validation/forecast_eval.py`
+- Create: `src/forecast/scorecards.py`
+- Create/update tests: `tests/forecast/test_coverage.py`, `tests/forecast/test_scorecards.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Quantify where offline forecast evidence is actually concentrated after the new multi-horizon labels.
-- Add deterministic diagnostics for sparse families/markets/horizons so the artifacts show whether apparent wins come from broad evidence or one thin cluster.
-- Keep everything advisory and offline-only.
+- Go beyond coverage counts and show which family/horizon slices actually perform, not just which ones exist.
+- Add deterministic scorecards for slices with enough data so artifact readers can distinguish broad but weak evidence from narrow but strong pockets.
+- Keep all scorecards strictly offline and advisory.
 
 Required outputs for this slice:
-- per-family/per-horizon dataset coverage diagnostics
-- artifact-visible evidence concentration warnings for thin label support
-- deterministic summaries that separate real coverage breadth from one-off wins
+- per-family/horizon scorecards gated by minimum sample size
+- artifact-level summaries of strong/weak forecast segments
+- deterministic sparse-slice exclusions for segments with insufficient evidence
 
 Rules for this slice:
 - No live-submit path changes.
 - No runtime dependency on model inference.
 - No hidden fallback from forecast outputs into validation/promotion.
-- Coverage diagnostics must derive only from stored historical data.
+- Scorecards must derive only from stored historical data.
 
 Exit criteria:
-- Artifacts can show not just which horizon wins, but how much evidence backs each family/horizon slice.
-- Tests prove sparse-label warnings and coverage counts stay deterministic.
+- Artifacts show not only coverage breadth, but which family/horizon slices actually clear offline quality bars.
+- Tests prove segment scorecards stay deterministic and ignore undersized slices.
