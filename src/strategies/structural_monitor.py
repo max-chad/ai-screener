@@ -150,6 +150,9 @@ class _StructuralOpportunityContext:
     pair_fill_ratio: float = 0.0
     pair_partial_fill_status: str = ""
     pair_recommended_notional: float = 0.0
+    pair_depth_asymmetry_ratio: float = 0.0
+    pair_resize_driver: str = ""
+    pair_resize_driver_market_ids: tuple[str, ...] = ()
     pair_capacity_bottleneck_market_ids: tuple[str, ...] = ()
     pair_depth_capacity_notional: float = 0.0
     pair_depth_utilization: float = 0.0
@@ -570,6 +573,9 @@ def _assess_structural_arb(
         pair_fill_ratio=assessment.fill_ratio,
         pair_partial_fill_status=assessment.partial_fill_status,
         pair_recommended_notional=assessment.recommended_notional,
+        pair_depth_asymmetry_ratio=assessment.depth_asymmetry_ratio,
+        pair_resize_driver=assessment.resize_driver,
+        pair_resize_driver_market_ids=assessment.resize_driver_market_ids,
         pair_capacity_bottleneck_market_ids=assessment.capacity_bottleneck_market_ids,
         pair_depth_capacity_notional=assessment.depth_capacity_notional,
         pair_depth_utilization=assessment.depth_utilization,
@@ -672,6 +678,9 @@ def _build_structural_opportunity(
                 pair_fill_ratio=arb.pair_fill_ratio,
                 pair_partial_fill_status=arb.pair_partial_fill_status,
                 pair_recommended_notional=arb.pair_recommended_notional,
+                pair_depth_asymmetry_ratio=arb.pair_depth_asymmetry_ratio,
+                pair_resize_driver=arb.pair_resize_driver,
+                pair_resize_driver_market_ids=arb.pair_resize_driver_market_ids,
                 pair_capacity_bottleneck_market_ids=arb.pair_capacity_bottleneck_market_ids,
                 pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
                 pair_depth_utilization=arb.pair_depth_utilization,
@@ -731,6 +740,9 @@ def _build_structural_opportunity(
                 pair_fill_ratio=arb.pair_fill_ratio,
                 pair_partial_fill_status=arb.pair_partial_fill_status,
                 pair_recommended_notional=arb.pair_recommended_notional,
+                pair_depth_asymmetry_ratio=arb.pair_depth_asymmetry_ratio,
+                pair_resize_driver=arb.pair_resize_driver,
+                pair_resize_driver_market_ids=arb.pair_resize_driver_market_ids,
                 pair_capacity_bottleneck_market_ids=arb.pair_capacity_bottleneck_market_ids,
                 pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
                 pair_depth_utilization=arb.pair_depth_utilization,
@@ -810,6 +822,9 @@ def _build_structural_opportunity(
             pair_fill_ratio=arb.pair_fill_ratio,
             pair_partial_fill_status=arb.pair_partial_fill_status,
             pair_recommended_notional=arb.pair_recommended_notional,
+            pair_depth_asymmetry_ratio=arb.pair_depth_asymmetry_ratio,
+            pair_resize_driver=arb.pair_resize_driver,
+            pair_resize_driver_market_ids=arb.pair_resize_driver_market_ids,
             pair_capacity_bottleneck_market_ids=arb.pair_capacity_bottleneck_market_ids,
             pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
             pair_depth_utilization=arb.pair_depth_utilization,
@@ -950,6 +965,9 @@ def _append_monitor_row(
             "structural_pair_fill_ratio": opportunity.pair_fill_ratio,
             "structural_pair_partial_fill_status": opportunity.pair_partial_fill_status,
             "structural_pair_recommended_notional": opportunity.pair_recommended_notional,
+            "structural_pair_depth_asymmetry_ratio": opportunity.pair_depth_asymmetry_ratio,
+            "structural_pair_resize_driver": opportunity.pair_resize_driver,
+            "structural_pair_resize_driver_market_ids": list(opportunity.pair_resize_driver_market_ids),
             "structural_pair_capacity_bottleneck_market_ids": list(opportunity.pair_capacity_bottleneck_market_ids),
             "structural_pair_depth_capacity_notional": opportunity.pair_depth_capacity_notional,
             "structural_pair_depth_utilization": opportunity.pair_depth_utilization,

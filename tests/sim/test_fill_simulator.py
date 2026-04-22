@@ -250,3 +250,52 @@ def test_simulate_structural_pair_fill_reports_clipped_basket_when_one_leg_is_sh
     assert simulation.recommended_notional == pytest.approx(13.9, abs=0.001)
     assert simulation.leg_fills[1].filled_notional == pytest.approx(13.9, abs=0.001)
     assert simulation.leg_fills[1].unfilled_notional == pytest.approx(6.1, abs=0.001)
+
+
+def test_simulate_structural_pair_fill_buffers_asymmetric_complementary_bundle() -> None:
+    simulation = simulate_structural_pair_fill(
+        pair_id="structural_pair:sell_complementary_bundle:m-cut:m-hike:m-hold",
+        trade_template="sell_complementary_bundle",
+        leg_plan=(
+            {"market_id": "m-cut", "action": "sell", "role": "bundle_leg"},
+            {"market_id": "m-hold", "action": "sell", "role": "bundle_leg"},
+            {"market_id": "m-hike", "action": "sell", "role": "bundle_leg"},
+        ),
+        target_notional=20.0,
+        features_by_market={
+            "m-cut": MarketFeature(
+                market_id="m-cut",
+                token_id="tok-cut",
+                reference_price=0.62,
+                spread_bps=8.0,
+                liquidity_score=0.9,
+                volume=8000.0,
+                bid_depth_notional=22.0,
+            ),
+            "m-hold": MarketFeature(
+                market_id="m-hold",
+                token_id="tok-hold",
+                reference_price=0.27,
+                spread_bps=8.0,
+                liquidity_score=0.9,
+                volume=8000.0,
+                bid_depth_notional=80.0,
+            ),
+            "m-hike": MarketFeature(
+                market_id="m-hike",
+                token_id="tok-hike",
+                reference_price=0.21,
+                spread_bps=8.0,
+                liquidity_score=0.9,
+                volume=8000.0,
+                bid_depth_notional=90.0,
+            ),
+        },
+    )
+
+    assert simulation.partial_fill_status == "full"
+    assert simulation.capacity_bottleneck_market_ids == ()
+    assert simulation.depth_asymmetry_ratio == pytest.approx(4.090909, abs=0.000001)
+    assert simulation.recommended_notional == pytest.approx(15.895, abs=0.001)
+    assert simulation.resize_driver == "asymmetric_bundle_buffer"
+    assert simulation.resize_driver_market_ids == ("m-cut",)

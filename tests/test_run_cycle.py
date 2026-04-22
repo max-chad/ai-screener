@@ -115,6 +115,9 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
             "structural_pair_depth_utilization": 0.312,
             "structural_pair_recommended_notional": 19.5,
             "structural_pair_recommended_edge_bps": 203.4,
+            "structural_pair_depth_asymmetry_ratio": 2.4,
+            "structural_pair_resize_driver": "asymmetric_bundle_buffer",
+            "structural_pair_resize_driver_market_ids": ["m-peer"],
             "rule": [],
         }
     ]
@@ -140,6 +143,9 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
     assert built[0].metadata["structural_pair_depth_utilization"] == "0.312"
     assert built[0].metadata["structural_pair_recommended_notional"] == "19.5"
     assert built[0].metadata["structural_pair_recommended_edge_bps"] == "203.4"
+    assert built[0].metadata["structural_pair_depth_asymmetry_ratio"] == "2.4"
+    assert built[0].metadata["structural_pair_resize_driver"] == "asymmetric_bundle_buffer"
+    assert built[0].metadata["structural_pair_resize_driver_market_ids"] == "m-peer"
 
 
 def test_build_hypotheses_propagates_semantic_risk_monitor_metadata_from_scan_rows() -> None:
@@ -1471,6 +1477,9 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 "structural_pair_executable_edge_bps": 867.0,
                 "structural_pair_recommended_notional": 25.0,
                 "structural_pair_recommended_edge_bps": 867.0,
+                "structural_pair_depth_asymmetry_ratio": 1.0,
+                "structural_pair_resize_driver": "none",
+                "structural_pair_resize_driver_market_ids": [],
                 "structural_pair_viability_status": "viable",
                 "structural_pair_viability_reasons": [],
                 "structural_leg_fill_assumptions": [
@@ -1566,6 +1575,9 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             "pair_executable_edge_bps": 867.0,
             "pair_recommended_notional": 25.0,
             "pair_recommended_edge_bps": 867.0,
+            "pair_depth_asymmetry_ratio": 1.0,
+            "pair_resize_driver": "none",
+            "pair_resize_driver_market_ids": [],
             "pair_viability_status": "viable",
             "pair_viability_reasons": [],
             "simulated_edge_bps": 889.24,

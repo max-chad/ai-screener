@@ -85,6 +85,9 @@ class DecisionJournalEntry:
     structural_pair_executable_edge_bps: float = 0.0
     structural_pair_recommended_notional: float = 0.0
     structural_pair_recommended_edge_bps: float = 0.0
+    structural_pair_depth_asymmetry_ratio: float = 0.0
+    structural_pair_resize_driver: str = ""
+    structural_pair_resize_driver_market_ids: str = ""
     structural_pair_viability_status: str = ""
     structural_pair_viability_reasons: str = ""
     structural_leg_fill_assumptions: str = ""
@@ -252,6 +255,9 @@ class JsonlStorage:
                 structural_pair_executable_edge_bps=float(row.get("structural_pair_executable_edge_bps", 0.0) or 0.0),
                 structural_pair_recommended_notional=float(row.get("structural_pair_recommended_notional", 0.0) or 0.0),
                 structural_pair_recommended_edge_bps=float(row.get("structural_pair_recommended_edge_bps", 0.0) or 0.0),
+                structural_pair_depth_asymmetry_ratio=float(row.get("structural_pair_depth_asymmetry_ratio", 0.0) or 0.0),
+                structural_pair_resize_driver=str(row.get("structural_pair_resize_driver", "")),
+                structural_pair_resize_driver_market_ids=str(row.get("structural_pair_resize_driver_market_ids", "")),
                 structural_pair_viability_status=str(row.get("structural_pair_viability_status", "")),
                 structural_pair_viability_reasons=str(row.get("structural_pair_viability_reasons", "")),
                 structural_leg_fill_assumptions=str(row.get("structural_leg_fill_assumptions", "")),

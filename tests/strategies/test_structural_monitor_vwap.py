@@ -96,7 +96,51 @@ def test_generate_structural_monitor_rows_marks_clipped_partial_fill_for_complem
     assert cut_row["structural_pair_capacity_bottleneck_market_ids"] == ["m-cut"]
     assert cut_row["structural_pair_recommended_notional"] == pytest.approx(9.1, abs=0.001)
     assert cut_row["structural_pair_recommended_edge_bps"] == pytest.approx(355.561, abs=0.01)
+    assert cut_row["structural_pair_depth_asymmetry_ratio"] == pytest.approx(3.912088, abs=0.000001)
+    assert cut_row["structural_pair_resize_driver"] == "hard_clip_to_bottleneck"
+    assert cut_row["structural_pair_resize_driver_market_ids"] == ["m-cut"]
     assert "pair_partial_fill_clipped" in cut_row["structural_pair_viability_reasons"]
+    assert "bundle_depth_asymmetry_thin" in cut_row["structural_pair_viability_reasons"]
+
+
+def test_generate_structural_monitor_rows_marks_asymmetric_bundle_resize_buffer() -> None:
+    rows = generate_structural_monitor_rows(
+        annotate_structural_relations(
+            [
+                MarketFeature(
+                    market_id="m-cut",
+                    token_id="tok-cut",
+                    claim_cluster_id="event:e-fed",
+                    question="Will the Fed cut rates in June 2026?",
+                    reference_price=0.62,
+                    spread_bps=8.0,
+                    volume=8000.0,
+                    liquidity_score=0.9,
+                    bid_depth_notional=22.0,
+                ),
+                MarketFeature(
+                    market_id="m-hold",
+                    token_id="tok-hold",
+                    claim_cluster_id="event:e-fed",
+                    question="Will the Fed hold rates in June 2026?",
+                    reference_price=0.46,
+                    spread_bps=8.0,
+                    volume=8000.0,
+                    liquidity_score=0.9,
+                    bid_depth_notional=80.0,
+                ),
+            ]
+        )
+    )
+    by_id = {row["id"]: row for row in rows}
+    cut_row = by_id["structural_complementary_action_monitor:m-cut"]
+
+    assert cut_row["structural_pair_partial_fill_status"] == "full"
+    assert cut_row["structural_pair_depth_asymmetry_ratio"] == pytest.approx(3.636364, abs=0.000001)
+    assert cut_row["structural_pair_recommended_notional"] == pytest.approx(15.895, abs=0.001)
+    assert cut_row["structural_pair_resize_driver"] == "asymmetric_bundle_buffer"
+    assert cut_row["structural_pair_resize_driver_market_ids"] == ["m-cut"]
+    assert "pair_resized_for_asymmetry" in cut_row["structural_pair_viability_reasons"]
 
 
 def test_generate_structural_monitor_rows_reranks_candidates_by_recommended_notional() -> None:

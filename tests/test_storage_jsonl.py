@@ -87,6 +87,9 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 structural_pair_executable_edge_bps=1048.0,
                 structural_pair_recommended_notional=19.5,
                 structural_pair_recommended_edge_bps=1048.0,
+                structural_pair_depth_asymmetry_ratio=2.4,
+                structural_pair_resize_driver="asymmetric_bundle_buffer",
+                structural_pair_resize_driver_market_ids="m2",
                 structural_pair_viability_status="viable",
                 structural_pair_viability_reasons="",
                 structural_leg_fill_assumptions='[{"action":"sell","assumed_fill_price":0.61,"available_depth_notional":95.0,"depth_penalty_bps":1.0,"depth_utilization":0.263,"effective_spread_bps":6.0,"half_spread_bps":6.0,"market_id":"m1","reference_price":0.62,"slippage_bps":4.0,"target_notional":25.0},{"action":"buy","assumed_fill_price":0.50,"available_depth_notional":80.0,"depth_penalty_bps":0.5,"depth_utilization":0.312,"effective_spread_bps":5.0,"half_spread_bps":5.0,"market_id":"m2","reference_price":0.49,"slippage_bps":3.5,"target_notional":25.0}]',
@@ -179,6 +182,9 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].structural_pair_executable_edge_bps == 1048.0
     assert restored_cycle[0].structural_pair_recommended_notional == 19.5
     assert restored_cycle[0].structural_pair_recommended_edge_bps == 1048.0
+    assert restored_cycle[0].structural_pair_depth_asymmetry_ratio == 2.4
+    assert restored_cycle[0].structural_pair_resize_driver == "asymmetric_bundle_buffer"
+    assert restored_cycle[0].structural_pair_resize_driver_market_ids == "m2"
     assert restored_cycle[0].structural_pair_viability_status == "viable"
     assert restored_cycle[0].structural_pair_viability_reasons == ""
     assert restored_cycle[0].structural_leg_fill_assumptions == '[{"action":"sell","assumed_fill_price":0.61,"available_depth_notional":95.0,"depth_penalty_bps":1.0,"depth_utilization":0.263,"effective_spread_bps":6.0,"half_spread_bps":6.0,"market_id":"m1","reference_price":0.62,"slippage_bps":4.0,"target_notional":25.0},{"action":"buy","assumed_fill_price":0.50,"available_depth_notional":80.0,"depth_penalty_bps":0.5,"depth_utilization":0.312,"effective_spread_bps":5.0,"half_spread_bps":5.0,"market_id":"m2","reference_price":0.49,"slippage_bps":3.5,"target_notional":25.0}]'

@@ -34,6 +34,9 @@ class StructuralFillSimulation:
     fill_ratio: float = 0.0
     partial_fill_status: str = ""
     recommended_notional: float = 0.0
+    depth_asymmetry_ratio: float = 0.0
+    resize_driver: str = ""
+    resize_driver_market_ids: tuple[str, ...] = ()
     capacity_bottleneck_market_ids: tuple[str, ...] = ()
     depth_capacity_notional: float = 0.0
     depth_utilization: float = 0.0
@@ -285,6 +288,9 @@ def _recommended_pair_notional(
     depth_capacity_notional: float,
     depth_utilization: float,
     partial_fill_status: str,
+    trade_template: str,
+    leg_count: int,
+    depth_asymmetry_ratio: float,
 ) -> float:
     if target_notional <= 0.0 or executable_notional <= 0.0:
         return 0.0
@@ -292,9 +298,67 @@ def _recommended_pair_notional(
         return 0.0
     if partial_fill_status == "clipped":
         return round(executable_notional, 3)
+    recommended = target_notional
     if depth_capacity_notional > 0.0 and math.isfinite(depth_utilization) and depth_utilization > 0.85:
-        return round(min(target_notional, depth_capacity_notional * 0.85), 3)
-    return round(target_notional, 3)
+        recommended = min(target_notional, depth_capacity_notional * 0.85)
+    is_bundle = trade_template == "sell_complementary_bundle" or leg_count > 2
+    if is_bundle and recommended > 0.0 and depth_asymmetry_ratio >= 2.0 and math.isfinite(depth_utilization) and depth_utilization >= 0.6:
+        recommended = min(recommended, recommended * 0.85)
+    return round(recommended, 3)
+
+
+def _depth_asymmetry_ratio(leg_fills: tuple[SimulatedLegFill, ...]) -> float:
+    positive_depths = [leg.available_depth_notional for leg in leg_fills if leg.available_depth_notional > 0.0]
+    if not positive_depths:
+        return 0.0
+    if len(positive_depths) == 1:
+        return 1.0
+    return round(max(positive_depths) / min(positive_depths), 6)
+
+
+def _resize_driver(
+    *,
+    partial_fill_status: str,
+    recommended_notional: float,
+    target_notional: float,
+    trade_template: str,
+    leg_count: int,
+    depth_asymmetry_ratio: float,
+    depth_utilization: float,
+) -> str:
+    if partial_fill_status == "blocked":
+        return "blocked_no_capacity"
+    if partial_fill_status == "clipped":
+        return "hard_clip_to_bottleneck"
+    if recommended_notional + 1e-6 < target_notional:
+        is_bundle = trade_template == "sell_complementary_bundle" or leg_count > 2
+        if is_bundle and depth_asymmetry_ratio >= 2.0 and math.isfinite(depth_utilization) and depth_utilization >= 0.6:
+            return "asymmetric_bundle_buffer"
+        return "utilization_buffer"
+    return "none"
+
+
+def _resize_driver_market_ids(
+    *,
+    leg_fills: tuple[SimulatedLegFill, ...],
+    depth_capacity_notional: float,
+    capacity_bottleneck_market_ids: tuple[str, ...],
+    resize_driver: str,
+) -> tuple[str, ...]:
+    if resize_driver in {"blocked_no_capacity", "hard_clip_to_bottleneck"}:
+        return capacity_bottleneck_market_ids
+    if resize_driver == "none" or depth_capacity_notional <= 0.0:
+        return ()
+    threshold = depth_capacity_notional * 1.15
+    return tuple(
+        sorted(
+            {
+                leg.market_id
+                for leg in leg_fills
+                if leg.available_depth_notional <= threshold + 1e-9
+            }
+        )
+    )
 
 
 def simulate_structural_pair_fill(
@@ -332,6 +396,7 @@ def simulate_structural_pair_fill(
     finite_utilizations = [leg.depth_utilization for leg in frozen_leg_fills if math.isfinite(leg.depth_utilization)]
     depth_utilization = max(finite_utilizations, default=float("inf"))
     depth_capacity_notional = min((leg.available_depth_notional for leg in frozen_leg_fills), default=0.0)
+    depth_asymmetry_ratio = _depth_asymmetry_ratio(frozen_leg_fills)
     executable_notional = round(min((leg.filled_notional for leg in frozen_leg_fills), default=0.0), 6)
     unfilled_notional = round(max(0.0, resolved_target_notional - executable_notional), 6)
     fill_ratio = round(min(1.0, executable_notional / resolved_target_notional), 6) if resolved_target_notional > 0.0 else 0.0
@@ -347,6 +412,9 @@ def simulate_structural_pair_fill(
         depth_capacity_notional=depth_capacity_notional,
         depth_utilization=depth_utilization,
         partial_fill_status=partial_fill_status,
+        trade_template=trade_template,
+        leg_count=len(frozen_leg_fills),
+        depth_asymmetry_ratio=depth_asymmetry_ratio,
     )
     capacity_bottleneck_market_ids = (
         tuple(
@@ -361,6 +429,21 @@ def simulate_structural_pair_fill(
         if partial_fill_status != "full"
         else ()
     )
+    resize_driver = _resize_driver(
+        partial_fill_status=partial_fill_status,
+        recommended_notional=recommended_notional,
+        target_notional=resolved_target_notional,
+        trade_template=trade_template,
+        leg_count=len(frozen_leg_fills),
+        depth_asymmetry_ratio=depth_asymmetry_ratio,
+        depth_utilization=depth_utilization,
+    )
+    resize_driver_market_ids = _resize_driver_market_ids(
+        leg_fills=frozen_leg_fills,
+        depth_capacity_notional=depth_capacity_notional,
+        capacity_bottleneck_market_ids=capacity_bottleneck_market_ids,
+        resize_driver=resize_driver,
+    )
     effective_spread_bps = round(sum(leg.effective_spread_bps for leg in frozen_leg_fills), 3)
     slippage_reserve_bps = round(sum(leg.slippage_bps for leg in frozen_leg_fills), 3)
     return StructuralFillSimulation(
@@ -371,6 +454,9 @@ def simulate_structural_pair_fill(
         fill_ratio=fill_ratio,
         partial_fill_status=partial_fill_status,
         recommended_notional=recommended_notional,
+        depth_asymmetry_ratio=depth_asymmetry_ratio,
+        resize_driver=resize_driver,
+        resize_driver_market_ids=resize_driver_market_ids,
         capacity_bottleneck_market_ids=capacity_bottleneck_market_ids,
         depth_capacity_notional=round(depth_capacity_notional, 6),
         depth_utilization=round(depth_utilization, 6) if math.isfinite(depth_utilization) else float("inf"),

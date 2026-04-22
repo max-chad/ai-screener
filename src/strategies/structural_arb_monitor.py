@@ -16,6 +16,9 @@ class StructuralArbAssessment:
     fill_ratio: float = 0.0
     partial_fill_status: str = ""
     recommended_notional: float = 0.0
+    depth_asymmetry_ratio: float = 0.0
+    resize_driver: str = ""
+    resize_driver_market_ids: tuple[str, ...] = ()
     capacity_bottleneck_market_ids: tuple[str, ...] = ()
     depth_capacity_notional: float = 0.0
     depth_utilization: float = 0.0
@@ -127,6 +130,7 @@ def assess_structural_pair(
         for leg in simulation.leg_fills
         if leg.market_id in features_by_market
     )
+    is_bundle = trade_template == "sell_complementary_bundle" or len(simulation.leg_fills) > 2
 
     reasons: list[str] = []
     if executable_edge_bps <= 0.0:
@@ -155,6 +159,10 @@ def assess_structural_pair(
         reasons.append("volume_too_low")
     elif min_volume < 6000.0:
         reasons.append("volume_thin")
+    if is_bundle and simulation.depth_asymmetry_ratio >= 2.0:
+        reasons.append("bundle_depth_asymmetry_thin")
+    if simulation.resize_driver == "asymmetric_bundle_buffer":
+        reasons.append("pair_resized_for_asymmetry")
 
     blocked_reasons = {
         "executable_edge_non_positive",
@@ -182,6 +190,9 @@ def assess_structural_pair(
         fill_ratio=simulation.fill_ratio,
         partial_fill_status=simulation.partial_fill_status,
         recommended_notional=simulation.recommended_notional,
+        depth_asymmetry_ratio=simulation.depth_asymmetry_ratio,
+        resize_driver=simulation.resize_driver,
+        resize_driver_market_ids=simulation.resize_driver_market_ids,
         capacity_bottleneck_market_ids=simulation.capacity_bottleneck_market_ids,
         depth_capacity_notional=simulation.depth_capacity_notional,
         depth_utilization=simulation.depth_utilization,

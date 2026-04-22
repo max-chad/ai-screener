@@ -181,3 +181,54 @@ def test_assess_structural_pair_marks_clipped_partial_fill_as_thin() -> None:
     assert assessment.recommended_edge_bps == pytest.approx(415.593, abs=0.01)
     assert assessment.viability_status == "thin"
     assert "pair_partial_fill_clipped" in assessment.viability_reasons
+
+
+def test_assess_structural_pair_flags_asymmetric_complementary_bundle_resize() -> None:
+    assessment = assess_structural_pair(
+        pair_id="structural_pair:sell_complementary_bundle:m-cut:m-hike:m-hold",
+        trade_template="sell_complementary_bundle",
+        displayed_edge_bps=1000.0,
+        leg_plan=(
+            {"market_id": "m-cut", "action": "sell", "role": "bundle_leg"},
+            {"market_id": "m-hold", "action": "sell", "role": "bundle_leg"},
+            {"market_id": "m-hike", "action": "sell", "role": "bundle_leg"},
+        ),
+        features_by_market={
+            "m-cut": MarketFeature(
+                market_id="m-cut",
+                token_id="tok-cut",
+                reference_price=0.62,
+                spread_bps=8.0,
+                liquidity_score=0.9,
+                volume=8000.0,
+                bid_depth_notional=22.0,
+            ),
+            "m-hold": MarketFeature(
+                market_id="m-hold",
+                token_id="tok-hold",
+                reference_price=0.27,
+                spread_bps=8.0,
+                liquidity_score=0.9,
+                volume=8000.0,
+                bid_depth_notional=80.0,
+            ),
+            "m-hike": MarketFeature(
+                market_id="m-hike",
+                token_id="tok-hike",
+                reference_price=0.21,
+                spread_bps=8.0,
+                liquidity_score=0.9,
+                volume=8000.0,
+                bid_depth_notional=90.0,
+            ),
+        },
+    )
+
+    assert assessment.partial_fill_status == "full"
+    assert assessment.depth_asymmetry_ratio == pytest.approx(4.090909, abs=0.000001)
+    assert assessment.recommended_notional == pytest.approx(15.895, abs=0.001)
+    assert assessment.resize_driver == "asymmetric_bundle_buffer"
+    assert assessment.resize_driver_market_ids == ("m-cut",)
+    assert assessment.recommended_edge_bps > assessment.executable_edge_bps
+    assert "bundle_depth_asymmetry_thin" in assessment.viability_reasons
+    assert "pair_resized_for_asymmetry" in assessment.viability_reasons
