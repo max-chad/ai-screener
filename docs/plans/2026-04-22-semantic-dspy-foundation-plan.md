@@ -190,35 +190,36 @@ Completed increments already merged into the active semantic-foundation PR branc
 - depth-aware structural arb assessment telemetry via `src/strategies/structural_arb_monitor.py`,
 - parsed bid/ask order-book ladders plus VWAP-style leg fill telemetry (`levels_consumed`, `filled_notional`, `unfilled_notional`),
 - requested vs executable basket notional telemetry (`executable_notional`, `fill_ratio`, `partial_fill_status`, bottleneck markets),
-- adaptive basket resize hints plus clipped-notional-aware structural ranking telemetry (`recommended_notional`, `recommended_edge_bps`).
+- adaptive basket resize hints plus clipped-notional-aware structural ranking telemetry (`recommended_notional`, `recommended_edge_bps`),
+- asymmetric bundle resize diagnostics (`depth_asymmetry_ratio`, `resize_driver`, resize-driver market ids) for complementary / multi-leg structural baskets.
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, and adaptive resized-basket guidance. Remaining Wave 4 work is mostly about richer multi-leg bundle rescaling, cross-leg basket composition rules, and stronger asymmetric-depth stress handling.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, and asymmetric bundle hardening for complementary structures. Remaining Wave 4 work is mostly about cross-leg basket composition rules, generalized multi-market bundle construction, and stronger stress tests for mixed-depth structural sets.
 
 ---
 
-## Immediate next execution slice — multi-leg bundle rescaling and asymmetric-depth hardening
+## Immediate next execution slice — cross-leg basket composition and generalized structural bundles
 
 Files:
-- Modify: `src/sim/fill_simulator.py`
-- Modify: `src/strategies/structural_arb_monitor.py`
 - Modify: `src/strategies/structural_monitor.py`
+- Modify: `src/strategies/structural_arb_monitor.py`
+- Modify: `src/sim/fill_simulator.py`
 - Modify: `src/run_cycle.py`
-- Update tests: `tests/sim/test_fill_simulator.py`, `tests/strategies/test_structural_arb_monitor.py`, `tests/strategies/test_structural_monitor_vwap.py`, `tests/test_run_cycle.py`
+- Update tests: `tests/strategies/test_structural_monitor_vwap.py`, `tests/strategies/test_structural_arb_monitor.py`, `tests/sim/test_fill_simulator.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Extend current resize hints from pair-level clipping into richer multi-leg bundle rescaling rules.
-- Handle asymmetric complementary / ladder books without assuming the weakest leg alone fully defines safe basket composition.
-- Surface which basket legs dominate resized recommendations under cross-leg depth mismatch.
+- Move from pair/bundle resize telemetry toward explicit cross-leg basket composition rules.
+- Support generalized structural bundles where more than two related markets contribute to one executable basket story.
+- Make resized recommendations explain which combination of legs is admissible, not only which leg is shallow.
 
 Required outputs for this slice:
-- richer multi-leg resize diagnostics beyond a single bottleneck id
-- bundle-composition-aware resized basket telemetry
-- stronger asymmetric-depth blocked/thin reasons for complex structural bundles
+- bundle-composition-aware leg selection / grouping telemetry
+- generalized multi-market structural basket diagnostics
+- stress-tested handling for mixed-depth bundles with more than one constraining leg
 
 Rules for this slice:
 - No live-submit path changes.
@@ -227,5 +228,5 @@ Rules for this slice:
 - Execution-aware output remains advisory telemetry, not a promotion override.
 
 Exit criteria:
-- Structural top candidates explain resized basket guidance for multi-leg bundles, not just 2-leg pairs.
-- Tests cover asymmetric bundle cases where resized composition differs from the naive weakest-leg clip.
+- Structural telemetry can explain admissible basket composition for generalized bundles, not just scalar resize.
+- Tests cover bundles where more than one leg jointly constrains the executable structural basket.
