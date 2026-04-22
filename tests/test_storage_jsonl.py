@@ -47,6 +47,10 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 semantic_ambiguity_flags="shadow_safe",
                 semantic_ambiguity_blocked=False,
                 semantic_ambiguity_provider="dspy",
+                claim_cluster_id="semantic:claim-cpi-apr-2026",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids="m2",
+                claim_graph_relation_types="exact_equivalent",
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -94,3 +98,7 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].semantic_ambiguity_level == "low"
     assert restored_cycle[0].semantic_ambiguity_flags == "shadow_safe"
     assert restored_cycle[0].semantic_ambiguity_provider == "dspy"
+    assert restored_cycle[0].claim_cluster_id == "semantic:claim-cpi-apr-2026"
+    assert restored_cycle[0].claim_graph_peer_count == 1
+    assert restored_cycle[0].claim_graph_peer_market_ids == "m2"
+    assert restored_cycle[0].claim_graph_relation_types == "exact_equivalent"

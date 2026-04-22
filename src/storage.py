@@ -45,6 +45,10 @@ class DecisionJournalEntry:
     semantic_ambiguity_flags: str = ""
     semantic_ambiguity_blocked: bool = False
     semantic_ambiguity_provider: str = ""
+    claim_cluster_id: str = ""
+    claim_graph_peer_count: int = 0
+    claim_graph_peer_market_ids: str = ""
+    claim_graph_relation_types: str = ""
 
 
 @dataclass(slots=True)
@@ -167,6 +171,10 @@ class JsonlStorage:
                 semantic_ambiguity_flags=str(row.get("semantic_ambiguity_flags", "")),
                 semantic_ambiguity_blocked=bool(row.get("semantic_ambiguity_blocked", False)),
                 semantic_ambiguity_provider=str(row.get("semantic_ambiguity_provider", "")),
+                claim_cluster_id=str(row.get("claim_cluster_id", "")),
+                claim_graph_peer_count=int(row.get("claim_graph_peer_count", 0) or 0),
+                claim_graph_peer_market_ids=str(row.get("claim_graph_peer_market_ids", "")),
+                claim_graph_relation_types=str(row.get("claim_graph_relation_types", "")),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue

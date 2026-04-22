@@ -66,6 +66,30 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["late_resolution_source_exposure"] == "true"
 
 
+def test_build_hypotheses_propagates_claim_graph_metadata_from_scan_rows() -> None:
+    rows = [
+        {
+            "id": "h-graph",
+            "family": "oracle_lag_update_lag",
+            "market_id": "m-graph",
+            "token_id": "tok-graph",
+            "claim_cluster_id": "semantic:claim-cpi-apr-2026",
+            "claim_graph_peer_count": 1,
+            "claim_graph_peer_market_ids": ["m-peer"],
+            "claim_graph_relation_types": ["exact_equivalent"],
+            "rule": [],
+        }
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 1
+    assert built[0].metadata["claim_cluster_id"] == "semantic:claim-cpi-apr-2026"
+    assert built[0].metadata["claim_graph_peer_count"] == "1"
+    assert built[0].metadata["claim_graph_peer_market_ids"] == "m-peer"
+    assert built[0].metadata["claim_graph_relation_types"] == "exact_equivalent"
+
+
 def test_build_hypotheses_propagates_semantic_shadow_metadata_from_scan_rows() -> None:
     rows = [
         {
@@ -1089,3 +1113,43 @@ def test_load_config_from_env_parses_semantic_shadow_enabled(monkeypatch, tmp_pa
     config = load_config_from_env()
 
     assert config.semantic_shadow_enabled is True
+
+
+
+def test_run_single_cycle_reports_claim_graph_relation_counts_and_journal_fields(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "oracle-lag:m-graph-a",
+                "family": "oracle_lag_update_lag",
+                "market_id": "m-graph-a",
+                "token_id": "tok-a",
+                "claim_cluster_id": "semantic:claim-cpi-apr-2026",
+                "claim_graph_peer_count": 1,
+                "claim_graph_peer_market_ids": ["m-graph-b"],
+                "claim_graph_relation_types": ["exact_equivalent"],
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=78,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["claim_graph_clustered_hypotheses"] == 1
+    assert summary["claim_graph_relation_type_counts"] == {"exact_equivalent": 1}
+
+    journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=78)
+    assert len(journal_rows) == 1
+    assert journal_rows[0].claim_cluster_id == "semantic:claim-cpi-apr-2026"
+    assert journal_rows[0].claim_graph_peer_count == 1
+    assert journal_rows[0].claim_graph_peer_market_ids == "m-graph-b"
+    assert journal_rows[0].claim_graph_relation_types == "exact_equivalent"

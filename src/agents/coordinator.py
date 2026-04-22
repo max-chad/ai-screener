@@ -386,6 +386,10 @@ class Coordinator:
                         semantic_ambiguity_flags=str(metadata.get("semantic_ambiguity_flags", "")),
                         semantic_ambiguity_blocked=_to_bool(metadata.get("semantic_ambiguity_blocked", False), default=False),
                         semantic_ambiguity_provider=str(metadata.get("semantic_ambiguity_provider", "")),
+                        claim_cluster_id=str(metadata.get("claim_cluster_id", "")),
+                        claim_graph_peer_count=int(_to_float(metadata.get("claim_graph_peer_count", 0.0), 0.0)),
+                        claim_graph_peer_market_ids=str(metadata.get("claim_graph_peer_market_ids", "")),
+                        claim_graph_relation_types=str(metadata.get("claim_graph_relation_types", "")),
                     )
                 )
             self.storage.save_decision_journal(journal_entries)

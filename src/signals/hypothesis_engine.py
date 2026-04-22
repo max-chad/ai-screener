@@ -31,6 +31,10 @@ class HypothesisRule:
     semantic_ambiguity_flags: tuple[str, ...]
     semantic_ambiguity_blocked: bool
     semantic_ambiguity_provider: str
+    claim_cluster_id: str
+    claim_graph_peer_count: int
+    claim_graph_peer_market_ids: tuple[str, ...]
+    claim_graph_relation_types: tuple[str, ...]
     trade_side: str
     signal_strength: float
     reference_price: float
@@ -174,6 +178,10 @@ def _append_rule(
             semantic_ambiguity_flags=feature.semantic_ambiguity_flags,
             semantic_ambiguity_blocked=feature.semantic_ambiguity_blocked,
             semantic_ambiguity_provider=feature.semantic_ambiguity_provider,
+            claim_cluster_id=feature.claim_cluster_id,
+            claim_graph_peer_count=feature.claim_graph_peer_count,
+            claim_graph_peer_market_ids=feature.claim_graph_peer_market_ids,
+            claim_graph_relation_types=feature.claim_graph_relation_types,
             trade_side=_infer_trade_side(family, feature),
             signal_strength=_signal_strength(family, feature, thresholds=thresholds),
             reference_price=float(feature.reference_price or 0.0),
@@ -349,6 +357,10 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "semantic_ambiguity_flags": list(h.semantic_ambiguity_flags),
             "semantic_ambiguity_blocked": h.semantic_ambiguity_blocked,
             "semantic_ambiguity_provider": h.semantic_ambiguity_provider,
+            "claim_cluster_id": h.claim_cluster_id,
+            "claim_graph_peer_count": h.claim_graph_peer_count,
+            "claim_graph_peer_market_ids": list(h.claim_graph_peer_market_ids),
+            "claim_graph_relation_types": list(h.claim_graph_relation_types),
             "trade_side": h.trade_side,
             "signal_strength": h.signal_strength,
             "reference_price": h.reference_price,

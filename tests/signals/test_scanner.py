@@ -158,3 +158,85 @@ def test_scanner_wires_semantic_shadow_outputs_when_pipeline_provided() -> None:
     assert row["semantic_ambiguity_score"] == 0.21
     assert row["semantic_ambiguity_level"] == "low"
     assert row["semantic_ambiguity_flags"] == ["shadow_safe"]
+
+
+
+def test_scanner_wires_claim_graph_metadata_from_semantic_identity() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-graph-a",
+                "question": "Will CPI exceed 3% in April 2026?",
+                "rules_text": "Resolves according to the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-a"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+        {
+            "market": {
+                "id": "m-graph-b",
+                "question": "Will April 2026 CPI be above 3 percent?",
+                "rules_text": "Resolution uses the official BLS CPI release.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.54", "0.48"],
+                "clob_token_ids": ["tok-b"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.51,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.51, 900]], "asks": [[0.52, 100]]},
+            "trades": [{"side": "buy", "price": 0.51, "size": 50}],
+        },
+    ]
+
+    class _FakePipeline:
+        def canonicalize_claim(self, **_: object):
+            from src.semantics.dspy_pipeline import CanonicalClaimResult
+
+            return CanonicalClaimResult(
+                canonical_claim_id="claim-cpi-apr-2026",
+                subject="us cpi",
+                comparator="gt",
+                threshold="3%",
+                time_scope="2026-04",
+                resolution_authority="Official BLS CPI release",
+                source_type="official",
+                rules_hash="hash-sem",
+                confidence=0.82,
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+        def assess_resolution_ambiguity(self, **_: object):
+            from src.semantics.dspy_pipeline import ResolutionAmbiguityResult
+
+            return ResolutionAmbiguityResult(
+                risk_score=0.21,
+                risk_level="low",
+                flags=("shadow_safe",),
+                blocked=False,
+                source_type="official",
+                rules_hash="hash-sem",
+                notes=("shadow",),
+                provider="dspy",
+            )
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles), semantic_pipeline=_FakePipeline())
+    hypotheses = scanner.scan(limit=10)
+
+    graph_rows = [row for row in hypotheses if row["market_id"] == "m-graph-a"]
+    assert graph_rows
+    assert graph_rows[0]["claim_cluster_id"] == "semantic:claim-cpi-apr-2026"
+    assert graph_rows[0]["claim_graph_peer_count"] == 1
+    assert graph_rows[0]["claim_graph_peer_market_ids"] == ["m-graph-b"]
+    assert graph_rows[0]["claim_graph_relation_types"] == ["exact_equivalent"]

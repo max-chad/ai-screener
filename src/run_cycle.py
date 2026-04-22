@@ -359,6 +359,14 @@ def _build_hypotheses(
                     ),
                     "semantic_ambiguity_blocked": str(bool(row.get("semantic_ambiguity_blocked", False))).lower(),
                     "semantic_ambiguity_provider": str(row.get("semantic_ambiguity_provider", "")),
+                    "claim_cluster_id": str(row.get("claim_cluster_id", "")),
+                    "claim_graph_peer_count": str(int(_safe_float(row.get("claim_graph_peer_count", 0.0), 0.0))),
+                    "claim_graph_peer_market_ids": ",".join(
+                        str(token).strip() for token in row.get("claim_graph_peer_market_ids", []) if str(token).strip()
+                    ),
+                    "claim_graph_relation_types": ",".join(
+                        str(token).strip() for token in row.get("claim_graph_relation_types", []) if str(token).strip()
+                    ),
                     "order_notional": "2",
                     "decision_ts": str(decision_ts),
                 },
@@ -707,6 +715,28 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "semantic_shadow_ambiguity_blocked": sum(
             1 for row in scanned if bool(row.get("semantic_ambiguity_blocked", False))
         ),
+        "claim_graph_clustered_hypotheses": sum(
+            1 for row in scanned if int(_safe_float(row.get("claim_graph_peer_count", 0.0), 0.0)) > 0
+        ),
+        "claim_graph_relation_type_counts": {
+            relation_type: sum(
+                1
+                for row in scanned
+                if relation_type in {
+                    str(token).strip()
+                    for token in row.get("claim_graph_relation_types", [])
+                    if str(token).strip()
+                }
+            )
+            for relation_type in sorted(
+                {
+                    str(token).strip()
+                    for row in scanned
+                    for token in row.get("claim_graph_relation_types", [])
+                    if str(token).strip()
+                }
+            )
+        },
         "calibration_report": asdict(record.calibration_report) if record.calibration_report is not None else None,
         "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
         "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),

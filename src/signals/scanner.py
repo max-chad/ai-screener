@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from src.semantics.claim_graph import annotate_claim_graph
 from src.semantics.dspy_pipeline import annotate_feature_semantics
 from src.signals.hypothesis_engine import generate_hypotheses
 from src.signals.scenario_parser import parse_market_features
@@ -22,4 +23,5 @@ class InefficiencyScanner:
         bundles = self.ingestor.ingest(limit=limit)
         features = parse_market_features(bundles)
         features = annotate_feature_semantics(features, self.semantic_pipeline)
+        features = annotate_claim_graph(features)
         return generate_hypotheses(features)

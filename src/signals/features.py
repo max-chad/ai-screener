@@ -35,6 +35,10 @@ class MarketFeature:
     semantic_ambiguity_flags: tuple[str, ...] = ()
     semantic_ambiguity_blocked: bool = False
     semantic_ambiguity_provider: str = ""
+    claim_cluster_id: str = ""
+    claim_graph_peer_count: int = 0
+    claim_graph_peer_market_ids: tuple[str, ...] = ()
+    claim_graph_relation_types: tuple[str, ...] = ()
     reference_price: float | None = None
     volume: float | None = None
     oracle_lag_seconds: float | None = None
