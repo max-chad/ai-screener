@@ -46,6 +46,36 @@ def test_parse_market_handles_double_encoded_fields() -> None:
     assert parsed["clob_token_ids"] == ["t_yes", "t_no"]
 
 
+def test_parse_market_preserves_semantic_fields_for_point_in_time_snapshots() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+    parsed = client.parse_market(
+        {
+            "id": "m-sem",
+            "slug": "cpi-apr-2026",
+            "question": "Will CPI exceed 3% in April 2026?",
+            "description": "Resolves according to the official BLS CPI release.",
+            "resolutionSource": "Official BLS CPI release",
+            "endDate": "2026-05-13T12:30:00Z",
+            "eventId": "evt-cpi",
+            "eventSlug": "us-cpi",
+            "eventTitle": "US CPI",
+            "updatedAt": "2026-04-22T08:11:00Z",
+            "negRisk": True,
+            "negRiskAugmented": False,
+        }
+    )
+
+    assert parsed["rules_text"] == "Resolves according to the official BLS CPI release."
+    assert parsed["resolution_source"] == "Official BLS CPI release"
+    assert parsed["end_date"] == "2026-05-13T12:30:00Z"
+    assert parsed["event_id"] == "evt-cpi"
+    assert parsed["event_slug"] == "us-cpi"
+    assert parsed["event_title"] == "US CPI"
+    assert parsed["updated_at"] == "2026-04-22T08:11:00Z"
+    assert parsed["neg_risk"] is True
+    assert parsed["neg_risk_augmented"] is False
+
+
 def test_client_endpoints_and_retry() -> None:
     calls = {"n": 0}
 

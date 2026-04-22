@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from src.semantics.rules_snapshot import build_rules_snapshot
 from src.signals.features import MarketFeature
 
 
@@ -39,6 +40,14 @@ def _to_float(value: Any, default: float = 0.0) -> float:
 
 def _clamp(value: float, low: float, high: float) -> float:
     return min(high, max(low, value))
+
+
+def _to_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _extract_token_entries(bundle: dict[str, Any]) -> list[dict[str, Any]]:
@@ -388,10 +397,38 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
         snap = parse_scenario_snapshot(bundle)
         if not snap.market_id:
             continue
+        market = bundle.get("market") if isinstance(bundle.get("market"), dict) else {}
+        question = str(market.get("question", "") or "").strip()
+        rules_text = str(market.get("rules_text", "") or "").strip()
+        resolution_source = str(market.get("resolution_source", "") or "").strip()
+        end_date = str(market.get("end_date", "") or "").strip()
+        snapshot = build_rules_snapshot(
+            question=question,
+            rules_text=rules_text,
+            resolution_source=resolution_source,
+            end_date=end_date,
+            snapshot_ts=str(bundle.get("snapshot_ts", "") or market.get("updated_at", "") or "").strip(),
+        )
         features.append(
             MarketFeature(
                 market_id=snap.market_id,
                 token_id=snap.token_id,
+                market_slug=str(market.get("slug", "") or "").strip(),
+                question=question,
+                rules_text=rules_text,
+                resolution_source=resolution_source,
+                end_date=end_date,
+                event_id=str(market.get("event_id", "") or "").strip(),
+                event_slug=str(market.get("event_slug", "") or "").strip(),
+                event_title=str(market.get("event_title", "") or "").strip(),
+                neg_risk=_to_bool(market.get("neg_risk", False)),
+                neg_risk_augmented=_to_bool(market.get("neg_risk_augmented", False)),
+                rules_hash=snapshot.rules_hash,
+                rules_snapshot_ts=snapshot.rules_snapshot_ts,
+                source_type=snapshot.source_type,
+                clarification_seen=snapshot.clarification_seen,
+                revised_data_sensitive=snapshot.revised_data_sensitive,
+                late_resolution_source_exposure=snapshot.late_resolution_source_exposure,
                 reference_price=snap.reference_price,
                 volume=snap.volume,
                 oracle_lag_seconds=snap.oracle_lag_seconds,

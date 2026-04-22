@@ -104,3 +104,29 @@ def test_generate_hypotheses_emits_direction_and_signal_strength_when_inferable(
     assert row["liquidity_score"] == 0.6
     assert row["volume"] == 15000
     assert 0.0 < row["signal_strength"] <= 1.0
+
+
+def test_generate_hypotheses_propagates_rules_snapshot_metadata() -> None:
+    out = generate_hypotheses(
+        [
+            MarketFeature(
+                market_id="m-sem",
+                oracle_lag_seconds=180,
+                rules_hash="abc123",
+                rules_snapshot_ts="2026-04-22T08:11:00Z",
+                source_type="official",
+                clarification_seen=True,
+                revised_data_sensitive=False,
+                late_resolution_source_exposure=True,
+            )
+        ]
+    )
+
+    assert len(out) == 1
+    row = out[0]
+    assert row["rules_hash"] == "abc123"
+    assert row["rules_snapshot_ts"] == "2026-04-22T08:11:00Z"
+    assert row["source_type"] == "official"
+    assert row["clarification_seen"] is True
+    assert row["revised_data_sensitive"] is False
+    assert row["late_resolution_source_exposure"] is True

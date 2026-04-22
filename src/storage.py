@@ -26,6 +26,12 @@ class DecisionJournalEntry:
     liquidity_score: float = 0.0
     volume: float = 0.0
     decision_ts: float = 0.0
+    rules_hash: str = ""
+    rules_snapshot_ts: str = ""
+    source_type: str = "missing"
+    clarification_seen: bool = False
+    revised_data_sensitive: bool = False
+    late_resolution_source_exposure: bool = False
 
 
 @dataclass(slots=True)
@@ -129,6 +135,12 @@ class JsonlStorage:
                 liquidity_score=float(row.get("liquidity_score", 0.0) or 0.0),
                 volume=float(row.get("volume", 0.0) or 0.0),
                 decision_ts=float(row.get("decision_ts", 0.0) or 0.0),
+                rules_hash=str(row.get("rules_hash", "")),
+                rules_snapshot_ts=str(row.get("rules_snapshot_ts", "")),
+                source_type=str(row.get("source_type", "missing")),
+                clarification_seen=bool(row.get("clarification_seen", False)),
+                revised_data_sensitive=bool(row.get("revised_data_sensitive", False)),
+                late_resolution_source_exposure=bool(row.get("late_resolution_source_exposure", False)),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue

@@ -40,6 +40,12 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
             "signal_strength": 0.73,
             "liquidity_score": 0.55,
             "volume": 4321,
+            "rules_hash": "abc123",
+            "rules_snapshot_ts": "2026-04-22T08:11:00Z",
+            "source_type": "official",
+            "clarification_seen": True,
+            "revised_data_sensitive": False,
+            "late_resolution_source_exposure": True,
             "rule": [],
         }
     ]
@@ -52,6 +58,12 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["signal_strength"] == "0.73"
     assert built[0].metadata["liquidity_score"] == "0.55"
     assert built[0].metadata["volume"] == "4321"
+    assert built[0].metadata["rules_hash"] == "abc123"
+    assert built[0].metadata["rules_snapshot_ts"] == "2026-04-22T08:11:00Z"
+    assert built[0].metadata["source_type"] == "official"
+    assert built[0].metadata["clarification_seen"] == "true"
+    assert built[0].metadata["revised_data_sensitive"] == "false"
+    assert built[0].metadata["late_resolution_source_exposure"] == "true"
 
 
 def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> None:
@@ -61,6 +73,12 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
                 "id": "spread-mr:m-safe",
                 "family": "spread_dislocation_mean_reversion",
                 "market_id": "m-safe",
+                "rules_hash": "abc123",
+                "rules_snapshot_ts": "2026-04-22T08:11:00Z",
+                "source_type": "official",
+                "clarification_seen": True,
+                "revised_data_sensitive": False,
+                "late_resolution_source_exposure": True,
                 "rule": [],
             }
         ]
@@ -98,6 +116,15 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["cycle_id"] == 42
     assert "regime_state" in payload
+
+    journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=42)
+    assert len(journal_rows) == 1
+    assert journal_rows[0].rules_hash == "abc123"
+    assert journal_rows[0].rules_snapshot_ts == "2026-04-22T08:11:00Z"
+    assert journal_rows[0].source_type == "official"
+    assert journal_rows[0].clarification_seen is True
+    assert journal_rows[0].revised_data_sensitive is False
+    assert journal_rows[0].late_resolution_source_exposure is True
 
 
 def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:

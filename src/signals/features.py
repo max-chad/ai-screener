@@ -6,6 +6,22 @@ from dataclasses import dataclass
 class MarketFeature:
     market_id: str
     token_id: str = ""
+    market_slug: str = ""
+    question: str = ""
+    rules_text: str = ""
+    resolution_source: str = ""
+    end_date: str = ""
+    event_id: str = ""
+    event_slug: str = ""
+    event_title: str = ""
+    neg_risk: bool = False
+    neg_risk_augmented: bool = False
+    rules_hash: str = ""
+    rules_snapshot_ts: str = ""
+    source_type: str = "missing"
+    clarification_seen: bool = False
+    revised_data_sensitive: bool = False
+    late_resolution_source_exposure: bool = False
     reference_price: float | None = None
     volume: float | None = None
     oracle_lag_seconds: float | None = None

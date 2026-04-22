@@ -12,6 +12,12 @@ class HypothesisRule:
     family: str
     market_id: str
     token_id: str
+    rules_hash: str
+    rules_snapshot_ts: str
+    source_type: str
+    clarification_seen: bool
+    revised_data_sensitive: bool
+    late_resolution_source_exposure: bool
     trade_side: str
     signal_strength: float
     reference_price: float
@@ -136,6 +142,12 @@ def _append_rule(
             family=family,
             market_id=feature.market_id,
             token_id=feature.token_id,
+            rules_hash=feature.rules_hash,
+            rules_snapshot_ts=feature.rules_snapshot_ts,
+            source_type=feature.source_type,
+            clarification_seen=feature.clarification_seen,
+            revised_data_sensitive=feature.revised_data_sensitive,
+            late_resolution_source_exposure=feature.late_resolution_source_exposure,
             trade_side=_infer_trade_side(family, feature),
             signal_strength=_signal_strength(family, feature, thresholds=thresholds),
             reference_price=float(feature.reference_price or 0.0),
@@ -292,6 +304,12 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "family": h.family,
             "market_id": h.market_id,
             "token_id": h.token_id,
+            "rules_hash": h.rules_hash,
+            "rules_snapshot_ts": h.rules_snapshot_ts,
+            "source_type": h.source_type,
+            "clarification_seen": h.clarification_seen,
+            "revised_data_sensitive": h.revised_data_sensitive,
+            "late_resolution_source_exposure": h.late_resolution_source_exposure,
             "trade_side": h.trade_side,
             "signal_strength": h.signal_strength,
             "reference_price": h.reference_price,

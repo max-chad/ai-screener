@@ -188,3 +188,31 @@ def test_parse_market_features_skips_empty_market_ids() -> None:
 
     assert len(features) == 1
     assert features[0].market_id == "m-good"
+
+
+def test_parse_market_features_derives_rules_snapshot_metadata() -> None:
+    features = parse_market_features(
+        [
+            {
+                "snapshot_ts": "2026-04-22T08:11:00Z",
+                "market": {
+                    "id": "m-semantic",
+                    "question": "Will CPI exceed 3% in April 2026?",
+                    "rules_text": "This market resolves according to the official BLS CPI release. Clarifications may be issued.",
+                    "resolution_source": "Official BLS CPI release",
+                    "end_date": "2026-05-13T12:30:00Z",
+                    "outcome_prices": ["0.5", "0.5"],
+                },
+                "midpoint": 0.5,
+                "spread": 0.01,
+            }
+        ]
+    )
+
+    assert len(features) == 1
+    feature = features[0]
+    assert feature.rules_hash
+    assert feature.rules_snapshot_ts == "2026-04-22T08:11:00Z"
+    assert feature.source_type == "official"
+    assert feature.clarification_seen is True
+    assert feature.late_resolution_source_exposure is True

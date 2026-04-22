@@ -28,6 +28,12 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 liquidity_score=0.7,
                 volume=15000.0,
                 decision_ts=1713340000.0,
+                rules_hash="abc123",
+                rules_snapshot_ts="2026-04-22T08:11:00Z",
+                source_type="official",
+                clarification_seen=True,
+                revised_data_sensitive=False,
+                late_resolution_source_exposure=True,
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -63,3 +69,9 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].liquidity_score == 0.7
     assert restored_cycle[0].volume == 15000.0
     assert restored_cycle[0].decision_ts == 1713340000.0
+    assert restored_cycle[0].rules_hash == "abc123"
+    assert restored_cycle[0].rules_snapshot_ts == "2026-04-22T08:11:00Z"
+    assert restored_cycle[0].source_type == "official"
+    assert restored_cycle[0].clarification_seen is True
+    assert restored_cycle[0].revised_data_sensitive is False
+    assert restored_cycle[0].late_resolution_source_exposure is True

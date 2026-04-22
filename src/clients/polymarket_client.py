@@ -25,6 +25,22 @@ def _to_list(value: Any) -> list[str]:
     return []
 
 
+def _first_non_empty(*values: Any) -> str:
+    for value in values:
+        normalized = str(value or "").strip()
+        if normalized:
+            return normalized
+    return ""
+
+
+def _to_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(slots=True)
 class PolymarketClient:
     gamma_base: str = "https://gamma-api.polymarket.com"
@@ -80,6 +96,26 @@ class PolymarketClient:
             "id": str(market.get("id", market.get("slug", ""))),
             "slug": str(market.get("slug", "")),
             "question": str(market.get("question", "")),
+            "rules_text": _first_non_empty(
+                market.get("rules_text"),
+                market.get("rules"),
+                market.get("description"),
+                market.get("descriptionMarkdown"),
+                market.get("resolutionCriteria"),
+                market.get("resolution_criteria"),
+            ),
+            "resolution_source": _first_non_empty(
+                market.get("resolutionSource"),
+                market.get("resolution_source"),
+                market.get("resolutionSourceName"),
+            ),
+            "end_date": _first_non_empty(market.get("endDate"), market.get("end_date")),
+            "event_id": _first_non_empty(market.get("eventId"), market.get("event_id")),
+            "event_slug": _first_non_empty(market.get("eventSlug"), market.get("event_slug")),
+            "event_title": _first_non_empty(market.get("eventTitle"), market.get("event_title")),
+            "updated_at": _first_non_empty(market.get("updatedAt"), market.get("updated_at")),
+            "neg_risk": _to_bool(market.get("negRisk", market.get("neg_risk", False))),
+            "neg_risk_augmented": _to_bool(market.get("negRiskAugmented", market.get("neg_risk_augmented", False))),
             "condition_id": str(market.get("conditionId", market.get("condition_id", ""))),
             "outcomes": outcomes,
             "outcome_prices": outcome_prices,
