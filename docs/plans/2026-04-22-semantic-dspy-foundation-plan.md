@@ -207,7 +207,7 @@ Completed increments already merged into the active semantic-foundation PR branc
 - deterministic forecast dataset reconstruction from decision journal history plus current scan prices via `src/forecast/dataset.py`,
 - multi-horizon forecast labels from journal history via `src/forecast/labels.py`,
 - dataset-coverage diagnostics via `src/forecast/coverage.py` (family/horizon counts, concentration warnings, sparse-slice detection),
-- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, dominant-market warnings, accepted-segment market rollups for top contributing markets, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, and cross-horizon family consistency rollups,
+- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, dominant-market warnings, accepted-segment market rollups for top contributing markets, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, and family robustness leaderboard diagnostics,
 - artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_dataset_horizon_counts`, `forecast_dataset_label_source_counts`, `forecast_eval`, `forecast_eval_by_horizon`, `forecast_eval_primary_horizon`, `forecast_coverage_*`, `forecast_scorecard_*`) without touching runtime promotion or live submit logic.
 
 Important implementation note:
@@ -215,11 +215,11 @@ Important implementation note:
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, accepted-segment market rollups, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, and cross-horizon family consistency rollups all exist, while runtime promotion and live submit decisions remain untouched.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, accepted-segment market rollups, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, and family robustness leaderboards all exist, while runtime promotion and live submit decisions remain untouched.
 
 ---
 
-## Immediate next execution slice — Wave 5 continuation: family robustness leaderboard diagnostics
+## Immediate next execution slice — Wave 5 continuation: family robustness trend diagnostics
 
 Files:
 - Modify: `src/forecast/scorecards.py`
@@ -227,14 +227,14 @@ Files:
 - Create/update tests: `tests/forecast/test_scorecards.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Rank families using the new consistency / evidence / recency diagnostics instead of looking at raw segment lists only.
-- Surface which families are robust enough to trust for further offline study and which remain too fragile.
+- Compare family leaderboard quality over full-history versus recent-history windows.
+- Surface which families are improving, decaying, or remaining stable across recent offline evidence.
 - Keep the whole layer deterministic, offline-only, and advisory.
 
 Required outputs for this slice:
-- leaderboard-style family rollups derived from scorecard consistency diagnostics
-- deterministic ranking of robust vs fragile families using existing scorecard metrics
-- summary fields for top robust families and top warning-prone families
+- recent-vs-full-history family leaderboard deltas
+- deterministic improving/decaying family flags derived from existing scorecard metrics
+- summary fields for top improving families and top decaying families
 
 Rules for this slice:
 - No live-submit path changes.
@@ -243,5 +243,5 @@ Rules for this slice:
 - Diagnostics must derive only from stored historical data.
 
 Exit criteria:
-- Artifacts can explain not only whether a family is consistent, but which families currently look strongest overall after accounting for robustness diagnostics.
-- Tests prove leaderboard ordering remains deterministic and neutral when few families are available.
+- Artifacts can explain not only which families are robust now, but whether they are getting stronger or weaker in recent evidence.
+- Tests prove trend diagnostics remain deterministic and neutral when historical windows are too small.
