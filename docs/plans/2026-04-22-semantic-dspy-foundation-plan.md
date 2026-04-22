@@ -207,7 +207,7 @@ Completed increments already merged into the active semantic-foundation PR branc
 - deterministic forecast dataset reconstruction from decision journal history plus current scan prices via `src/forecast/dataset.py`,
 - multi-horizon forecast labels from journal history via `src/forecast/labels.py`,
 - dataset-coverage diagnostics via `src/forecast/coverage.py` (family/horizon counts, concentration warnings, sparse-slice detection),
-- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, dominant-market warnings, accepted-segment market rollups for top contributing markets, and recency-aware stability diagnostics,
+- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, dominant-market warnings, accepted-segment market rollups for top contributing markets, recency-aware stability diagnostics, and label-source / evidence-quality diagnostics,
 - artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_dataset_horizon_counts`, `forecast_dataset_label_source_counts`, `forecast_eval`, `forecast_eval_by_horizon`, `forecast_eval_primary_horizon`, `forecast_coverage_*`, `forecast_scorecard_*`) without touching runtime promotion or live submit logic.
 
 Important implementation note:
@@ -215,11 +215,11 @@ Important implementation note:
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, accepted-segment market rollups, and recency-aware stability diagnostics all exist, while runtime promotion and live submit decisions remain untouched.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, accepted-segment market rollups, recency-aware stability diagnostics, and label-source / evidence-quality diagnostics all exist, while runtime promotion and live submit decisions remain untouched.
 
 ---
 
-## Immediate next execution slice — Wave 5 continuation: label-source and evidence-quality diagnostics inside scorecards
+## Immediate next execution slice — Wave 5 continuation: cross-horizon family consistency diagnostics
 
 Files:
 - Modify: `src/forecast/scorecards.py`
@@ -227,14 +227,14 @@ Files:
 - Create/update tests: `tests/forecast/test_scorecards.py`, `tests/test_run_cycle.py`
 
 Objective:
-- Surface how much each segment relies on high-quality future-journal labels versus weaker fallback label sources.
-- Make accepted segments easier to trust by exposing source-mix and evidence-quality warnings alongside recency / market rollups.
+- Compare family performance across neighboring horizons instead of judging each horizon slice in isolation.
+- Flag cases where a family looks strong at one horizon but collapses immediately at the next horizon.
 - Keep the whole layer deterministic, offline-only, and advisory.
 
 Required outputs for this slice:
-- per-scorecard label-source counts nested under family/horizon scorecards
-- deterministic warnings when accepted segments rely on fallback / weak label sources
-- summary fields showing which accepted segments are backed mostly by future-journal evidence
+- family-level cross-horizon rollups derived from existing scorecards
+- deterministic warnings for horizon inconsistency / single-horizon fragility
+- summary fields showing which families remain robust across multiple horizons
 
 Rules for this slice:
 - No live-submit path changes.
@@ -243,5 +243,5 @@ Rules for this slice:
 - Diagnostics must derive only from stored historical data.
 
 Exit criteria:
-- Artifacts can explain not only that a segment is strong, recent, and market-supported, but also whether the underlying labels are high quality.
-- Tests prove source-mix diagnostics remain deterministic and neutral when only one label source is available.
+- Artifacts can explain not only whether a single family/horizon segment looks good, but whether the family is stable across adjacent horizons.
+- Tests prove consistency diagnostics remain deterministic and neutral when only one horizon is available.
