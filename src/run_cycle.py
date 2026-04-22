@@ -409,6 +409,11 @@ def _build_hypotheses(
                     ),
                     "structural_pair_notional_hint": str(_safe_float(row.get("structural_pair_notional_hint", 0.0), 0.0)),
                     "structural_pair_cost_floor_bps": str(_safe_float(row.get("structural_pair_cost_floor_bps", 0.0), 0.0)),
+                    "structural_pair_executable_edge_bps": str(_safe_float(row.get("structural_pair_executable_edge_bps", 0.0), 0.0)),
+                    "structural_pair_viability_status": str(row.get("structural_pair_viability_status", "")),
+                    "structural_pair_viability_reasons": ",".join(
+                        str(token).strip() for token in row.get("structural_pair_viability_reasons", []) if str(token).strip()
+                    ),
                     "order_notional": "2",
                     "decision_ts": str(decision_ts),
                 },
@@ -854,6 +859,21 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "structural_pair_candidates": sum(
             1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_id", "")).strip()
         ),
+        "structural_pair_viability_counts": {
+            status: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("structural_pair_viability_status", "")).strip() == status
+            )
+            for status in sorted(
+                {
+                    str(row.get("structural_pair_viability_status", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_viability_status", "")).strip()
+                }
+            )
+        },
         "structural_opportunity_max_score": max(
             [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
             default=0.0,
@@ -891,6 +911,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 ],
                 "pair_notional_hint": _safe_float(row.get("structural_pair_notional_hint", 0.0), 0.0),
                 "pair_cost_floor_bps": _safe_float(row.get("structural_pair_cost_floor_bps", 0.0), 0.0),
+                "pair_executable_edge_bps": _safe_float(row.get("structural_pair_executable_edge_bps", 0.0), 0.0),
+                "pair_viability_status": str(row.get("structural_pair_viability_status", "")),
+                "pair_viability_reasons": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_viability_reasons", [])
+                    if str(token).strip()
+                ],
             }
             for row in sorted(
                 [

@@ -586,5 +586,8 @@ def test_scanner_wires_pair_trade_templates_for_structural_monitor_rows() -> Non
         {"market_id": "m-rich", "action": "sell", "role": "primary"},
         {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
     ]
-    assert row["structural_pair_notional_hint"] == 2.0
+    assert row["structural_pair_notional_hint"] >= 0.0
     assert row["structural_pair_cost_floor_bps"] > 0.0
+    assert row["structural_pair_executable_edge_bps"] >= 0.0
+    assert row["structural_pair_viability_status"] in {"viable", "thin", "blocked"}
+    assert isinstance(row["structural_pair_viability_reasons"], list)

@@ -72,6 +72,9 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 structural_leg_plan='[{"action":"sell","market_id":"m1","role":"primary"},{"action":"buy","market_id":"m2","role":"hedge"}]',
                 structural_pair_notional_hint=2.0,
                 structural_pair_cost_floor_bps=26.0,
+                structural_pair_executable_edge_bps=1048.0,
+                structural_pair_viability_status="viable",
+                structural_pair_viability_reasons="",
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -144,3 +147,6 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].structural_leg_plan == '[{"action":"sell","market_id":"m1","role":"primary"},{"action":"buy","market_id":"m2","role":"hedge"}]'
     assert restored_cycle[0].structural_pair_notional_hint == 2.0
     assert restored_cycle[0].structural_pair_cost_floor_bps == 26.0
+    assert restored_cycle[0].structural_pair_executable_edge_bps == 1048.0
+    assert restored_cycle[0].structural_pair_viability_status == "viable"
+    assert restored_cycle[0].structural_pair_viability_reasons == ""

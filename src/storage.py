@@ -70,6 +70,9 @@ class DecisionJournalEntry:
     structural_leg_plan: str = ""
     structural_pair_notional_hint: float = 0.0
     structural_pair_cost_floor_bps: float = 0.0
+    structural_pair_executable_edge_bps: float = 0.0
+    structural_pair_viability_status: str = ""
+    structural_pair_viability_reasons: str = ""
 
 
 @dataclass(slots=True)
@@ -217,6 +220,9 @@ class JsonlStorage:
                 structural_leg_plan=str(row.get("structural_leg_plan", "")),
                 structural_pair_notional_hint=float(row.get("structural_pair_notional_hint", 0.0) or 0.0),
                 structural_pair_cost_floor_bps=float(row.get("structural_pair_cost_floor_bps", 0.0) or 0.0),
+                structural_pair_executable_edge_bps=float(row.get("structural_pair_executable_edge_bps", 0.0) or 0.0),
+                structural_pair_viability_status=str(row.get("structural_pair_viability_status", "")),
+                structural_pair_viability_reasons=str(row.get("structural_pair_viability_reasons", "")),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue

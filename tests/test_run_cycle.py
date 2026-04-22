@@ -1428,6 +1428,9 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 ],
                 "structural_pair_notional_hint": 2.0,
                 "structural_pair_cost_floor_bps": 21.0,
+                "structural_pair_executable_edge_bps": 867.0,
+                "structural_pair_viability_status": "viable",
+                "structural_pair_viability_reasons": [],
                 "rule": [],
             }
         ]
@@ -1448,6 +1451,7 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
 
     assert summary["structural_trade_template_counts"] == {"sell_rich_buy_cheap": 1}
     assert summary["structural_pair_candidates"] == 1
+    assert summary["structural_pair_viability_counts"] == {"viable": 1}
     assert summary["structural_opportunity_top_candidates"] == [
         {
             "row_id": "structural_exact_equivalent_monitor:m-rich",
@@ -1468,5 +1472,8 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             ],
             "pair_notional_hint": 2.0,
             "pair_cost_floor_bps": 21.0,
+            "pair_executable_edge_bps": 867.0,
+            "pair_viability_status": "viable",
+            "pair_viability_reasons": [],
         }
     ]

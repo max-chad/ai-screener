@@ -288,6 +288,9 @@ def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivale
     ]
     assert rich_row["structural_pair_notional_hint"] == 2.0
     assert rich_row["structural_pair_cost_floor_bps"] == 21.0
+    assert rich_row["structural_pair_executable_edge_bps"] == 867.0
+    assert rich_row["structural_pair_viability_status"] == "viable"
+    assert rich_row["structural_pair_viability_reasons"] == []
     assert cheap_row["structural_trade_template"] == ""
     assert cheap_row["structural_net_edge_bps"] == 0.0
     assert cheap_row["structural_pair_id"] == ""
@@ -336,6 +339,9 @@ def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivale
     ]
     assert strict_row["structural_pair_notional_hint"] == 2.0
     assert strict_row["structural_pair_cost_floor_bps"] == 27.0
+    assert strict_row["structural_pair_executable_edge_bps"] == 1561.0
+    assert strict_row["structural_pair_viability_status"] == "viable"
+    assert strict_row["structural_pair_viability_reasons"] == []
     assert loose_row["structural_trade_template"] == ""
     assert loose_row["structural_net_edge_bps"] == 0.0
 
@@ -383,7 +389,80 @@ def test_generate_structural_monitor_rows_adds_sell_bundle_template_for_compleme
     ]
     assert cut_row["structural_pair_notional_hint"] == 2.0
     assert cut_row["structural_pair_cost_floor_bps"] == 21.0
+    assert cut_row["structural_pair_executable_edge_bps"] == 767.0
+    assert cut_row["structural_pair_viability_status"] == "viable"
+    assert cut_row["structural_pair_viability_reasons"] == []
     assert hold_row["structural_trade_template"] == "sell_complementary_bundle"
     assert hold_row["structural_net_edge_bps"] > 0.0
     assert hold_row["structural_pair_id"] == cut_row["structural_pair_id"]
     assert hold_row["structural_leg_plan"] == cut_row["structural_leg_plan"]
+
+
+
+def test_generate_structural_monitor_rows_marks_thin_and_blocked_pair_viability() -> None:
+    rows = generate_structural_monitor_rows(
+        [
+            MarketFeature(
+                market_id="m-thin-rich",
+                token_id="tok-thin-rich",
+                claim_cluster_id="semantic:thin",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-thin-cheap",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.61,
+                spread_bps=18.0,
+                volume=4800.0,
+                liquidity_score=0.52,
+            ),
+            MarketFeature(
+                market_id="m-thin-cheap",
+                token_id="tok-thin-cheap",
+                claim_cluster_id="semantic:thin",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-thin-rich",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.52,
+                spread_bps=16.0,
+                volume=5000.0,
+                liquidity_score=0.57,
+            ),
+            MarketFeature(
+                market_id="m-block-rich",
+                token_id="tok-block-rich",
+                claim_cluster_id="semantic:block",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-block-cheap",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.64,
+                spread_bps=24.0,
+                volume=2200.0,
+                liquidity_score=0.36,
+            ),
+            MarketFeature(
+                market_id="m-block-cheap",
+                token_id="tok-block-cheap",
+                claim_cluster_id="semantic:block",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-block-rich",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.53,
+                spread_bps=18.0,
+                volume=2600.0,
+                liquidity_score=0.44,
+            ),
+        ]
+    )
+    by_id = {row["id"]: row for row in rows}
+
+    thin_row = by_id["structural_exact_equivalent_monitor:m-thin-rich"]
+    blocked_row = by_id["structural_exact_equivalent_monitor:m-block-rich"]
+
+    assert thin_row["structural_pair_viability_status"] == "thin"
+    assert thin_row["structural_pair_notional_hint"] == 1.0
+    assert thin_row["structural_pair_executable_edge_bps"] == 854.0
+    assert thin_row["structural_pair_viability_reasons"] == ["liquidity_score_thin", "volume_thin"]
+
+    assert blocked_row["structural_pair_viability_status"] == "blocked"
+    assert blocked_row["structural_pair_notional_hint"] == 0.0
+    assert blocked_row["structural_pair_executable_edge_bps"] == 1046.0
+    assert blocked_row["structural_pair_viability_reasons"] == ["liquidity_score_too_low", "volume_too_low"]

@@ -139,6 +139,9 @@ class _StructuralOpportunityContext:
     leg_plan: tuple[dict[str, str], ...] = ()
     pair_notional_hint: float = 0.0
     pair_cost_floor_bps: float = 0.0
+    pair_executable_edge_bps: float = 0.0
+    pair_viability_status: str = ""
+    pair_viability_reasons: tuple[str, ...] = ()
 
 
 
@@ -516,6 +519,48 @@ def _pair_notional_hint(template: str) -> float:
 
 
 
+def _assess_pair_viability(
+    *,
+    template: str,
+    anchor_market_ids: tuple[str, ...],
+    current_feature: MarketFeature,
+    peer_feature: MarketFeature,
+    net_edge_bps: float,
+) -> tuple[float, float, str, tuple[str, ...]]:
+    if not template or len(anchor_market_ids) < 2:
+        return 0.0, 0.0, "", ()
+    leg_count = max(1, len(anchor_market_ids))
+    fee_floor_bps = 6.0 * leg_count
+    executable_edge_bps = round(max(0.0, net_edge_bps - fee_floor_bps), 3)
+    min_liquidity = min(
+        _safe_float(current_feature.liquidity_score, 0.0),
+        _safe_float(peer_feature.liquidity_score, 0.0),
+    )
+    min_volume = min(
+        _safe_float(current_feature.volume, 0.0),
+        _safe_float(peer_feature.volume, 0.0),
+    )
+    reasons: list[str] = []
+    if executable_edge_bps <= 0.0:
+        reasons.append("executable_edge_non_positive")
+    if min_liquidity < 0.4:
+        reasons.append("liquidity_score_too_low")
+    elif min_liquidity < 0.55:
+        reasons.append("liquidity_score_thin")
+    if min_volume < 3000.0:
+        reasons.append("volume_too_low")
+    elif min_volume < 6000.0:
+        reasons.append("volume_thin")
+
+    blocked_reasons = {"executable_edge_non_positive", "liquidity_score_too_low", "volume_too_low"}
+    if any(reason in blocked_reasons for reason in reasons):
+        return executable_edge_bps, 0.0, "blocked", tuple(reasons)
+    if reasons:
+        return executable_edge_bps, 1.0, "thin", tuple(reasons)
+    return executable_edge_bps, _pair_notional_hint(template), "viable", ()
+
+
+
 def _prefer_opportunity_candidate(
     current: _StructuralOpportunityContext,
     candidate: _StructuralOpportunityContext,
@@ -564,6 +609,15 @@ def _build_structural_opportunity(
             net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
             anchor_market_ids = tuple(sorted((feature.market_id, peer_id)))
             trade_template = "sell_complementary_bundle"
+            pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
+            leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+            executable_edge_bps, pair_notional_hint, pair_viability_status, pair_viability_reasons = _assess_pair_viability(
+                template=trade_template,
+                anchor_market_ids=anchor_market_ids,
+                current_feature=feature,
+                peer_feature=peer_feature,
+                net_edge_bps=net_edge_bps,
+            )
             candidate = _StructuralOpportunityContext(
                 gap_bps=gap_bps,
                 gap_peer_market_ids=(peer_id,),
@@ -573,10 +627,13 @@ def _build_structural_opportunity(
                 trade_template=trade_template,
                 anchor_market_ids=anchor_market_ids,
                 net_edge_bps=net_edge_bps,
-                pair_id=_build_structural_pair_id(trade_template, anchor_market_ids),
-                leg_plan=_build_structural_leg_plan(trade_template, anchor_market_ids),
-                pair_notional_hint=_pair_notional_hint(trade_template),
+                pair_id=pair_id,
+                leg_plan=leg_plan,
+                pair_notional_hint=pair_notional_hint,
                 pair_cost_floor_bps=execution_cost_bps,
+                pair_executable_edge_bps=executable_edge_bps,
+                pair_viability_status=pair_viability_status,
+                pair_viability_reasons=pair_viability_reasons,
             )
             best = _prefer_opportunity_candidate(best, candidate)
             continue
@@ -590,6 +647,15 @@ def _build_structural_opportunity(
             summary = "equivalent claim priced above peer" if relation_type == "exact_equivalent" else "near-equivalent claim priced above peer"
             trade_template = "sell_rich_buy_cheap"
             anchor_market_ids = (feature.market_id, peer_id)
+            pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
+            leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+            executable_edge_bps, pair_notional_hint, pair_viability_status, pair_viability_reasons = _assess_pair_viability(
+                template=trade_template,
+                anchor_market_ids=anchor_market_ids,
+                current_feature=feature,
+                peer_feature=peer_feature,
+                net_edge_bps=net_edge_bps,
+            )
             candidate = _StructuralOpportunityContext(
                 gap_bps=gap_bps,
                 gap_peer_market_ids=(peer_id,),
@@ -599,10 +665,13 @@ def _build_structural_opportunity(
                 trade_template=trade_template,
                 anchor_market_ids=anchor_market_ids,
                 net_edge_bps=net_edge_bps,
-                pair_id=_build_structural_pair_id(trade_template, anchor_market_ids),
-                leg_plan=_build_structural_leg_plan(trade_template, anchor_market_ids),
-                pair_notional_hint=_pair_notional_hint(trade_template),
+                pair_id=pair_id,
+                leg_plan=leg_plan,
+                pair_notional_hint=pair_notional_hint,
                 pair_cost_floor_bps=execution_cost_bps,
+                pair_executable_edge_bps=executable_edge_bps,
+                pair_viability_status=pair_viability_status,
+                pair_viability_reasons=pair_viability_reasons,
             )
             best = _prefer_opportunity_candidate(best, candidate)
             continue
@@ -636,6 +705,15 @@ def _build_structural_opportunity(
         net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
         trade_template = "sell_strict_buy_loose"
         anchor_market_ids = (feature.market_id, peer_id)
+        pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
+        leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
+        executable_edge_bps, pair_notional_hint, pair_viability_status, pair_viability_reasons = _assess_pair_viability(
+            template=trade_template,
+            anchor_market_ids=anchor_market_ids,
+            current_feature=feature,
+            peer_feature=peer_feature,
+            net_edge_bps=net_edge_bps,
+        )
         candidate = _StructuralOpportunityContext(
             gap_bps=gap_bps,
             gap_peer_market_ids=(peer_id,),
@@ -645,10 +723,13 @@ def _build_structural_opportunity(
             trade_template=trade_template,
             anchor_market_ids=anchor_market_ids,
             net_edge_bps=net_edge_bps,
-            pair_id=_build_structural_pair_id(trade_template, anchor_market_ids),
-            leg_plan=_build_structural_leg_plan(trade_template, anchor_market_ids),
-            pair_notional_hint=_pair_notional_hint(trade_template),
+            pair_id=pair_id,
+            leg_plan=leg_plan,
+            pair_notional_hint=pair_notional_hint,
             pair_cost_floor_bps=execution_cost_bps,
+            pair_executable_edge_bps=executable_edge_bps,
+            pair_viability_status=pair_viability_status,
+            pair_viability_reasons=pair_viability_reasons,
         )
         best = _prefer_opportunity_candidate(best, candidate)
     return best
@@ -769,6 +850,9 @@ def _append_monitor_row(
             "structural_leg_plan": [dict(leg) for leg in opportunity.leg_plan],
             "structural_pair_notional_hint": opportunity.pair_notional_hint,
             "structural_pair_cost_floor_bps": opportunity.pair_cost_floor_bps,
+            "structural_pair_executable_edge_bps": opportunity.pair_executable_edge_bps,
+            "structural_pair_viability_status": opportunity.pair_viability_status,
+            "structural_pair_viability_reasons": list(opportunity.pair_viability_reasons),
             "rule": {
                 "all": [
                     {"feature": "claim_relation_type", "op": "==", "value": relation_type},
