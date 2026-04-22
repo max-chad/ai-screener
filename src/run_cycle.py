@@ -419,6 +419,11 @@ def _build_hypotheses(
                     "structural_pair_fill_ratio": str(_safe_float(row.get("structural_pair_fill_ratio", 0.0), 0.0)),
                     "structural_pair_partial_fill_status": str(row.get("structural_pair_partial_fill_status", "")),
                     "structural_pair_recommended_notional": str(_safe_float(row.get("structural_pair_recommended_notional", 0.0), 0.0)),
+                    "structural_pair_composition_mode": str(row.get("structural_pair_composition_mode", "")),
+                    "structural_pair_composition_leg_count": str(int(_safe_float(row.get("structural_pair_composition_leg_count", 0.0), 0.0))),
+                    "structural_pair_composition_market_ids": ",".join(
+                        str(token).strip() for token in row.get("structural_pair_composition_market_ids", []) if str(token).strip()
+                    ),
                     "structural_pair_depth_asymmetry_ratio": str(_safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0)),
                     "structural_pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
                     "structural_pair_resize_driver_market_ids": ",".join(
@@ -965,6 +970,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 "pair_fill_ratio": _safe_float(row.get("structural_pair_fill_ratio", 0.0), 0.0),
                 "pair_partial_fill_status": str(row.get("structural_pair_partial_fill_status", "")),
                 "pair_recommended_notional": _safe_float(row.get("structural_pair_recommended_notional", 0.0), 0.0),
+                "pair_composition_mode": str(row.get("structural_pair_composition_mode", "")),
+                "pair_composition_leg_count": int(_safe_float(row.get("structural_pair_composition_leg_count", 0.0), 0.0)),
+                "pair_composition_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_composition_market_ids", [])
+                    if str(token).strip()
+                ],
                 "pair_depth_asymmetry_ratio": _safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
                 "pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
                 "pair_resize_driver_market_ids": [

@@ -426,6 +426,9 @@ def test_generate_structural_monitor_rows_adds_sell_bundle_template_for_compleme
     ]
     assert cut_row["structural_pair_notional_hint"] == 2.0
     assert cut_row["structural_pair_cost_floor_bps"] == 21.0
+    assert cut_row["structural_pair_composition_mode"] == "pair"
+    assert cut_row["structural_pair_composition_leg_count"] == 2
+    assert cut_row["structural_pair_composition_market_ids"] == ["m-cut", "m-hold"]
     assert cut_row["structural_pair_displayed_edge_bps"] == pytest.approx(800.0, abs=0.001)
     assert cut_row["structural_pair_effective_spread_bps"] == pytest.approx(10.5, abs=0.001)
     assert cut_row["structural_pair_slippage_reserve_bps"] > 0.0
@@ -443,6 +446,62 @@ def test_generate_structural_monitor_rows_adds_sell_bundle_template_for_compleme
     assert hold_row["structural_net_edge_bps"] > 0.0
     assert hold_row["structural_pair_id"] == cut_row["structural_pair_id"]
     assert hold_row["structural_leg_plan"] == cut_row["structural_leg_plan"]
+
+
+def test_generate_structural_monitor_rows_promotes_generalized_complementary_bundle() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-cut",
+                token_id="tok-cut",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed cut rates in June 2026?",
+                reference_price=0.62,
+                spread_bps=8.0,
+                volume=8000.0,
+                liquidity_score=0.9,
+                bid_depth_notional=22.0,
+            ),
+            MarketFeature(
+                market_id="m-hold",
+                token_id="tok-hold",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed hold rates in June 2026?",
+                reference_price=0.27,
+                spread_bps=8.0,
+                volume=8000.0,
+                liquidity_score=0.9,
+                bid_depth_notional=80.0,
+            ),
+            MarketFeature(
+                market_id="m-hike",
+                token_id="tok-hike",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed hike rates in June 2026?",
+                reference_price=0.21,
+                spread_bps=8.0,
+                volume=8000.0,
+                liquidity_score=0.9,
+                bid_depth_notional=90.0,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    by_id = {row["id"]: row for row in rows}
+    cut_row = by_id["structural_complementary_action_monitor:m-cut"]
+    hold_row = by_id["structural_complementary_action_monitor:m-hold"]
+
+    assert cut_row["structural_trade_template"] == "sell_complementary_bundle"
+    assert cut_row["structural_anchor_market_ids"] == ["m-cut", "m-hike", "m-hold"]
+    assert cut_row["structural_pair_id"] == "structural_pair:sell_complementary_bundle:m-cut:m-hike:m-hold"
+    assert cut_row["structural_pair_composition_mode"] == "generalized_bundle"
+    assert cut_row["structural_pair_composition_leg_count"] == 3
+    assert cut_row["structural_pair_composition_market_ids"] == ["m-cut", "m-hike", "m-hold"]
+    assert cut_row["structural_pair_displayed_edge_bps"] == pytest.approx(1000.0, abs=0.001)
+    assert cut_row["structural_pair_recommended_notional"] > 0.0
+    assert len(cut_row["structural_leg_plan"]) == 3
+    assert hold_row["structural_pair_id"] == cut_row["structural_pair_id"]
 
 
 
