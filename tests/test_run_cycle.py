@@ -1833,6 +1833,12 @@ def test_run_single_cycle_auto_allowlist_replaces_stale_slots_with_current_promo
 
     assert summary["auto_allowlist_markets"] == ["m-stale-a", "m-live"]
     assert summary["effective_allowed_markets"] == ["m-stale-a", "m-live"]
+    assert summary["auto_allowlist_candidate_top_markets"] == [
+        {"market_id": "m-stale-a", "cycle_hits": 3, "hypothesis_hits": 3},
+        {"market_id": "m-stale-b", "cycle_hits": 2, "hypothesis_hits": 2},
+    ]
+    assert summary["auto_allowlist_candidate_overlap_markets"] == ["m-stale-a"]
+    assert summary["auto_allowlist_candidate_overlap_count"] == 1
     assert summary["live_allowed"] == 1
     assert summary["live_block_reason_counts"] == {}
 

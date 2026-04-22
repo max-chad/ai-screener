@@ -168,26 +168,14 @@ def _merge_allowlists(static_markets: tuple[str, ...], auto_markets: tuple[str, 
     return tuple(merged)
 
 
-def _select_auto_allowlist_markets(
+def _rank_auto_allowlist_candidates(
     entries: list[Any],
     *,
-    limit: int,
     min_block_count: int,
     window_cycles: int,
-    tie_extension_limit: int = 0,
-    near_cutoff_delta: int = 0,
-    near_cutoff_limit: int = 0,
     preferred_families: tuple[str, ...] = (),
     excluded_markets: tuple[str, ...] = (),
-    current_promoted_markets: tuple[str, ...] = (),
-) -> tuple[str, ...]:
-    max_markets = max(0, int(limit))
-    if max_markets <= 0:
-        return ()
-
-    tie_extension = max(0, int(tie_extension_limit))
-    near_cutoff = max(0, int(near_cutoff_delta))
-    near_cutoff_extension_limit = max(0, int(near_cutoff_limit))
+) -> list[tuple[str, int, int, int, int, int]]:
     min_hits = max(1, int(min_block_count))
     preferred_family_set = {
         family.strip().lower()
@@ -197,11 +185,6 @@ def _select_auto_allowlist_markets(
     excluded_market_set = {
         str(market).strip()
         for market in excluded_markets
-        if str(market).strip()
-    }
-    current_promoted_market_set = {
-        str(market).strip()
-        for market in current_promoted_markets
         if str(market).strip()
     }
     trailing_cycles = max(0, int(window_cycles))
@@ -215,7 +198,7 @@ def _select_auto_allowlist_markets(
             }
         )
         if not cycle_ids:
-            return ()
+            return []
         eligible_cycles = set(cycle_ids[-trailing_cycles:])
 
     block_cycle_counts: Counter[str] = Counter()
@@ -284,6 +267,43 @@ def _select_auto_allowlist_markets(
         )
     else:
         ranked.sort(key=lambda item: (-item[1], -item[2], -item[3], item[0]))
+    return ranked
+
+
+
+def _select_auto_allowlist_markets(
+    entries: list[Any],
+    *,
+    limit: int,
+    min_block_count: int,
+    window_cycles: int,
+    tie_extension_limit: int = 0,
+    near_cutoff_delta: int = 0,
+    near_cutoff_limit: int = 0,
+    preferred_families: tuple[str, ...] = (),
+    excluded_markets: tuple[str, ...] = (),
+    current_promoted_markets: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    max_markets = max(0, int(limit))
+    if max_markets <= 0:
+        return ()
+
+    tie_extension = max(0, int(tie_extension_limit))
+    near_cutoff = max(0, int(near_cutoff_delta))
+    near_cutoff_extension_limit = max(0, int(near_cutoff_limit))
+    min_hits = max(1, int(min_block_count))
+    current_promoted_market_set = {
+        str(market).strip()
+        for market in current_promoted_markets
+        if str(market).strip()
+    }
+    ranked = _rank_auto_allowlist_candidates(
+        entries,
+        min_block_count=min_block_count,
+        window_cycles=window_cycles,
+        preferred_families=preferred_families,
+        excluded_markets=excluded_markets,
+    )
     if not ranked:
         return ()
 
@@ -1218,6 +1238,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         regime_metrics=runtime_regime_metrics,
         drift_metrics=runtime_drift_metrics,
     )
+    auto_allowlist_candidate_ranking = _rank_auto_allowlist_candidates(
+        historical_entries,
+        min_block_count=config.auto_allowlist_min_block_count,
+        window_cycles=config.auto_allowlist_window_cycles,
+        preferred_families=config.auto_allowlist_family_priority,
+        excluded_markets=config.allowed_markets,
+    )
     auto_allowlist_markets = _select_auto_allowlist_markets(
         historical_entries,
         limit=config.auto_allowlist_size,
@@ -1230,6 +1257,20 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         excluded_markets=config.allowed_markets,
         current_promoted_markets=current_promoted_markets,
     )
+    auto_allowlist_candidate_top_markets = [
+        {
+            "market_id": market_id,
+            "cycle_hits": cycle_hits,
+            "hypothesis_hits": hypothesis_hits,
+        }
+        for market_id, cycle_hits, _latest_cycle, hypothesis_hits, _preferred_cycle_hits, _preferred_hypothesis_hits in auto_allowlist_candidate_ranking[: len(auto_allowlist_markets)]
+    ]
+    auto_allowlist_market_set = set(auto_allowlist_markets)
+    auto_allowlist_candidate_overlap_markets = [
+        entry["market_id"]
+        for entry in auto_allowlist_candidate_top_markets
+        if entry["market_id"] in auto_allowlist_market_set
+    ]
     base_allowed_markets = _merge_allowlists(config.allowed_markets, auto_allowlist_markets)
     auto_allowlist_fail_closed = (
         config.auto_allowlist_size > 0
@@ -1730,6 +1771,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "auto_allowlist_near_cutoff_delta": config.auto_allowlist_near_cutoff_delta,
         "auto_allowlist_near_cutoff_limit": config.auto_allowlist_near_cutoff_limit,
         "auto_allowlist_family_priority": list(config.auto_allowlist_family_priority),
+        "auto_allowlist_candidate_top_markets": auto_allowlist_candidate_top_markets,
+        "auto_allowlist_candidate_overlap_markets": auto_allowlist_candidate_overlap_markets,
+        "auto_allowlist_candidate_overlap_count": len(auto_allowlist_candidate_overlap_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
         "allocator_candidates": len(allocation_metrics),
