@@ -46,6 +46,8 @@ def test_generate_structural_monitor_rows_uses_book_vwap_for_pair_telemetry() ->
     assert rich_row["structural_pair_fill_ratio"] == pytest.approx(1.0, abs=0.001)
     assert rich_row["structural_pair_partial_fill_status"] == "full"
     assert rich_row["structural_pair_capacity_bottleneck_market_ids"] == []
+    assert rich_row["structural_pair_recommended_notional"] == pytest.approx(18.87, abs=0.001)
+    assert rich_row["structural_pair_recommended_edge_bps"] > rich_row["structural_pair_executable_edge_bps"]
     assert rich_row["structural_pair_executable_edge_bps"] == pytest.approx(400.664, abs=0.01)
     assert rich_row["structural_pair_viability_status"] == "thin"
     assert "depth_capacity_thin" in rich_row["structural_pair_viability_reasons"]
@@ -92,4 +94,74 @@ def test_generate_structural_monitor_rows_marks_clipped_partial_fill_for_complem
     assert cut_row["structural_pair_unfilled_notional"] == pytest.approx(13.4, abs=0.001)
     assert cut_row["structural_pair_fill_ratio"] == pytest.approx(0.404, abs=0.001)
     assert cut_row["structural_pair_capacity_bottleneck_market_ids"] == ["m-cut"]
+    assert cut_row["structural_pair_recommended_notional"] == pytest.approx(9.1, abs=0.001)
+    assert cut_row["structural_pair_recommended_edge_bps"] == pytest.approx(355.561, abs=0.01)
     assert "pair_partial_fill_clipped" in cut_row["structural_pair_viability_reasons"]
+
+
+def test_generate_structural_monitor_rows_reranks_candidates_by_recommended_notional() -> None:
+    rows = generate_structural_monitor_rows(
+        [
+            MarketFeature(
+                market_id="m-rich-thin",
+                token_id="tok-rich-thin",
+                claim_cluster_id="semantic:claim-thin",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-cheap-thin",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.70,
+                spread_bps=8.0,
+                volume=9000.0,
+                liquidity_score=0.85,
+                bid_book_levels=((0.69, 20.0), (0.68, 20.0)),
+            ),
+            MarketFeature(
+                market_id="m-cheap-thin",
+                token_id="tok-cheap-thin",
+                claim_cluster_id="semantic:claim-thin",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-rich-thin",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.55,
+                spread_bps=8.0,
+                volume=9000.0,
+                liquidity_score=0.85,
+                ask_book_levels=((0.56, 5.0), (0.57, 4.0)),
+            ),
+            MarketFeature(
+                market_id="m-rich-solid",
+                token_id="tok-rich-solid",
+                claim_cluster_id="semantic:claim-solid",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-cheap-solid",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.63,
+                spread_bps=8.0,
+                volume=9000.0,
+                liquidity_score=0.9,
+                bid_book_levels=((0.62, 40.0), (0.61, 40.0)),
+            ),
+            MarketFeature(
+                market_id="m-cheap-solid",
+                token_id="tok-cheap-solid",
+                claim_cluster_id="semantic:claim-solid",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-rich-solid",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.54,
+                spread_bps=8.0,
+                volume=9000.0,
+                liquidity_score=0.9,
+                ask_book_levels=((0.55, 40.0), (0.56, 40.0)),
+            ),
+        ]
+    )
+    by_id = {row["id"]: row for row in rows}
+    thin_row = by_id["structural_exact_equivalent_monitor:m-rich-thin"]
+    solid_row = by_id["structural_exact_equivalent_monitor:m-rich-solid"]
+
+    assert thin_row["structural_net_edge_bps"] > solid_row["structural_net_edge_bps"]
+    assert thin_row["structural_pair_recommended_notional"] < solid_row["structural_pair_recommended_notional"]
+    assert thin_row["structural_opportunity_score"] < solid_row["structural_opportunity_score"]
+    assert solid_row["structural_opportunity_rank"] == 1
+    assert thin_row["structural_opportunity_rank"] == 2

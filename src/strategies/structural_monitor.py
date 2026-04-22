@@ -149,10 +149,12 @@ class _StructuralOpportunityContext:
     pair_unfilled_notional: float = 0.0
     pair_fill_ratio: float = 0.0
     pair_partial_fill_status: str = ""
+    pair_recommended_notional: float = 0.0
     pair_capacity_bottleneck_market_ids: tuple[str, ...] = ()
     pair_depth_capacity_notional: float = 0.0
     pair_depth_utilization: float = 0.0
     pair_executable_edge_bps: float = 0.0
+    pair_recommended_edge_bps: float = 0.0
     pair_viability_status: str = ""
     pair_viability_reasons: tuple[str, ...] = ()
     leg_fill_assumptions: tuple[dict[str, object], ...] = ()
@@ -495,10 +497,16 @@ def _compare_timeframe_strictness(left: _ClaimSignature, right: _ClaimSignature)
 
 
 
-def _score_from_net_edge(net_edge_bps: float) -> float:
-    if net_edge_bps <= 0.0:
+def _score_from_executable_capacity(
+    *,
+    recommended_edge_bps: float,
+    recommended_notional: float,
+    target_notional: float,
+) -> float:
+    if recommended_edge_bps <= 0.0 or recommended_notional <= 0.0 or target_notional <= 0.0:
         return 0.0
-    return round(min(0.99, net_edge_bps / 1000.0), 3)
+    size_ratio = min(1.0, recommended_notional / target_notional)
+    return round(min(0.99, (recommended_edge_bps / 1000.0) * size_ratio), 3)
 
 
 
@@ -561,10 +569,12 @@ def _assess_structural_arb(
         pair_unfilled_notional=assessment.unfilled_notional,
         pair_fill_ratio=assessment.fill_ratio,
         pair_partial_fill_status=assessment.partial_fill_status,
+        pair_recommended_notional=assessment.recommended_notional,
         pair_capacity_bottleneck_market_ids=assessment.capacity_bottleneck_market_ids,
         pair_depth_capacity_notional=assessment.depth_capacity_notional,
         pair_depth_utilization=assessment.depth_utilization,
         pair_executable_edge_bps=assessment.executable_edge_bps,
+        pair_recommended_edge_bps=assessment.recommended_edge_bps,
         pair_viability_status=assessment.viability_status,
         pair_viability_reasons=assessment.viability_reasons,
         leg_fill_assumptions=assessment.leg_fill_assumptions,
@@ -578,9 +588,13 @@ def _prefer_opportunity_candidate(
     current: _StructuralOpportunityContext,
     candidate: _StructuralOpportunityContext,
 ) -> _StructuralOpportunityContext:
-    if candidate.net_edge_bps > current.net_edge_bps:
+    if candidate.opportunity_score > current.opportunity_score:
         return candidate
-    if candidate.net_edge_bps < current.net_edge_bps:
+    if candidate.opportunity_score < current.opportunity_score:
+        return current
+    if candidate.pair_recommended_notional > current.pair_recommended_notional:
+        return candidate
+    if candidate.pair_recommended_notional < current.pair_recommended_notional:
         return current
     if candidate.gap_bps > current.gap_bps:
         return candidate
@@ -636,7 +650,11 @@ def _build_structural_opportunity(
                 gap_peer_market_ids=(peer_id,),
                 dislocation_case="complement_overround",
                 dislocation_summary="conflicting claims sum above 100%",
-                opportunity_score=_score_from_net_edge(net_edge_bps),
+                opportunity_score=_score_from_executable_capacity(
+                    recommended_edge_bps=arb.pair_recommended_edge_bps,
+                    recommended_notional=arb.pair_recommended_notional,
+                    target_notional=arb.pair_target_notional,
+                ),
                 trade_template=trade_template,
                 anchor_market_ids=anchor_market_ids,
                 net_edge_bps=net_edge_bps,
@@ -653,10 +671,12 @@ def _build_structural_opportunity(
                 pair_unfilled_notional=arb.pair_unfilled_notional,
                 pair_fill_ratio=arb.pair_fill_ratio,
                 pair_partial_fill_status=arb.pair_partial_fill_status,
+                pair_recommended_notional=arb.pair_recommended_notional,
                 pair_capacity_bottleneck_market_ids=arb.pair_capacity_bottleneck_market_ids,
                 pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
                 pair_depth_utilization=arb.pair_depth_utilization,
                 pair_executable_edge_bps=arb.pair_executable_edge_bps,
+                pair_recommended_edge_bps=arb.pair_recommended_edge_bps,
                 pair_viability_status=arb.pair_viability_status,
                 pair_viability_reasons=arb.pair_viability_reasons,
                 leg_fill_assumptions=arb.leg_fill_assumptions,
@@ -689,7 +709,11 @@ def _build_structural_opportunity(
                 gap_peer_market_ids=(peer_id,),
                 dislocation_case=case,
                 dislocation_summary=summary,
-                opportunity_score=_score_from_net_edge(net_edge_bps),
+                opportunity_score=_score_from_executable_capacity(
+                    recommended_edge_bps=arb.pair_recommended_edge_bps,
+                    recommended_notional=arb.pair_recommended_notional,
+                    target_notional=arb.pair_target_notional,
+                ),
                 trade_template=trade_template,
                 anchor_market_ids=anchor_market_ids,
                 net_edge_bps=net_edge_bps,
@@ -706,10 +730,12 @@ def _build_structural_opportunity(
                 pair_unfilled_notional=arb.pair_unfilled_notional,
                 pair_fill_ratio=arb.pair_fill_ratio,
                 pair_partial_fill_status=arb.pair_partial_fill_status,
+                pair_recommended_notional=arb.pair_recommended_notional,
                 pair_capacity_bottleneck_market_ids=arb.pair_capacity_bottleneck_market_ids,
                 pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
                 pair_depth_utilization=arb.pair_depth_utilization,
                 pair_executable_edge_bps=arb.pair_executable_edge_bps,
+                pair_recommended_edge_bps=arb.pair_recommended_edge_bps,
                 pair_viability_status=arb.pair_viability_status,
                 pair_viability_reasons=arb.pair_viability_reasons,
                 leg_fill_assumptions=arb.leg_fill_assumptions,
@@ -762,7 +788,11 @@ def _build_structural_opportunity(
             gap_peer_market_ids=(peer_id,),
             dislocation_case=case,
             dislocation_summary=summary,
-            opportunity_score=_score_from_net_edge(net_edge_bps),
+            opportunity_score=_score_from_executable_capacity(
+                recommended_edge_bps=arb.pair_recommended_edge_bps,
+                recommended_notional=arb.pair_recommended_notional,
+                target_notional=arb.pair_target_notional,
+            ),
             trade_template=trade_template,
             anchor_market_ids=anchor_market_ids,
             net_edge_bps=net_edge_bps,
@@ -779,10 +809,12 @@ def _build_structural_opportunity(
             pair_unfilled_notional=arb.pair_unfilled_notional,
             pair_fill_ratio=arb.pair_fill_ratio,
             pair_partial_fill_status=arb.pair_partial_fill_status,
+            pair_recommended_notional=arb.pair_recommended_notional,
             pair_capacity_bottleneck_market_ids=arb.pair_capacity_bottleneck_market_ids,
             pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
             pair_depth_utilization=arb.pair_depth_utilization,
             pair_executable_edge_bps=arb.pair_executable_edge_bps,
+            pair_recommended_edge_bps=arb.pair_recommended_edge_bps,
             pair_viability_status=arb.pair_viability_status,
             pair_viability_reasons=arb.pair_viability_reasons,
             leg_fill_assumptions=arb.leg_fill_assumptions,
@@ -917,10 +949,12 @@ def _append_monitor_row(
             "structural_pair_unfilled_notional": opportunity.pair_unfilled_notional,
             "structural_pair_fill_ratio": opportunity.pair_fill_ratio,
             "structural_pair_partial_fill_status": opportunity.pair_partial_fill_status,
+            "structural_pair_recommended_notional": opportunity.pair_recommended_notional,
             "structural_pair_capacity_bottleneck_market_ids": list(opportunity.pair_capacity_bottleneck_market_ids),
             "structural_pair_depth_capacity_notional": opportunity.pair_depth_capacity_notional,
             "structural_pair_depth_utilization": opportunity.pair_depth_utilization,
             "structural_pair_executable_edge_bps": opportunity.pair_executable_edge_bps,
+            "structural_pair_recommended_edge_bps": opportunity.pair_recommended_edge_bps,
             "structural_pair_viability_status": opportunity.pair_viability_status,
             "structural_pair_viability_reasons": list(opportunity.pair_viability_reasons),
             "structural_leg_fill_assumptions": [dict(leg) for leg in opportunity.leg_fill_assumptions],
@@ -942,6 +976,7 @@ def _apply_opportunity_ranks(rows: list[dict[str, object]]) -> None:
         [row for row in rows if _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0],
         key=lambda row: (
             -_safe_float(row.get("structural_opportunity_score", 0.0), 0.0),
+            -_safe_float(row.get("structural_pair_recommended_notional", 0.0), 0.0),
             -_safe_float(row.get("structural_net_edge_bps", 0.0), 0.0),
             str(row.get("id", "")),
         ),

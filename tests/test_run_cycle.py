@@ -113,6 +113,8 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
             "structural_pair_capacity_bottleneck_market_ids": ["m-peer"],
             "structural_pair_depth_capacity_notional": 80.0,
             "structural_pair_depth_utilization": 0.312,
+            "structural_pair_recommended_notional": 19.5,
+            "structural_pair_recommended_edge_bps": 203.4,
             "rule": [],
         }
     ]
@@ -136,6 +138,8 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
     assert built[0].metadata["structural_pair_capacity_bottleneck_market_ids"] == "m-peer"
     assert built[0].metadata["structural_pair_depth_capacity_notional"] == "80.0"
     assert built[0].metadata["structural_pair_depth_utilization"] == "0.312"
+    assert built[0].metadata["structural_pair_recommended_notional"] == "19.5"
+    assert built[0].metadata["structural_pair_recommended_edge_bps"] == "203.4"
 
 
 def test_build_hypotheses_propagates_semantic_risk_monitor_metadata_from_scan_rows() -> None:
@@ -1465,6 +1469,8 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 "structural_pair_depth_capacity_notional": 80.0,
                 "structural_pair_depth_utilization": 0.312,
                 "structural_pair_executable_edge_bps": 867.0,
+                "structural_pair_recommended_notional": 25.0,
+                "structural_pair_recommended_edge_bps": 867.0,
                 "structural_pair_viability_status": "viable",
                 "structural_pair_viability_reasons": [],
                 "structural_leg_fill_assumptions": [
@@ -1558,6 +1564,8 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             "pair_depth_capacity_notional": 80.0,
             "pair_depth_utilization": 0.312,
             "pair_executable_edge_bps": 867.0,
+            "pair_recommended_notional": 25.0,
+            "pair_recommended_edge_bps": 867.0,
             "pair_viability_status": "viable",
             "pair_viability_reasons": [],
             "simulated_edge_bps": 889.24,

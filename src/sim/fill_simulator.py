@@ -33,6 +33,7 @@ class StructuralFillSimulation:
     unfilled_notional: float = 0.0
     fill_ratio: float = 0.0
     partial_fill_status: str = ""
+    recommended_notional: float = 0.0
     capacity_bottleneck_market_ids: tuple[str, ...] = ()
     depth_capacity_notional: float = 0.0
     depth_utilization: float = 0.0
@@ -277,6 +278,25 @@ def _simulated_edge_bps(trade_template: str, leg_fills: tuple[SimulatedLegFill, 
     return 0.0
 
 
+def _recommended_pair_notional(
+    *,
+    target_notional: float,
+    executable_notional: float,
+    depth_capacity_notional: float,
+    depth_utilization: float,
+    partial_fill_status: str,
+) -> float:
+    if target_notional <= 0.0 or executable_notional <= 0.0:
+        return 0.0
+    if partial_fill_status == "blocked":
+        return 0.0
+    if partial_fill_status == "clipped":
+        return round(executable_notional, 3)
+    if depth_capacity_notional > 0.0 and math.isfinite(depth_utilization) and depth_utilization > 0.85:
+        return round(min(target_notional, depth_capacity_notional * 0.85), 3)
+    return round(target_notional, 3)
+
+
 def simulate_structural_pair_fill(
     *,
     pair_id: str,
@@ -321,6 +341,13 @@ def simulate_structural_pair_fill(
         partial_fill_status = "clipped"
     else:
         partial_fill_status = "full"
+    recommended_notional = _recommended_pair_notional(
+        target_notional=resolved_target_notional,
+        executable_notional=executable_notional,
+        depth_capacity_notional=depth_capacity_notional,
+        depth_utilization=depth_utilization,
+        partial_fill_status=partial_fill_status,
+    )
     capacity_bottleneck_market_ids = (
         tuple(
             sorted(
@@ -343,6 +370,7 @@ def simulate_structural_pair_fill(
         unfilled_notional=unfilled_notional,
         fill_ratio=fill_ratio,
         partial_fill_status=partial_fill_status,
+        recommended_notional=recommended_notional,
         capacity_bottleneck_market_ids=capacity_bottleneck_market_ids,
         depth_capacity_notional=round(depth_capacity_notional, 6),
         depth_utilization=round(depth_utilization, 6) if math.isfinite(depth_utilization) else float("inf"),

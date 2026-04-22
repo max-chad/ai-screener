@@ -45,6 +45,8 @@ def test_assess_structural_pair_computes_execution_aware_metrics() -> None:
     assert assessment.viability_status == "viable"
     assert assessment.viability_reasons == ()
     assert assessment.notional_hint == pytest.approx(2.0, abs=0.001)
+    assert assessment.recommended_notional == pytest.approx(50.0, abs=0.001)
+    assert assessment.recommended_edge_bps == pytest.approx(879.0, abs=0.001)
     assert assessment.fill_confidence == pytest.approx(1.0, abs=0.001)
     assert len(assessment.leg_fill_assumptions) == 2
 
@@ -128,6 +130,8 @@ def test_assess_structural_pair_uses_book_vwap_and_capacity_reasons() -> None:
     assert assessment.fill_ratio == pytest.approx(1.0, abs=0.001)
     assert assessment.partial_fill_status == "full"
     assert assessment.capacity_bottleneck_market_ids == ()
+    assert assessment.recommended_notional == pytest.approx(18.87, abs=0.001)
+    assert assessment.recommended_edge_bps > assessment.executable_edge_bps
     assert assessment.effective_spread_bps == pytest.approx(343.915, abs=0.001)
     assert assessment.slippage_reserve_bps == pytest.approx(143.421, abs=0.001)
     assert assessment.executable_edge_bps == pytest.approx(400.664, abs=0.01)
@@ -173,5 +177,7 @@ def test_assess_structural_pair_marks_clipped_partial_fill_as_thin() -> None:
     assert assessment.fill_ratio == pytest.approx(0.695, abs=0.001)
     assert assessment.partial_fill_status == "clipped"
     assert assessment.capacity_bottleneck_market_ids == ("m-cheap",)
+    assert assessment.recommended_notional == pytest.approx(13.9, abs=0.001)
+    assert assessment.recommended_edge_bps == pytest.approx(415.593, abs=0.01)
     assert assessment.viability_status == "thin"
     assert "pair_partial_fill_clipped" in assessment.viability_reasons

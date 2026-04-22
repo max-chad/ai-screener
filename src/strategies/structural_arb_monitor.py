@@ -15,6 +15,7 @@ class StructuralArbAssessment:
     unfilled_notional: float = 0.0
     fill_ratio: float = 0.0
     partial_fill_status: str = ""
+    recommended_notional: float = 0.0
     capacity_bottleneck_market_ids: tuple[str, ...] = ()
     depth_capacity_notional: float = 0.0
     depth_utilization: float = 0.0
@@ -23,6 +24,7 @@ class StructuralArbAssessment:
     slippage_reserve_bps: float = 0.0
     fee_floor_bps: float = 0.0
     executable_edge_bps: float = 0.0
+    recommended_edge_bps: float = 0.0
     simulated_edge_bps: float = 0.0
     fill_confidence: float = 0.0
     notional_hint: float = 0.0
@@ -58,6 +60,16 @@ def _serialize_leg_fill(leg: SimulatedLegFill) -> dict[str, object]:
     }
 
 
+def _execution_edge_bps(*, displayed_edge_bps: float, effective_spread_bps: float, slippage_reserve_bps: float, fee_floor_bps: float) -> float:
+    return round(
+        max(
+            0.0,
+            _safe_float(displayed_edge_bps, 0.0) - effective_spread_bps - slippage_reserve_bps - fee_floor_bps,
+        ),
+        3,
+    )
+
+
 def assess_structural_pair(
     *,
     pair_id: str,
@@ -81,15 +93,28 @@ def assess_structural_pair(
 
     leg_count = max(1, len(simulation.leg_fills))
     fee_floor_bps = round(6.0 * leg_count, 3)
-    executable_edge_bps = round(
-        max(
-            0.0,
-            _safe_float(displayed_edge_bps, 0.0)
-            - simulation.effective_spread_bps
-            - simulation.slippage_reserve_bps
-            - fee_floor_bps,
-        ),
-        3,
+    executable_edge_bps = _execution_edge_bps(
+        displayed_edge_bps=displayed_edge_bps,
+        effective_spread_bps=simulation.effective_spread_bps,
+        slippage_reserve_bps=simulation.slippage_reserve_bps,
+        fee_floor_bps=fee_floor_bps,
+    )
+    recommended_simulation = simulation
+    if simulation.recommended_notional > 0.0 and abs(simulation.recommended_notional - simulation.target_notional) > 0.01:
+        resized = simulate_structural_pair_fill(
+            pair_id=normalized_pair_id,
+            trade_template=trade_template,
+            leg_plan=leg_plan,
+            features_by_market=features_by_market,
+            target_notional=simulation.recommended_notional,
+        )
+        if resized.leg_fills:
+            recommended_simulation = resized
+    recommended_edge_bps = _execution_edge_bps(
+        displayed_edge_bps=displayed_edge_bps,
+        effective_spread_bps=recommended_simulation.effective_spread_bps,
+        slippage_reserve_bps=recommended_simulation.slippage_reserve_bps,
+        fee_floor_bps=fee_floor_bps,
     )
 
     min_liquidity = min(
@@ -156,6 +181,7 @@ def assess_structural_pair(
         unfilled_notional=simulation.unfilled_notional,
         fill_ratio=simulation.fill_ratio,
         partial_fill_status=simulation.partial_fill_status,
+        recommended_notional=simulation.recommended_notional,
         capacity_bottleneck_market_ids=simulation.capacity_bottleneck_market_ids,
         depth_capacity_notional=simulation.depth_capacity_notional,
         depth_utilization=simulation.depth_utilization,
@@ -164,6 +190,7 @@ def assess_structural_pair(
         slippage_reserve_bps=simulation.slippage_reserve_bps,
         fee_floor_bps=fee_floor_bps,
         executable_edge_bps=executable_edge_bps,
+        recommended_edge_bps=recommended_edge_bps,
         simulated_edge_bps=simulation.simulated_edge_bps,
         fill_confidence=simulation.fill_confidence,
         notional_hint=notional_hint,

@@ -194,6 +194,7 @@ def test_simulate_structural_pair_fill_uses_book_vwap_when_levels_are_available(
     assert simulation.fill_ratio == pytest.approx(1.0, abs=0.001)
     assert simulation.partial_fill_status == "full"
     assert simulation.capacity_bottleneck_market_ids == ()
+    assert simulation.recommended_notional == pytest.approx(18.87, abs=0.001)
     assert simulation.effective_spread_bps == pytest.approx(343.915, abs=0.001)
     assert simulation.slippage_reserve_bps == pytest.approx(143.421, abs=0.001)
     assert simulation.leg_fills[0].assumed_fill_price == pytest.approx(0.616162, abs=0.000001)
@@ -246,5 +247,6 @@ def test_simulate_structural_pair_fill_reports_clipped_basket_when_one_leg_is_sh
     assert simulation.fill_ratio == pytest.approx(0.695, abs=0.001)
     assert simulation.partial_fill_status == "clipped"
     assert simulation.capacity_bottleneck_market_ids == ("m-cheap",)
+    assert simulation.recommended_notional == pytest.approx(13.9, abs=0.001)
     assert simulation.leg_fills[1].filled_notional == pytest.approx(13.9, abs=0.001)
     assert simulation.leg_fills[1].unfilled_notional == pytest.approx(6.1, abs=0.001)
