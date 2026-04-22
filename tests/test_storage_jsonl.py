@@ -59,6 +59,12 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 semantic_risk_score=0.55,
                 semantic_risk_level="high",
                 semantic_risk_flags="clarification_seen,revised_data_sensitive",
+                structural_gap_bps=1100.0,
+                structural_gap_peer_market_ids="m2",
+                structural_dislocation_case="strict_threshold_overpriced",
+                structural_dislocation_summary="stricter threshold priced above looser threshold",
+                structural_opportunity_score=0.468,
+                structural_opportunity_rank=2,
             ),
             DecisionJournalEntry(
                 cycle_id=8,
@@ -118,3 +124,9 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].semantic_risk_score == 0.55
     assert restored_cycle[0].semantic_risk_level == "high"
     assert restored_cycle[0].semantic_risk_flags == "clarification_seen,revised_data_sensitive"
+    assert restored_cycle[0].structural_gap_bps == 1100.0
+    assert restored_cycle[0].structural_gap_peer_market_ids == "m2"
+    assert restored_cycle[0].structural_dislocation_case == "strict_threshold_overpriced"
+    assert restored_cycle[0].structural_dislocation_summary == "stricter threshold priced above looser threshold"
+    assert restored_cycle[0].structural_opportunity_score == 0.468
+    assert restored_cycle[0].structural_opportunity_rank == 2

@@ -57,6 +57,12 @@ class DecisionJournalEntry:
     semantic_risk_score: float = 0.0
     semantic_risk_level: str = ""
     semantic_risk_flags: str = ""
+    structural_gap_bps: float = 0.0
+    structural_gap_peer_market_ids: str = ""
+    structural_dislocation_case: str = ""
+    structural_dislocation_summary: str = ""
+    structural_opportunity_score: float = 0.0
+    structural_opportunity_rank: int = 0
 
 
 @dataclass(slots=True)
@@ -191,6 +197,12 @@ class JsonlStorage:
                 semantic_risk_score=float(row.get("semantic_risk_score", 0.0) or 0.0),
                 semantic_risk_level=str(row.get("semantic_risk_level", "")),
                 semantic_risk_flags=str(row.get("semantic_risk_flags", "")),
+                structural_gap_bps=float(row.get("structural_gap_bps", 0.0) or 0.0),
+                structural_gap_peer_market_ids=str(row.get("structural_gap_peer_market_ids", "")),
+                structural_dislocation_case=str(row.get("structural_dislocation_case", "")),
+                structural_dislocation_summary=str(row.get("structural_dislocation_summary", "")),
+                structural_opportunity_score=float(row.get("structural_opportunity_score", 0.0) or 0.0),
+                structural_opportunity_rank=int(row.get("structural_opportunity_rank", 0) or 0),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue

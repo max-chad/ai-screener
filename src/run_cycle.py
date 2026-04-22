@@ -775,6 +775,78 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 }
             )
         },
+        "structural_dislocation_case_counts": {
+            case: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("structural_dislocation_case", "")).strip() == case
+            )
+            for case in sorted(
+                {
+                    str(row.get("structural_dislocation_case", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False)) and str(row.get("structural_dislocation_case", "")).strip()
+                }
+            )
+        },
+        "structural_opportunity_candidates": sum(
+            1
+            for row in scanned
+            if bool(row.get("monitor_only", False))
+            and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
+        ),
+        "structural_opportunity_family_counts": {
+            family: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("family", "")).strip() == family
+                and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
+            )
+            for family in sorted(
+                {
+                    str(row.get("family", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
+                    and str(row.get("family", "")).strip()
+                }
+            )
+        },
+        "structural_opportunity_max_score": max(
+            [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
+            default=0.0,
+        ),
+        "structural_opportunity_top_candidates": [
+            {
+                "row_id": str(row.get("id", "")),
+                "market_id": str(row.get("market_id", "")),
+                "family": str(row.get("family", "")),
+                "score": _safe_float(row.get("structural_opportunity_score", 0.0), 0.0),
+                "gap_bps": _safe_float(row.get("structural_gap_bps", 0.0), 0.0),
+                "rank": int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)),
+                "case": str(row.get("structural_dislocation_case", "")),
+                "peer_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_gap_peer_market_ids", [])
+                    if str(token).strip()
+                ],
+            }
+            for row in sorted(
+                [
+                    row
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
+                ],
+                key=lambda row: (
+                    int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)) or 999999,
+                    -_safe_float(row.get("structural_opportunity_score", 0.0), 0.0),
+                    str(row.get("id", "")),
+                ),
+            )[:5]
+        ],
         "semantic_risk_monitor_rows": sum(
             1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("semantic_risk_type", "")).strip()
         ),

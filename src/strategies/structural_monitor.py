@@ -106,6 +106,13 @@ _RELATION_MONITOR_SIGNAL_BASE = {
 
 
 @dataclass(slots=True, frozen=True)
+class StructuralRelationContext:
+    claim_relation_count: int
+    claim_relation_peer_market_ids: tuple[str, ...]
+    claim_relation_types: tuple[str, ...]
+
+
+@dataclass(slots=True, frozen=True)
 class _ClaimSignature:
     actions: frozenset[str]
     comparators: frozenset[str]

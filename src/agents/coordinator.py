@@ -408,6 +408,12 @@ class Coordinator:
                         semantic_risk_score=_to_float(metadata.get("semantic_risk_score", 0.0), 0.0),
                         semantic_risk_level=str(metadata.get("semantic_risk_level", "")),
                         semantic_risk_flags=str(metadata.get("semantic_risk_flags", "")),
+                        structural_gap_bps=_to_float(metadata.get("structural_gap_bps", 0.0), 0.0),
+                        structural_gap_peer_market_ids=str(metadata.get("structural_gap_peer_market_ids", "")),
+                        structural_dislocation_case=str(metadata.get("structural_dislocation_case", "")),
+                        structural_dislocation_summary=str(metadata.get("structural_dislocation_summary", "")),
+                        structural_opportunity_score=_to_float(metadata.get("structural_opportunity_score", 0.0), 0.0),
+                        structural_opportunity_rank=int(_to_float(metadata.get("structural_opportunity_rank", 0.0), 0.0)),
                     )
                 )
             self.storage.save_decision_journal(journal_entries)
