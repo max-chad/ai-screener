@@ -25,20 +25,30 @@ def _to_list(value: Any) -> list[str]:
     return []
 
 
+def _clean_text(value: Any) -> str:
+    return str(value or "").strip()
+
+
 def _first_non_empty(*values: Any) -> str:
     for value in values:
-        normalized = str(value or "").strip()
+        normalized = _clean_text(value)
         if normalized:
             return normalized
     return ""
 
 
-def _to_bool(value: Any) -> bool:
+def _to_bool(value: Any, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
         return bool(value)
-    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "y", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "n", "off", ""}:
+            return False
+    return default
 
 
 @dataclass(slots=True)
@@ -92,6 +102,23 @@ class PolymarketClient:
         outcomes = _to_list(market.get("outcomes", market.get("outcome_names", [])))
         outcome_prices = _to_list(market.get("outcomePrices", market.get("outcome_prices", [])))
         clob_token_ids = _to_list(market.get("clobTokenIds", market.get("clob_token_ids", [])))
+        events = market.get("events") if isinstance(market.get("events"), list) else []
+        primary_event = next((row for row in events if isinstance(row, dict)), {})
+
+        neg_risk_value = market.get("negRisk")
+        if neg_risk_value is None:
+            neg_risk_value = market.get("neg_risk")
+        if neg_risk_value is None:
+            neg_risk_value = primary_event.get("negRisk", primary_event.get("neg_risk"))
+
+        neg_risk_augmented_value = market.get("negRiskAugmented")
+        if neg_risk_augmented_value is None:
+            neg_risk_augmented_value = market.get("neg_risk_augmented")
+        if neg_risk_augmented_value is None:
+            neg_risk_augmented_value = primary_event.get(
+                "negRiskAugmented", primary_event.get("neg_risk_augmented")
+            )
+
         return {
             "id": str(market.get("id", market.get("slug", ""))),
             "slug": str(market.get("slug", "")),
@@ -103,19 +130,54 @@ class PolymarketClient:
                 market.get("descriptionMarkdown"),
                 market.get("resolutionCriteria"),
                 market.get("resolution_criteria"),
+                primary_event.get("description"),
+                primary_event.get("rules"),
+                primary_event.get("descriptionMarkdown"),
+                primary_event.get("resolutionCriteria"),
+                primary_event.get("resolution_criteria"),
             ),
             "resolution_source": _first_non_empty(
                 market.get("resolutionSource"),
                 market.get("resolution_source"),
                 market.get("resolutionSourceName"),
+                primary_event.get("resolutionSource"),
+                primary_event.get("resolution_source"),
+                primary_event.get("resolutionSourceName"),
             ),
-            "end_date": _first_non_empty(market.get("endDate"), market.get("end_date")),
-            "event_id": _first_non_empty(market.get("eventId"), market.get("event_id")),
-            "event_slug": _first_non_empty(market.get("eventSlug"), market.get("event_slug")),
-            "event_title": _first_non_empty(market.get("eventTitle"), market.get("event_title")),
-            "updated_at": _first_non_empty(market.get("updatedAt"), market.get("updated_at")),
-            "neg_risk": _to_bool(market.get("negRisk", market.get("neg_risk", False))),
-            "neg_risk_augmented": _to_bool(market.get("negRiskAugmented", market.get("neg_risk_augmented", False))),
+            "end_date": _first_non_empty(
+                market.get("endDate"),
+                market.get("end_date"),
+                primary_event.get("endDate"),
+                primary_event.get("end_date"),
+            ),
+            "event_id": _first_non_empty(
+                market.get("eventId"),
+                market.get("event_id"),
+                primary_event.get("id"),
+                primary_event.get("eventId"),
+                primary_event.get("event_id"),
+            ),
+            "event_slug": _first_non_empty(
+                market.get("eventSlug"),
+                market.get("event_slug"),
+                primary_event.get("slug"),
+                primary_event.get("eventSlug"),
+                primary_event.get("event_slug"),
+            ),
+            "event_title": _first_non_empty(
+                market.get("eventTitle"),
+                market.get("event_title"),
+                primary_event.get("title"),
+                primary_event.get("name"),
+            ),
+            "updated_at": _first_non_empty(
+                market.get("updatedAt"),
+                market.get("updated_at"),
+                primary_event.get("updatedAt"),
+                primary_event.get("updated_at"),
+            ),
+            "neg_risk": _to_bool(neg_risk_value, default=False),
+            "neg_risk_augmented": _to_bool(neg_risk_augmented_value, default=False),
             "condition_id": str(market.get("conditionId", market.get("condition_id", ""))),
             "outcomes": outcomes,
             "outcome_prices": outcome_prices,

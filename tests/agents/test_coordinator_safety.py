@@ -132,3 +132,35 @@ def test_coordinator_blocks_live_path_when_direction_is_uninferred() -> None:
     assert len(record.live_decisions) == 1
     assert record.live_decisions[0].allowed is False
     assert record.live_decisions[0].reasons == ("direction_uninferred",)
+
+
+
+def test_coordinator_never_promotes_monitor_only_hypothesis_even_with_lower_promote_threshold() -> None:
+    seed = (
+        Hypothesis(
+            hypothesis_id="h-monitor-only",
+            title="monitor only structural row",
+            rationale="should never promote",
+            confidence=0.79,
+            metadata={
+                "market_id": "m-safe",
+                "order_notional": "20",
+                "trade_side": "buy",
+                "monitor_only": "true",
+            },
+        ),
+    )
+
+    coordinator = Coordinator(
+        discovery_agent=DiscoveryAgent(seed_hypotheses=seed),
+        validation_agent=ValidationAgent(policy=ValidationPolicy(promote_threshold=0.75, monitor_threshold=0.5)),
+        live_safety_config=LiveSafetyConfig(enabled=True, kill_switch=False, allowed_markets=("m-safe",), max_order_notional=100.0),
+    )
+
+    record = coordinator.run_cycle(cycle_id=1)
+
+    assert record.promoted == ()
+    assert len(record.monitored) == 1
+    assert record.governance_decisions[0].decision == "monitor"
+    assert record.live_decisions == ()
+    assert record.decision_traces[0].validation_decision == "monitor"
