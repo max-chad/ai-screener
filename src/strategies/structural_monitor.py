@@ -8,7 +8,10 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 
 from src.signals.features import MarketFeature
-from src.strategies.structural_arb_monitor import assess_structural_pair
+from src.strategies.structural_arb_monitor import (
+    compare_structural_assessments,
+    assess_structural_pair,
+)
 
 _ACTION_GROUP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("win", re.compile(r"\b(win|wins|won|victory|victorious|elected|re-elected|reelected)\b")),
@@ -159,6 +162,19 @@ class _StructuralOpportunityContext:
     pair_excluded_market_ids: tuple[str, ...] = ()
     pair_selection_reason: str = ""
     pair_admissible_combination_count: int = 0
+    pair_comparison_mode: str = ""
+    pair_comparison_reference_market_ids: tuple[str, ...] = ()
+    pair_comparison_reference_leg_count: int = 0
+    pair_comparison_reference_partial_fill_status: str = ""
+    pair_comparison_reference_viability_status: str = ""
+    pair_comparison_reference_score: float = 0.0
+    pair_comparison_reference_recommended_notional: float = 0.0
+    pair_comparison_reference_recommended_edge_bps: float = 0.0
+    pair_comparison_score_delta: float = 0.0
+    pair_comparison_recommended_notional_delta: float = 0.0
+    pair_comparison_recommended_edge_bps_delta: float = 0.0
+    pair_comparison_degraded_market_ids: tuple[str, ...] = ()
+    pair_comparison_reasons: tuple[str, ...] = ()
     pair_depth_asymmetry_ratio: float = 0.0
     pair_resize_driver: str = ""
     pair_resize_driver_market_ids: tuple[str, ...] = ()
@@ -669,6 +685,19 @@ def _pair_assessment_context(
             search_market_ids=normalized_search_market_ids,
         ),
         "pair_admissible_combination_count": max(0, int(admissible_combination_count)),
+        "pair_comparison_mode": arb.pair_comparison_mode,
+        "pair_comparison_reference_market_ids": arb.pair_comparison_reference_market_ids,
+        "pair_comparison_reference_leg_count": arb.pair_comparison_reference_leg_count,
+        "pair_comparison_reference_partial_fill_status": arb.pair_comparison_reference_partial_fill_status,
+        "pair_comparison_reference_viability_status": arb.pair_comparison_reference_viability_status,
+        "pair_comparison_reference_score": arb.pair_comparison_reference_score,
+        "pair_comparison_reference_recommended_notional": arb.pair_comparison_reference_recommended_notional,
+        "pair_comparison_reference_recommended_edge_bps": arb.pair_comparison_reference_recommended_edge_bps,
+        "pair_comparison_score_delta": arb.pair_comparison_score_delta,
+        "pair_comparison_recommended_notional_delta": arb.pair_comparison_recommended_notional_delta,
+        "pair_comparison_recommended_edge_bps_delta": arb.pair_comparison_recommended_edge_bps_delta,
+        "pair_comparison_degraded_market_ids": arb.pair_comparison_degraded_market_ids,
+        "pair_comparison_reasons": arb.pair_comparison_reasons,
         "pair_depth_asymmetry_ratio": arb.pair_depth_asymmetry_ratio,
         "pair_resize_driver": arb.pair_resize_driver,
         "pair_resize_driver_market_ids": arb.pair_resize_driver_market_ids,
@@ -698,7 +727,7 @@ def _assess_structural_arb(
     displayed_edge_bps: float,
     leg_plan: tuple[dict[str, str], ...],
     features_by_market: dict[str, MarketFeature],
-) -> _StructuralOpportunityContext:
+) -> tuple[_StructuralOpportunityContext, object]:
     assessment = assess_structural_pair(
         pair_id=pair_id,
         trade_template=trade_template,
@@ -706,31 +735,34 @@ def _assess_structural_arb(
         leg_plan=leg_plan,
         features_by_market=features_by_market,
     )
-    return _StructuralOpportunityContext(
-        pair_notional_hint=assessment.notional_hint,
-        pair_displayed_edge_bps=assessment.displayed_edge_bps,
-        pair_effective_spread_bps=assessment.effective_spread_bps,
-        pair_slippage_reserve_bps=assessment.slippage_reserve_bps,
-        pair_fee_floor_bps=assessment.fee_floor_bps,
-        pair_target_notional=assessment.target_notional,
-        pair_executable_notional=assessment.executable_notional,
-        pair_unfilled_notional=assessment.unfilled_notional,
-        pair_fill_ratio=assessment.fill_ratio,
-        pair_partial_fill_status=assessment.partial_fill_status,
-        pair_recommended_notional=assessment.recommended_notional,
-        pair_depth_asymmetry_ratio=assessment.depth_asymmetry_ratio,
-        pair_resize_driver=assessment.resize_driver,
-        pair_resize_driver_market_ids=assessment.resize_driver_market_ids,
-        pair_capacity_bottleneck_market_ids=assessment.capacity_bottleneck_market_ids,
-        pair_depth_capacity_notional=assessment.depth_capacity_notional,
-        pair_depth_utilization=assessment.depth_utilization,
-        pair_executable_edge_bps=assessment.executable_edge_bps,
-        pair_recommended_edge_bps=assessment.recommended_edge_bps,
-        pair_viability_status=assessment.viability_status,
-        pair_viability_reasons=assessment.viability_reasons,
-        leg_fill_assumptions=assessment.leg_fill_assumptions,
-        pair_fill_confidence=assessment.fill_confidence,
-        pair_simulated_edge_bps=assessment.simulated_edge_bps,
+    return (
+        _StructuralOpportunityContext(
+            pair_notional_hint=assessment.notional_hint,
+            pair_displayed_edge_bps=assessment.displayed_edge_bps,
+            pair_effective_spread_bps=assessment.effective_spread_bps,
+            pair_slippage_reserve_bps=assessment.slippage_reserve_bps,
+            pair_fee_floor_bps=assessment.fee_floor_bps,
+            pair_target_notional=assessment.target_notional,
+            pair_executable_notional=assessment.executable_notional,
+            pair_unfilled_notional=assessment.unfilled_notional,
+            pair_fill_ratio=assessment.fill_ratio,
+            pair_partial_fill_status=assessment.partial_fill_status,
+            pair_recommended_notional=assessment.recommended_notional,
+            pair_depth_asymmetry_ratio=assessment.depth_asymmetry_ratio,
+            pair_resize_driver=assessment.resize_driver,
+            pair_resize_driver_market_ids=assessment.resize_driver_market_ids,
+            pair_capacity_bottleneck_market_ids=assessment.capacity_bottleneck_market_ids,
+            pair_depth_capacity_notional=assessment.depth_capacity_notional,
+            pair_depth_utilization=assessment.depth_utilization,
+            pair_executable_edge_bps=assessment.executable_edge_bps,
+            pair_recommended_edge_bps=assessment.recommended_edge_bps,
+            pair_viability_status=assessment.viability_status,
+            pair_viability_reasons=assessment.viability_reasons,
+            leg_fill_assumptions=assessment.leg_fill_assumptions,
+            pair_fill_confidence=assessment.fill_confidence,
+            pair_simulated_edge_bps=assessment.simulated_edge_bps,
+        ),
+        assessment,
     )
 
 
@@ -757,6 +789,42 @@ def _prefer_opportunity_candidate(
 
 
 
+def _with_reference_bundle_comparison(
+    *,
+    selected: _StructuralOpportunityContext,
+    selected_assessment: _StructuralOpportunityContext,
+    reference: _StructuralOpportunityContext,
+    reference_assessment: _StructuralOpportunityContext,
+) -> _StructuralOpportunityContext:
+    comparison = compare_structural_assessments(
+        selected_market_ids=selected.anchor_market_ids,
+        selected_score=selected.opportunity_score,
+        selected=selected_assessment,
+        reference_market_ids=reference.anchor_market_ids,
+        reference_score=reference.opportunity_score,
+        reference=reference_assessment,
+    )
+    if not comparison.mode:
+        return selected
+    return replace(
+        selected,
+        pair_comparison_mode=comparison.mode,
+        pair_comparison_reference_market_ids=comparison.reference_market_ids,
+        pair_comparison_reference_leg_count=comparison.reference_leg_count,
+        pair_comparison_reference_partial_fill_status=comparison.reference_partial_fill_status,
+        pair_comparison_reference_viability_status=comparison.reference_viability_status,
+        pair_comparison_reference_score=comparison.reference_score,
+        pair_comparison_reference_recommended_notional=comparison.reference_recommended_notional,
+        pair_comparison_reference_recommended_edge_bps=comparison.reference_recommended_edge_bps,
+        pair_comparison_score_delta=comparison.score_delta,
+        pair_comparison_recommended_notional_delta=comparison.recommended_notional_delta,
+        pair_comparison_recommended_edge_bps_delta=comparison.recommended_edge_bps_delta,
+        pair_comparison_degraded_market_ids=comparison.degraded_market_ids,
+        pair_comparison_reasons=comparison.reasons,
+    )
+
+
+
 def _build_structural_opportunity(
     feature: MarketFeature,
     *,
@@ -778,6 +846,8 @@ def _build_structural_opportunity(
             peer_ids=peer_ids,
             relation_type_peers_by_market=relation_type_peers_by_market,
         )
+        candidates_by_anchor_market_ids: dict[tuple[str, ...], _StructuralOpportunityContext] = {}
+        assessments_by_anchor_market_ids: dict[tuple[str, ...], object] = {}
         for anchor_market_ids in admissible_bundle_market_ids:
             bundle_features = [features_by_market.get(market_id) for market_id in anchor_market_ids]
             if any(bundle_feature is None for bundle_feature in bundle_features):
@@ -798,7 +868,7 @@ def _build_structural_opportunity(
             trade_template = "sell_complementary_bundle"
             pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
             leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
-            arb = _assess_structural_arb(
+            arb, assessment = _assess_structural_arb(
                 pair_id=pair_id,
                 trade_template=trade_template,
                 displayed_edge_bps=gap_bps,
@@ -833,7 +903,25 @@ def _build_structural_opportunity(
                     admissible_combination_count=len(admissible_bundle_market_ids),
                 ),
             )
+            candidates_by_anchor_market_ids[anchor_market_ids] = candidate
+            assessments_by_anchor_market_ids[anchor_market_ids] = assessment
             best = _prefer_opportunity_candidate(best, candidate)
+        full_bundle_candidate = candidates_by_anchor_market_ids.get(search_market_ids)
+        full_bundle_assessment = assessments_by_anchor_market_ids.get(search_market_ids)
+        selected_assessment = assessments_by_anchor_market_ids.get(best.anchor_market_ids)
+        if (
+            full_bundle_candidate is not None
+            and full_bundle_assessment is not None
+            and selected_assessment is not None
+            and best.anchor_market_ids != search_market_ids
+            and len(search_market_ids) > len(best.anchor_market_ids)
+        ):
+            best = _with_reference_bundle_comparison(
+                selected=best,
+                selected_assessment=selected_assessment,
+                reference=full_bundle_candidate,
+                reference_assessment=full_bundle_assessment,
+            )
         return best
     for peer_id in peer_ids:
         peer_feature = features_by_market.get(peer_id)
@@ -853,7 +941,7 @@ def _build_structural_opportunity(
             trade_template = "sell_complementary_bundle"
             pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
             leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
-            arb = _assess_structural_arb(
+            arb, _ = _assess_structural_arb(
                 pair_id=pair_id,
                 trade_template=trade_template,
                 displayed_edge_bps=gap_bps,
@@ -898,7 +986,7 @@ def _build_structural_opportunity(
             anchor_market_ids = (feature.market_id, peer_id)
             pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
             leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
-            arb = _assess_structural_arb(
+            arb, _ = _assess_structural_arb(
                 pair_id=pair_id,
                 trade_template=trade_template,
                 displayed_edge_bps=gap_bps,
@@ -963,7 +1051,7 @@ def _build_structural_opportunity(
         anchor_market_ids = (feature.market_id, peer_id)
         pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
         leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
-        arb = _assess_structural_arb(
+        arb, _ = _assess_structural_arb(
             pair_id=pair_id,
             trade_template=trade_template,
             displayed_edge_bps=gap_bps,
@@ -1133,6 +1221,19 @@ def _append_monitor_row(
             "structural_pair_excluded_market_ids": list(opportunity.pair_excluded_market_ids),
             "structural_pair_selection_reason": opportunity.pair_selection_reason,
             "structural_pair_admissible_combination_count": opportunity.pair_admissible_combination_count,
+            "structural_pair_comparison_mode": opportunity.pair_comparison_mode,
+            "structural_pair_comparison_reference_market_ids": list(opportunity.pair_comparison_reference_market_ids),
+            "structural_pair_comparison_reference_leg_count": opportunity.pair_comparison_reference_leg_count,
+            "structural_pair_comparison_reference_partial_fill_status": opportunity.pair_comparison_reference_partial_fill_status,
+            "structural_pair_comparison_reference_viability_status": opportunity.pair_comparison_reference_viability_status,
+            "structural_pair_comparison_reference_score": opportunity.pair_comparison_reference_score,
+            "structural_pair_comparison_reference_recommended_notional": opportunity.pair_comparison_reference_recommended_notional,
+            "structural_pair_comparison_reference_recommended_edge_bps": opportunity.pair_comparison_reference_recommended_edge_bps,
+            "structural_pair_comparison_score_delta": opportunity.pair_comparison_score_delta,
+            "structural_pair_comparison_recommended_notional_delta": opportunity.pair_comparison_recommended_notional_delta,
+            "structural_pair_comparison_recommended_edge_bps_delta": opportunity.pair_comparison_recommended_edge_bps_delta,
+            "structural_pair_comparison_degraded_market_ids": list(opportunity.pair_comparison_degraded_market_ids),
+            "structural_pair_comparison_reasons": list(opportunity.pair_comparison_reasons),
             "structural_pair_depth_asymmetry_ratio": opportunity.pair_depth_asymmetry_ratio,
             "structural_pair_resize_driver": opportunity.pair_resize_driver,
             "structural_pair_resize_driver_market_ids": list(opportunity.pair_resize_driver_market_ids),

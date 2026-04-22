@@ -93,6 +93,19 @@ class DecisionJournalEntry:
     structural_pair_excluded_market_ids: str = ""
     structural_pair_selection_reason: str = ""
     structural_pair_admissible_combination_count: int = 0
+    structural_pair_comparison_mode: str = ""
+    structural_pair_comparison_reference_market_ids: str = ""
+    structural_pair_comparison_reference_leg_count: int = 0
+    structural_pair_comparison_reference_partial_fill_status: str = ""
+    structural_pair_comparison_reference_viability_status: str = ""
+    structural_pair_comparison_reference_score: float = 0.0
+    structural_pair_comparison_reference_recommended_notional: float = 0.0
+    structural_pair_comparison_reference_recommended_edge_bps: float = 0.0
+    structural_pair_comparison_score_delta: float = 0.0
+    structural_pair_comparison_recommended_notional_delta: float = 0.0
+    structural_pair_comparison_recommended_edge_bps_delta: float = 0.0
+    structural_pair_comparison_degraded_market_ids: str = ""
+    structural_pair_comparison_reasons: str = ""
     structural_pair_depth_asymmetry_ratio: float = 0.0
     structural_pair_resize_driver: str = ""
     structural_pair_resize_driver_market_ids: str = ""
@@ -271,6 +284,33 @@ class JsonlStorage:
                 structural_pair_excluded_market_ids=str(row.get("structural_pair_excluded_market_ids", "")),
                 structural_pair_selection_reason=str(row.get("structural_pair_selection_reason", "")),
                 structural_pair_admissible_combination_count=int(row.get("structural_pair_admissible_combination_count", 0) or 0),
+                structural_pair_comparison_mode=str(row.get("structural_pair_comparison_mode", "")),
+                structural_pair_comparison_reference_market_ids=str(row.get("structural_pair_comparison_reference_market_ids", "")),
+                structural_pair_comparison_reference_leg_count=int(row.get("structural_pair_comparison_reference_leg_count", 0) or 0),
+                structural_pair_comparison_reference_partial_fill_status=str(
+                    row.get("structural_pair_comparison_reference_partial_fill_status", "")
+                ),
+                structural_pair_comparison_reference_viability_status=str(
+                    row.get("structural_pair_comparison_reference_viability_status", "")
+                ),
+                structural_pair_comparison_reference_score=float(
+                    row.get("structural_pair_comparison_reference_score", 0.0) or 0.0
+                ),
+                structural_pair_comparison_reference_recommended_notional=float(
+                    row.get("structural_pair_comparison_reference_recommended_notional", 0.0) or 0.0
+                ),
+                structural_pair_comparison_reference_recommended_edge_bps=float(
+                    row.get("structural_pair_comparison_reference_recommended_edge_bps", 0.0) or 0.0
+                ),
+                structural_pair_comparison_score_delta=float(row.get("structural_pair_comparison_score_delta", 0.0) or 0.0),
+                structural_pair_comparison_recommended_notional_delta=float(
+                    row.get("structural_pair_comparison_recommended_notional_delta", 0.0) or 0.0
+                ),
+                structural_pair_comparison_recommended_edge_bps_delta=float(
+                    row.get("structural_pair_comparison_recommended_edge_bps_delta", 0.0) or 0.0
+                ),
+                structural_pair_comparison_degraded_market_ids=str(row.get("structural_pair_comparison_degraded_market_ids", "")),
+                structural_pair_comparison_reasons=str(row.get("structural_pair_comparison_reasons", "")),
                 structural_pair_depth_asymmetry_ratio=float(row.get("structural_pair_depth_asymmetry_ratio", 0.0) or 0.0),
                 structural_pair_resize_driver=str(row.get("structural_pair_resize_driver", "")),
                 structural_pair_resize_driver_market_ids=str(row.get("structural_pair_resize_driver_market_ids", "")),

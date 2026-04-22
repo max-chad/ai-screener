@@ -95,6 +95,19 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 structural_pair_excluded_market_ids="m0",
                 structural_pair_selection_reason="admissible_sub_basket",
                 structural_pair_admissible_combination_count=3,
+                structural_pair_comparison_mode="selected_subset_vs_full_bundle",
+                structural_pair_comparison_reference_market_ids="m0,m1,m2,m3",
+                structural_pair_comparison_reference_leg_count=4,
+                structural_pair_comparison_reference_partial_fill_status="clipped",
+                structural_pair_comparison_reference_viability_status="thin",
+                structural_pair_comparison_reference_score=0.244,
+                structural_pair_comparison_reference_recommended_notional=6.0,
+                structural_pair_comparison_reference_recommended_edge_bps=980.0,
+                structural_pair_comparison_score_delta=0.224,
+                structural_pair_comparison_recommended_notional_delta=13.5,
+                structural_pair_comparison_recommended_edge_bps_delta=68.0,
+                structural_pair_comparison_degraded_market_ids="m0",
+                structural_pair_comparison_reasons="selected_subset_preserves_notional,full_bundle_partial_fill_worse",
                 structural_pair_depth_asymmetry_ratio=2.4,
                 structural_pair_resize_driver="asymmetric_bundle_buffer",
                 structural_pair_resize_driver_market_ids="m2",
@@ -198,6 +211,19 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].structural_pair_excluded_market_ids == "m0"
     assert restored_cycle[0].structural_pair_selection_reason == "admissible_sub_basket"
     assert restored_cycle[0].structural_pair_admissible_combination_count == 3
+    assert restored_cycle[0].structural_pair_comparison_mode == "selected_subset_vs_full_bundle"
+    assert restored_cycle[0].structural_pair_comparison_reference_market_ids == "m0,m1,m2,m3"
+    assert restored_cycle[0].structural_pair_comparison_reference_leg_count == 4
+    assert restored_cycle[0].structural_pair_comparison_reference_partial_fill_status == "clipped"
+    assert restored_cycle[0].structural_pair_comparison_reference_viability_status == "thin"
+    assert restored_cycle[0].structural_pair_comparison_reference_score == 0.244
+    assert restored_cycle[0].structural_pair_comparison_reference_recommended_notional == 6.0
+    assert restored_cycle[0].structural_pair_comparison_reference_recommended_edge_bps == 980.0
+    assert restored_cycle[0].structural_pair_comparison_score_delta == 0.224
+    assert restored_cycle[0].structural_pair_comparison_recommended_notional_delta == 13.5
+    assert restored_cycle[0].structural_pair_comparison_recommended_edge_bps_delta == 68.0
+    assert restored_cycle[0].structural_pair_comparison_degraded_market_ids == "m0"
+    assert restored_cycle[0].structural_pair_comparison_reasons == "selected_subset_preserves_notional,full_bundle_partial_fill_worse"
     assert restored_cycle[0].structural_pair_depth_asymmetry_ratio == 2.4
     assert restored_cycle[0].structural_pair_resize_driver == "asymmetric_bundle_buffer"
     assert restored_cycle[0].structural_pair_resize_driver_market_ids == "m2"

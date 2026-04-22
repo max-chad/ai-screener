@@ -123,6 +123,19 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
             "structural_pair_excluded_market_ids": ["m-fourth"],
             "structural_pair_selection_reason": "admissible_sub_basket",
             "structural_pair_admissible_combination_count": 3,
+            "structural_pair_comparison_mode": "selected_subset_vs_full_bundle",
+            "structural_pair_comparison_reference_market_ids": ["m-fourth", "m-graph", "m-peer", "m-third"],
+            "structural_pair_comparison_reference_leg_count": 4,
+            "structural_pair_comparison_reference_partial_fill_status": "clipped",
+            "structural_pair_comparison_reference_viability_status": "thin",
+            "structural_pair_comparison_reference_score": 0.244,
+            "structural_pair_comparison_reference_recommended_notional": 6.0,
+            "structural_pair_comparison_reference_recommended_edge_bps": 980.0,
+            "structural_pair_comparison_score_delta": 0.118,
+            "structural_pair_comparison_recommended_notional_delta": 13.5,
+            "structural_pair_comparison_recommended_edge_bps_delta": -776.6,
+            "structural_pair_comparison_degraded_market_ids": ["m-fourth"],
+            "structural_pair_comparison_reasons": ["selected_subset_preserves_notional", "full_bundle_partial_fill_worse"],
             "structural_pair_depth_asymmetry_ratio": 2.4,
             "structural_pair_resize_driver": "asymmetric_bundle_buffer",
             "structural_pair_resize_driver_market_ids": ["m-peer"],
@@ -159,6 +172,19 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
     assert built[0].metadata["structural_pair_excluded_market_ids"] == "m-fourth"
     assert built[0].metadata["structural_pair_selection_reason"] == "admissible_sub_basket"
     assert built[0].metadata["structural_pair_admissible_combination_count"] == "3"
+    assert built[0].metadata["structural_pair_comparison_mode"] == "selected_subset_vs_full_bundle"
+    assert built[0].metadata["structural_pair_comparison_reference_market_ids"] == "m-fourth,m-graph,m-peer,m-third"
+    assert built[0].metadata["structural_pair_comparison_reference_leg_count"] == "4"
+    assert built[0].metadata["structural_pair_comparison_reference_partial_fill_status"] == "clipped"
+    assert built[0].metadata["structural_pair_comparison_reference_viability_status"] == "thin"
+    assert built[0].metadata["structural_pair_comparison_reference_score"] == "0.244"
+    assert built[0].metadata["structural_pair_comparison_reference_recommended_notional"] == "6.0"
+    assert built[0].metadata["structural_pair_comparison_reference_recommended_edge_bps"] == "980.0"
+    assert built[0].metadata["structural_pair_comparison_score_delta"] == "0.118"
+    assert built[0].metadata["structural_pair_comparison_recommended_notional_delta"] == "13.5"
+    assert built[0].metadata["structural_pair_comparison_recommended_edge_bps_delta"] == "-776.6"
+    assert built[0].metadata["structural_pair_comparison_degraded_market_ids"] == "m-fourth"
+    assert built[0].metadata["structural_pair_comparison_reasons"] == "selected_subset_preserves_notional,full_bundle_partial_fill_worse"
     assert built[0].metadata["structural_pair_depth_asymmetry_ratio"] == "2.4"
     assert built[0].metadata["structural_pair_resize_driver"] == "asymmetric_bundle_buffer"
     assert built[0].metadata["structural_pair_resize_driver_market_ids"] == "m-peer"
@@ -1496,11 +1522,28 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 "structural_pair_composition_mode": "pair",
                 "structural_pair_composition_leg_count": 2,
                 "structural_pair_composition_market_ids": ["m-rich", "m-cheap"],
-                "structural_pair_search_leg_count": 2,
-                "structural_pair_search_market_ids": ["m-rich", "m-cheap"],
-                "structural_pair_excluded_market_ids": [],
-                "structural_pair_selection_reason": "pair_only",
-                "structural_pair_admissible_combination_count": 1,
+                "structural_pair_search_leg_count": 3,
+                "structural_pair_search_market_ids": ["m-cheap", "m-rich", "m-thin"],
+                "structural_pair_excluded_market_ids": ["m-thin"],
+                "structural_pair_selection_reason": "admissible_sub_basket",
+                "structural_pair_admissible_combination_count": 3,
+                "structural_pair_comparison_mode": "selected_subset_vs_full_bundle",
+                "structural_pair_comparison_reference_market_ids": ["m-cheap", "m-rich", "m-thin"],
+                "structural_pair_comparison_reference_leg_count": 3,
+                "structural_pair_comparison_reference_partial_fill_status": "clipped",
+                "structural_pair_comparison_reference_viability_status": "thin",
+                "structural_pair_comparison_reference_score": 0.267,
+                "structural_pair_comparison_reference_recommended_notional": 4.0,
+                "structural_pair_comparison_reference_recommended_edge_bps": 1334.0,
+                "structural_pair_comparison_score_delta": 0.612,
+                "structural_pair_comparison_recommended_notional_delta": 21.0,
+                "structural_pair_comparison_recommended_edge_bps_delta": -467.0,
+                "structural_pair_comparison_degraded_market_ids": ["m-thin"],
+                "structural_pair_comparison_reasons": [
+                    "selected_subset_preserves_notional",
+                    "selected_subset_improves_viability",
+                    "full_bundle_partial_fill_worse",
+                ],
                 "structural_pair_depth_asymmetry_ratio": 1.0,
                 "structural_pair_resize_driver": "none",
                 "structural_pair_resize_driver_market_ids": [],
@@ -1565,7 +1608,8 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
     assert summary["structural_pair_viability_counts"] == {"viable": 1}
     assert summary["structural_pair_partial_fill_status_counts"] == {"full": 1}
     assert summary["structural_pair_composition_mode_counts"] == {"pair": 1}
-    assert summary["structural_pair_selection_reason_counts"] == {"pair_only": 1}
+    assert summary["structural_pair_selection_reason_counts"] == {"admissible_sub_basket": 1}
+    assert summary["structural_pair_comparison_mode_counts"] == {"selected_subset_vs_full_bundle": 1}
     assert summary["structural_opportunity_top_candidates"] == [
         {
             "row_id": "structural_exact_equivalent_monitor:m-rich",
@@ -1604,11 +1648,28 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             "pair_composition_mode": "pair",
             "pair_composition_leg_count": 2,
             "pair_composition_market_ids": ["m-rich", "m-cheap"],
-            "pair_search_leg_count": 2,
-            "pair_search_market_ids": ["m-rich", "m-cheap"],
-            "pair_excluded_market_ids": [],
-            "pair_selection_reason": "pair_only",
-            "pair_admissible_combination_count": 1,
+            "pair_search_leg_count": 3,
+            "pair_search_market_ids": ["m-cheap", "m-rich", "m-thin"],
+            "pair_excluded_market_ids": ["m-thin"],
+            "pair_selection_reason": "admissible_sub_basket",
+            "pair_admissible_combination_count": 3,
+            "pair_comparison_mode": "selected_subset_vs_full_bundle",
+            "pair_comparison_reference_market_ids": ["m-cheap", "m-rich", "m-thin"],
+            "pair_comparison_reference_leg_count": 3,
+            "pair_comparison_reference_partial_fill_status": "clipped",
+            "pair_comparison_reference_viability_status": "thin",
+            "pair_comparison_reference_score": 0.267,
+            "pair_comparison_reference_recommended_notional": 4.0,
+            "pair_comparison_reference_recommended_edge_bps": 1334.0,
+            "pair_comparison_score_delta": 0.612,
+            "pair_comparison_recommended_notional_delta": 21.0,
+            "pair_comparison_recommended_edge_bps_delta": -467.0,
+            "pair_comparison_degraded_market_ids": ["m-thin"],
+            "pair_comparison_reasons": [
+                "selected_subset_preserves_notional",
+                "selected_subset_improves_viability",
+                "full_bundle_partial_fill_worse",
+            ],
             "pair_depth_asymmetry_ratio": 1.0,
             "pair_resize_driver": "none",
             "pair_resize_driver_market_ids": [],

@@ -446,6 +446,41 @@ class Coordinator:
                         structural_pair_admissible_combination_count=int(
                             _to_float(metadata.get("structural_pair_admissible_combination_count", 0.0), 0.0)
                         ),
+                        structural_pair_comparison_mode=str(metadata.get("structural_pair_comparison_mode", "")),
+                        structural_pair_comparison_reference_market_ids=str(
+                            metadata.get("structural_pair_comparison_reference_market_ids", "")
+                        ),
+                        structural_pair_comparison_reference_leg_count=int(
+                            _to_float(metadata.get("structural_pair_comparison_reference_leg_count", 0.0), 0.0)
+                        ),
+                        structural_pair_comparison_reference_partial_fill_status=str(
+                            metadata.get("structural_pair_comparison_reference_partial_fill_status", "")
+                        ),
+                        structural_pair_comparison_reference_viability_status=str(
+                            metadata.get("structural_pair_comparison_reference_viability_status", "")
+                        ),
+                        structural_pair_comparison_reference_score=_to_float(
+                            metadata.get("structural_pair_comparison_reference_score", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_reference_recommended_notional=_to_float(
+                            metadata.get("structural_pair_comparison_reference_recommended_notional", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_reference_recommended_edge_bps=_to_float(
+                            metadata.get("structural_pair_comparison_reference_recommended_edge_bps", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_score_delta=_to_float(
+                            metadata.get("structural_pair_comparison_score_delta", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_recommended_notional_delta=_to_float(
+                            metadata.get("structural_pair_comparison_recommended_notional_delta", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_recommended_edge_bps_delta=_to_float(
+                            metadata.get("structural_pair_comparison_recommended_edge_bps_delta", 0.0), 0.0
+                        ),
+                        structural_pair_comparison_degraded_market_ids=str(
+                            metadata.get("structural_pair_comparison_degraded_market_ids", "")
+                        ),
+                        structural_pair_comparison_reasons=str(metadata.get("structural_pair_comparison_reasons", "")),
                         structural_pair_depth_asymmetry_ratio=_to_float(metadata.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
                         structural_pair_resize_driver=str(metadata.get("structural_pair_resize_driver", "")),
                         structural_pair_resize_driver_market_ids=str(metadata.get("structural_pair_resize_driver_market_ids", "")),

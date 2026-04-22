@@ -435,6 +435,47 @@ def _build_hypotheses(
                     "structural_pair_admissible_combination_count": str(
                         int(_safe_float(row.get("structural_pair_admissible_combination_count", 0.0), 0.0))
                     ),
+                    "structural_pair_comparison_mode": str(row.get("structural_pair_comparison_mode", "")),
+                    "structural_pair_comparison_reference_market_ids": ",".join(
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reference_market_ids", [])
+                        if str(token).strip()
+                    ),
+                    "structural_pair_comparison_reference_leg_count": str(
+                        int(_safe_float(row.get("structural_pair_comparison_reference_leg_count", 0.0), 0.0))
+                    ),
+                    "structural_pair_comparison_reference_partial_fill_status": str(
+                        row.get("structural_pair_comparison_reference_partial_fill_status", "")
+                    ),
+                    "structural_pair_comparison_reference_viability_status": str(
+                        row.get("structural_pair_comparison_reference_viability_status", "")
+                    ),
+                    "structural_pair_comparison_reference_score": str(
+                        _safe_float(row.get("structural_pair_comparison_reference_score", 0.0), 0.0)
+                    ),
+                    "structural_pair_comparison_reference_recommended_notional": str(
+                        _safe_float(row.get("structural_pair_comparison_reference_recommended_notional", 0.0), 0.0)
+                    ),
+                    "structural_pair_comparison_reference_recommended_edge_bps": str(
+                        _safe_float(row.get("structural_pair_comparison_reference_recommended_edge_bps", 0.0), 0.0)
+                    ),
+                    "structural_pair_comparison_score_delta": str(
+                        _safe_float(row.get("structural_pair_comparison_score_delta", 0.0), 0.0)
+                    ),
+                    "structural_pair_comparison_recommended_notional_delta": str(
+                        _safe_float(row.get("structural_pair_comparison_recommended_notional_delta", 0.0), 0.0)
+                    ),
+                    "structural_pair_comparison_recommended_edge_bps_delta": str(
+                        _safe_float(row.get("structural_pair_comparison_recommended_edge_bps_delta", 0.0), 0.0)
+                    ),
+                    "structural_pair_comparison_degraded_market_ids": ",".join(
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_degraded_market_ids", [])
+                        if str(token).strip()
+                    ),
+                    "structural_pair_comparison_reasons": ",".join(
+                        str(token).strip() for token in row.get("structural_pair_comparison_reasons", []) if str(token).strip()
+                    ),
                     "structural_pair_depth_asymmetry_ratio": str(_safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0)),
                     "structural_pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
                     "structural_pair_resize_driver_market_ids": ",".join(
@@ -964,6 +1005,21 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 }
             )
         },
+        "structural_pair_comparison_mode_counts": {
+            mode: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("structural_pair_comparison_mode", "")).strip() == mode
+            )
+            for mode in sorted(
+                {
+                    str(row.get("structural_pair_comparison_mode", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_comparison_mode", "")).strip()
+                }
+            )
+        },
         "structural_opportunity_max_score": max(
             [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
             default=0.0,
@@ -1033,6 +1089,47 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 "pair_admissible_combination_count": int(
                     _safe_float(row.get("structural_pair_admissible_combination_count", 0.0), 0.0)
                 ),
+                "pair_comparison_mode": str(row.get("structural_pair_comparison_mode", "")),
+                "pair_comparison_reference_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_reference_market_ids", [])
+                    if str(token).strip()
+                ],
+                "pair_comparison_reference_leg_count": int(
+                    _safe_float(row.get("structural_pair_comparison_reference_leg_count", 0.0), 0.0)
+                ),
+                "pair_comparison_reference_partial_fill_status": str(
+                    row.get("structural_pair_comparison_reference_partial_fill_status", "")
+                ),
+                "pair_comparison_reference_viability_status": str(
+                    row.get("structural_pair_comparison_reference_viability_status", "")
+                ),
+                "pair_comparison_reference_score": _safe_float(
+                    row.get("structural_pair_comparison_reference_score", 0.0), 0.0
+                ),
+                "pair_comparison_reference_recommended_notional": _safe_float(
+                    row.get("structural_pair_comparison_reference_recommended_notional", 0.0), 0.0
+                ),
+                "pair_comparison_reference_recommended_edge_bps": _safe_float(
+                    row.get("structural_pair_comparison_reference_recommended_edge_bps", 0.0), 0.0
+                ),
+                "pair_comparison_score_delta": _safe_float(row.get("structural_pair_comparison_score_delta", 0.0), 0.0),
+                "pair_comparison_recommended_notional_delta": _safe_float(
+                    row.get("structural_pair_comparison_recommended_notional_delta", 0.0), 0.0
+                ),
+                "pair_comparison_recommended_edge_bps_delta": _safe_float(
+                    row.get("structural_pair_comparison_recommended_edge_bps_delta", 0.0), 0.0
+                ),
+                "pair_comparison_degraded_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_degraded_market_ids", [])
+                    if str(token).strip()
+                ],
+                "pair_comparison_reasons": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_reasons", [])
+                    if str(token).strip()
+                ],
                 "pair_depth_asymmetry_ratio": _safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
                 "pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
                 "pair_resize_driver_market_ids": [

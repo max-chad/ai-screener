@@ -299,3 +299,4 @@ def test_simulate_structural_pair_fill_buffers_asymmetric_complementary_bundle()
     assert simulation.recommended_notional == pytest.approx(15.895, abs=0.001)
     assert simulation.resize_driver == "asymmetric_bundle_buffer"
     assert simulation.resize_driver_market_ids == ("m-cut",)
+    assert simulation.stress_leg_market_ids == ("m-cut",)

@@ -19,6 +19,7 @@ class StructuralArbAssessment:
     depth_asymmetry_ratio: float = 0.0
     resize_driver: str = ""
     resize_driver_market_ids: tuple[str, ...] = ()
+    stress_leg_market_ids: tuple[str, ...] = ()
     capacity_bottleneck_market_ids: tuple[str, ...] = ()
     depth_capacity_notional: float = 0.0
     depth_utilization: float = 0.0
@@ -34,6 +35,23 @@ class StructuralArbAssessment:
     viability_status: str = ""
     viability_reasons: tuple[str, ...] = ()
     leg_fill_assumptions: tuple[dict[str, object], ...] = ()
+
+
+@dataclass(slots=True, frozen=True)
+class StructuralArbComparison:
+    mode: str = ""
+    reference_market_ids: tuple[str, ...] = ()
+    reference_leg_count: int = 0
+    reference_partial_fill_status: str = ""
+    reference_viability_status: str = ""
+    reference_score: float = 0.0
+    reference_recommended_notional: float = 0.0
+    reference_recommended_edge_bps: float = 0.0
+    score_delta: float = 0.0
+    recommended_notional_delta: float = 0.0
+    recommended_edge_bps_delta: float = 0.0
+    degraded_market_ids: tuple[str, ...] = ()
+    reasons: tuple[str, ...] = ()
 
 
 def _safe_float(raw: object, default: float = 0.0) -> float:
@@ -71,6 +89,88 @@ def _execution_edge_bps(*, displayed_edge_bps: float, effective_spread_bps: floa
         ),
         3,
     )
+
+
+
+def _viability_rank(status: str) -> int:
+    normalized = str(status).strip().lower()
+    if normalized == "viable":
+        return 2
+    if normalized == "thin":
+        return 1
+    return 0
+
+
+
+def _partial_fill_rank(status: str) -> int:
+    normalized = str(status).strip().lower()
+    if normalized == "full":
+        return 2
+    if normalized == "clipped":
+        return 1
+    return 0
+
+
+
+def compare_structural_assessments(
+    *,
+    selected_market_ids: tuple[str, ...],
+    selected_score: float,
+    selected: StructuralArbAssessment,
+    reference_market_ids: tuple[str, ...],
+    reference_score: float,
+    reference: StructuralArbAssessment,
+) -> StructuralArbComparison:
+    normalized_selected_market_ids = tuple(sorted(str(token).strip() for token in selected_market_ids if str(token).strip()))
+    normalized_reference_market_ids = tuple(sorted(str(token).strip() for token in reference_market_ids if str(token).strip()))
+    if (
+        not normalized_selected_market_ids
+        or not normalized_reference_market_ids
+        or normalized_selected_market_ids == normalized_reference_market_ids
+        or len(normalized_reference_market_ids) <= len(normalized_selected_market_ids)
+    ):
+        return StructuralArbComparison()
+
+    reasons: list[str] = []
+    if selected.recommended_notional > reference.recommended_notional + 0.01:
+        reasons.append("selected_subset_preserves_notional")
+    if selected.recommended_edge_bps > reference.recommended_edge_bps + 0.01:
+        reasons.append("selected_subset_preserves_edge")
+    if _viability_rank(selected.viability_status) > _viability_rank(reference.viability_status):
+        reasons.append("selected_subset_improves_viability")
+    if _partial_fill_rank(selected.partial_fill_status) > _partial_fill_rank(reference.partial_fill_status):
+        reasons.append("full_bundle_partial_fill_worse")
+    if reference.resize_driver == "asymmetric_bundle_buffer":
+        reasons.append("full_bundle_asymmetric_depth_stress")
+    if reference.depth_asymmetry_ratio > selected.depth_asymmetry_ratio + 0.01:
+        reasons.append("full_bundle_depth_more_asymmetric")
+
+    degraded_market_ids = tuple(
+        sorted(
+            {
+                *(market_id for market_id in normalized_reference_market_ids if market_id not in normalized_selected_market_ids),
+                *reference.stress_leg_market_ids,
+                *reference.capacity_bottleneck_market_ids,
+                *reference.resize_driver_market_ids,
+            }
+        )
+    )
+    return StructuralArbComparison(
+        mode="selected_subset_vs_full_bundle",
+        reference_market_ids=normalized_reference_market_ids,
+        reference_leg_count=len(normalized_reference_market_ids),
+        reference_partial_fill_status=reference.partial_fill_status,
+        reference_viability_status=reference.viability_status,
+        reference_score=round(_safe_float(reference_score, 0.0), 3),
+        reference_recommended_notional=round(reference.recommended_notional, 3),
+        reference_recommended_edge_bps=round(reference.recommended_edge_bps, 3),
+        score_delta=round(_safe_float(selected_score, 0.0) - _safe_float(reference_score, 0.0), 3),
+        recommended_notional_delta=round(selected.recommended_notional - reference.recommended_notional, 3),
+        recommended_edge_bps_delta=round(selected.recommended_edge_bps - reference.recommended_edge_bps, 3),
+        degraded_market_ids=degraded_market_ids,
+        reasons=tuple(reasons),
+    )
+
 
 
 def assess_structural_pair(
@@ -193,6 +293,7 @@ def assess_structural_pair(
         depth_asymmetry_ratio=simulation.depth_asymmetry_ratio,
         resize_driver=simulation.resize_driver,
         resize_driver_market_ids=simulation.resize_driver_market_ids,
+        stress_leg_market_ids=simulation.stress_leg_market_ids,
         capacity_bottleneck_market_ids=simulation.capacity_bottleneck_market_ids,
         depth_capacity_notional=simulation.depth_capacity_notional,
         depth_utilization=simulation.depth_utilization,

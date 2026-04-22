@@ -581,6 +581,70 @@ def test_generate_structural_monitor_rows_selects_admissible_sub_basket_from_cro
 
 
 
+def test_generate_structural_monitor_rows_compares_selected_subset_against_full_bundle_under_mixed_depth() -> None:
+    features = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-cut",
+                token_id="tok-cut",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed cut rates in June 2026?",
+                reference_price=0.67,
+                spread_bps=8.0,
+                volume=8000.0,
+                liquidity_score=0.9,
+                bid_depth_notional=80.0,
+            ),
+            MarketFeature(
+                market_id="m-hold",
+                token_id="tok-hold",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed hold rates in June 2026?",
+                reference_price=0.39,
+                spread_bps=8.0,
+                volume=8000.0,
+                liquidity_score=0.9,
+                bid_depth_notional=75.0,
+            ),
+            MarketFeature(
+                market_id="m-hike",
+                token_id="tok-hike",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed hike rates in June 2026?",
+                reference_price=0.08,
+                spread_bps=8.0,
+                volume=8000.0,
+                liquidity_score=0.9,
+                bid_depth_notional=4.0,
+            ),
+        ]
+    )
+
+    rows = generate_structural_monitor_rows(features)
+    by_id = {row["id"]: row for row in rows}
+    cut_row = by_id["structural_complementary_action_monitor:m-cut"]
+
+    assert cut_row["structural_anchor_market_ids"] == ["m-cut", "m-hold"]
+    assert cut_row["structural_pair_selection_reason"] == "admissible_sub_basket"
+    assert cut_row["structural_pair_excluded_market_ids"] == ["m-hike"]
+    assert cut_row["structural_pair_comparison_mode"] == "selected_subset_vs_full_bundle"
+    assert cut_row["structural_pair_comparison_reference_market_ids"] == ["m-cut", "m-hike", "m-hold"]
+    assert cut_row["structural_pair_comparison_reference_leg_count"] == 3
+    assert cut_row["structural_pair_comparison_reference_partial_fill_status"] == "clipped"
+    assert cut_row["structural_pair_comparison_reference_viability_status"] == "thin"
+    assert cut_row["structural_pair_comparison_reference_score"] == pytest.approx(0.267, abs=0.001)
+    assert cut_row["structural_pair_comparison_reference_recommended_notional"] == pytest.approx(4.0, abs=0.001)
+    assert cut_row["structural_pair_comparison_reference_recommended_edge_bps"] == pytest.approx(1334.0, abs=0.001)
+    assert cut_row["structural_pair_comparison_score_delta"] == pytest.approx(0.308, abs=0.001)
+    assert cut_row["structural_pair_comparison_recommended_notional_delta"] == pytest.approx(16.0, abs=0.001)
+    assert cut_row["structural_pair_comparison_recommended_edge_bps_delta"] == pytest.approx(-758.667, abs=0.01)
+    assert cut_row["structural_pair_comparison_degraded_market_ids"] == ["m-hike"]
+    assert "selected_subset_preserves_notional" in cut_row["structural_pair_comparison_reasons"]
+    assert "selected_subset_improves_viability" in cut_row["structural_pair_comparison_reasons"]
+    assert "full_bundle_partial_fill_worse" in cut_row["structural_pair_comparison_reasons"]
+
+
+
 def test_generate_structural_monitor_rows_marks_thin_and_blocked_pair_viability() -> None:
     rows = generate_structural_monitor_rows(
         [

@@ -229,6 +229,7 @@ def test_assess_structural_pair_flags_asymmetric_complementary_bundle_resize() -
     assert assessment.recommended_notional == pytest.approx(15.895, abs=0.001)
     assert assessment.resize_driver == "asymmetric_bundle_buffer"
     assert assessment.resize_driver_market_ids == ("m-cut",)
+    assert assessment.stress_leg_market_ids == ("m-cut",)
     assert assessment.recommended_edge_bps > assessment.executable_edge_bps
     assert "bundle_depth_asymmetry_thin" in assessment.viability_reasons
     assert "pair_resized_for_asymmetry" in assessment.viability_reasons
