@@ -1556,6 +1556,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 "horizon": str(scorecard.horizon),
                 "rows": scorecard.rows,
                 "accepted": scorecard.evaluation.accepted,
+                "market_counts": dict(scorecard.market_counts),
+                "dominant_market": scorecard.dominant_market,
+                "dominant_market_share": round(scorecard.dominant_market_share, 6),
+                "dominance_warning": scorecard.dominance_warning,
                 "mean_baseline_brier": scorecard.evaluation.mean_baseline_brier,
                 "mean_hybrid_brier": scorecard.evaluation.mean_hybrid_brier,
                 "mean_baseline_log_loss": scorecard.evaluation.mean_baseline_log_loss,
@@ -1567,6 +1571,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         ],
         "forecast_scorecard_accepted_segments": list(forecast_scorecard_summary.accepted_segment_keys),
         "forecast_scorecard_rejected_segments": list(forecast_scorecard_summary.rejected_segment_keys),
+        "forecast_scorecard_dominance_warning_segments": list(forecast_scorecard_summary.dominance_warning_segments),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,

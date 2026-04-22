@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
+from types import MappingProxyType
+from typing import Iterable, Mapping
 
 from src.forecast.hybrid_model import ForecastTrainingSample
 from src.validation.forecast_eval import ForecastEvalResult, evaluate_forecast_model
@@ -13,6 +14,13 @@ class ForecastScorecard:
     horizon: int
     rows: int
     evaluation: ForecastEvalResult
+    market_counts: Mapping[str, int]
+    dominant_market: str | None = None
+    dominant_market_share: float = 0.0
+    dominance_warning: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "market_counts", MappingProxyType(dict(self.market_counts)))
 
 
 @dataclass(slots=True, frozen=True)
@@ -29,6 +37,7 @@ class ForecastScorecardSummary:
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
     accepted_segment_keys: tuple[str, ...]
     rejected_segment_keys: tuple[str, ...]
+    dominance_warning_segments: tuple[str, ...] = ()
 
 
 def _segment_key(family: str, horizon: int) -> str:
@@ -42,6 +51,7 @@ def build_forecast_scorecards(
     min_train_size: int = 2,
     n_splits: int = 2,
     cost_bps: float = 4.0,
+    dominance_threshold: float = 0.7,
 ) -> ForecastScorecardSummary:
     grouped: dict[tuple[str, int], list[ForecastTrainingSample]] = {}
     for sample in samples:
@@ -53,6 +63,7 @@ def build_forecast_scorecards(
     skipped_slices: list[ForecastScorecardSkippedSlice] = []
     accepted_segment_keys: list[str] = []
     rejected_segment_keys: list[str] = []
+    dominance_warning_segments: list[str] = []
     required_rows = max(2, int(min_rows_per_slice), int(min_train_size) + 1)
 
     for (family, horizon), grouped_samples in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1])):
@@ -68,6 +79,20 @@ def build_forecast_scorecards(
                 )
             )
             continue
+
+        market_counts: dict[str, int] = {}
+        for sample in ordered_samples:
+            market_id = str(sample.feature_vector.market_id or "unknown")
+            market_counts[market_id] = market_counts.get(market_id, 0) + 1
+        dominant_market = None
+        dominant_market_share = 0.0
+        dominance_warning = None
+        if market_counts:
+            dominant_market, dominant_market_rows = max(market_counts.items(), key=lambda item: (item[1], item[0]))
+            dominant_market_share = dominant_market_rows / rows
+            if dominant_market_share >= max(0.0, float(dominance_threshold)):
+                dominance_warning = "dominant_market_within_segment"
+
         evaluation = evaluate_forecast_model(
             ordered_samples,
             min_train_size=max(1, int(min_train_size)),
@@ -80,6 +105,10 @@ def build_forecast_scorecards(
                 horizon=horizon,
                 rows=rows,
                 evaluation=evaluation,
+                market_counts=market_counts,
+                dominant_market=dominant_market,
+                dominant_market_share=dominant_market_share,
+                dominance_warning=dominance_warning,
             )
         )
         key = _segment_key(family, horizon)
@@ -87,10 +116,13 @@ def build_forecast_scorecards(
             accepted_segment_keys.append(key)
         else:
             rejected_segment_keys.append(key)
+        if dominance_warning is not None:
+            dominance_warning_segments.append(key)
 
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
         skipped_slices=tuple(skipped_slices),
         accepted_segment_keys=tuple(accepted_segment_keys),
         rejected_segment_keys=tuple(rejected_segment_keys),
+        dominance_warning_segments=tuple(dominance_warning_segments),
     )

@@ -451,6 +451,13 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         ("positive_family", "1", 4),
         ("positive_family", "2", 3),
     }
+    assert all(card["dominance_warning"] == "dominant_market_within_segment" for card in summary["forecast_scorecards"])
+    assert summary["forecast_scorecard_dominance_warning_segments"] == [
+        "negative_family@1",
+        "negative_family@2",
+        "positive_family@1",
+        "positive_family@2",
+    ]
     assert summary["forecast_scorecard_skipped_slices"] == [
         {"family": "negative_family", "horizon": "3", "rows": 2, "reason": "insufficient_rows"},
         {"family": "positive_family", "horizon": "3", "rows": 2, "reason": "insufficient_rows"},
@@ -472,6 +479,12 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_coverage_sparse_slices"] == [
         {"family": "negative_family", "horizon": "3", "rows": 2},
         {"family": "positive_family", "horizon": "3", "rows": 2},
+    ]
+    assert payload["forecast_scorecard_dominance_warning_segments"] == [
+        "negative_family@1",
+        "negative_family@2",
+        "positive_family@1",
+        "positive_family@2",
     ]
     assert payload["forecast_eval_primary_horizon"] == "2"
     assert payload["forecast_eval_by_horizon"]["1"]["accepted"] is False

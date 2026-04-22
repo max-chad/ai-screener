@@ -31,6 +31,7 @@ def _sample(
     signal_edge: float,
     feedback_edge: float,
     structural_edge: float,
+    market_id: str | None = None,
 ) -> ForecastTrainingSample:
     features = {key: 0.0 for key in _ALL_FEATURE_KEYS}
     features.update(
@@ -50,7 +51,7 @@ def _sample(
         realized_probability=realized,
         feature_vector=ForecastFeatureVector(
             hypothesis_id=f"{family}-{horizon}-{timestamp}",
-            market_id=f"market-{family}",
+            market_id=market_id or f"market-{family}",
             family=family,
             market_prior=prior,
             feature_values=MappingProxyType(features),
@@ -92,6 +93,32 @@ def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() ->
     ]
     assert summary.accepted_segment_keys == ("strong_family@1",)
     assert summary.rejected_segment_keys == ("weak_family@1",)
+    assert [
+        {
+            "family": card.family,
+            "horizon": str(card.horizon),
+            "dominant_market": card.dominant_market,
+            "dominant_market_share": round(card.dominant_market_share, 2),
+            "warning": card.dominance_warning,
+        }
+        for card in summary.scorecards
+    ] == [
+        {
+            "family": "strong_family",
+            "horizon": "1",
+            "dominant_market": "market-strong_family",
+            "dominant_market_share": 1.0,
+            "warning": "dominant_market_within_segment",
+        },
+        {
+            "family": "weak_family",
+            "horizon": "1",
+            "dominant_market": "market-weak_family",
+            "dominant_market_share": 1.0,
+            "warning": "dominant_market_within_segment",
+        },
+    ]
+    assert summary.dominance_warning_segments == ("strong_family@1", "weak_family@1")
     assert [
         {"family": skipped.family, "horizon": str(skipped.horizon), "rows": skipped.rows, "reason": skipped.reason}
         for skipped in summary.skipped_slices
