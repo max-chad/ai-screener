@@ -103,6 +103,30 @@ class ForecastFamilyLeaderboardRow:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastFamilyTrendRow:
+    family: str
+    full_history_horizon_count: int
+    recent_history_horizon_count: int
+    full_history_tier: str
+    recent_history_tier: str | None
+    full_history_robust_across_horizons: bool
+    recent_history_robust_across_horizons: bool | None
+    full_history_accepted_horizon_share: float
+    recent_history_accepted_horizon_share: float | None
+    accepted_horizon_share_delta: float | None
+    full_history_warning_signal_count: int
+    recent_history_warning_signal_count: int | None
+    warning_signal_count_delta: int | None
+    full_history_mean_brier_improvement: float
+    recent_history_mean_brier_improvement: float | None
+    mean_brier_improvement_delta: float | None
+    full_history_mean_hybrid_net_pnl_bps: float
+    recent_history_mean_hybrid_net_pnl_bps: float | None
+    mean_hybrid_net_pnl_bps_delta: float | None
+    trend_label: str
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSummary:
     scorecards: tuple[ForecastScorecard, ...]
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
@@ -120,11 +144,307 @@ class ForecastScorecardSummary:
     consistency_warning_families: tuple[str, ...] = ()
     top_robust_families: tuple[str, ...] = ()
     top_warning_prone_families: tuple[str, ...] = ()
+    family_trends: tuple[ForecastFamilyTrendRow, ...] = ()
+    top_improving_families: tuple[str, ...] = ()
+    top_decaying_families: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
 def _segment_key(family: str, horizon: int) -> str:
     return f"{family}@{horizon}"
+
+
+def _tier_score(tier: str | None) -> int:
+    return {"warning": 0, "mixed": 1, "robust": 2}.get(str(tier), -1)
+
+
+def _summarize_family_rollups(
+    scorecards: Iterable[ForecastScorecard],
+    *,
+    required_robust_horizons: int,
+) -> tuple[
+    tuple[ForecastScorecardFamilyConsistency, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[ForecastFamilyLeaderboardRow, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    family_consistency: list[ForecastScorecardFamilyConsistency] = []
+    robust_families: list[str] = []
+    consistency_warning_families: list[str] = []
+    grouped_scorecards: dict[str, list[ForecastScorecard]] = {}
+    for scorecard in scorecards:
+        grouped_scorecards.setdefault(scorecard.family, []).append(scorecard)
+
+    for family, family_scorecards in sorted(grouped_scorecards.items()):
+        ordered_family_scorecards = sorted(family_scorecards, key=lambda item: item.horizon)
+        horizons_present = tuple(scorecard.horizon for scorecard in ordered_family_scorecards)
+        accepted_horizons = tuple(scorecard.horizon for scorecard in ordered_family_scorecards if scorecard.evaluation.accepted)
+        rejected_horizons = tuple(scorecard.horizon for scorecard in ordered_family_scorecards if not scorecard.evaluation.accepted)
+        inconsistent_adjacent_pairs = tuple(
+            f"{ordered_family_scorecards[index].horizon}->{ordered_family_scorecards[index + 1].horizon}"
+            for index in range(len(ordered_family_scorecards) - 1)
+            if ordered_family_scorecards[index].evaluation.accepted
+            and not ordered_family_scorecards[index + 1].evaluation.accepted
+        )
+        consistency_warning = None
+        if accepted_horizons:
+            if inconsistent_adjacent_pairs:
+                consistency_warning = "adjacent_horizon_dropoff"
+            elif len(accepted_horizons) == 1:
+                consistency_warning = "single_horizon_fragility"
+            elif rejected_horizons:
+                consistency_warning = "mixed_horizon_outcomes"
+        robust_across_horizons = (
+            bool(accepted_horizons)
+            and consistency_warning is None
+            and len(accepted_horizons) >= required_robust_horizons
+            and not rejected_horizons
+        )
+        if robust_across_horizons:
+            robust_families.append(family)
+        elif consistency_warning is not None:
+            consistency_warning_families.append(family)
+        family_consistency.append(
+            ForecastScorecardFamilyConsistency(
+                family=family,
+                horizons_present=horizons_present,
+                accepted_horizons=accepted_horizons,
+                rejected_horizons=rejected_horizons,
+                accepted_horizon_share=(len(accepted_horizons) / len(horizons_present) if horizons_present else 0.0),
+                robust_across_horizons=robust_across_horizons,
+                consistency_warning=consistency_warning,
+                inconsistent_adjacent_pairs=inconsistent_adjacent_pairs,
+            )
+        )
+
+    family_leaderboard: list[ForecastFamilyLeaderboardRow] = []
+    for row in family_consistency:
+        family_scorecards = sorted(grouped_scorecards.get(row.family, []), key=lambda item: item.horizon)
+        horizon_count = len(family_scorecards)
+        recent_support_horizon_share = (
+            sum(1 for scorecard in family_scorecards if scorecard.recency.sufficient_recent_rows) / horizon_count
+            if horizon_count
+            else 0.0
+        )
+        future_journal_support_horizon_share = (
+            sum(1 for scorecard in family_scorecards if scorecard.evidence.sufficient_future_journal_support) / horizon_count
+            if horizon_count
+            else 0.0
+        )
+        warning_reasons = tuple(
+            sorted(
+                {
+                    str(reason)
+                    for reason in [
+                        row.consistency_warning,
+                        *[scorecard.recency.staleness_warning for scorecard in family_scorecards],
+                        *[scorecard.evidence.evidence_warning for scorecard in family_scorecards],
+                    ]
+                    if reason
+                }
+            )
+        )
+        leaderboard_tier = "robust" if row.robust_across_horizons else ("warning" if warning_reasons else "mixed")
+        family_leaderboard.append(
+            ForecastFamilyLeaderboardRow(
+                family=row.family,
+                leaderboard_tier=leaderboard_tier,
+                robust_across_horizons=row.robust_across_horizons,
+                accepted_horizon_share=row.accepted_horizon_share,
+                recent_support_horizon_share=recent_support_horizon_share,
+                future_journal_support_horizon_share=future_journal_support_horizon_share,
+                warning_signal_count=len(warning_reasons),
+                warning_reasons=warning_reasons,
+                mean_brier_improvement=(
+                    sum(
+                        scorecard.evaluation.mean_baseline_brier - scorecard.evaluation.mean_hybrid_brier
+                        for scorecard in family_scorecards
+                    )
+                    / horizon_count
+                    if horizon_count
+                    else 0.0
+                ),
+                mean_hybrid_net_pnl_bps=(
+                    sum(scorecard.evaluation.mean_hybrid_net_pnl_bps for scorecard in family_scorecards) / horizon_count
+                    if horizon_count
+                    else 0.0
+                ),
+            )
+        )
+
+    family_leaderboard.sort(
+        key=lambda row: (
+            {"robust": 0, "mixed": 1, "warning": 2}.get(row.leaderboard_tier, 3),
+            -row.accepted_horizon_share,
+            -row.recent_support_horizon_share,
+            -row.future_journal_support_horizon_share,
+            -row.mean_brier_improvement,
+            -row.mean_hybrid_net_pnl_bps,
+            row.family,
+        )
+    )
+    top_robust_families = tuple(row.family for row in family_leaderboard if row.leaderboard_tier == "robust")
+    warning_rows = [row for row in family_leaderboard if row.leaderboard_tier == "warning"]
+    warning_rows.sort(
+        key=lambda row: (
+            -row.warning_signal_count,
+            row.accepted_horizon_share,
+            row.recent_support_horizon_share,
+            row.future_journal_support_horizon_share,
+            row.mean_brier_improvement,
+            row.mean_hybrid_net_pnl_bps,
+            row.family,
+        )
+    )
+    top_warning_prone_families = tuple(row.family for row in warning_rows)
+    return (
+        tuple(family_consistency),
+        tuple(robust_families),
+        tuple(consistency_warning_families),
+        tuple(family_leaderboard),
+        top_robust_families,
+        top_warning_prone_families,
+    )
+
+
+def _select_recent_family_samples(
+    grouped_samples: Mapping[tuple[str, int], Iterable[ForecastTrainingSample]],
+    *,
+    trend_recent_window_rows: int,
+) -> tuple[ForecastTrainingSample, ...]:
+    recent_samples: list[ForecastTrainingSample] = []
+    for grouped_rows in grouped_samples.values():
+        ordered_rows = sorted(grouped_rows, key=lambda sample: sample.timestamp)
+        recent_samples.extend(ordered_rows[-max(1, int(trend_recent_window_rows)):])
+    return tuple(recent_samples)
+
+
+def _build_family_trends(
+    *,
+    full_family_consistency: Iterable[ForecastScorecardFamilyConsistency],
+    full_family_leaderboard: Iterable[ForecastFamilyLeaderboardRow],
+    recent_family_consistency: Iterable[ForecastScorecardFamilyConsistency],
+    recent_family_leaderboard: Iterable[ForecastFamilyLeaderboardRow],
+) -> tuple[tuple[ForecastFamilyTrendRow, ...], tuple[str, ...], tuple[str, ...]]:
+    full_consistency_by_family = {row.family: row for row in full_family_consistency}
+    full_leaderboard_by_family = {row.family: row for row in full_family_leaderboard}
+    recent_consistency_by_family = {row.family: row for row in recent_family_consistency}
+    recent_leaderboard_by_family = {row.family: row for row in recent_family_leaderboard}
+    trend_rows: list[ForecastFamilyTrendRow] = []
+
+    for family in sorted(full_leaderboard_by_family):
+        full_row = full_leaderboard_by_family[family]
+        full_consistency = full_consistency_by_family.get(family)
+        full_horizon_count = len(full_consistency.horizons_present) if full_consistency is not None else 0
+        recent_row = recent_leaderboard_by_family.get(family)
+        recent_consistency = recent_consistency_by_family.get(family)
+        recent_horizon_count = len(recent_consistency.horizons_present) if recent_consistency is not None else 0
+
+        if recent_row is None or recent_consistency is None or recent_horizon_count < full_horizon_count:
+            trend_rows.append(
+                ForecastFamilyTrendRow(
+                    family=family,
+                    full_history_horizon_count=full_horizon_count,
+                    recent_history_horizon_count=recent_horizon_count,
+                    full_history_tier=full_row.leaderboard_tier,
+                    recent_history_tier=None,
+                    full_history_robust_across_horizons=full_row.robust_across_horizons,
+                    recent_history_robust_across_horizons=None,
+                    full_history_accepted_horizon_share=full_row.accepted_horizon_share,
+                    recent_history_accepted_horizon_share=None,
+                    accepted_horizon_share_delta=None,
+                    full_history_warning_signal_count=full_row.warning_signal_count,
+                    recent_history_warning_signal_count=None,
+                    warning_signal_count_delta=None,
+                    full_history_mean_brier_improvement=full_row.mean_brier_improvement,
+                    recent_history_mean_brier_improvement=None,
+                    mean_brier_improvement_delta=None,
+                    full_history_mean_hybrid_net_pnl_bps=full_row.mean_hybrid_net_pnl_bps,
+                    recent_history_mean_hybrid_net_pnl_bps=None,
+                    mean_hybrid_net_pnl_bps_delta=None,
+                    trend_label="insufficient_recent_window",
+                )
+            )
+            continue
+
+        accepted_horizon_share_delta = recent_row.accepted_horizon_share - full_row.accepted_horizon_share
+        warning_signal_count_delta = recent_row.warning_signal_count - full_row.warning_signal_count
+        mean_brier_improvement_delta = recent_row.mean_brier_improvement - full_row.mean_brier_improvement
+        mean_hybrid_net_pnl_bps_delta = recent_row.mean_hybrid_net_pnl_bps - full_row.mean_hybrid_net_pnl_bps
+        tier_delta = _tier_score(recent_row.leaderboard_tier) - _tier_score(full_row.leaderboard_tier)
+        improving_signals = (
+            int(accepted_horizon_share_delta > 0.0)
+            + int(warning_signal_count_delta < 0)
+            + int(mean_brier_improvement_delta > 0.0)
+            + int(mean_hybrid_net_pnl_bps_delta > 0.0)
+        )
+        decaying_signals = (
+            int(accepted_horizon_share_delta < 0.0)
+            + int(warning_signal_count_delta > 0)
+            + int(mean_brier_improvement_delta < 0.0)
+            + int(mean_hybrid_net_pnl_bps_delta < 0.0)
+        )
+        if tier_delta > 0 or (tier_delta == 0 and improving_signals >= 2 and decaying_signals == 0):
+            trend_label = "improving"
+        elif tier_delta < 0 or (tier_delta == 0 and decaying_signals >= 2 and improving_signals == 0):
+            trend_label = "decaying"
+        else:
+            trend_label = "stable"
+
+        trend_rows.append(
+            ForecastFamilyTrendRow(
+                family=family,
+                full_history_horizon_count=full_horizon_count,
+                recent_history_horizon_count=recent_horizon_count,
+                full_history_tier=full_row.leaderboard_tier,
+                recent_history_tier=recent_row.leaderboard_tier,
+                full_history_robust_across_horizons=full_row.robust_across_horizons,
+                recent_history_robust_across_horizons=recent_row.robust_across_horizons,
+                full_history_accepted_horizon_share=full_row.accepted_horizon_share,
+                recent_history_accepted_horizon_share=recent_row.accepted_horizon_share,
+                accepted_horizon_share_delta=accepted_horizon_share_delta,
+                full_history_warning_signal_count=full_row.warning_signal_count,
+                recent_history_warning_signal_count=recent_row.warning_signal_count,
+                warning_signal_count_delta=warning_signal_count_delta,
+                full_history_mean_brier_improvement=full_row.mean_brier_improvement,
+                recent_history_mean_brier_improvement=recent_row.mean_brier_improvement,
+                mean_brier_improvement_delta=mean_brier_improvement_delta,
+                full_history_mean_hybrid_net_pnl_bps=full_row.mean_hybrid_net_pnl_bps,
+                recent_history_mean_hybrid_net_pnl_bps=recent_row.mean_hybrid_net_pnl_bps,
+                mean_hybrid_net_pnl_bps_delta=mean_hybrid_net_pnl_bps_delta,
+                trend_label=trend_label,
+            )
+        )
+
+    improving_rows = [row for row in trend_rows if row.trend_label == "improving"]
+    improving_rows.sort(
+        key=lambda row: (
+            -(_tier_score(row.recent_history_tier) - _tier_score(row.full_history_tier)),
+            -(row.accepted_horizon_share_delta or 0.0),
+            row.warning_signal_count_delta or 0,
+            -(row.mean_brier_improvement_delta or 0.0),
+            -(row.mean_hybrid_net_pnl_bps_delta or 0.0),
+            row.family,
+        )
+    )
+    decaying_rows = [row for row in trend_rows if row.trend_label == "decaying"]
+    decaying_rows.sort(
+        key=lambda row: (
+            _tier_score(row.recent_history_tier) - _tier_score(row.full_history_tier),
+            row.accepted_horizon_share_delta or 0.0,
+            -(row.warning_signal_count_delta or 0),
+            row.mean_brier_improvement_delta or 0.0,
+            row.mean_hybrid_net_pnl_bps_delta or 0.0,
+            row.family,
+        )
+    )
+    return (
+        tuple(trend_rows),
+        tuple(row.family for row in improving_rows),
+        tuple(row.family for row in decaying_rows),
+    )
 
 
 def build_forecast_scorecards(
@@ -142,9 +462,12 @@ def build_forecast_scorecards(
     min_future_journal_rows: int = 3,
     min_future_journal_share: float = 0.6,
     min_robust_horizons: int = 2,
+    trend_recent_window_rows: int | None = None,
+    include_family_trends: bool = True,
 ) -> ForecastScorecardSummary:
+    ordered_input_samples = tuple(samples)
     grouped: dict[tuple[str, int], list[ForecastTrainingSample]] = {}
-    for sample in samples:
+    for sample in ordered_input_samples:
         family = str(sample.feature_vector.family or "unknown")
         horizon = int(sample.horizon)
         grouped.setdefault((family, horizon), []).append(sample)
@@ -168,6 +491,7 @@ def build_forecast_scorecards(
     required_future_journal_rows = max(1, int(min_future_journal_rows))
     required_future_journal_share = min(1.0, max(0.0, float(min_future_journal_share)))
     required_robust_horizons = max(2, int(min_robust_horizons))
+    trend_recent_window_size = recent_window_size if trend_recent_window_rows is None else max(1, int(trend_recent_window_rows))
 
     for (family, horizon), grouped_samples in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1])):
         ordered_samples = sorted(grouped_samples, key=lambda sample: sample.timestamp)
@@ -299,141 +623,56 @@ def build_forecast_scorecards(
         if dominance_warning is not None:
             dominance_warning_segments.append(key)
 
-    family_consistency: list[ForecastScorecardFamilyConsistency] = []
-    robust_families: list[str] = []
-    consistency_warning_families: list[str] = []
-    grouped_scorecards: dict[str, list[ForecastScorecard]] = {}
-    for scorecard in scorecards:
-        grouped_scorecards.setdefault(scorecard.family, []).append(scorecard)
+    (
+        family_consistency,
+        robust_families,
+        consistency_warning_families,
+        family_leaderboard,
+        top_robust_families,
+        top_warning_prone_families,
+    ) = _summarize_family_rollups(scorecards, required_robust_horizons=required_robust_horizons)
 
-    for family, family_scorecards in sorted(grouped_scorecards.items()):
-        ordered_family_scorecards = sorted(family_scorecards, key=lambda item: item.horizon)
-        horizons_present = tuple(scorecard.horizon for scorecard in ordered_family_scorecards)
-        accepted_horizons = tuple(scorecard.horizon for scorecard in ordered_family_scorecards if scorecard.evaluation.accepted)
-        rejected_horizons = tuple(scorecard.horizon for scorecard in ordered_family_scorecards if not scorecard.evaluation.accepted)
-        inconsistent_adjacent_pairs = tuple(
-            f"{ordered_family_scorecards[index].horizon}->{ordered_family_scorecards[index + 1].horizon}"
-            for index in range(len(ordered_family_scorecards) - 1)
-            if ordered_family_scorecards[index].evaluation.accepted
-            and not ordered_family_scorecards[index + 1].evaluation.accepted
+    family_trends: tuple[ForecastFamilyTrendRow, ...] = ()
+    top_improving_families: tuple[str, ...] = ()
+    top_decaying_families: tuple[str, ...] = ()
+    if include_family_trends and scorecards:
+        recent_samples = _select_recent_family_samples(
+            grouped,
+            trend_recent_window_rows=trend_recent_window_size,
         )
-        consistency_warning = None
-        if accepted_horizons:
-            if inconsistent_adjacent_pairs:
-                consistency_warning = "adjacent_horizon_dropoff"
-            elif len(accepted_horizons) == 1:
-                consistency_warning = "single_horizon_fragility"
-            elif rejected_horizons:
-                consistency_warning = "mixed_horizon_outcomes"
-        robust_across_horizons = bool(accepted_horizons) and consistency_warning is None and len(accepted_horizons) >= required_robust_horizons and not rejected_horizons
-        if robust_across_horizons:
-            robust_families.append(family)
-        elif consistency_warning is not None:
-            consistency_warning_families.append(family)
-        family_consistency.append(
-            ForecastScorecardFamilyConsistency(
-                family=family,
-                horizons_present=horizons_present,
-                accepted_horizons=accepted_horizons,
-                rejected_horizons=rejected_horizons,
-                accepted_horizon_share=(len(accepted_horizons) / len(horizons_present) if horizons_present else 0.0),
-                robust_across_horizons=robust_across_horizons,
-                consistency_warning=consistency_warning,
-                inconsistent_adjacent_pairs=inconsistent_adjacent_pairs,
-            )
+        recent_summary = build_forecast_scorecards(
+            recent_samples,
+            min_rows_per_slice=min_rows_per_slice,
+            min_train_size=min_train_size,
+            n_splits=n_splits,
+            cost_bps=cost_bps,
+            dominance_threshold=dominance_threshold,
+            min_rows_per_market_slice=min_rows_per_market_slice,
+            max_market_rollups_per_segment=max_market_rollups_per_segment,
+            recent_window_rows=recent_window_rows,
+            min_recent_rows=min_recent_rows,
+            min_future_journal_rows=min_future_journal_rows,
+            min_future_journal_share=min_future_journal_share,
+            min_robust_horizons=min_robust_horizons,
+            trend_recent_window_rows=trend_recent_window_size,
+            include_family_trends=False,
         )
-
-    family_leaderboard: list[ForecastFamilyLeaderboardRow] = []
-    leaderboard_scorecards: dict[str, list[ForecastScorecard]] = {}
-    for scorecard in scorecards:
-        leaderboard_scorecards.setdefault(scorecard.family, []).append(scorecard)
-
-    for row in family_consistency:
-        family_scorecards = sorted(leaderboard_scorecards.get(row.family, []), key=lambda item: item.horizon)
-        horizon_count = len(family_scorecards)
-        recent_support_horizon_share = (
-            sum(1 for scorecard in family_scorecards if scorecard.recency.sufficient_recent_rows) / horizon_count
-            if horizon_count
-            else 0.0
+        (
+            family_trends,
+            top_improving_families,
+            top_decaying_families,
+        ) = _build_family_trends(
+            full_family_consistency=family_consistency,
+            full_family_leaderboard=family_leaderboard,
+            recent_family_consistency=recent_summary.family_consistency,
+            recent_family_leaderboard=recent_summary.family_leaderboard,
         )
-        future_journal_support_horizon_share = (
-            sum(1 for scorecard in family_scorecards if scorecard.evidence.sufficient_future_journal_support) / horizon_count
-            if horizon_count
-            else 0.0
-        )
-        warning_reasons = tuple(
-            sorted(
-                {
-                    str(reason)
-                    for reason in [
-                        row.consistency_warning,
-                        *[scorecard.recency.staleness_warning for scorecard in family_scorecards],
-                        *[scorecard.evidence.evidence_warning for scorecard in family_scorecards],
-                    ]
-                    if reason
-                }
-            )
-        )
-        leaderboard_tier = "robust" if row.robust_across_horizons else ("warning" if warning_reasons else "mixed")
-        family_leaderboard.append(
-            ForecastFamilyLeaderboardRow(
-                family=row.family,
-                leaderboard_tier=leaderboard_tier,
-                robust_across_horizons=row.robust_across_horizons,
-                accepted_horizon_share=row.accepted_horizon_share,
-                recent_support_horizon_share=recent_support_horizon_share,
-                future_journal_support_horizon_share=future_journal_support_horizon_share,
-                warning_signal_count=len(warning_reasons),
-                warning_reasons=warning_reasons,
-                mean_brier_improvement=(
-                    sum(
-                        scorecard.evaluation.mean_baseline_brier - scorecard.evaluation.mean_hybrid_brier
-                        for scorecard in family_scorecards
-                    )
-                    / horizon_count
-                    if horizon_count
-                    else 0.0
-                ),
-                mean_hybrid_net_pnl_bps=(
-                    sum(scorecard.evaluation.mean_hybrid_net_pnl_bps for scorecard in family_scorecards) / horizon_count
-                    if horizon_count
-                    else 0.0
-                ),
-            )
-        )
-
-    tier_order = {"robust": 0, "mixed": 1, "warning": 2}
-    family_leaderboard.sort(
-        key=lambda row: (
-            tier_order.get(row.leaderboard_tier, 3),
-            -row.accepted_horizon_share,
-            -row.recent_support_horizon_share,
-            -row.future_journal_support_horizon_share,
-            -row.mean_brier_improvement,
-            -row.mean_hybrid_net_pnl_bps,
-            row.family,
-        )
-    )
-    top_robust_families = tuple(row.family for row in family_leaderboard if row.leaderboard_tier == "robust")
-    warning_rows = [row for row in family_leaderboard if row.leaderboard_tier == "warning"]
-    warning_rows.sort(
-        key=lambda row: (
-            -row.warning_signal_count,
-            row.accepted_horizon_share,
-            row.recent_support_horizon_share,
-            row.future_journal_support_horizon_share,
-            row.mean_brier_improvement,
-            row.mean_hybrid_net_pnl_bps,
-            row.family,
-        )
-    )
-    top_warning_prone_families = tuple(row.family for row in warning_rows)
 
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
         skipped_slices=tuple(skipped_slices),
-        family_consistency=tuple(family_consistency),
-        family_leaderboard=tuple(family_leaderboard),
+        family_consistency=family_consistency,
+        family_leaderboard=family_leaderboard,
         accepted_segment_keys=tuple(accepted_segment_keys),
         rejected_segment_keys=tuple(rejected_segment_keys),
         dominance_warning_segments=tuple(dominance_warning_segments),
@@ -442,9 +681,12 @@ def build_forecast_scorecards(
         stale_segments=tuple(stale_segments),
         future_journal_support_segments=tuple(future_journal_support_segments),
         evidence_warning_segments=tuple(evidence_warning_segments),
-        robust_families=tuple(robust_families),
-        consistency_warning_families=tuple(consistency_warning_families),
+        robust_families=robust_families,
+        consistency_warning_families=consistency_warning_families,
         top_robust_families=top_robust_families,
         top_warning_prone_families=top_warning_prone_families,
+        family_trends=family_trends,
+        top_improving_families=top_improving_families,
+        top_decaying_families=top_decaying_families,
         skipped_market_slices=tuple(skipped_market_slices),
     )

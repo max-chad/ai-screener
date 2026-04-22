@@ -1637,10 +1637,61 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
             for row in forecast_scorecard_summary.family_leaderboard
         ],
+        "forecast_scorecard_family_trends": [
+            {
+                "family": row.family,
+                "full_history_horizon_count": row.full_history_horizon_count,
+                "recent_history_horizon_count": row.recent_history_horizon_count,
+                "full_history_tier": row.full_history_tier,
+                "recent_history_tier": row.recent_history_tier,
+                "full_history_robust_across_horizons": row.full_history_robust_across_horizons,
+                "recent_history_robust_across_horizons": row.recent_history_robust_across_horizons,
+                "full_history_accepted_horizon_share": round(row.full_history_accepted_horizon_share, 6),
+                "recent_history_accepted_horizon_share": (
+                    round(row.recent_history_accepted_horizon_share, 6)
+                    if row.recent_history_accepted_horizon_share is not None
+                    else None
+                ),
+                "accepted_horizon_share_delta": (
+                    round(row.accepted_horizon_share_delta, 6)
+                    if row.accepted_horizon_share_delta is not None
+                    else None
+                ),
+                "full_history_warning_signal_count": row.full_history_warning_signal_count,
+                "recent_history_warning_signal_count": row.recent_history_warning_signal_count,
+                "warning_signal_count_delta": row.warning_signal_count_delta,
+                "full_history_mean_brier_improvement": round(row.full_history_mean_brier_improvement, 6),
+                "recent_history_mean_brier_improvement": (
+                    round(row.recent_history_mean_brier_improvement, 6)
+                    if row.recent_history_mean_brier_improvement is not None
+                    else None
+                ),
+                "mean_brier_improvement_delta": (
+                    round(row.mean_brier_improvement_delta, 6)
+                    if row.mean_brier_improvement_delta is not None
+                    else None
+                ),
+                "full_history_mean_hybrid_net_pnl_bps": round(row.full_history_mean_hybrid_net_pnl_bps, 6),
+                "recent_history_mean_hybrid_net_pnl_bps": (
+                    round(row.recent_history_mean_hybrid_net_pnl_bps, 6)
+                    if row.recent_history_mean_hybrid_net_pnl_bps is not None
+                    else None
+                ),
+                "mean_hybrid_net_pnl_bps_delta": (
+                    round(row.mean_hybrid_net_pnl_bps_delta, 6)
+                    if row.mean_hybrid_net_pnl_bps_delta is not None
+                    else None
+                ),
+                "trend_label": row.trend_label,
+            }
+            for row in forecast_scorecard_summary.family_trends
+        ],
         "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
         "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
         "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
         "forecast_scorecard_top_warning_prone_families": list(forecast_scorecard_summary.top_warning_prone_families),
+        "forecast_scorecard_top_improving_families": list(forecast_scorecard_summary.top_improving_families),
+        "forecast_scorecard_top_decaying_families": list(forecast_scorecard_summary.top_decaying_families),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,

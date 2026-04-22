@@ -584,6 +584,25 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         )
     )
     assert summary["forecast_scorecard_top_warning_prone_families"] == [str(row["family"]) for row in expected_warning_rows]
+    trend_rows = {row["family"]: row for row in summary["forecast_scorecard_family_trends"]}
+    assert set(trend_rows) == set(family_cards)
+    for family, leaderboard_row in {
+        row["family"]: row for row in summary["forecast_scorecard_family_leaderboard"]
+    }.items():
+        trend_row = trend_rows[family]
+        assert trend_row["full_history_horizon_count"] == len(family_cards[family])
+        assert trend_row["recent_history_horizon_count"] == len(family_cards[family])
+        assert trend_row["full_history_tier"] == leaderboard_row["leaderboard_tier"]
+        assert trend_row["recent_history_tier"] == leaderboard_row["leaderboard_tier"]
+        assert trend_row["full_history_robust_across_horizons"] == leaderboard_row["robust_across_horizons"]
+        assert trend_row["recent_history_robust_across_horizons"] == leaderboard_row["robust_across_horizons"]
+        assert trend_row["accepted_horizon_share_delta"] == 0.0
+        assert trend_row["warning_signal_count_delta"] == 0
+        assert trend_row["mean_brier_improvement_delta"] == 0.0
+        assert trend_row["mean_hybrid_net_pnl_bps_delta"] == 0.0
+        assert trend_row["trend_label"] == "stable"
+    assert summary["forecast_scorecard_top_improving_families"] == []
+    assert summary["forecast_scorecard_top_decaying_families"] == []
     assert summary["forecast_scorecard_skipped_market_slices"] == []
     expected_market_by_family = {"negative_family": "m-neg", "positive_family": "m-pos"}
     for card in summary["forecast_scorecards"]:
@@ -657,8 +676,11 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_consistency_warning_families"] == summary["forecast_scorecard_consistency_warning_families"]
     assert payload["forecast_scorecard_family_consistency"] == summary["forecast_scorecard_family_consistency"]
     assert payload["forecast_scorecard_family_leaderboard"] == summary["forecast_scorecard_family_leaderboard"]
+    assert payload["forecast_scorecard_family_trends"] == summary["forecast_scorecard_family_trends"]
     assert payload["forecast_scorecard_top_robust_families"] == summary["forecast_scorecard_top_robust_families"]
     assert payload["forecast_scorecard_top_warning_prone_families"] == summary["forecast_scorecard_top_warning_prone_families"]
+    assert payload["forecast_scorecard_top_improving_families"] == summary["forecast_scorecard_top_improving_families"]
+    assert payload["forecast_scorecard_top_decaying_families"] == summary["forecast_scorecard_top_decaying_families"]
     assert payload["forecast_scorecard_skipped_market_slices"] == []
     assert [
         (

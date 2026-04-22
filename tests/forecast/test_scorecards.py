@@ -520,3 +520,133 @@ def test_build_forecast_scorecards_ranks_family_robustness_leaderboard() -> None
     assert summary.family_leaderboard[-1].mean_hybrid_net_pnl_bps < 0.0
     assert summary.top_robust_families == ("consistent_family",)
     assert summary.top_warning_prone_families == ("fragile_family", "isolated_family")
+
+
+def test_build_forecast_scorecards_tracks_family_robustness_trends() -> None:
+    samples = [
+        _sample(1, family="stable_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(2, family="stable_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(3, family="stable_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(4, family="stable_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(5, family="stable_family", horizon=2, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(6, family="stable_family", horizon=2, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(7, family="stable_family", horizon=2, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(8, family="stable_family", horizon=2, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(101, family="improving_family", horizon=1, prior=0.58, realized=0.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(102, family="improving_family", horizon=1, prior=0.42, realized=1.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(103, family="improving_family", horizon=1, prior=0.57, realized=0.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(104, family="improving_family", horizon=1, prior=0.43, realized=1.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(105, family="improving_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(106, family="improving_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(107, family="improving_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(108, family="improving_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(111, family="improving_family", horizon=2, prior=0.58, realized=0.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(112, family="improving_family", horizon=2, prior=0.42, realized=1.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(113, family="improving_family", horizon=2, prior=0.57, realized=0.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(114, family="improving_family", horizon=2, prior=0.43, realized=1.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(115, family="improving_family", horizon=2, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(116, family="improving_family", horizon=2, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(117, family="improving_family", horizon=2, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(118, family="improving_family", horizon=2, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(201, family="decaying_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(202, family="decaying_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(203, family="decaying_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(204, family="decaying_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(205, family="decaying_family", horizon=1, prior=0.58, realized=0.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(206, family="decaying_family", horizon=1, prior=0.42, realized=1.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(207, family="decaying_family", horizon=1, prior=0.57, realized=0.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(208, family="decaying_family", horizon=1, prior=0.43, realized=1.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(211, family="decaying_family", horizon=2, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(212, family="decaying_family", horizon=2, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(213, family="decaying_family", horizon=2, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(214, family="decaying_family", horizon=2, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(215, family="decaying_family", horizon=2, prior=0.58, realized=0.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(216, family="decaying_family", horizon=2, prior=0.42, realized=1.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(217, family="decaying_family", horizon=2, prior=0.57, realized=0.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(218, family="decaying_family", horizon=2, prior=0.43, realized=1.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+    ]
+
+    summary = build_forecast_scorecards(
+        samples,
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=4.0,
+        trend_recent_window_rows=4,
+    )
+
+    trend_rows = {row.family: row for row in summary.family_trends}
+    assert set(trend_rows) == {"decaying_family", "improving_family", "stable_family"}
+
+    stable = trend_rows["stable_family"]
+    assert stable.full_history_tier == "robust"
+    assert stable.recent_history_tier == "robust"
+    assert stable.trend_label == "stable"
+    assert stable.full_history_horizon_count == 2
+    assert stable.recent_history_horizon_count == 2
+    assert stable.accepted_horizon_share_delta == 0.0
+    assert stable.warning_signal_count_delta == 0
+    assert stable.mean_brier_improvement_delta == 0.0
+    assert stable.mean_hybrid_net_pnl_bps_delta == 0.0
+
+    improving = trend_rows["improving_family"]
+    assert improving.full_history_tier == "mixed"
+    assert improving.recent_history_tier == "robust"
+    assert improving.trend_label == "improving"
+    assert improving.full_history_horizon_count == 2
+    assert improving.recent_history_horizon_count == 2
+    assert improving.accepted_horizon_share_delta == 1.0
+    assert improving.warning_signal_count_delta == 0
+    assert improving.mean_brier_improvement_delta > 0.0
+    assert improving.mean_hybrid_net_pnl_bps_delta > 0.0
+
+    decaying = trend_rows["decaying_family"]
+    assert decaying.full_history_tier == "mixed"
+    assert decaying.recent_history_tier == "mixed"
+    assert decaying.trend_label == "decaying"
+    assert decaying.full_history_horizon_count == 2
+    assert decaying.recent_history_horizon_count == 2
+    assert decaying.accepted_horizon_share_delta == 0.0
+    assert decaying.warning_signal_count_delta == 0
+    assert decaying.mean_brier_improvement_delta < 0.0
+    assert decaying.mean_hybrid_net_pnl_bps_delta < 0.0
+
+    assert summary.top_improving_families == ("improving_family",)
+    assert summary.top_decaying_families == ("decaying_family",)
+
+
+def test_build_forecast_scorecards_keeps_family_trends_neutral_when_recent_window_is_too_small() -> None:
+    samples = [
+        _sample(1, family="stable_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(2, family="stable_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(3, family="stable_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(4, family="stable_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(5, family="stable_family", horizon=2, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(6, family="stable_family", horizon=2, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(7, family="stable_family", horizon=2, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(8, family="stable_family", horizon=2, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+    ]
+
+    summary = build_forecast_scorecards(
+        samples,
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=4.0,
+        trend_recent_window_rows=3,
+    )
+
+    assert len(summary.family_trends) == 1
+    trend = summary.family_trends[0]
+    assert trend.family == "stable_family"
+    assert trend.full_history_tier == "robust"
+    assert trend.recent_history_tier is None
+    assert trend.full_history_horizon_count == 2
+    assert trend.recent_history_horizon_count == 0
+    assert trend.accepted_horizon_share_delta is None
+    assert trend.warning_signal_count_delta is None
+    assert trend.mean_brier_improvement_delta is None
+    assert trend.mean_hybrid_net_pnl_bps_delta is None
+    assert trend.trend_label == "insufficient_recent_window"
+    assert summary.top_improving_families == ()
+    assert summary.top_decaying_families == ()
