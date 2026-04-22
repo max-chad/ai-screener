@@ -88,3 +88,45 @@ def test_assess_structural_pair_blocks_when_depth_and_confidence_are_too_low() -
     assert "fill_confidence_too_low" in assessment.viability_reasons
     assert "depth_utilization_too_high" in assessment.viability_reasons
     assert assessment.notional_hint == pytest.approx(0.0, abs=0.001)
+
+
+def test_assess_structural_pair_uses_book_vwap_and_capacity_reasons() -> None:
+    assessment = assess_structural_pair(
+        pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
+        trade_template="sell_rich_buy_cheap",
+        displayed_edge_bps=900.0,
+        leg_plan=(
+            {"market_id": "m-rich", "action": "sell", "role": "primary"},
+            {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+        ),
+        features_by_market={
+            "m-rich": MarketFeature(
+                market_id="m-rich",
+                token_id="tok-rich",
+                reference_price=0.63,
+                spread_bps=12.0,
+                liquidity_score=0.85,
+                volume=8000.0,
+                bid_book_levels=((0.62, 20.0), (0.61, 30.0)),
+            ),
+            "m-cheap": MarketFeature(
+                market_id="m-cheap",
+                token_id="tok-cheap",
+                reference_price=0.54,
+                spread_bps=9.0,
+                liquidity_score=0.82,
+                volume=8200.0,
+                ask_book_levels=((0.55, 20.0), (0.56, 20.0)),
+            ),
+        },
+    )
+
+    assert assessment.depth_capacity_notional == pytest.approx(22.2, abs=0.001)
+    assert assessment.depth_utilization == pytest.approx(0.900901, abs=0.000001)
+    assert assessment.effective_spread_bps == pytest.approx(343.915, abs=0.001)
+    assert assessment.slippage_reserve_bps == pytest.approx(143.421, abs=0.001)
+    assert assessment.executable_edge_bps == pytest.approx(400.664, abs=0.01)
+    assert assessment.viability_status == "thin"
+    assert "depth_capacity_thin" in assessment.viability_reasons
+    assert assessment.leg_fill_assumptions[0]["levels_consumed"] == 2
+    assert assessment.leg_fill_assumptions[1]["levels_consumed"] == 2

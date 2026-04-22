@@ -47,6 +47,9 @@ def _serialize_leg_fill(leg: SimulatedLegFill) -> dict[str, object]:
         "available_depth_notional": leg.available_depth_notional,
         "target_notional": leg.target_notional,
         "depth_utilization": leg.depth_utilization,
+        "filled_notional": leg.filled_notional,
+        "unfilled_notional": leg.unfilled_notional,
+        "levels_consumed": leg.levels_consumed,
     }
 
 
@@ -104,8 +107,10 @@ def assess_structural_pair(
         reasons.append("fill_confidence_thin")
     if simulation.depth_utilization > 1.0:
         reasons.append("depth_utilization_too_high")
+        reasons.append("depth_capacity_insufficient")
     elif simulation.depth_utilization > 0.45:
         reasons.append("depth_utilization_thin")
+        reasons.append("depth_capacity_thin")
     if min_liquidity < 0.4:
         reasons.append("liquidity_score_too_low")
     elif min_liquidity < 0.55:

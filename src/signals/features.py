@@ -47,6 +47,8 @@ class MarketFeature:
     bid_depth_notional: float | None = None
     ask_depth_notional: float | None = None
     book_depth_notional: float | None = None
+    bid_book_levels: tuple[tuple[float, float], ...] = ()
+    ask_book_levels: tuple[tuple[float, float], ...] = ()
     oracle_lag_seconds: float | None = None
     dislocation_bps: float | None = None
     spread_bps: float | None = None

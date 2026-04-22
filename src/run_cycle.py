@@ -954,6 +954,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                         "available_depth_notional": _safe_float(leg.get("available_depth_notional", 0.0), 0.0),
                         "depth_utilization": _safe_float(leg.get("depth_utilization", 0.0), 0.0),
                         "depth_penalty_bps": _safe_float(leg.get("depth_penalty_bps", 0.0), 0.0),
+                        "filled_notional": _safe_float(leg.get("filled_notional", 0.0), 0.0),
+                        "unfilled_notional": _safe_float(leg.get("unfilled_notional", 0.0), 0.0),
+                        "levels_consumed": int(_safe_float(leg.get("levels_consumed", 0.0), 0.0)),
                         "slippage_bps": _safe_float(leg.get("slippage_bps", 0.0), 0.0),
                     }
                     for leg in row.get("structural_leg_fill_assumptions", [])

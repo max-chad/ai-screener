@@ -601,3 +601,7 @@ def test_scanner_wires_pair_trade_templates_for_structural_monitor_rows() -> Non
     assert row["structural_pair_simulated_edge_bps"] > 0.0
     assert row["structural_pair_fill_confidence"] > 0.0
     assert len(row["structural_leg_fill_assumptions"]) == 2
+    assert row["structural_leg_fill_assumptions"][0]["levels_consumed"] > 0
+    assert row["structural_leg_fill_assumptions"][0]["filled_notional"] > 0.0
+    assert row["structural_leg_fill_assumptions"][1]["levels_consumed"] > 0
+    assert row["structural_leg_fill_assumptions"][1]["filled_notional"] > 0.0

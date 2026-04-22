@@ -34,6 +34,8 @@ def test_parse_scenario_snapshot_extracts_microstructure_metrics() -> None:
     assert snap.bid_depth_notional == pytest.approx(842.0)
     assert snap.ask_depth_notional == pytest.approx(92.6)
     assert snap.book_depth_notional == pytest.approx(934.6)
+    assert snap.bid_book_levels == ((0.5, 900.0), (0.49, 800.0))
+    assert snap.ask_book_levels == ((0.51, 100.0), (0.52, 80.0))
     assert snap.orderbook_imbalance_ratio > 0.7
     assert 0.9 <= snap.liquidity_score <= 1.0
     assert snap.trade_pressure_ratio > 0
@@ -241,3 +243,5 @@ def test_parse_market_features_propagates_depth_metrics() -> None:
     assert feature.bid_depth_notional == pytest.approx(244.0)
     assert feature.ask_depth_notional == pytest.approx(128.0)
     assert feature.book_depth_notional == pytest.approx(372.0)
+    assert feature.bid_book_levels == ((0.49, 400.0), (0.48, 100.0))
+    assert feature.ask_book_levels == ((0.51, 200.0), (0.52, 50.0))

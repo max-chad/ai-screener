@@ -18,6 +18,8 @@ class ScenarioSnapshot:
     bid_depth_notional: float
     ask_depth_notional: float
     book_depth_notional: float
+    bid_book_levels: tuple[tuple[float, float], ...]
+    ask_book_levels: tuple[tuple[float, float], ...]
     oracle_lag_seconds: float
     spread_bps: float
     dislocation_bps: float
@@ -145,6 +147,27 @@ def _sum_depth(levels: Any, depth: int = 5) -> float:
     if not isinstance(levels, list):
         return 0.0
     return sum(_level_notional(level) for level in levels[:depth])
+
+
+def _normalize_book_levels(levels: Any, *, side: str, depth: int = 5) -> tuple[tuple[float, float], ...]:
+    if not isinstance(levels, list):
+        return ()
+    normalized: list[tuple[float, float]] = []
+    for level in levels:
+        if isinstance(level, (list, tuple)) and len(level) >= 2:
+            price = _to_float(level[0], 0.0)
+            size = abs(_to_float(level[1], 0.0))
+        elif isinstance(level, dict):
+            price = _to_float(level.get("price", level.get("px", 0.0)), 0.0)
+            size = abs(_to_float(level.get("size", level.get("sz", level.get("quantity", 0.0))), 0.0))
+        else:
+            continue
+        if price <= 0.0 or size <= 0.0:
+            continue
+        normalized.append((price, size))
+    reverse = side == "bid"
+    normalized.sort(key=lambda item: item[0], reverse=reverse)
+    return tuple(normalized[:depth])
 
 
 def _extract_trade_side(trade: dict[str, Any]) -> str:
@@ -343,8 +366,10 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
     outcome_parity_gap_bps = (parity_sum - 1.0) * 10_000 if parity_sum > 0 else 0.0
 
     book = _extract_book(bundle)
-    bids_depth = _sum_depth(book.get("bids", []), depth=5)
-    asks_depth = _sum_depth(book.get("asks", []), depth=5)
+    bid_book_levels = _normalize_book_levels(book.get("bids", []), side="bid", depth=5)
+    ask_book_levels = _normalize_book_levels(book.get("asks", []), side="ask", depth=5)
+    bids_depth = _sum_depth(list(bid_book_levels), depth=5)
+    asks_depth = _sum_depth(list(ask_book_levels), depth=5)
     depth_total = bids_depth + asks_depth
     raw_imbalance = (bids_depth - asks_depth) / depth_total if depth_total > 0 else 0.0
     orderbook_imbalance_ratio = _clamp(raw_imbalance, -1.0, 1.0)
@@ -383,6 +408,8 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
         bid_depth_notional=bids_depth,
         ask_depth_notional=asks_depth,
         book_depth_notional=depth_total,
+        bid_book_levels=bid_book_levels,
+        ask_book_levels=ask_book_levels,
         oracle_lag_seconds=oracle_lag_seconds,
         spread_bps=spread_bps,
         dislocation_bps=dislocation_bps,
@@ -440,6 +467,8 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
                 bid_depth_notional=snap.bid_depth_notional,
                 ask_depth_notional=snap.ask_depth_notional,
                 book_depth_notional=snap.book_depth_notional,
+                bid_book_levels=snap.bid_book_levels,
+                ask_book_levels=snap.ask_book_levels,
                 oracle_lag_seconds=snap.oracle_lag_seconds,
                 spread_bps=snap.spread_bps,
                 dislocation_bps=snap.dislocation_bps,

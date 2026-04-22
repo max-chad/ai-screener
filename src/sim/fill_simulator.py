@@ -20,6 +20,9 @@ class SimulatedLegFill:
     available_depth_notional: float
     target_notional: float
     depth_utilization: float
+    filled_notional: float
+    unfilled_notional: float
+    levels_consumed: int
 
 
 @dataclass(slots=True, frozen=True)
@@ -60,20 +63,29 @@ def _suggest_target_notional(features: tuple[MarketFeature, ...]) -> float:
     if min_volume > 0.0:
         return round(max(10.0, min(50.0, min_volume * 0.0025)), 3)
 
-    fallback_depths: list[float] = []
-    for feature in features:
-        total_depth = max(0.0, _safe_float(getattr(feature, "book_depth_notional", 0.0), 0.0))
-        if total_depth <= 0.0:
-            total_depth = max(0.0, min(1.0, _safe_float(feature.liquidity_score, 0.0))) * 1_000.0
-        if total_depth > 0.0:
-            fallback_depths.append(total_depth)
-    if not fallback_depths:
+    fallback_depths = [_available_depth_notional_from_feature(feature, action="buy") for feature in features]
+    fallback_depths.extend(_available_depth_notional_from_feature(feature, action="sell") for feature in features)
+    positive = [depth for depth in fallback_depths if depth > 0.0]
+    if not positive:
         return 0.0
-    min_depth = min(fallback_depths)
-    return round(max(10.0, min(50.0, min_depth * 0.1)), 3)
+    return round(max(10.0, min(50.0, min(positive) * 0.1)), 3)
 
 
-def _available_depth_notional(feature: MarketFeature, action: str) -> float:
+def _book_levels_for_action(feature: MarketFeature, action: str) -> tuple[tuple[float, float], ...]:
+    if action == "buy":
+        levels = tuple((max(0.0, _safe_float(price, 0.0)), max(0.0, _safe_float(size, 0.0))) for price, size in getattr(feature, "ask_book_levels", ()))
+        return tuple((price, size) for price, size in levels if price > 0.0 and size > 0.0)
+    if action == "sell":
+        levels = tuple((max(0.0, _safe_float(price, 0.0)), max(0.0, _safe_float(size, 0.0))) for price, size in getattr(feature, "bid_book_levels", ()))
+        return tuple((price, size) for price, size in levels if price > 0.0 and size > 0.0)
+    return ()
+
+
+def _book_notional(levels: tuple[tuple[float, float], ...]) -> float:
+    return round(sum(price * size for price, size in levels), 6)
+
+
+def _available_depth_notional_from_feature(feature: MarketFeature, action: str) -> float:
     explicit = 0.0
     if action == "buy":
         explicit = max(0.0, _safe_float(getattr(feature, "ask_depth_notional", 0.0), 0.0))
@@ -81,6 +93,10 @@ def _available_depth_notional(feature: MarketFeature, action: str) -> float:
         explicit = max(0.0, _safe_float(getattr(feature, "bid_depth_notional", 0.0), 0.0))
     if explicit > 0.0:
         return round(explicit, 6)
+
+    levels = _book_levels_for_action(feature, action)
+    if levels:
+        return _book_notional(levels)
 
     total_depth = max(0.0, _safe_float(getattr(feature, "book_depth_notional", 0.0), 0.0))
     if total_depth <= 0.0:
@@ -93,6 +109,42 @@ def _available_depth_notional(feature: MarketFeature, action: str) -> float:
     ask_share = _clamp(1.0 - bid_share, 0.05, 0.95)
     share = ask_share if action == "buy" else bid_share
     return round(total_depth * share, 6)
+
+
+def _execution_bps(reference_price: float, execution_price: float, action: str) -> float:
+    if reference_price <= 0.0 or execution_price <= 0.0:
+        return 0.0
+    if action == "buy":
+        return max(0.0, (execution_price - reference_price) / reference_price * 10_000.0)
+    if action == "sell":
+        return max(0.0, (reference_price - execution_price) / reference_price * 10_000.0)
+    return 0.0
+
+
+def _simulate_book_execution(
+    *,
+    levels: tuple[tuple[float, float], ...],
+    target_notional: float,
+) -> tuple[float, float, float, int]:
+    remaining = max(0.0, target_notional)
+    spent_or_received = 0.0
+    quantity = 0.0
+    levels_consumed = 0
+    for price, size in levels:
+        level_notional = price * size
+        take_notional = min(remaining, level_notional)
+        if take_notional <= 0.0:
+            continue
+        quantity += take_notional / price
+        spent_or_received += take_notional
+        remaining -= take_notional
+        levels_consumed += 1
+        if remaining <= 1e-9:
+            break
+    if quantity <= 0.0:
+        return 0.0, 0.0, max(0.0, target_notional), 0
+    vwap_price = spent_or_received / quantity
+    return round(vwap_price, 6), round(spent_or_received, 6), round(max(0.0, remaining), 6), levels_consumed
 
 
 def _leg_slippage_bps(
@@ -129,7 +181,39 @@ def _simulate_leg_fill(
     if reference_price <= 0.0:
         return None
     half_spread_bps = max(0.0, _safe_float(feature.spread_bps, 0.0)) / 2.0
-    available_depth_notional = _available_depth_notional(feature, action)
+    available_depth_notional = _available_depth_notional_from_feature(feature, action)
+    depth_utilization = float("inf") if available_depth_notional <= 0.0 else round(target_notional / available_depth_notional, 6)
+    levels = _book_levels_for_action(feature, action)
+
+    if levels:
+        best_price = levels[0][0]
+        assumed_fill_price, filled_notional, unfilled_notional, levels_consumed = _simulate_book_execution(
+            levels=levels,
+            target_notional=target_notional,
+        )
+        if filled_notional <= 0.0:
+            return None
+        effective_spread_bps = round(_execution_bps(reference_price, best_price, action), 3)
+        total_execution_bps = round(_execution_bps(reference_price, assumed_fill_price, action), 3)
+        depth_penalty_bps = round(max(0.0, total_execution_bps - effective_spread_bps), 3)
+        slippage_bps = depth_penalty_bps
+        return SimulatedLegFill(
+            market_id=feature.market_id,
+            action=action,
+            reference_price=round(reference_price, 6),
+            assumed_fill_price=round(assumed_fill_price, 6),
+            half_spread_bps=round(half_spread_bps, 3),
+            effective_spread_bps=effective_spread_bps,
+            slippage_bps=slippage_bps,
+            depth_penalty_bps=depth_penalty_bps,
+            available_depth_notional=round(available_depth_notional, 6),
+            target_notional=round(target_notional, 3),
+            depth_utilization=round(depth_utilization, 6) if math.isfinite(depth_utilization) else float("inf"),
+            filled_notional=round(filled_notional, 6),
+            unfilled_notional=round(unfilled_notional, 6),
+            levels_consumed=levels_consumed,
+        )
+
     slippage_bps, depth_utilization, depth_penalty_bps = _leg_slippage_bps(
         feature=feature,
         available_depth_notional=available_depth_notional,
@@ -137,6 +221,8 @@ def _simulate_leg_fill(
     )
     total_bps = (half_spread_bps + slippage_bps) / 10_000.0
     assumed_fill_price = reference_price * (1.0 + total_bps) if action == "buy" else reference_price * (1.0 - total_bps)
+    filled_notional = round(min(target_notional, available_depth_notional) if available_depth_notional > 0.0 else 0.0, 6)
+    unfilled_notional = round(max(0.0, target_notional - filled_notional), 6)
     return SimulatedLegFill(
         market_id=feature.market_id,
         action=action,
@@ -149,6 +235,9 @@ def _simulate_leg_fill(
         available_depth_notional=round(available_depth_notional, 6),
         target_notional=round(target_notional, 3),
         depth_utilization=round(depth_utilization, 6) if math.isfinite(depth_utilization) else float("inf"),
+        filled_notional=filled_notional,
+        unfilled_notional=unfilled_notional,
+        levels_consumed=0,
     )
 
 
@@ -160,11 +249,11 @@ def _fill_confidence(leg_fills: tuple[SimulatedLegFill, ...], features_by_market
         for leg in leg_fills
     )
     min_volume_factor = min(_volume_factor(features_by_market[leg.market_id]) for leg in leg_fills)
-    min_capacity_factor = min(
-        1.0 if leg.target_notional <= 0.0 else min(1.0, leg.available_depth_notional / leg.target_notional)
+    min_fill_ratio = min(
+        1.0 if leg.target_notional <= 0.0 else min(1.0, leg.filled_notional / leg.target_notional)
         for leg in leg_fills
     )
-    confidence = 0.5 * min_liquidity + 0.2 * min_volume_factor + 0.3 * min_capacity_factor
+    confidence = 0.5 * min_liquidity + 0.2 * min_volume_factor + 0.3 * min_fill_ratio
     return round(max(0.0, min(1.0, confidence)), 3)
 
 
