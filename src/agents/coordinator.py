@@ -404,6 +404,10 @@ class Coordinator:
                         claim_relation_type=str(metadata.get("claim_relation_type", "")),
                         claim_relation_peer_count=int(_to_float(metadata.get("claim_relation_peer_count", 0.0), 0.0)),
                         claim_relation_peer_market_ids=str(metadata.get("claim_relation_peer_market_ids", "")),
+                        semantic_risk_type=str(metadata.get("semantic_risk_type", "")),
+                        semantic_risk_score=_to_float(metadata.get("semantic_risk_score", 0.0), 0.0),
+                        semantic_risk_level=str(metadata.get("semantic_risk_level", "")),
+                        semantic_risk_flags=str(metadata.get("semantic_risk_flags", "")),
                     )
                 )
             self.storage.save_decision_journal(journal_entries)

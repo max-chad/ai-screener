@@ -95,6 +95,8 @@ _FAMILY_CONFIDENCE = {
     "outcome_parity_mispricing": 0.75,
     "structural_exact_equivalent_monitor": 0.74,
     "structural_near_equivalent_monitor": 0.68,
+    "semantic_resolution_risk_monitor": 0.72,
+    "semantic_title_rules_divergence_monitor": 0.72,
 }
 
 # Raw spread_bps is computed relative to token reference price. For deep ITM/OTM
@@ -374,6 +376,12 @@ def _build_hypotheses(
                     "claim_relation_peer_count": str(int(_safe_float(row.get("claim_relation_peer_count", 0.0), 0.0))),
                     "claim_relation_peer_market_ids": ",".join(
                         str(token).strip() for token in row.get("claim_relation_peer_market_ids", []) if str(token).strip()
+                    ),
+                    "semantic_risk_type": str(row.get("semantic_risk_type", "")),
+                    "semantic_risk_score": str(_safe_float(row.get("semantic_risk_score", 0.0), 0.0)),
+                    "semantic_risk_level": str(row.get("semantic_risk_level", "")),
+                    "semantic_risk_flags": ",".join(
+                        str(token).strip() for token in row.get("semantic_risk_flags", []) if str(token).strip()
                     ),
                     "order_notional": "2",
                     "decision_ts": str(decision_ts),
@@ -746,7 +754,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             )
         },
         "structural_monitor_rows": sum(
-            1 for row in scanned if bool(row.get("monitor_only", False))
+            1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("claim_relation_type", "")).strip()
         ),
         "structural_relation_type_counts": {
             relation_type: sum(
@@ -760,6 +768,39 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     str(row.get("claim_relation_type", "")).strip()
                     for row in scanned
                     if bool(row.get("monitor_only", False)) and str(row.get("claim_relation_type", "")).strip()
+                }
+            )
+        },
+        "semantic_risk_monitor_rows": sum(
+            1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("semantic_risk_type", "")).strip()
+        ),
+        "semantic_risk_type_counts": {
+            risk_type: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("semantic_risk_type", "")).strip() == risk_type
+            )
+            for risk_type in sorted(
+                {
+                    str(row.get("semantic_risk_type", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False)) and str(row.get("semantic_risk_type", "")).strip()
+                }
+            )
+        },
+        "semantic_risk_level_counts": {
+            risk_level: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("semantic_risk_level", "")).strip() == risk_level
+            )
+            for risk_level in sorted(
+                {
+                    str(row.get("semantic_risk_level", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False)) and str(row.get("semantic_risk_level", "")).strip()
                 }
             )
         },

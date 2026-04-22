@@ -7,6 +7,7 @@ from src.semantics.claim_graph import annotate_claim_graph
 from src.semantics.dspy_pipeline import annotate_feature_semantics
 from src.signals.hypothesis_engine import generate_hypotheses
 from src.signals.scenario_parser import parse_market_features
+from src.strategies.semantic_risk_monitor import generate_semantic_risk_monitor_rows
 from src.strategies.structural_monitor import generate_structural_monitor_rows
 
 
@@ -27,4 +28,5 @@ class InefficiencyScanner:
         features = annotate_claim_graph(features)
         hypotheses = generate_hypotheses(features)
         structural_rows = generate_structural_monitor_rows(features)
-        return [*hypotheses, *structural_rows]
+        semantic_risk_rows = generate_semantic_risk_monitor_rows(features)
+        return [*hypotheses, *structural_rows, *semantic_risk_rows]

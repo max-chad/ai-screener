@@ -323,3 +323,45 @@ def test_scanner_emits_monitor_only_structural_rows_for_claim_graph_relations() 
     assert row["claim_relation_type"] == "exact_equivalent"
     assert row["claim_relation_peer_count"] == 1
     assert row["claim_relation_peer_market_ids"] == ["m-graph-b"]
+
+
+def test_scanner_emits_semantic_risk_monitor_rows() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-risk",
+                "question": "Will CPI exceed 3% in April 2026?",
+                "rules_text": "This market resolves YES if April 2026 CPI is below 3% according to the official BLS release. Clarifications may be issued and revised data may be used.",
+                "resolution_source": "Official BLS CPI release",
+                "end_date": "2026-05-13T12:30:00Z",
+                "outcome_prices": ["0.53", "0.49"],
+                "clob_token_ids": ["tok-risk"],
+            },
+            "snapshot_ts": "2026-04-22T08:11:00Z",
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        }
+    ]
+
+    scanner = InefficiencyScanner(ingestor=DummyIngestor(bundles=bundles))
+    hypotheses = scanner.scan(limit=10)
+
+    families = {row["family"] for row in hypotheses}
+    assert "semantic_resolution_risk_monitor" in families
+    assert "semantic_title_rules_divergence_monitor" in families
+
+    resolution_row = next(row for row in hypotheses if row["family"] == "semantic_resolution_risk_monitor")
+    divergence_row = next(row for row in hypotheses if row["family"] == "semantic_title_rules_divergence_monitor")
+
+    assert resolution_row["monitor_only"] is True
+    assert resolution_row["semantic_risk_type"] == "resolution_risk"
+    assert resolution_row["semantic_risk_level"] == "medium"
+    assert "clarification_seen" in resolution_row["semantic_risk_flags"]
+    assert "revised_data_sensitive" in resolution_row["semantic_risk_flags"]
+
+    assert divergence_row["monitor_only"] is True
+    assert divergence_row["semantic_risk_type"] == "title_rules_divergence"
+    assert divergence_row["semantic_risk_flags"] == ["comparator_conflict"]

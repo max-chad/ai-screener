@@ -53,6 +53,10 @@ class DecisionJournalEntry:
     claim_relation_type: str = ""
     claim_relation_peer_count: int = 0
     claim_relation_peer_market_ids: str = ""
+    semantic_risk_type: str = ""
+    semantic_risk_score: float = 0.0
+    semantic_risk_level: str = ""
+    semantic_risk_flags: str = ""
 
 
 @dataclass(slots=True)
@@ -183,6 +187,10 @@ class JsonlStorage:
                 claim_relation_type=str(row.get("claim_relation_type", "")),
                 claim_relation_peer_count=int(row.get("claim_relation_peer_count", 0) or 0),
                 claim_relation_peer_market_ids=str(row.get("claim_relation_peer_market_ids", "")),
+                semantic_risk_type=str(row.get("semantic_risk_type", "")),
+                semantic_risk_score=float(row.get("semantic_risk_score", 0.0) or 0.0),
+                semantic_risk_level=str(row.get("semantic_risk_level", "")),
+                semantic_risk_flags=str(row.get("semantic_risk_flags", "")),
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue

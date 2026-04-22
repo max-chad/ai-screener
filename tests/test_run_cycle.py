@@ -114,6 +114,32 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
     assert built[0].metadata["claim_relation_peer_market_ids"] == "m-peer"
 
 
+def test_build_hypotheses_propagates_semantic_risk_monitor_metadata_from_scan_rows() -> None:
+    rows = [
+        {
+            "id": "semantic_resolution_risk_monitor:m-risk",
+            "family": "semantic_resolution_risk_monitor",
+            "market_id": "m-risk",
+            "token_id": "tok-risk",
+            "monitor_only": True,
+            "semantic_risk_type": "resolution_risk",
+            "semantic_risk_score": 0.55,
+            "semantic_risk_level": "high",
+            "semantic_risk_flags": ["clarification_seen", "revised_data_sensitive"],
+            "rule": [],
+        }
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 1
+    assert built[0].metadata["monitor_only"] == "true"
+    assert built[0].metadata["semantic_risk_type"] == "resolution_risk"
+    assert built[0].metadata["semantic_risk_score"] == "0.55"
+    assert built[0].metadata["semantic_risk_level"] == "high"
+    assert built[0].metadata["semantic_risk_flags"] == "clarification_seen,revised_data_sensitive"
+
+
 def test_build_hypotheses_propagates_semantic_shadow_metadata_from_scan_rows() -> None:
     rows = [
         {
@@ -1243,3 +1269,69 @@ def test_run_single_cycle_reports_structural_monitor_summary_and_caps_monitor_on
     assert journal_rows[0].claim_relation_type == "exact_equivalent"
     assert journal_rows[0].claim_relation_peer_count == 1
     assert journal_rows[0].claim_relation_peer_market_ids == "m-graph-b"
+
+
+def test_run_single_cycle_reports_semantic_risk_monitor_summary_and_journal_fields(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "semantic_resolution_risk_monitor:m-risk",
+                "family": "semantic_resolution_risk_monitor",
+                "market_id": "m-risk",
+                "token_id": "tok-risk",
+                "monitor_only": True,
+                "semantic_risk_type": "resolution_risk",
+                "semantic_risk_score": 0.55,
+                "semantic_risk_level": "high",
+                "semantic_risk_flags": ["clarification_seen", "revised_data_sensitive"],
+                "reference_price": 0.51,
+                "spread_bps": 18.0,
+                "liquidity_score": 0.72,
+                "volume": 5000.0,
+                "rule": [],
+            },
+            {
+                "id": "semantic_title_rules_divergence_monitor:m-risk",
+                "family": "semantic_title_rules_divergence_monitor",
+                "market_id": "m-risk",
+                "token_id": "tok-risk",
+                "monitor_only": True,
+                "semantic_risk_type": "title_rules_divergence",
+                "semantic_risk_score": 0.9,
+                "semantic_risk_level": "high",
+                "semantic_risk_flags": ["comparator_conflict"],
+                "reference_price": 0.51,
+                "spread_bps": 18.0,
+                "liquidity_score": 0.72,
+                "volume": 5000.0,
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=80,
+        enable_live=False,
+        kill_switch=True,
+        promote_threshold=0.65,
+        monitor_threshold=0.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["semantic_risk_monitor_rows"] == 2
+    assert summary["semantic_risk_type_counts"] == {"resolution_risk": 1, "title_rules_divergence": 1}
+    assert summary["semantic_risk_level_counts"] == {"high": 2}
+    assert summary["promoted"] == 0
+    assert summary["monitored"] == 2
+
+    journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=80)
+    assert len(journal_rows) == 2
+    risk_row = next(row for row in journal_rows if row.semantic_risk_type == "resolution_risk")
+    assert risk_row.monitor_only is True
+    assert risk_row.semantic_risk_score == 0.55
+    assert risk_row.semantic_risk_level == "high"
+    assert risk_row.semantic_risk_flags == "clarification_seen,revised_data_sensitive"
