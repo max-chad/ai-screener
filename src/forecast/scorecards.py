@@ -146,6 +146,23 @@ class ForecastFamilyConcentrationDriftRow:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastFamilyDominantMarketChurnRow:
+    family: str
+    full_history_horizon_count: int
+    recent_history_horizon_count: int
+    full_history_dominant_market_ids: tuple[str, ...]
+    recent_history_dominant_market_ids: tuple[str, ...]
+    full_history_primary_dominant_market: str | None
+    recent_history_primary_dominant_market: str | None
+    stable_core_market_ids: tuple[str, ...]
+    dominant_market_overlap_count: int | None
+    dominant_market_turnover_count: int | None
+    dominant_market_overlap_share: float | None
+    primary_dominant_market_changed: bool | None
+    dominant_market_churn_label: str
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSummary:
     scorecards: tuple[ForecastScorecard, ...]
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
@@ -169,6 +186,9 @@ class ForecastScorecardSummary:
     family_concentration_drift: tuple[ForecastFamilyConcentrationDriftRow, ...] = ()
     top_broadening_families: tuple[str, ...] = ()
     top_narrowing_families: tuple[str, ...] = ()
+    family_dominant_market_churn: tuple[ForecastFamilyDominantMarketChurnRow, ...] = ()
+    top_rotating_families: tuple[str, ...] = ()
+    top_stable_core_families: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
@@ -616,6 +636,126 @@ def _build_family_concentration_drift(
     )
 
 
+def _dominant_market_ids(scorecards: Iterable[ForecastScorecard]) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            {
+                str(scorecard.dominant_market)
+                for scorecard in scorecards
+                if scorecard.dominant_market
+            }
+        )
+    )
+
+
+def _primary_dominant_market(scorecards: Iterable[ForecastScorecard]) -> str | None:
+    dominant_counts: dict[str, int] = {}
+    for scorecard in scorecards:
+        if not scorecard.dominant_market:
+            continue
+        market_id = str(scorecard.dominant_market)
+        dominant_counts[market_id] = dominant_counts.get(market_id, 0) + 1
+    if not dominant_counts:
+        return None
+    return max(dominant_counts.items(), key=lambda item: (item[1], item[0]))[0]
+
+
+def _build_family_dominant_market_churn(
+    *,
+    full_scorecards: Iterable[ForecastScorecard],
+    recent_scorecards: Iterable[ForecastScorecard],
+) -> tuple[tuple[ForecastFamilyDominantMarketChurnRow, ...], tuple[str, ...], tuple[str, ...]]:
+    grouped_full: dict[str, list[ForecastScorecard]] = {}
+    grouped_recent: dict[str, list[ForecastScorecard]] = {}
+    for scorecard in full_scorecards:
+        grouped_full.setdefault(scorecard.family, []).append(scorecard)
+    for scorecard in recent_scorecards:
+        grouped_recent.setdefault(scorecard.family, []).append(scorecard)
+
+    churn_rows: list[ForecastFamilyDominantMarketChurnRow] = []
+    for family in sorted(grouped_full):
+        ordered_full = sorted(grouped_full[family], key=lambda item: item.horizon)
+        ordered_recent = sorted(grouped_recent.get(family, []), key=lambda item: item.horizon)
+        full_horizon_count = len(ordered_full)
+        recent_horizon_count = len(ordered_recent)
+        full_dominant_market_ids = _dominant_market_ids(ordered_full)
+        full_primary_dominant_market = _primary_dominant_market(ordered_full)
+
+        if recent_horizon_count < full_horizon_count or not ordered_recent:
+            churn_rows.append(
+                ForecastFamilyDominantMarketChurnRow(
+                    family=family,
+                    full_history_horizon_count=full_horizon_count,
+                    recent_history_horizon_count=recent_horizon_count,
+                    full_history_dominant_market_ids=full_dominant_market_ids,
+                    recent_history_dominant_market_ids=(),
+                    full_history_primary_dominant_market=full_primary_dominant_market,
+                    recent_history_primary_dominant_market=None,
+                    stable_core_market_ids=(),
+                    dominant_market_overlap_count=None,
+                    dominant_market_turnover_count=None,
+                    dominant_market_overlap_share=None,
+                    primary_dominant_market_changed=None,
+                    dominant_market_churn_label="insufficient_recent_window",
+                )
+            )
+            continue
+
+        recent_dominant_market_ids = _dominant_market_ids(ordered_recent)
+        recent_primary_dominant_market = _primary_dominant_market(ordered_recent)
+        stable_core_market_ids = tuple(sorted(set(full_dominant_market_ids) & set(recent_dominant_market_ids)))
+        dominant_market_overlap_count = len(stable_core_market_ids)
+        dominant_market_turnover_count = len(set(full_dominant_market_ids) ^ set(recent_dominant_market_ids))
+        union_count = len(set(full_dominant_market_ids) | set(recent_dominant_market_ids))
+        dominant_market_overlap_share = dominant_market_overlap_count / union_count if union_count else 0.0
+        primary_dominant_market_changed = recent_primary_dominant_market != full_primary_dominant_market
+        dominant_market_churn_label = (
+            "rotating"
+            if primary_dominant_market_changed or dominant_market_turnover_count > 0
+            else "stable_core"
+        )
+        churn_rows.append(
+            ForecastFamilyDominantMarketChurnRow(
+                family=family,
+                full_history_horizon_count=full_horizon_count,
+                recent_history_horizon_count=recent_horizon_count,
+                full_history_dominant_market_ids=full_dominant_market_ids,
+                recent_history_dominant_market_ids=recent_dominant_market_ids,
+                full_history_primary_dominant_market=full_primary_dominant_market,
+                recent_history_primary_dominant_market=recent_primary_dominant_market,
+                stable_core_market_ids=stable_core_market_ids,
+                dominant_market_overlap_count=dominant_market_overlap_count,
+                dominant_market_turnover_count=dominant_market_turnover_count,
+                dominant_market_overlap_share=dominant_market_overlap_share,
+                primary_dominant_market_changed=primary_dominant_market_changed,
+                dominant_market_churn_label=dominant_market_churn_label,
+            )
+        )
+
+    rotating_rows = [row for row in churn_rows if row.dominant_market_churn_label == "rotating"]
+    rotating_rows.sort(
+        key=lambda row: (
+            -(1 if row.primary_dominant_market_changed else 0),
+            -(row.dominant_market_turnover_count or 0),
+            row.dominant_market_overlap_share if row.dominant_market_overlap_share is not None else 1.0,
+            row.family,
+        )
+    )
+    stable_core_rows = [row for row in churn_rows if row.dominant_market_churn_label == "stable_core"]
+    stable_core_rows.sort(
+        key=lambda row: (
+            -(row.dominant_market_overlap_share or 0.0),
+            row.dominant_market_turnover_count or 0,
+            row.family,
+        )
+    )
+    return (
+        tuple(churn_rows),
+        tuple(row.family for row in rotating_rows),
+        tuple(row.family for row in stable_core_rows),
+    )
+
+
 def build_forecast_scorecards(
     samples: Iterable[ForecastTrainingSample],
     *,
@@ -807,6 +947,9 @@ def build_forecast_scorecards(
     family_concentration_drift: tuple[ForecastFamilyConcentrationDriftRow, ...] = ()
     top_broadening_families: tuple[str, ...] = ()
     top_narrowing_families: tuple[str, ...] = ()
+    family_dominant_market_churn: tuple[ForecastFamilyDominantMarketChurnRow, ...] = ()
+    top_rotating_families: tuple[str, ...] = ()
+    top_stable_core_families: tuple[str, ...] = ()
     if include_family_trends and scorecards:
         recent_samples = _select_recent_family_samples(
             grouped,
@@ -847,6 +990,14 @@ def build_forecast_scorecards(
             full_scorecards=scorecards,
             recent_scorecards=recent_summary.scorecards,
         )
+        (
+            family_dominant_market_churn,
+            top_rotating_families,
+            top_stable_core_families,
+        ) = _build_family_dominant_market_churn(
+            full_scorecards=scorecards,
+            recent_scorecards=recent_summary.scorecards,
+        )
 
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
@@ -871,5 +1022,8 @@ def build_forecast_scorecards(
         family_concentration_drift=family_concentration_drift,
         top_broadening_families=top_broadening_families,
         top_narrowing_families=top_narrowing_families,
+        family_dominant_market_churn=family_dominant_market_churn,
+        top_rotating_families=top_rotating_families,
+        top_stable_core_families=top_stable_core_families,
         skipped_market_slices=tuple(skipped_market_slices),
     )

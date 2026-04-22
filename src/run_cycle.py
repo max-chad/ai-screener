@@ -1722,6 +1722,28 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
             for row in forecast_scorecard_summary.family_concentration_drift
         ],
+        "forecast_scorecard_family_dominant_market_churn": [
+            {
+                "family": row.family,
+                "full_history_horizon_count": row.full_history_horizon_count,
+                "recent_history_horizon_count": row.recent_history_horizon_count,
+                "full_history_dominant_market_ids": list(row.full_history_dominant_market_ids),
+                "recent_history_dominant_market_ids": list(row.recent_history_dominant_market_ids),
+                "full_history_primary_dominant_market": row.full_history_primary_dominant_market,
+                "recent_history_primary_dominant_market": row.recent_history_primary_dominant_market,
+                "stable_core_market_ids": list(row.stable_core_market_ids),
+                "dominant_market_overlap_count": row.dominant_market_overlap_count,
+                "dominant_market_turnover_count": row.dominant_market_turnover_count,
+                "dominant_market_overlap_share": (
+                    round(row.dominant_market_overlap_share, 6)
+                    if row.dominant_market_overlap_share is not None
+                    else None
+                ),
+                "primary_dominant_market_changed": row.primary_dominant_market_changed,
+                "dominant_market_churn_label": row.dominant_market_churn_label,
+            }
+            for row in forecast_scorecard_summary.family_dominant_market_churn
+        ],
         "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
         "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
         "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
@@ -1730,6 +1752,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_top_decaying_families": list(forecast_scorecard_summary.top_decaying_families),
         "forecast_scorecard_top_broadening_families": list(forecast_scorecard_summary.top_broadening_families),
         "forecast_scorecard_top_narrowing_families": list(forecast_scorecard_summary.top_narrowing_families),
+        "forecast_scorecard_top_rotating_families": list(forecast_scorecard_summary.top_rotating_families),
+        "forecast_scorecard_top_stable_core_families": list(forecast_scorecard_summary.top_stable_core_families),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,
