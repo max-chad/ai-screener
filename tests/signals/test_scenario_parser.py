@@ -31,6 +31,9 @@ def test_parse_scenario_snapshot_extracts_microstructure_metrics() -> None:
     assert snap.catalyst_lag_seconds == 12
     assert snap.catalyst_price_move_bps == 22
     assert snap.dislocation_bps < 0
+    assert snap.bid_depth_notional == pytest.approx(842.0)
+    assert snap.ask_depth_notional == pytest.approx(92.6)
+    assert snap.book_depth_notional == pytest.approx(934.6)
     assert snap.orderbook_imbalance_ratio > 0.7
     assert 0.9 <= snap.liquidity_score <= 1.0
     assert snap.trade_pressure_ratio > 0
@@ -216,3 +219,25 @@ def test_parse_market_features_derives_rules_snapshot_metadata() -> None:
     assert feature.source_type == "official"
     assert feature.clarification_seen is True
     assert feature.late_resolution_source_exposure is True
+
+
+def test_parse_market_features_propagates_depth_metrics() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {"id": "m-depth", "outcome_prices": ["0.5", "0.5"]},
+                "midpoint": 0.5,
+                "spread": 0.01,
+                "book": {
+                    "bids": [[0.49, 400], [0.48, 100]],
+                    "asks": [[0.51, 200], [0.52, 50]],
+                },
+            }
+        ]
+    )
+
+    assert len(features) == 1
+    feature = features[0]
+    assert feature.bid_depth_notional == pytest.approx(244.0)
+    assert feature.ask_depth_notional == pytest.approx(128.0)
+    assert feature.book_depth_notional == pytest.approx(372.0)

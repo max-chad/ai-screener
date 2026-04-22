@@ -101,6 +101,13 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
             "claim_relation_type": "exact_equivalent",
             "claim_relation_peer_count": 1,
             "claim_relation_peer_market_ids": ["m-peer"],
+            "structural_pair_displayed_edge_bps": 900.0,
+            "structural_pair_effective_spread_bps": 10.5,
+            "structural_pair_slippage_reserve_bps": 7.6,
+            "structural_pair_fee_floor_bps": 12.0,
+            "structural_pair_target_notional": 25.0,
+            "structural_pair_depth_capacity_notional": 80.0,
+            "structural_pair_depth_utilization": 0.312,
             "rule": [],
         }
     ]
@@ -112,6 +119,13 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
     assert built[0].metadata["claim_relation_type"] == "exact_equivalent"
     assert built[0].metadata["claim_relation_peer_count"] == "1"
     assert built[0].metadata["claim_relation_peer_market_ids"] == "m-peer"
+    assert built[0].metadata["structural_pair_displayed_edge_bps"] == "900.0"
+    assert built[0].metadata["structural_pair_effective_spread_bps"] == "10.5"
+    assert built[0].metadata["structural_pair_slippage_reserve_bps"] == "7.6"
+    assert built[0].metadata["structural_pair_fee_floor_bps"] == "12.0"
+    assert built[0].metadata["structural_pair_target_notional"] == "25.0"
+    assert built[0].metadata["structural_pair_depth_capacity_notional"] == "80.0"
+    assert built[0].metadata["structural_pair_depth_utilization"] == "0.312"
 
 
 def test_build_hypotheses_propagates_semantic_risk_monitor_metadata_from_scan_rows() -> None:
@@ -1428,6 +1442,13 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 ],
                 "structural_pair_notional_hint": 2.0,
                 "structural_pair_cost_floor_bps": 21.0,
+                "structural_pair_displayed_edge_bps": 900.0,
+                "structural_pair_effective_spread_bps": 10.5,
+                "structural_pair_slippage_reserve_bps": 7.6,
+                "structural_pair_fee_floor_bps": 12.0,
+                "structural_pair_target_notional": 25.0,
+                "structural_pair_depth_capacity_notional": 80.0,
+                "structural_pair_depth_utilization": 0.312,
                 "structural_pair_executable_edge_bps": 867.0,
                 "structural_pair_viability_status": "viable",
                 "structural_pair_viability_reasons": [],
@@ -1437,6 +1458,11 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                         "action": "sell",
                         "reference_price": 0.63,
                         "assumed_fill_price": 0.629383,
+                        "effective_spread_bps": 6.0,
+                        "target_notional": 25.0,
+                        "available_depth_notional": 95.0,
+                        "depth_utilization": 0.263,
+                        "depth_penalty_bps": 1.0,
                         "half_spread_bps": 6.0,
                         "slippage_bps": 3.8,
                     },
@@ -1445,6 +1471,11 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                         "action": "buy",
                         "reference_price": 0.54,
                         "assumed_fill_price": 0.540459,
+                        "effective_spread_bps": 4.5,
+                        "target_notional": 25.0,
+                        "available_depth_notional": 80.0,
+                        "depth_utilization": 0.312,
+                        "depth_penalty_bps": 0.5,
                         "half_spread_bps": 4.5,
                         "slippage_bps": 4.0,
                     },
@@ -1492,6 +1523,13 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             ],
             "pair_notional_hint": 2.0,
             "pair_cost_floor_bps": 21.0,
+            "pair_displayed_edge_bps": 900.0,
+            "pair_effective_spread_bps": 10.5,
+            "pair_slippage_reserve_bps": 7.6,
+            "pair_fee_floor_bps": 12.0,
+            "pair_target_notional": 25.0,
+            "pair_depth_capacity_notional": 80.0,
+            "pair_depth_utilization": 0.312,
             "pair_executable_edge_bps": 867.0,
             "pair_viability_status": "viable",
             "pair_viability_reasons": [],
@@ -1503,6 +1541,11 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                     "action": "sell",
                     "reference_price": 0.63,
                     "assumed_fill_price": 0.629383,
+                    "effective_spread_bps": 6.0,
+                    "target_notional": 25.0,
+                    "available_depth_notional": 95.0,
+                    "depth_utilization": 0.263,
+                    "depth_penalty_bps": 1.0,
                     "half_spread_bps": 6.0,
                     "slippage_bps": 3.8,
                 },
@@ -1511,6 +1554,11 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                     "action": "buy",
                     "reference_price": 0.54,
                     "assumed_fill_price": 0.540459,
+                    "effective_spread_bps": 4.5,
+                    "target_notional": 25.0,
+                    "available_depth_notional": 80.0,
+                    "depth_utilization": 0.312,
+                    "depth_penalty_bps": 0.5,
                     "half_spread_bps": 4.5,
                     "slippage_bps": 4.0,
                 },

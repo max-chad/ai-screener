@@ -70,6 +70,13 @@ class DecisionJournalEntry:
     structural_leg_plan: str = ""
     structural_pair_notional_hint: float = 0.0
     structural_pair_cost_floor_bps: float = 0.0
+    structural_pair_displayed_edge_bps: float = 0.0
+    structural_pair_effective_spread_bps: float = 0.0
+    structural_pair_slippage_reserve_bps: float = 0.0
+    structural_pair_fee_floor_bps: float = 0.0
+    structural_pair_target_notional: float = 0.0
+    structural_pair_depth_capacity_notional: float = 0.0
+    structural_pair_depth_utilization: float = 0.0
     structural_pair_executable_edge_bps: float = 0.0
     structural_pair_viability_status: str = ""
     structural_pair_viability_reasons: str = ""
@@ -223,6 +230,13 @@ class JsonlStorage:
                 structural_leg_plan=str(row.get("structural_leg_plan", "")),
                 structural_pair_notional_hint=float(row.get("structural_pair_notional_hint", 0.0) or 0.0),
                 structural_pair_cost_floor_bps=float(row.get("structural_pair_cost_floor_bps", 0.0) or 0.0),
+                structural_pair_displayed_edge_bps=float(row.get("structural_pair_displayed_edge_bps", 0.0) or 0.0),
+                structural_pair_effective_spread_bps=float(row.get("structural_pair_effective_spread_bps", 0.0) or 0.0),
+                structural_pair_slippage_reserve_bps=float(row.get("structural_pair_slippage_reserve_bps", 0.0) or 0.0),
+                structural_pair_fee_floor_bps=float(row.get("structural_pair_fee_floor_bps", 0.0) or 0.0),
+                structural_pair_target_notional=float(row.get("structural_pair_target_notional", 0.0) or 0.0),
+                structural_pair_depth_capacity_notional=float(row.get("structural_pair_depth_capacity_notional", 0.0) or 0.0),
+                structural_pair_depth_utilization=float(row.get("structural_pair_depth_utilization", 0.0) or 0.0),
                 structural_pair_executable_edge_bps=float(row.get("structural_pair_executable_edge_bps", 0.0) or 0.0),
                 structural_pair_viability_status=str(row.get("structural_pair_viability_status", "")),
                 structural_pair_viability_reasons=str(row.get("structural_pair_viability_reasons", "")),

@@ -44,6 +44,9 @@ class MarketFeature:
     claim_relation_types: tuple[str, ...] = ()
     reference_price: float | None = None
     volume: float | None = None
+    bid_depth_notional: float | None = None
+    ask_depth_notional: float | None = None
+    book_depth_notional: float | None = None
     oracle_lag_seconds: float | None = None
     dislocation_bps: float | None = None
     spread_bps: float | None = None

@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Mapping
+
+from src.signals.features import MarketFeature
+from src.sim.fill_simulator import SimulatedLegFill, simulate_structural_pair_fill
+
+
+@dataclass(slots=True, frozen=True)
+class StructuralArbAssessment:
+    pair_id: str
+    target_notional: float = 0.0
+    depth_capacity_notional: float = 0.0
+    depth_utilization: float = 0.0
+    displayed_edge_bps: float = 0.0
+    effective_spread_bps: float = 0.0
+    slippage_reserve_bps: float = 0.0
+    fee_floor_bps: float = 0.0
+    executable_edge_bps: float = 0.0
+    simulated_edge_bps: float = 0.0
+    fill_confidence: float = 0.0
+    notional_hint: float = 0.0
+    viability_status: str = ""
+    viability_reasons: tuple[str, ...] = ()
+    leg_fill_assumptions: tuple[dict[str, object], ...] = ()
+
+
+def _safe_float(raw: object, default: float = 0.0) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if value == value and value not in {float("inf"), float("-inf")} else default
+
+
+def _serialize_leg_fill(leg: SimulatedLegFill) -> dict[str, object]:
+    return {
+        "market_id": leg.market_id,
+        "action": leg.action,
+        "reference_price": leg.reference_price,
+        "assumed_fill_price": leg.assumed_fill_price,
+        "half_spread_bps": leg.half_spread_bps,
+        "effective_spread_bps": leg.effective_spread_bps,
+        "slippage_bps": leg.slippage_bps,
+        "depth_penalty_bps": leg.depth_penalty_bps,
+        "available_depth_notional": leg.available_depth_notional,
+        "target_notional": leg.target_notional,
+        "depth_utilization": leg.depth_utilization,
+    }
+
+
+def assess_structural_pair(
+    *,
+    pair_id: str,
+    trade_template: str,
+    displayed_edge_bps: float,
+    leg_plan: tuple[dict[str, str], ...],
+    features_by_market: Mapping[str, MarketFeature],
+) -> StructuralArbAssessment:
+    normalized_pair_id = str(pair_id).strip()
+    if not normalized_pair_id or not trade_template or not leg_plan:
+        return StructuralArbAssessment(pair_id=normalized_pair_id)
+
+    simulation = simulate_structural_pair_fill(
+        pair_id=normalized_pair_id,
+        trade_template=trade_template,
+        leg_plan=leg_plan,
+        features_by_market=features_by_market,
+    )
+    if not simulation.leg_fills:
+        return StructuralArbAssessment(pair_id=normalized_pair_id)
+
+    leg_count = max(1, len(simulation.leg_fills))
+    fee_floor_bps = round(6.0 * leg_count, 3)
+    executable_edge_bps = round(
+        max(
+            0.0,
+            _safe_float(displayed_edge_bps, 0.0)
+            - simulation.effective_spread_bps
+            - simulation.slippage_reserve_bps
+            - fee_floor_bps,
+        ),
+        3,
+    )
+
+    min_liquidity = min(
+        _safe_float(features_by_market[leg.market_id].liquidity_score, 0.0)
+        for leg in simulation.leg_fills
+        if leg.market_id in features_by_market
+    )
+    min_volume = min(
+        _safe_float(features_by_market[leg.market_id].volume, 0.0)
+        for leg in simulation.leg_fills
+        if leg.market_id in features_by_market
+    )
+
+    reasons: list[str] = []
+    if executable_edge_bps <= 0.0:
+        reasons.append("executable_edge_non_positive")
+    if simulation.fill_confidence < 0.45:
+        reasons.append("fill_confidence_too_low")
+    elif simulation.fill_confidence < 0.7:
+        reasons.append("fill_confidence_thin")
+    if simulation.depth_utilization > 1.0:
+        reasons.append("depth_utilization_too_high")
+    elif simulation.depth_utilization > 0.45:
+        reasons.append("depth_utilization_thin")
+    if min_liquidity < 0.4:
+        reasons.append("liquidity_score_too_low")
+    elif min_liquidity < 0.55:
+        reasons.append("liquidity_score_thin")
+    if min_volume < 3000.0:
+        reasons.append("volume_too_low")
+    elif min_volume < 6000.0:
+        reasons.append("volume_thin")
+
+    blocked_reasons = {
+        "executable_edge_non_positive",
+        "fill_confidence_too_low",
+        "depth_utilization_too_high",
+        "liquidity_score_too_low",
+        "volume_too_low",
+    }
+    if any(reason in blocked_reasons for reason in reasons):
+        viability_status = "blocked"
+        notional_hint = 0.0
+    elif reasons:
+        viability_status = "thin"
+        notional_hint = 1.0
+    else:
+        viability_status = "viable"
+        notional_hint = 2.0
+
+    return StructuralArbAssessment(
+        pair_id=normalized_pair_id,
+        target_notional=simulation.target_notional,
+        depth_capacity_notional=simulation.depth_capacity_notional,
+        depth_utilization=simulation.depth_utilization,
+        displayed_edge_bps=round(_safe_float(displayed_edge_bps, 0.0), 3),
+        effective_spread_bps=simulation.effective_spread_bps,
+        slippage_reserve_bps=simulation.slippage_reserve_bps,
+        fee_floor_bps=fee_floor_bps,
+        executable_edge_bps=executable_edge_bps,
+        simulated_edge_bps=simulation.simulated_edge_bps,
+        fill_confidence=simulation.fill_confidence,
+        notional_hint=notional_hint,
+        viability_status=viability_status,
+        viability_reasons=tuple(reasons),
+        leg_fill_assumptions=tuple(_serialize_leg_fill(leg) for leg in simulation.leg_fills),
+    )

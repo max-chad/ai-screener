@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 
 from src.signals.features import MarketFeature
-from src.sim.fill_simulator import simulate_structural_pair_fill
+from src.strategies.structural_arb_monitor import assess_structural_pair
 
 _ACTION_GROUP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("win", re.compile(r"\b(win|wins|won|victory|victorious|elected|re-elected|reelected)\b")),
@@ -140,6 +140,13 @@ class _StructuralOpportunityContext:
     leg_plan: tuple[dict[str, str], ...] = ()
     pair_notional_hint: float = 0.0
     pair_cost_floor_bps: float = 0.0
+    pair_displayed_edge_bps: float = 0.0
+    pair_effective_spread_bps: float = 0.0
+    pair_slippage_reserve_bps: float = 0.0
+    pair_fee_floor_bps: float = 0.0
+    pair_target_notional: float = 0.0
+    pair_depth_capacity_notional: float = 0.0
+    pair_depth_utilization: float = 0.0
     pair_executable_edge_bps: float = 0.0
     pair_viability_status: str = ""
     pair_viability_reasons: tuple[str, ...] = ()
@@ -523,73 +530,37 @@ def _pair_notional_hint(template: str) -> float:
 
 
 
-def _assess_pair_viability(
-    *,
-    template: str,
-    anchor_market_ids: tuple[str, ...],
-    current_feature: MarketFeature,
-    peer_feature: MarketFeature,
-    net_edge_bps: float,
-) -> tuple[float, float, str, tuple[str, ...]]:
-    if not template or len(anchor_market_ids) < 2:
-        return 0.0, 0.0, "", ()
-    leg_count = max(1, len(anchor_market_ids))
-    fee_floor_bps = 6.0 * leg_count
-    executable_edge_bps = round(max(0.0, net_edge_bps - fee_floor_bps), 3)
-    min_liquidity = min(
-        _safe_float(current_feature.liquidity_score, 0.0),
-        _safe_float(peer_feature.liquidity_score, 0.0),
-    )
-    min_volume = min(
-        _safe_float(current_feature.volume, 0.0),
-        _safe_float(peer_feature.volume, 0.0),
-    )
-    reasons: list[str] = []
-    if executable_edge_bps <= 0.0:
-        reasons.append("executable_edge_non_positive")
-    if min_liquidity < 0.4:
-        reasons.append("liquidity_score_too_low")
-    elif min_liquidity < 0.55:
-        reasons.append("liquidity_score_thin")
-    if min_volume < 3000.0:
-        reasons.append("volume_too_low")
-    elif min_volume < 6000.0:
-        reasons.append("volume_thin")
-
-    blocked_reasons = {"executable_edge_non_positive", "liquidity_score_too_low", "volume_too_low"}
-    if any(reason in blocked_reasons for reason in reasons):
-        return executable_edge_bps, 0.0, "blocked", tuple(reasons)
-    if reasons:
-        return executable_edge_bps, 1.0, "thin", tuple(reasons)
-    return executable_edge_bps, _pair_notional_hint(template), "viable", ()
-
-
-
-def _simulate_pair_execution(
+def _assess_structural_arb(
     *,
     pair_id: str,
     trade_template: str,
+    displayed_edge_bps: float,
     leg_plan: tuple[dict[str, str], ...],
     features_by_market: dict[str, MarketFeature],
-) -> tuple[tuple[dict[str, object], ...], float, float]:
-    simulation = simulate_structural_pair_fill(
+) -> _StructuralOpportunityContext:
+    assessment = assess_structural_pair(
         pair_id=pair_id,
         trade_template=trade_template,
+        displayed_edge_bps=displayed_edge_bps,
         leg_plan=leg_plan,
         features_by_market=features_by_market,
     )
-    leg_fill_assumptions = tuple(
-        {
-            "market_id": leg.market_id,
-            "action": leg.action,
-            "reference_price": leg.reference_price,
-            "assumed_fill_price": leg.assumed_fill_price,
-            "half_spread_bps": leg.half_spread_bps,
-            "slippage_bps": leg.slippage_bps,
-        }
-        for leg in simulation.leg_fills
+    return _StructuralOpportunityContext(
+        pair_notional_hint=assessment.notional_hint,
+        pair_displayed_edge_bps=assessment.displayed_edge_bps,
+        pair_effective_spread_bps=assessment.effective_spread_bps,
+        pair_slippage_reserve_bps=assessment.slippage_reserve_bps,
+        pair_fee_floor_bps=assessment.fee_floor_bps,
+        pair_target_notional=assessment.target_notional,
+        pair_depth_capacity_notional=assessment.depth_capacity_notional,
+        pair_depth_utilization=assessment.depth_utilization,
+        pair_executable_edge_bps=assessment.executable_edge_bps,
+        pair_viability_status=assessment.viability_status,
+        pair_viability_reasons=assessment.viability_reasons,
+        leg_fill_assumptions=assessment.leg_fill_assumptions,
+        pair_fill_confidence=assessment.fill_confidence,
+        pair_simulated_edge_bps=assessment.simulated_edge_bps,
     )
-    return leg_fill_assumptions, simulation.fill_confidence, simulation.simulated_edge_bps
 
 
 
@@ -643,18 +614,12 @@ def _build_structural_opportunity(
             trade_template = "sell_complementary_bundle"
             pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
             leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
-            leg_fill_assumptions, pair_fill_confidence, pair_simulated_edge_bps = _simulate_pair_execution(
+            arb = _assess_structural_arb(
                 pair_id=pair_id,
                 trade_template=trade_template,
+                displayed_edge_bps=gap_bps,
                 leg_plan=leg_plan,
                 features_by_market=features_by_market,
-            )
-            executable_edge_bps, pair_notional_hint, pair_viability_status, pair_viability_reasons = _assess_pair_viability(
-                template=trade_template,
-                anchor_market_ids=anchor_market_ids,
-                current_feature=feature,
-                peer_feature=peer_feature,
-                net_edge_bps=net_edge_bps,
             )
             candidate = _StructuralOpportunityContext(
                 gap_bps=gap_bps,
@@ -667,14 +632,21 @@ def _build_structural_opportunity(
                 net_edge_bps=net_edge_bps,
                 pair_id=pair_id,
                 leg_plan=leg_plan,
-                pair_notional_hint=pair_notional_hint,
+                pair_notional_hint=arb.pair_notional_hint,
                 pair_cost_floor_bps=execution_cost_bps,
-                pair_executable_edge_bps=executable_edge_bps,
-                pair_viability_status=pair_viability_status,
-                pair_viability_reasons=pair_viability_reasons,
-                leg_fill_assumptions=leg_fill_assumptions,
-                pair_fill_confidence=pair_fill_confidence,
-                pair_simulated_edge_bps=pair_simulated_edge_bps,
+                pair_displayed_edge_bps=arb.pair_displayed_edge_bps,
+                pair_effective_spread_bps=arb.pair_effective_spread_bps,
+                pair_slippage_reserve_bps=arb.pair_slippage_reserve_bps,
+                pair_fee_floor_bps=arb.pair_fee_floor_bps,
+                pair_target_notional=arb.pair_target_notional,
+                pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
+                pair_depth_utilization=arb.pair_depth_utilization,
+                pair_executable_edge_bps=arb.pair_executable_edge_bps,
+                pair_viability_status=arb.pair_viability_status,
+                pair_viability_reasons=arb.pair_viability_reasons,
+                leg_fill_assumptions=arb.leg_fill_assumptions,
+                pair_fill_confidence=arb.pair_fill_confidence,
+                pair_simulated_edge_bps=arb.pair_simulated_edge_bps,
             )
             best = _prefer_opportunity_candidate(best, candidate)
             continue
@@ -690,18 +662,12 @@ def _build_structural_opportunity(
             anchor_market_ids = (feature.market_id, peer_id)
             pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
             leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
-            leg_fill_assumptions, pair_fill_confidence, pair_simulated_edge_bps = _simulate_pair_execution(
+            arb = _assess_structural_arb(
                 pair_id=pair_id,
                 trade_template=trade_template,
+                displayed_edge_bps=gap_bps,
                 leg_plan=leg_plan,
                 features_by_market=features_by_market,
-            )
-            executable_edge_bps, pair_notional_hint, pair_viability_status, pair_viability_reasons = _assess_pair_viability(
-                template=trade_template,
-                anchor_market_ids=anchor_market_ids,
-                current_feature=feature,
-                peer_feature=peer_feature,
-                net_edge_bps=net_edge_bps,
             )
             candidate = _StructuralOpportunityContext(
                 gap_bps=gap_bps,
@@ -714,14 +680,21 @@ def _build_structural_opportunity(
                 net_edge_bps=net_edge_bps,
                 pair_id=pair_id,
                 leg_plan=leg_plan,
-                pair_notional_hint=pair_notional_hint,
+                pair_notional_hint=arb.pair_notional_hint,
                 pair_cost_floor_bps=execution_cost_bps,
-                pair_executable_edge_bps=executable_edge_bps,
-                pair_viability_status=pair_viability_status,
-                pair_viability_reasons=pair_viability_reasons,
-                leg_fill_assumptions=leg_fill_assumptions,
-                pair_fill_confidence=pair_fill_confidence,
-                pair_simulated_edge_bps=pair_simulated_edge_bps,
+                pair_displayed_edge_bps=arb.pair_displayed_edge_bps,
+                pair_effective_spread_bps=arb.pair_effective_spread_bps,
+                pair_slippage_reserve_bps=arb.pair_slippage_reserve_bps,
+                pair_fee_floor_bps=arb.pair_fee_floor_bps,
+                pair_target_notional=arb.pair_target_notional,
+                pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
+                pair_depth_utilization=arb.pair_depth_utilization,
+                pair_executable_edge_bps=arb.pair_executable_edge_bps,
+                pair_viability_status=arb.pair_viability_status,
+                pair_viability_reasons=arb.pair_viability_reasons,
+                leg_fill_assumptions=arb.leg_fill_assumptions,
+                pair_fill_confidence=arb.pair_fill_confidence,
+                pair_simulated_edge_bps=arb.pair_simulated_edge_bps,
             )
             best = _prefer_opportunity_candidate(best, candidate)
             continue
@@ -757,18 +730,12 @@ def _build_structural_opportunity(
         anchor_market_ids = (feature.market_id, peer_id)
         pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
         leg_plan = _build_structural_leg_plan(trade_template, anchor_market_ids)
-        leg_fill_assumptions, pair_fill_confidence, pair_simulated_edge_bps = _simulate_pair_execution(
+        arb = _assess_structural_arb(
             pair_id=pair_id,
             trade_template=trade_template,
+            displayed_edge_bps=gap_bps,
             leg_plan=leg_plan,
             features_by_market=features_by_market,
-        )
-        executable_edge_bps, pair_notional_hint, pair_viability_status, pair_viability_reasons = _assess_pair_viability(
-            template=trade_template,
-            anchor_market_ids=anchor_market_ids,
-            current_feature=feature,
-            peer_feature=peer_feature,
-            net_edge_bps=net_edge_bps,
         )
         candidate = _StructuralOpportunityContext(
             gap_bps=gap_bps,
@@ -781,14 +748,21 @@ def _build_structural_opportunity(
             net_edge_bps=net_edge_bps,
             pair_id=pair_id,
             leg_plan=leg_plan,
-            pair_notional_hint=pair_notional_hint,
+            pair_notional_hint=arb.pair_notional_hint,
             pair_cost_floor_bps=execution_cost_bps,
-            pair_executable_edge_bps=executable_edge_bps,
-            pair_viability_status=pair_viability_status,
-            pair_viability_reasons=pair_viability_reasons,
-            leg_fill_assumptions=leg_fill_assumptions,
-            pair_fill_confidence=pair_fill_confidence,
-            pair_simulated_edge_bps=pair_simulated_edge_bps,
+            pair_displayed_edge_bps=arb.pair_displayed_edge_bps,
+            pair_effective_spread_bps=arb.pair_effective_spread_bps,
+            pair_slippage_reserve_bps=arb.pair_slippage_reserve_bps,
+            pair_fee_floor_bps=arb.pair_fee_floor_bps,
+            pair_target_notional=arb.pair_target_notional,
+            pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
+            pair_depth_utilization=arb.pair_depth_utilization,
+            pair_executable_edge_bps=arb.pair_executable_edge_bps,
+            pair_viability_status=arb.pair_viability_status,
+            pair_viability_reasons=arb.pair_viability_reasons,
+            leg_fill_assumptions=arb.leg_fill_assumptions,
+            pair_fill_confidence=arb.pair_fill_confidence,
+            pair_simulated_edge_bps=arb.pair_simulated_edge_bps,
         )
         best = _prefer_opportunity_candidate(best, candidate)
     return best
@@ -909,6 +883,13 @@ def _append_monitor_row(
             "structural_leg_plan": [dict(leg) for leg in opportunity.leg_plan],
             "structural_pair_notional_hint": opportunity.pair_notional_hint,
             "structural_pair_cost_floor_bps": opportunity.pair_cost_floor_bps,
+            "structural_pair_displayed_edge_bps": opportunity.pair_displayed_edge_bps,
+            "structural_pair_effective_spread_bps": opportunity.pair_effective_spread_bps,
+            "structural_pair_slippage_reserve_bps": opportunity.pair_slippage_reserve_bps,
+            "structural_pair_fee_floor_bps": opportunity.pair_fee_floor_bps,
+            "structural_pair_target_notional": opportunity.pair_target_notional,
+            "structural_pair_depth_capacity_notional": opportunity.pair_depth_capacity_notional,
+            "structural_pair_depth_utilization": opportunity.pair_depth_utilization,
             "structural_pair_executable_edge_bps": opportunity.pair_executable_edge_bps,
             "structural_pair_viability_status": opportunity.pair_viability_status,
             "structural_pair_viability_reasons": list(opportunity.pair_viability_reasons),

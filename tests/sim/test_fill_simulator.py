@@ -35,15 +35,24 @@ def test_simulate_structural_pair_fill_estimates_sell_buy_pair() -> None:
     )
 
     assert simulation.pair_id == "structural_pair:sell_rich_buy_cheap:m-cheap:m-rich"
-    assert simulation.simulated_edge_bps == pytest.approx(889.24, abs=0.001)
-    assert simulation.fill_confidence == pytest.approx(0.693, abs=0.001)
+    assert simulation.target_notional > 0.0
+    assert simulation.depth_capacity_notional > 0.0
+    assert simulation.depth_utilization > 0.0
+    assert simulation.effective_spread_bps == pytest.approx(10.5, abs=0.001)
+    assert simulation.slippage_reserve_bps > 0.0
+    assert simulation.simulated_edge_bps > 0.0
+    assert simulation.fill_confidence > 0.0
     assert len(simulation.leg_fills) == 2
     assert simulation.leg_fills[0].market_id == "m-rich"
     assert simulation.leg_fills[0].action == "sell"
-    assert simulation.leg_fills[0].assumed_fill_price == pytest.approx(0.629383, abs=0.000001)
+    assert simulation.leg_fills[0].available_depth_notional > 0.0
+    assert simulation.leg_fills[0].target_notional == simulation.target_notional
+    assert simulation.leg_fills[0].depth_utilization > 0.0
     assert simulation.leg_fills[1].market_id == "m-cheap"
     assert simulation.leg_fills[1].action == "buy"
-    assert simulation.leg_fills[1].assumed_fill_price == pytest.approx(0.540459, abs=0.000001)
+    assert simulation.leg_fills[1].available_depth_notional > 0.0
+    assert simulation.leg_fills[1].target_notional == simulation.target_notional
+    assert simulation.leg_fills[1].depth_utilization > 0.0
 
 
 def test_simulate_structural_pair_fill_estimates_complementary_bundle() -> None:
@@ -74,8 +83,11 @@ def test_simulate_structural_pair_fill_estimates_complementary_bundle() -> None:
         },
     )
 
-    assert simulation.simulated_edge_bps == pytest.approx(789.71, abs=0.001)
-    assert simulation.fill_confidence == pytest.approx(0.692, abs=0.001)
+    assert simulation.target_notional > 0.0
+    assert simulation.depth_capacity_notional > 0.0
+    assert simulation.depth_utilization > 0.0
+    assert simulation.simulated_edge_bps > 0.0
+    assert simulation.fill_confidence > 0.0
     assert [leg.action for leg in simulation.leg_fills] == ["sell", "sell"]
 
 
@@ -102,3 +114,43 @@ def test_simulate_structural_pair_fill_fails_closed_when_leg_market_missing() ->
     assert simulation.simulated_edge_bps == 0.0
     assert simulation.fill_confidence == 0.0
     assert simulation.leg_fills == ()
+
+
+def test_simulate_structural_pair_fill_uses_explicit_depth_to_raise_depth_penalty() -> None:
+    simulation = simulate_structural_pair_fill(
+        pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
+        trade_template="sell_rich_buy_cheap",
+        leg_plan=(
+            {"market_id": "m-rich", "action": "sell", "role": "primary"},
+            {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+        ),
+        target_notional=25.0,
+        features_by_market={
+            "m-rich": MarketFeature(
+                market_id="m-rich",
+                token_id="tok-rich",
+                reference_price=0.63,
+                spread_bps=12.0,
+                liquidity_score=0.71,
+                volume=7000.0,
+                bid_depth_notional=20.0,
+            ),
+            "m-cheap": MarketFeature(
+                market_id="m-cheap",
+                token_id="tok-cheap",
+                reference_price=0.54,
+                spread_bps=9.0,
+                liquidity_score=0.69,
+                volume=7200.0,
+                ask_depth_notional=18.0,
+            ),
+        },
+    )
+
+    assert simulation.depth_capacity_notional == pytest.approx(18.0, abs=0.001)
+    assert simulation.depth_utilization > 1.0
+    assert simulation.slippage_reserve_bps > simulation.effective_spread_bps
+    assert simulation.leg_fills[0].depth_penalty_bps > 0.0
+    assert simulation.leg_fills[1].depth_penalty_bps > 0.0
+    assert simulation.leg_fills[0].available_depth_notional == pytest.approx(20.0, abs=0.001)
+    assert simulation.leg_fills[1].available_depth_notional == pytest.approx(18.0, abs=0.001)

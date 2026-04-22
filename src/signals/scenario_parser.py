@@ -15,6 +15,9 @@ class ScenarioSnapshot:
     token_id: str
     reference_price: float
     volume: float
+    bid_depth_notional: float
+    ask_depth_notional: float
+    book_depth_notional: float
     oracle_lag_seconds: float
     spread_bps: float
     dislocation_bps: float
@@ -377,6 +380,9 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
         token_id=token_id,
         reference_price=midpoint,
         volume=volume,
+        bid_depth_notional=bids_depth,
+        ask_depth_notional=asks_depth,
+        book_depth_notional=depth_total,
         oracle_lag_seconds=oracle_lag_seconds,
         spread_bps=spread_bps,
         dislocation_bps=dislocation_bps,
@@ -431,6 +437,9 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
                 late_resolution_source_exposure=snapshot.late_resolution_source_exposure,
                 reference_price=snap.reference_price,
                 volume=snap.volume,
+                bid_depth_notional=snap.bid_depth_notional,
+                ask_depth_notional=snap.ask_depth_notional,
+                book_depth_notional=snap.book_depth_notional,
                 oracle_lag_seconds=snap.oracle_lag_seconds,
                 spread_bps=snap.spread_bps,
                 dislocation_bps=snap.dislocation_bps,
