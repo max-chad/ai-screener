@@ -169,3 +169,61 @@ Start with Wave 1 only:
 3. Implement minimal parser/hypothesis/storage propagation.
 4. Run targeted tests, then full suite.
 5. Commit as the first semantic-foundation increment.
+
+---
+
+## Progress checkpoint after PR #10 semantic iterations
+
+Completed increments already merged into the active semantic-foundation PR branch:
+- point-in-time rules snapshot metadata propagation,
+- DSPy shadow scaffold with safe fallback and disabled-by-default runtime wiring,
+- semantic shadow telemetry propagation,
+- claim graph telemetry foundation,
+- structural monitor rows,
+- semantic risk monitor rows,
+- structural relation typing,
+- structural dislocation interpretation,
+- structural pair scaffolding,
+- structural pair object normalization,
+- structural pair viability scoring.
+
+Important implementation note:
+- The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
+- In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
+- `subset` / `superset` remain open design choices rather than completed deterministic relation types.
+
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, but Wave 4 is still incomplete because execution-aware structural opportunities are not yet driven by a dedicated fill simulator / depth-aware basket model.
+
+---
+
+## Immediate next execution slice — deterministic structural execution simulation stub
+
+Files:
+- Create: `src/sim/fill_simulator.py`
+- Modify: `src/strategies/structural_monitor.py`
+- Modify: `src/run_cycle.py`
+- Modify: `src/storage.py`
+- Modify: `src/agents/coordinator.py`
+- Create tests: `tests/sim/test_fill_simulator.py`
+- Update tests: `tests/strategies/test_structural_monitor.py`, `tests/signals/test_scanner.py`, `tests/test_storage_jsonl.py`, `tests/test_run_cycle.py`
+
+Objective:
+- Add a deterministic simulation stub for structural pair rows before any runtime/live influence.
+- Compute per-leg fill assumptions, simple spread/slippage-adjusted realized edge, and pair-level fill confidence.
+- Persist these fields through journal/artifacts while keeping all structural rows monitor-only.
+
+Required outputs for this slice:
+- `structural_leg_fill_assumptions`
+- `structural_pair_fill_confidence`
+- `structural_pair_simulated_edge_bps`
+
+Rules for this slice:
+- No live-submit path changes.
+- No DSPy/LLM usage inside execution math.
+- Deterministic inputs only (`reference_price`, `spread_bps`, `liquidity_score`, `volume`, normalized pair leg plan).
+- Simulation output is advisory telemetry, not a promotion override.
+
+Exit criteria:
+- Structural top candidates expose displayed edge vs simulated edge separately.
+- Storage and journal round-trips preserve simulation fields.
+- Tests cover viable vs thin simulation behavior with deterministic fixtures.
