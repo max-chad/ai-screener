@@ -77,6 +77,11 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
                 structural_pair_slippage_reserve_bps=7.0,
                 structural_pair_fee_floor_bps=12.0,
                 structural_pair_target_notional=25.0,
+                structural_pair_executable_notional=19.5,
+                structural_pair_unfilled_notional=5.5,
+                structural_pair_fill_ratio=0.78,
+                structural_pair_partial_fill_status="clipped",
+                structural_pair_capacity_bottleneck_market_ids="m2",
                 structural_pair_depth_capacity_notional=80.0,
                 structural_pair_depth_utilization=0.312,
                 structural_pair_executable_edge_bps=1048.0,
@@ -162,6 +167,11 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].structural_pair_slippage_reserve_bps == 7.0
     assert restored_cycle[0].structural_pair_fee_floor_bps == 12.0
     assert restored_cycle[0].structural_pair_target_notional == 25.0
+    assert restored_cycle[0].structural_pair_executable_notional == 19.5
+    assert restored_cycle[0].structural_pair_unfilled_notional == 5.5
+    assert restored_cycle[0].structural_pair_fill_ratio == 0.78
+    assert restored_cycle[0].structural_pair_partial_fill_status == "clipped"
+    assert restored_cycle[0].structural_pair_capacity_bottleneck_market_ids == "m2"
     assert restored_cycle[0].structural_pair_depth_capacity_notional == 80.0
     assert restored_cycle[0].structural_pair_depth_utilization == 0.312
     assert restored_cycle[0].structural_pair_executable_edge_bps == 1048.0

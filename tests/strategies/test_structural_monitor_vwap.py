@@ -1,7 +1,7 @@
 import pytest
 
 from src.signals.features import MarketFeature
-from src.strategies.structural_monitor import generate_structural_monitor_rows
+from src.strategies.structural_monitor import annotate_structural_relations, generate_structural_monitor_rows
 
 
 def test_generate_structural_monitor_rows_uses_book_vwap_for_pair_telemetry() -> None:
@@ -41,6 +41,11 @@ def test_generate_structural_monitor_rows_uses_book_vwap_for_pair_telemetry() ->
     assert rich_row["structural_pair_displayed_edge_bps"] == pytest.approx(900.0, abs=0.001)
     assert rich_row["structural_pair_effective_spread_bps"] == pytest.approx(343.915, abs=0.001)
     assert rich_row["structural_pair_slippage_reserve_bps"] == pytest.approx(143.421, abs=0.001)
+    assert rich_row["structural_pair_executable_notional"] == pytest.approx(20.0, abs=0.001)
+    assert rich_row["structural_pair_unfilled_notional"] == pytest.approx(0.0, abs=0.001)
+    assert rich_row["structural_pair_fill_ratio"] == pytest.approx(1.0, abs=0.001)
+    assert rich_row["structural_pair_partial_fill_status"] == "full"
+    assert rich_row["structural_pair_capacity_bottleneck_market_ids"] == []
     assert rich_row["structural_pair_executable_edge_bps"] == pytest.approx(400.664, abs=0.01)
     assert rich_row["structural_pair_viability_status"] == "thin"
     assert "depth_capacity_thin" in rich_row["structural_pair_viability_reasons"]
@@ -48,3 +53,43 @@ def test_generate_structural_monitor_rows_uses_book_vwap_for_pair_telemetry() ->
     assert rich_row["structural_leg_fill_assumptions"][0]["filled_notional"] == pytest.approx(20.0, abs=0.001)
     assert rich_row["structural_leg_fill_assumptions"][1]["levels_consumed"] == 2
     assert rich_row["structural_leg_fill_assumptions"][1]["filled_notional"] == pytest.approx(20.0, abs=0.001)
+
+
+def test_generate_structural_monitor_rows_marks_clipped_partial_fill_for_complementary_bundle() -> None:
+    rows = generate_structural_monitor_rows(
+        annotate_structural_relations(
+            [
+                MarketFeature(
+                    market_id="m-cut",
+                    token_id="tok-cut",
+                    claim_cluster_id="event:e-fed",
+                    question="Will the Fed cut rates in June 2026?",
+                    reference_price=0.62,
+                    spread_bps=11.0,
+                    volume=9000.0,
+                    liquidity_score=0.76,
+                    bid_book_levels=((0.61, 10.0), (0.60, 5.0)),
+                ),
+                MarketFeature(
+                    market_id="m-hold",
+                    token_id="tok-hold",
+                    claim_cluster_id="event:e-fed",
+                    question="Will the Fed hold rates in June 2026?",
+                    reference_price=0.46,
+                    spread_bps=10.0,
+                    volume=9100.0,
+                    liquidity_score=0.78,
+                    bid_book_levels=((0.45, 40.0), (0.44, 40.0)),
+                ),
+            ]
+        )
+    )
+    by_id = {row["id"]: row for row in rows}
+    cut_row = by_id["structural_complementary_action_monitor:m-cut"]
+
+    assert cut_row["structural_pair_partial_fill_status"] == "clipped"
+    assert cut_row["structural_pair_executable_notional"] == pytest.approx(9.1, abs=0.001)
+    assert cut_row["structural_pair_unfilled_notional"] == pytest.approx(13.4, abs=0.001)
+    assert cut_row["structural_pair_fill_ratio"] == pytest.approx(0.404, abs=0.001)
+    assert cut_row["structural_pair_capacity_bottleneck_market_ids"] == ["m-cut"]
+    assert "pair_partial_fill_clipped" in cut_row["structural_pair_viability_reasons"]

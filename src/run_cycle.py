@@ -414,6 +414,13 @@ def _build_hypotheses(
                     "structural_pair_slippage_reserve_bps": str(_safe_float(row.get("structural_pair_slippage_reserve_bps", 0.0), 0.0)),
                     "structural_pair_fee_floor_bps": str(_safe_float(row.get("structural_pair_fee_floor_bps", 0.0), 0.0)),
                     "structural_pair_target_notional": str(_safe_float(row.get("structural_pair_target_notional", 0.0), 0.0)),
+                    "structural_pair_executable_notional": str(_safe_float(row.get("structural_pair_executable_notional", 0.0), 0.0)),
+                    "structural_pair_unfilled_notional": str(_safe_float(row.get("structural_pair_unfilled_notional", 0.0), 0.0)),
+                    "structural_pair_fill_ratio": str(_safe_float(row.get("structural_pair_fill_ratio", 0.0), 0.0)),
+                    "structural_pair_partial_fill_status": str(row.get("structural_pair_partial_fill_status", "")),
+                    "structural_pair_capacity_bottleneck_market_ids": ",".join(
+                        str(token).strip() for token in row.get("structural_pair_capacity_bottleneck_market_ids", []) if str(token).strip()
+                    ),
                     "structural_pair_depth_capacity_notional": str(_safe_float(row.get("structural_pair_depth_capacity_notional", 0.0), 0.0)),
                     "structural_pair_depth_utilization": str(_safe_float(row.get("structural_pair_depth_utilization", 0.0), 0.0)),
                     "structural_pair_executable_edge_bps": str(_safe_float(row.get("structural_pair_executable_edge_bps", 0.0), 0.0)),
@@ -889,6 +896,21 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 }
             )
         },
+        "structural_pair_partial_fill_status_counts": {
+            status: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and str(row.get("structural_pair_partial_fill_status", "")).strip() == status
+            )
+            for status in sorted(
+                {
+                    str(row.get("structural_pair_partial_fill_status", "")).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_partial_fill_status", "")).strip()
+                }
+            )
+        },
         "structural_opportunity_max_score": max(
             [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
             default=0.0,
@@ -931,6 +953,15 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 "pair_slippage_reserve_bps": _safe_float(row.get("structural_pair_slippage_reserve_bps", 0.0), 0.0),
                 "pair_fee_floor_bps": _safe_float(row.get("structural_pair_fee_floor_bps", 0.0), 0.0),
                 "pair_target_notional": _safe_float(row.get("structural_pair_target_notional", 0.0), 0.0),
+                "pair_executable_notional": _safe_float(row.get("structural_pair_executable_notional", 0.0), 0.0),
+                "pair_unfilled_notional": _safe_float(row.get("structural_pair_unfilled_notional", 0.0), 0.0),
+                "pair_fill_ratio": _safe_float(row.get("structural_pair_fill_ratio", 0.0), 0.0),
+                "pair_partial_fill_status": str(row.get("structural_pair_partial_fill_status", "")),
+                "pair_capacity_bottleneck_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_capacity_bottleneck_market_ids", [])
+                    if str(token).strip()
+                ],
                 "pair_depth_capacity_notional": _safe_float(row.get("structural_pair_depth_capacity_notional", 0.0), 0.0),
                 "pair_depth_utilization": _safe_float(row.get("structural_pair_depth_utilization", 0.0), 0.0),
                 "pair_executable_edge_bps": _safe_float(row.get("structural_pair_executable_edge_bps", 0.0), 0.0),

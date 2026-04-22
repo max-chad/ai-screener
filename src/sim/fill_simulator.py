@@ -29,6 +29,11 @@ class SimulatedLegFill:
 class StructuralFillSimulation:
     pair_id: str
     target_notional: float = 0.0
+    executable_notional: float = 0.0
+    unfilled_notional: float = 0.0
+    fill_ratio: float = 0.0
+    partial_fill_status: str = ""
+    capacity_bottleneck_market_ids: tuple[str, ...] = ()
     depth_capacity_notional: float = 0.0
     depth_utilization: float = 0.0
     effective_spread_bps: float = 0.0
@@ -307,11 +312,38 @@ def simulate_structural_pair_fill(
     finite_utilizations = [leg.depth_utilization for leg in frozen_leg_fills if math.isfinite(leg.depth_utilization)]
     depth_utilization = max(finite_utilizations, default=float("inf"))
     depth_capacity_notional = min((leg.available_depth_notional for leg in frozen_leg_fills), default=0.0)
+    executable_notional = round(min((leg.filled_notional for leg in frozen_leg_fills), default=0.0), 6)
+    unfilled_notional = round(max(0.0, resolved_target_notional - executable_notional), 6)
+    fill_ratio = round(min(1.0, executable_notional / resolved_target_notional), 6) if resolved_target_notional > 0.0 else 0.0
+    if executable_notional <= 0.0:
+        partial_fill_status = "blocked"
+    elif unfilled_notional > 1e-6:
+        partial_fill_status = "clipped"
+    else:
+        partial_fill_status = "full"
+    capacity_bottleneck_market_ids = (
+        tuple(
+            sorted(
+                {
+                    leg.market_id
+                    for leg in frozen_leg_fills
+                    if abs(leg.filled_notional - executable_notional) <= 0.01
+                }
+            )
+        )
+        if partial_fill_status != "full"
+        else ()
+    )
     effective_spread_bps = round(sum(leg.effective_spread_bps for leg in frozen_leg_fills), 3)
     slippage_reserve_bps = round(sum(leg.slippage_bps for leg in frozen_leg_fills), 3)
     return StructuralFillSimulation(
         pair_id=normalized_pair_id,
         target_notional=round(resolved_target_notional, 3),
+        executable_notional=executable_notional,
+        unfilled_notional=unfilled_notional,
+        fill_ratio=fill_ratio,
+        partial_fill_status=partial_fill_status,
+        capacity_bottleneck_market_ids=capacity_bottleneck_market_ids,
         depth_capacity_notional=round(depth_capacity_notional, 6),
         depth_utilization=round(depth_utilization, 6) if math.isfinite(depth_utilization) else float("inf"),
         effective_spread_bps=effective_spread_bps,

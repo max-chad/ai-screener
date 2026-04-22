@@ -106,6 +106,11 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
             "structural_pair_slippage_reserve_bps": 7.6,
             "structural_pair_fee_floor_bps": 12.0,
             "structural_pair_target_notional": 25.0,
+            "structural_pair_executable_notional": 19.5,
+            "structural_pair_unfilled_notional": 5.5,
+            "structural_pair_fill_ratio": 0.78,
+            "structural_pair_partial_fill_status": "clipped",
+            "structural_pair_capacity_bottleneck_market_ids": ["m-peer"],
             "structural_pair_depth_capacity_notional": 80.0,
             "structural_pair_depth_utilization": 0.312,
             "rule": [],
@@ -124,6 +129,11 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
     assert built[0].metadata["structural_pair_slippage_reserve_bps"] == "7.6"
     assert built[0].metadata["structural_pair_fee_floor_bps"] == "12.0"
     assert built[0].metadata["structural_pair_target_notional"] == "25.0"
+    assert built[0].metadata["structural_pair_executable_notional"] == "19.5"
+    assert built[0].metadata["structural_pair_unfilled_notional"] == "5.5"
+    assert built[0].metadata["structural_pair_fill_ratio"] == "0.78"
+    assert built[0].metadata["structural_pair_partial_fill_status"] == "clipped"
+    assert built[0].metadata["structural_pair_capacity_bottleneck_market_ids"] == "m-peer"
     assert built[0].metadata["structural_pair_depth_capacity_notional"] == "80.0"
     assert built[0].metadata["structural_pair_depth_utilization"] == "0.312"
 
@@ -1447,6 +1457,11 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 "structural_pair_slippage_reserve_bps": 7.6,
                 "structural_pair_fee_floor_bps": 12.0,
                 "structural_pair_target_notional": 25.0,
+                "structural_pair_executable_notional": 25.0,
+                "structural_pair_unfilled_notional": 0.0,
+                "structural_pair_fill_ratio": 1.0,
+                "structural_pair_partial_fill_status": "full",
+                "structural_pair_capacity_bottleneck_market_ids": [],
                 "structural_pair_depth_capacity_notional": 80.0,
                 "structural_pair_depth_utilization": 0.312,
                 "structural_pair_executable_edge_bps": 867.0,
@@ -1509,6 +1524,7 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
     assert summary["structural_trade_template_counts"] == {"sell_rich_buy_cheap": 1}
     assert summary["structural_pair_candidates"] == 1
     assert summary["structural_pair_viability_counts"] == {"viable": 1}
+    assert summary["structural_pair_partial_fill_status_counts"] == {"full": 1}
     assert summary["structural_opportunity_top_candidates"] == [
         {
             "row_id": "structural_exact_equivalent_monitor:m-rich",
@@ -1534,6 +1550,11 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             "pair_slippage_reserve_bps": 7.6,
             "pair_fee_floor_bps": 12.0,
             "pair_target_notional": 25.0,
+            "pair_executable_notional": 25.0,
+            "pair_unfilled_notional": 0.0,
+            "pair_fill_ratio": 1.0,
+            "pair_partial_fill_status": "full",
+            "pair_capacity_bottleneck_market_ids": [],
             "pair_depth_capacity_notional": 80.0,
             "pair_depth_utilization": 0.312,
             "pair_executable_edge_bps": 867.0,

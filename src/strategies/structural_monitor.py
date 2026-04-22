@@ -145,6 +145,11 @@ class _StructuralOpportunityContext:
     pair_slippage_reserve_bps: float = 0.0
     pair_fee_floor_bps: float = 0.0
     pair_target_notional: float = 0.0
+    pair_executable_notional: float = 0.0
+    pair_unfilled_notional: float = 0.0
+    pair_fill_ratio: float = 0.0
+    pair_partial_fill_status: str = ""
+    pair_capacity_bottleneck_market_ids: tuple[str, ...] = ()
     pair_depth_capacity_notional: float = 0.0
     pair_depth_utilization: float = 0.0
     pair_executable_edge_bps: float = 0.0
@@ -552,6 +557,11 @@ def _assess_structural_arb(
         pair_slippage_reserve_bps=assessment.slippage_reserve_bps,
         pair_fee_floor_bps=assessment.fee_floor_bps,
         pair_target_notional=assessment.target_notional,
+        pair_executable_notional=assessment.executable_notional,
+        pair_unfilled_notional=assessment.unfilled_notional,
+        pair_fill_ratio=assessment.fill_ratio,
+        pair_partial_fill_status=assessment.partial_fill_status,
+        pair_capacity_bottleneck_market_ids=assessment.capacity_bottleneck_market_ids,
         pair_depth_capacity_notional=assessment.depth_capacity_notional,
         pair_depth_utilization=assessment.depth_utilization,
         pair_executable_edge_bps=assessment.executable_edge_bps,
@@ -639,6 +649,11 @@ def _build_structural_opportunity(
                 pair_slippage_reserve_bps=arb.pair_slippage_reserve_bps,
                 pair_fee_floor_bps=arb.pair_fee_floor_bps,
                 pair_target_notional=arb.pair_target_notional,
+                pair_executable_notional=arb.pair_executable_notional,
+                pair_unfilled_notional=arb.pair_unfilled_notional,
+                pair_fill_ratio=arb.pair_fill_ratio,
+                pair_partial_fill_status=arb.pair_partial_fill_status,
+                pair_capacity_bottleneck_market_ids=arb.pair_capacity_bottleneck_market_ids,
                 pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
                 pair_depth_utilization=arb.pair_depth_utilization,
                 pair_executable_edge_bps=arb.pair_executable_edge_bps,
@@ -687,6 +702,11 @@ def _build_structural_opportunity(
                 pair_slippage_reserve_bps=arb.pair_slippage_reserve_bps,
                 pair_fee_floor_bps=arb.pair_fee_floor_bps,
                 pair_target_notional=arb.pair_target_notional,
+                pair_executable_notional=arb.pair_executable_notional,
+                pair_unfilled_notional=arb.pair_unfilled_notional,
+                pair_fill_ratio=arb.pair_fill_ratio,
+                pair_partial_fill_status=arb.pair_partial_fill_status,
+                pair_capacity_bottleneck_market_ids=arb.pair_capacity_bottleneck_market_ids,
                 pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
                 pair_depth_utilization=arb.pair_depth_utilization,
                 pair_executable_edge_bps=arb.pair_executable_edge_bps,
@@ -755,6 +775,11 @@ def _build_structural_opportunity(
             pair_slippage_reserve_bps=arb.pair_slippage_reserve_bps,
             pair_fee_floor_bps=arb.pair_fee_floor_bps,
             pair_target_notional=arb.pair_target_notional,
+            pair_executable_notional=arb.pair_executable_notional,
+            pair_unfilled_notional=arb.pair_unfilled_notional,
+            pair_fill_ratio=arb.pair_fill_ratio,
+            pair_partial_fill_status=arb.pair_partial_fill_status,
+            pair_capacity_bottleneck_market_ids=arb.pair_capacity_bottleneck_market_ids,
             pair_depth_capacity_notional=arb.pair_depth_capacity_notional,
             pair_depth_utilization=arb.pair_depth_utilization,
             pair_executable_edge_bps=arb.pair_executable_edge_bps,
@@ -888,6 +913,11 @@ def _append_monitor_row(
             "structural_pair_slippage_reserve_bps": opportunity.pair_slippage_reserve_bps,
             "structural_pair_fee_floor_bps": opportunity.pair_fee_floor_bps,
             "structural_pair_target_notional": opportunity.pair_target_notional,
+            "structural_pair_executable_notional": opportunity.pair_executable_notional,
+            "structural_pair_unfilled_notional": opportunity.pair_unfilled_notional,
+            "structural_pair_fill_ratio": opportunity.pair_fill_ratio,
+            "structural_pair_partial_fill_status": opportunity.pair_partial_fill_status,
+            "structural_pair_capacity_bottleneck_market_ids": list(opportunity.pair_capacity_bottleneck_market_ids),
             "structural_pair_depth_capacity_notional": opportunity.pair_depth_capacity_notional,
             "structural_pair_depth_utilization": opportunity.pair_depth_utilization,
             "structural_pair_executable_edge_bps": opportunity.pair_executable_edge_bps,

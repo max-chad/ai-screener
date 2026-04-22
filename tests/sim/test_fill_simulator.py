@@ -189,6 +189,11 @@ def test_simulate_structural_pair_fill_uses_book_vwap_when_levels_are_available(
 
     assert simulation.depth_capacity_notional == pytest.approx(22.2, abs=0.001)
     assert simulation.depth_utilization == pytest.approx(0.900901, abs=0.000001)
+    assert simulation.executable_notional == pytest.approx(20.0, abs=0.001)
+    assert simulation.unfilled_notional == pytest.approx(0.0, abs=0.001)
+    assert simulation.fill_ratio == pytest.approx(1.0, abs=0.001)
+    assert simulation.partial_fill_status == "full"
+    assert simulation.capacity_bottleneck_market_ids == ()
     assert simulation.effective_spread_bps == pytest.approx(343.915, abs=0.001)
     assert simulation.slippage_reserve_bps == pytest.approx(143.421, abs=0.001)
     assert simulation.leg_fills[0].assumed_fill_price == pytest.approx(0.616162, abs=0.000001)
@@ -203,3 +208,43 @@ def test_simulate_structural_pair_fill_uses_book_vwap_when_levels_are_available(
     assert simulation.leg_fills[1].levels_consumed == 2
     assert simulation.leg_fills[1].filled_notional == pytest.approx(20.0, abs=0.001)
     assert simulation.leg_fills[1].unfilled_notional == pytest.approx(0.0, abs=0.001)
+
+
+def test_simulate_structural_pair_fill_reports_clipped_basket_when_one_leg_is_shallow() -> None:
+    simulation = simulate_structural_pair_fill(
+        pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
+        trade_template="sell_rich_buy_cheap",
+        leg_plan=(
+            {"market_id": "m-rich", "action": "sell", "role": "primary"},
+            {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+        ),
+        target_notional=20.0,
+        features_by_market={
+            "m-rich": MarketFeature(
+                market_id="m-rich",
+                token_id="tok-rich",
+                reference_price=0.63,
+                spread_bps=12.0,
+                liquidity_score=0.85,
+                volume=8000.0,
+                bid_book_levels=((0.62, 20.0), (0.61, 30.0)),
+            ),
+            "m-cheap": MarketFeature(
+                market_id="m-cheap",
+                token_id="tok-cheap",
+                reference_price=0.54,
+                spread_bps=9.0,
+                liquidity_score=0.82,
+                volume=8200.0,
+                ask_book_levels=((0.55, 10.0), (0.56, 15.0)),
+            ),
+        },
+    )
+
+    assert simulation.executable_notional == pytest.approx(13.9, abs=0.001)
+    assert simulation.unfilled_notional == pytest.approx(6.1, abs=0.001)
+    assert simulation.fill_ratio == pytest.approx(0.695, abs=0.001)
+    assert simulation.partial_fill_status == "clipped"
+    assert simulation.capacity_bottleneck_market_ids == ("m-cheap",)
+    assert simulation.leg_fills[1].filled_notional == pytest.approx(13.9, abs=0.001)
+    assert simulation.leg_fills[1].unfilled_notional == pytest.approx(6.1, abs=0.001)

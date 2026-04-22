@@ -11,6 +11,11 @@ from src.sim.fill_simulator import SimulatedLegFill, simulate_structural_pair_fi
 class StructuralArbAssessment:
     pair_id: str
     target_notional: float = 0.0
+    executable_notional: float = 0.0
+    unfilled_notional: float = 0.0
+    fill_ratio: float = 0.0
+    partial_fill_status: str = ""
+    capacity_bottleneck_market_ids: tuple[str, ...] = ()
     depth_capacity_notional: float = 0.0
     depth_utilization: float = 0.0
     displayed_edge_bps: float = 0.0
@@ -105,7 +110,13 @@ def assess_structural_pair(
         reasons.append("fill_confidence_too_low")
     elif simulation.fill_confidence < 0.7:
         reasons.append("fill_confidence_thin")
-    if simulation.depth_utilization > 1.0:
+    if simulation.partial_fill_status == "blocked":
+        reasons.append("pair_partial_fill_blocked")
+        reasons.append("depth_capacity_insufficient")
+    elif simulation.partial_fill_status == "clipped":
+        reasons.append("pair_partial_fill_clipped")
+        reasons.append("depth_capacity_thin")
+    elif simulation.depth_utilization > 1.0:
         reasons.append("depth_utilization_too_high")
         reasons.append("depth_capacity_insufficient")
     elif simulation.depth_utilization > 0.45:
@@ -123,6 +134,7 @@ def assess_structural_pair(
     blocked_reasons = {
         "executable_edge_non_positive",
         "fill_confidence_too_low",
+        "pair_partial_fill_blocked",
         "depth_utilization_too_high",
         "liquidity_score_too_low",
         "volume_too_low",
@@ -140,6 +152,11 @@ def assess_structural_pair(
     return StructuralArbAssessment(
         pair_id=normalized_pair_id,
         target_notional=simulation.target_notional,
+        executable_notional=simulation.executable_notional,
+        unfilled_notional=simulation.unfilled_notional,
+        fill_ratio=simulation.fill_ratio,
+        partial_fill_status=simulation.partial_fill_status,
+        capacity_bottleneck_market_ids=simulation.capacity_bottleneck_market_ids,
         depth_capacity_notional=simulation.depth_capacity_notional,
         depth_utilization=simulation.depth_utilization,
         displayed_edge_bps=round(_safe_float(displayed_edge_bps, 0.0), 3),

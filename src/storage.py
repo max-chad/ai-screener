@@ -75,6 +75,11 @@ class DecisionJournalEntry:
     structural_pair_slippage_reserve_bps: float = 0.0
     structural_pair_fee_floor_bps: float = 0.0
     structural_pair_target_notional: float = 0.0
+    structural_pair_executable_notional: float = 0.0
+    structural_pair_unfilled_notional: float = 0.0
+    structural_pair_fill_ratio: float = 0.0
+    structural_pair_partial_fill_status: str = ""
+    structural_pair_capacity_bottleneck_market_ids: str = ""
     structural_pair_depth_capacity_notional: float = 0.0
     structural_pair_depth_utilization: float = 0.0
     structural_pair_executable_edge_bps: float = 0.0
@@ -235,6 +240,11 @@ class JsonlStorage:
                 structural_pair_slippage_reserve_bps=float(row.get("structural_pair_slippage_reserve_bps", 0.0) or 0.0),
                 structural_pair_fee_floor_bps=float(row.get("structural_pair_fee_floor_bps", 0.0) or 0.0),
                 structural_pair_target_notional=float(row.get("structural_pair_target_notional", 0.0) or 0.0),
+                structural_pair_executable_notional=float(row.get("structural_pair_executable_notional", 0.0) or 0.0),
+                structural_pair_unfilled_notional=float(row.get("structural_pair_unfilled_notional", 0.0) or 0.0),
+                structural_pair_fill_ratio=float(row.get("structural_pair_fill_ratio", 0.0) or 0.0),
+                structural_pair_partial_fill_status=str(row.get("structural_pair_partial_fill_status", "")),
+                structural_pair_capacity_bottleneck_market_ids=str(row.get("structural_pair_capacity_bottleneck_market_ids", "")),
                 structural_pair_depth_capacity_notional=float(row.get("structural_pair_depth_capacity_notional", 0.0) or 0.0),
                 structural_pair_depth_utilization=float(row.get("structural_pair_depth_utilization", 0.0) or 0.0),
                 structural_pair_executable_edge_bps=float(row.get("structural_pair_executable_edge_bps", 0.0) or 0.0),
