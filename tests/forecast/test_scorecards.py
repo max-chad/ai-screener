@@ -4,7 +4,11 @@ from types import MappingProxyType
 
 from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
-from src.forecast.scorecards import build_forecast_scorecards
+from src.forecast.scorecards import (
+    ForecastFamilySupportBasketBalanceLeaderboardRow,
+    _build_family_support_basket_balance_contributors,
+    build_forecast_scorecards,
+)
 
 
 _ALL_FEATURE_KEYS = {
@@ -1249,8 +1253,51 @@ def test_build_forecast_scorecards_tracks_family_support_basket_stability() -> N
     assert narrowing_leader.balance_leaderboard_tier == "support_rotation_warning"
     assert narrowing_leader.balance_leaderboard_rank == 3
 
+    contributor_rows = tuple(summary.family_support_basket_balance_contributors)
+    assert tuple(row.family for row in contributor_rows) == (
+        "stable_family",
+        "broadening_family",
+        "narrowing_family",
+    )
+    contributor_by_family = {row.family: row for row in contributor_rows}
+
+    stable_contributor = contributor_by_family["stable_family"]
+    assert stable_contributor.support_basket_stability_label == "stable_support_balance"
+    assert stable_contributor.balance_leaderboard_tier == "stable_balance_leader"
+    assert stable_contributor.balance_leaderboard_rank == 1
+    assert stable_contributor.balance_instability_score == 0.0
+    assert stable_contributor.support_rotation_instability_component == 0.0
+    assert stable_contributor.dominant_share_instability_component == 0.0
+    assert stable_contributor.dominance_warning_instability_component == 0.0
+    assert stable_contributor.dominant_market_switch_instability_component == 0.0
+    assert stable_contributor.balance_contributor_label == "stable_balance"
+
+    broadening_contributor = contributor_by_family["broadening_family"]
+    assert broadening_contributor.support_basket_stability_label == "support_weight_rotation"
+    assert broadening_contributor.balance_leaderboard_tier == "weight_rotation_watch"
+    assert broadening_contributor.balance_leaderboard_rank == 2
+    assert broadening_contributor.balance_instability_score == 1.75
+    assert broadening_contributor.support_rotation_instability_component == 0.0
+    assert broadening_contributor.dominant_share_instability_component == 0.25
+    assert broadening_contributor.dominance_warning_instability_component == 1.0
+    assert broadening_contributor.dominant_market_switch_instability_component == 0.5
+    assert broadening_contributor.balance_contributor_label == "dominance_warning_drift_driver"
+
+    narrowing_contributor = contributor_by_family["narrowing_family"]
+    assert narrowing_contributor.support_basket_stability_label == "support_rotation"
+    assert narrowing_contributor.balance_leaderboard_tier == "support_rotation_warning"
+    assert narrowing_contributor.balance_leaderboard_rank == 3
+    assert narrowing_contributor.balance_instability_score == 3.5
+    assert narrowing_contributor.support_rotation_instability_component == 2.0
+    assert narrowing_contributor.dominant_share_instability_component == 0.5
+    assert narrowing_contributor.dominance_warning_instability_component == 1.0
+    assert narrowing_contributor.dominant_market_switch_instability_component == 0.0
+    assert narrowing_contributor.balance_contributor_label == "support_rotation_driver"
+
     assert summary.top_weight_rotation_families == ("broadening_family",)
     assert summary.top_stable_balance_families == ("stable_family",)
+    assert summary.top_dominant_share_drift_families == ("narrowing_family", "broadening_family")
+    assert summary.top_dominance_warning_drift_families == ("narrowing_family", "broadening_family")
 
 
 def test_build_forecast_scorecards_keeps_family_support_basket_stability_neutral_when_recent_window_is_too_small() -> None:
@@ -1301,5 +1348,54 @@ def test_build_forecast_scorecards_keeps_family_support_basket_stability_neutral
     assert leaderboard.balance_instability_score is None
     assert leaderboard.balance_leaderboard_tier == "insufficient_recent_window"
     assert leaderboard.balance_leaderboard_rank == 1
+    assert len(summary.family_support_basket_balance_contributors) == 1
+    contributor = summary.family_support_basket_balance_contributors[0]
+    assert contributor.family == "stable_family"
+    assert contributor.support_basket_stability_label == "insufficient_recent_window"
+    assert contributor.balance_leaderboard_tier == "insufficient_recent_window"
+    assert contributor.balance_leaderboard_rank == 1
+    assert contributor.balance_instability_score is None
+    assert contributor.support_rotation_instability_component is None
+    assert contributor.dominant_share_instability_component is None
+    assert contributor.dominance_warning_instability_component is None
+    assert contributor.dominant_market_switch_instability_component is None
+    assert contributor.balance_contributor_label == "insufficient_recent_window"
     assert summary.top_weight_rotation_families == ()
     assert summary.top_stable_balance_families == ()
+    assert summary.top_dominant_share_drift_families == ()
+    assert summary.top_dominance_warning_drift_families == ()
+
+
+def test_build_family_support_basket_balance_contributors_tracks_dominant_share_driver() -> None:
+    contributor_rows, top_dominant_share_drift_families, top_dominance_warning_drift_families = (
+        _build_family_support_basket_balance_contributors(
+            (
+                ForecastFamilySupportBasketBalanceLeaderboardRow(
+                    family="dominant_driver_family",
+                    support_basket_stability_label="support_weight_rotation",
+                    stable_support_core_size=2,
+                    dominant_market_changed_with_stable_support_core=False,
+                    dominant_market_share_delta=-0.25,
+                    dominance_warning_share_delta=0.0,
+                    balance_instability_score=0.25,
+                    balance_leaderboard_tier="weight_rotation_watch",
+                    balance_leaderboard_rank=1,
+                ),
+            )
+        )
+    )
+
+    assert len(contributor_rows) == 1
+    contributor = contributor_rows[0]
+    assert contributor.family == "dominant_driver_family"
+    assert contributor.support_basket_stability_label == "support_weight_rotation"
+    assert contributor.balance_leaderboard_tier == "weight_rotation_watch"
+    assert contributor.balance_leaderboard_rank == 1
+    assert contributor.balance_instability_score == 0.25
+    assert contributor.support_rotation_instability_component == 0.0
+    assert contributor.dominant_share_instability_component == 0.25
+    assert contributor.dominance_warning_instability_component == 0.0
+    assert contributor.dominant_market_switch_instability_component == 0.0
+    assert contributor.balance_contributor_label == "dominant_share_drift_driver"
+    assert top_dominant_share_drift_families == ("dominant_driver_family",)
+    assert top_dominance_warning_drift_families == ()

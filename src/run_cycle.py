@@ -1825,6 +1825,41 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
             for row in forecast_scorecard_summary.family_support_basket_balance_leaderboard
         ],
+        "forecast_scorecard_family_support_basket_balance_contributors": [
+            {
+                "family": row.family,
+                "support_basket_stability_label": row.support_basket_stability_label,
+                "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                "balance_instability_score": (
+                    round(row.balance_instability_score, 6)
+                    if row.balance_instability_score is not None
+                    else None
+                ),
+                "support_rotation_instability_component": (
+                    round(row.support_rotation_instability_component, 6)
+                    if row.support_rotation_instability_component is not None
+                    else None
+                ),
+                "dominant_share_instability_component": (
+                    round(row.dominant_share_instability_component, 6)
+                    if row.dominant_share_instability_component is not None
+                    else None
+                ),
+                "dominance_warning_instability_component": (
+                    round(row.dominance_warning_instability_component, 6)
+                    if row.dominance_warning_instability_component is not None
+                    else None
+                ),
+                "dominant_market_switch_instability_component": (
+                    round(row.dominant_market_switch_instability_component, 6)
+                    if row.dominant_market_switch_instability_component is not None
+                    else None
+                ),
+                "balance_contributor_label": row.balance_contributor_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_balance_contributors
+        ],
         "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
         "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
         "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
@@ -1839,6 +1874,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_top_stable_support_core_families": list(forecast_scorecard_summary.top_stable_support_core_families),
         "forecast_scorecard_top_weight_rotation_families": list(forecast_scorecard_summary.top_weight_rotation_families),
         "forecast_scorecard_top_stable_balance_families": list(forecast_scorecard_summary.top_stable_balance_families),
+        "forecast_scorecard_top_dominant_share_drift_families": list(forecast_scorecard_summary.top_dominant_share_drift_families),
+        "forecast_scorecard_top_dominance_warning_drift_families": list(forecast_scorecard_summary.top_dominance_warning_drift_families),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,
