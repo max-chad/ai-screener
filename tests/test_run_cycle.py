@@ -732,8 +732,28 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         }
         for index, row in enumerate(summary["forecast_scorecard_family_support_basket_stability"])
     ]
+    assert summary["forecast_scorecard_family_support_basket_driver_concentration"] == [
+        {
+            "family": str(row["family"]),
+            "balance_contributor_label": "stable_balance",
+            "balance_leaderboard_tier": "stable_balance_leader",
+            "balance_leaderboard_rank": index + 1,
+            "balance_instability_score": 0.0,
+            "active_instability_driver_count": 0,
+            "primary_instability_driver": None,
+            "primary_instability_driver_score": None,
+            "primary_instability_driver_share": None,
+            "secondary_instability_driver": None,
+            "secondary_instability_driver_score": None,
+            "driver_concentration_gap": None,
+            "driver_concentration_label": "stable_balance",
+        }
+        for index, row in enumerate(summary["forecast_scorecard_family_support_basket_stability"])
+    ]
     assert summary["forecast_scorecard_top_dominant_share_drift_families"] == []
     assert summary["forecast_scorecard_top_dominance_warning_drift_families"] == []
+    assert summary["forecast_scorecard_top_mixed_driver_families"] == []
+    assert summary["forecast_scorecard_top_concentrated_driver_families"] == []
     assert summary["forecast_scorecard_skipped_market_slices"] == []
     for card in summary["forecast_scorecards"]:
         assert card["skipped_market_slices"] == []
@@ -813,6 +833,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_family_support_basket_stability"] == summary["forecast_scorecard_family_support_basket_stability"]
     assert payload["forecast_scorecard_family_support_basket_balance_leaderboard"] == summary["forecast_scorecard_family_support_basket_balance_leaderboard"]
     assert payload["forecast_scorecard_family_support_basket_balance_contributors"] == summary["forecast_scorecard_family_support_basket_balance_contributors"]
+    assert payload["forecast_scorecard_family_support_basket_driver_concentration"] == summary["forecast_scorecard_family_support_basket_driver_concentration"]
     assert payload["forecast_scorecard_top_robust_families"] == summary["forecast_scorecard_top_robust_families"]
     assert payload["forecast_scorecard_top_warning_prone_families"] == summary["forecast_scorecard_top_warning_prone_families"]
     assert payload["forecast_scorecard_top_improving_families"] == summary["forecast_scorecard_top_improving_families"]
@@ -827,6 +848,8 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_top_stable_balance_families"] == summary["forecast_scorecard_top_stable_balance_families"]
     assert payload["forecast_scorecard_top_dominant_share_drift_families"] == summary["forecast_scorecard_top_dominant_share_drift_families"]
     assert payload["forecast_scorecard_top_dominance_warning_drift_families"] == summary["forecast_scorecard_top_dominance_warning_drift_families"]
+    assert payload["forecast_scorecard_top_mixed_driver_families"] == summary["forecast_scorecard_top_mixed_driver_families"]
+    assert payload["forecast_scorecard_top_concentrated_driver_families"] == summary["forecast_scorecard_top_concentrated_driver_families"]
     assert payload["forecast_scorecard_skipped_market_slices"] == []
     assert [
         (
