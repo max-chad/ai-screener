@@ -512,6 +512,78 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         }
     assert summary["forecast_scorecard_robust_families"] == expected_robust_families
     assert summary["forecast_scorecard_consistency_warning_families"] == expected_warning_families
+    expected_leaderboard_rows: list[dict[str, object]] = []
+    for family, cards in sorted(family_cards.items()):
+        ordered_cards = sorted(cards, key=lambda item: int(item["horizon"]))
+        consistency_row = consistency_by_family[family]
+        recent_support_share = sum(1 for card in ordered_cards if bool(card["recency"]["sufficient_recent_rows"])) / len(ordered_cards)
+        future_journal_support_share = sum(1 for card in ordered_cards if bool(card["evidence"]["sufficient_future_journal_support"])) / len(ordered_cards)
+        warning_reasons = tuple(
+            sorted(
+                {
+                    str(reason)
+                    for reason in [
+                        consistency_row["consistency_warning"],
+                        *[card["recency"]["staleness_warning"] for card in ordered_cards],
+                        *[card["evidence"]["evidence_warning"] for card in ordered_cards],
+                    ]
+                    if reason
+                }
+            )
+        )
+        tier = "robust" if bool(consistency_row["robust_across_horizons"]) else ("warning" if warning_reasons else "mixed")
+        expected_leaderboard_rows.append(
+            {
+                "family": family,
+                "leaderboard_tier": tier,
+                "robust_across_horizons": bool(consistency_row["robust_across_horizons"]),
+                "accepted_horizon_share": consistency_row["accepted_horizon_share"],
+                "recent_support_horizon_share": recent_support_share,
+                "future_journal_support_horizon_share": future_journal_support_share,
+                "warning_signal_count": len(warning_reasons),
+                "warning_reasons": list(warning_reasons),
+                "mean_brier_improvement": round(
+                    sum(
+                        float(card["mean_baseline_brier"]) - float(card["mean_hybrid_brier"])
+                        for card in ordered_cards
+                    ) / len(ordered_cards),
+                    6,
+                ),
+                "mean_hybrid_net_pnl_bps": round(
+                    sum(float(card["mean_hybrid_net_pnl_bps"]) for card in ordered_cards) / len(ordered_cards),
+                    6,
+                ),
+            }
+        )
+    tier_order = {"robust": 0, "mixed": 1, "warning": 2}
+    expected_leaderboard_rows.sort(
+        key=lambda row: (
+            tier_order[str(row["leaderboard_tier"])],
+            -float(row["accepted_horizon_share"]),
+            -float(row["recent_support_horizon_share"]),
+            -float(row["future_journal_support_horizon_share"]),
+            -float(row["mean_brier_improvement"]),
+            -float(row["mean_hybrid_net_pnl_bps"]),
+            str(row["family"]),
+        )
+    )
+    assert summary["forecast_scorecard_family_leaderboard"] == expected_leaderboard_rows
+    assert summary["forecast_scorecard_top_robust_families"] == [
+        str(row["family"]) for row in expected_leaderboard_rows if str(row["leaderboard_tier"]) == "robust"
+    ]
+    expected_warning_rows = [row for row in expected_leaderboard_rows if str(row["leaderboard_tier"]) == "warning"]
+    expected_warning_rows.sort(
+        key=lambda row: (
+            -int(row["warning_signal_count"]),
+            float(row["accepted_horizon_share"]),
+            float(row["recent_support_horizon_share"]),
+            float(row["future_journal_support_horizon_share"]),
+            float(row["mean_brier_improvement"]),
+            float(row["mean_hybrid_net_pnl_bps"]),
+            str(row["family"]),
+        )
+    )
+    assert summary["forecast_scorecard_top_warning_prone_families"] == [str(row["family"]) for row in expected_warning_rows]
     assert summary["forecast_scorecard_skipped_market_slices"] == []
     expected_market_by_family = {"negative_family": "m-neg", "positive_family": "m-pos"}
     for card in summary["forecast_scorecards"]:
@@ -584,6 +656,9 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_robust_families"] == summary["forecast_scorecard_robust_families"]
     assert payload["forecast_scorecard_consistency_warning_families"] == summary["forecast_scorecard_consistency_warning_families"]
     assert payload["forecast_scorecard_family_consistency"] == summary["forecast_scorecard_family_consistency"]
+    assert payload["forecast_scorecard_family_leaderboard"] == summary["forecast_scorecard_family_leaderboard"]
+    assert payload["forecast_scorecard_top_robust_families"] == summary["forecast_scorecard_top_robust_families"]
+    assert payload["forecast_scorecard_top_warning_prone_families"] == summary["forecast_scorecard_top_warning_prone_families"]
     assert payload["forecast_scorecard_skipped_market_slices"] == []
     assert [
         (

@@ -1622,8 +1622,25 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
             for row in forecast_scorecard_summary.family_consistency
         ],
+        "forecast_scorecard_family_leaderboard": [
+            {
+                "family": row.family,
+                "leaderboard_tier": row.leaderboard_tier,
+                "robust_across_horizons": row.robust_across_horizons,
+                "accepted_horizon_share": round(row.accepted_horizon_share, 6),
+                "recent_support_horizon_share": round(row.recent_support_horizon_share, 6),
+                "future_journal_support_horizon_share": round(row.future_journal_support_horizon_share, 6),
+                "warning_signal_count": row.warning_signal_count,
+                "warning_reasons": list(row.warning_reasons),
+                "mean_brier_improvement": round(row.mean_brier_improvement, 6),
+                "mean_hybrid_net_pnl_bps": round(row.mean_hybrid_net_pnl_bps, 6),
+            }
+            for row in forecast_scorecard_summary.family_leaderboard
+        ],
         "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
         "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
+        "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
+        "forecast_scorecard_top_warning_prone_families": list(forecast_scorecard_summary.top_warning_prone_families),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,

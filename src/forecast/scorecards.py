@@ -89,10 +89,25 @@ class ForecastScorecardFamilyConsistency:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastFamilyLeaderboardRow:
+    family: str
+    leaderboard_tier: str
+    robust_across_horizons: bool
+    accepted_horizon_share: float
+    recent_support_horizon_share: float
+    future_journal_support_horizon_share: float
+    warning_signal_count: int
+    warning_reasons: tuple[str, ...]
+    mean_brier_improvement: float
+    mean_hybrid_net_pnl_bps: float
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSummary:
     scorecards: tuple[ForecastScorecard, ...]
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
     family_consistency: tuple[ForecastScorecardFamilyConsistency, ...]
+    family_leaderboard: tuple[ForecastFamilyLeaderboardRow, ...]
     accepted_segment_keys: tuple[str, ...]
     rejected_segment_keys: tuple[str, ...]
     dominance_warning_segments: tuple[str, ...] = ()
@@ -103,6 +118,8 @@ class ForecastScorecardSummary:
     evidence_warning_segments: tuple[str, ...] = ()
     robust_families: tuple[str, ...] = ()
     consistency_warning_families: tuple[str, ...] = ()
+    top_robust_families: tuple[str, ...] = ()
+    top_warning_prone_families: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
@@ -326,10 +343,97 @@ def build_forecast_scorecards(
             )
         )
 
+    family_leaderboard: list[ForecastFamilyLeaderboardRow] = []
+    leaderboard_scorecards: dict[str, list[ForecastScorecard]] = {}
+    for scorecard in scorecards:
+        leaderboard_scorecards.setdefault(scorecard.family, []).append(scorecard)
+
+    for row in family_consistency:
+        family_scorecards = sorted(leaderboard_scorecards.get(row.family, []), key=lambda item: item.horizon)
+        horizon_count = len(family_scorecards)
+        recent_support_horizon_share = (
+            sum(1 for scorecard in family_scorecards if scorecard.recency.sufficient_recent_rows) / horizon_count
+            if horizon_count
+            else 0.0
+        )
+        future_journal_support_horizon_share = (
+            sum(1 for scorecard in family_scorecards if scorecard.evidence.sufficient_future_journal_support) / horizon_count
+            if horizon_count
+            else 0.0
+        )
+        warning_reasons = tuple(
+            sorted(
+                {
+                    str(reason)
+                    for reason in [
+                        row.consistency_warning,
+                        *[scorecard.recency.staleness_warning for scorecard in family_scorecards],
+                        *[scorecard.evidence.evidence_warning for scorecard in family_scorecards],
+                    ]
+                    if reason
+                }
+            )
+        )
+        leaderboard_tier = "robust" if row.robust_across_horizons else ("warning" if warning_reasons else "mixed")
+        family_leaderboard.append(
+            ForecastFamilyLeaderboardRow(
+                family=row.family,
+                leaderboard_tier=leaderboard_tier,
+                robust_across_horizons=row.robust_across_horizons,
+                accepted_horizon_share=row.accepted_horizon_share,
+                recent_support_horizon_share=recent_support_horizon_share,
+                future_journal_support_horizon_share=future_journal_support_horizon_share,
+                warning_signal_count=len(warning_reasons),
+                warning_reasons=warning_reasons,
+                mean_brier_improvement=(
+                    sum(
+                        scorecard.evaluation.mean_baseline_brier - scorecard.evaluation.mean_hybrid_brier
+                        for scorecard in family_scorecards
+                    )
+                    / horizon_count
+                    if horizon_count
+                    else 0.0
+                ),
+                mean_hybrid_net_pnl_bps=(
+                    sum(scorecard.evaluation.mean_hybrid_net_pnl_bps for scorecard in family_scorecards) / horizon_count
+                    if horizon_count
+                    else 0.0
+                ),
+            )
+        )
+
+    tier_order = {"robust": 0, "mixed": 1, "warning": 2}
+    family_leaderboard.sort(
+        key=lambda row: (
+            tier_order.get(row.leaderboard_tier, 3),
+            -row.accepted_horizon_share,
+            -row.recent_support_horizon_share,
+            -row.future_journal_support_horizon_share,
+            -row.mean_brier_improvement,
+            -row.mean_hybrid_net_pnl_bps,
+            row.family,
+        )
+    )
+    top_robust_families = tuple(row.family for row in family_leaderboard if row.leaderboard_tier == "robust")
+    warning_rows = [row for row in family_leaderboard if row.leaderboard_tier == "warning"]
+    warning_rows.sort(
+        key=lambda row: (
+            -row.warning_signal_count,
+            row.accepted_horizon_share,
+            row.recent_support_horizon_share,
+            row.future_journal_support_horizon_share,
+            row.mean_brier_improvement,
+            row.mean_hybrid_net_pnl_bps,
+            row.family,
+        )
+    )
+    top_warning_prone_families = tuple(row.family for row in warning_rows)
+
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
         skipped_slices=tuple(skipped_slices),
         family_consistency=tuple(family_consistency),
+        family_leaderboard=tuple(family_leaderboard),
         accepted_segment_keys=tuple(accepted_segment_keys),
         rejected_segment_keys=tuple(rejected_segment_keys),
         dominance_warning_segments=tuple(dominance_warning_segments),
@@ -340,5 +444,7 @@ def build_forecast_scorecards(
         evidence_warning_segments=tuple(evidence_warning_segments),
         robust_families=tuple(robust_families),
         consistency_warning_families=tuple(consistency_warning_families),
+        top_robust_families=top_robust_families,
+        top_warning_prone_families=top_warning_prone_families,
         skipped_market_slices=tuple(skipped_market_slices),
     )

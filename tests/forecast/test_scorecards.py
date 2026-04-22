@@ -436,3 +436,87 @@ def test_build_forecast_scorecards_summarizes_cross_horizon_family_consistency()
     ]
     assert summary.robust_families == ("consistent_family",)
     assert summary.consistency_warning_families == ("fragile_family", "isolated_family")
+
+
+def test_build_forecast_scorecards_ranks_family_robustness_leaderboard() -> None:
+    samples = [
+        _sample(1, family="consistent_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(2, family="consistent_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(3, family="consistent_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(4, family="consistent_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(5, family="consistent_family", horizon=2, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(6, family="consistent_family", horizon=2, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(7, family="consistent_family", horizon=2, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(8, family="consistent_family", horizon=2, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(10, family="fragile_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(11, family="fragile_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(12, family="fragile_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(13, family="fragile_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(14, family="fragile_family", horizon=2, prior=0.58, realized=0.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(15, family="fragile_family", horizon=2, prior=0.42, realized=1.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(16, family="fragile_family", horizon=2, prior=0.57, realized=0.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(17, family="fragile_family", horizon=2, prior=0.43, realized=1.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+        _sample(20, family="isolated_family", horizon=3, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22),
+        _sample(21, family="isolated_family", horizon=3, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21),
+        _sample(22, family="isolated_family", horizon=3, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20),
+        _sample(23, family="isolated_family", horizon=3, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20),
+    ]
+
+    summary = build_forecast_scorecards(
+        samples,
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=4.0,
+    )
+
+    assert [
+        {
+            "family": row.family,
+            "tier": row.leaderboard_tier,
+            "robust": row.robust_across_horizons,
+            "accepted_horizon_share": round(row.accepted_horizon_share, 2),
+            "recent_support_horizon_share": round(row.recent_support_horizon_share, 2),
+            "future_journal_support_horizon_share": round(row.future_journal_support_horizon_share, 2),
+            "warning_signal_count": row.warning_signal_count,
+            "warning_reasons": row.warning_reasons,
+        }
+        for row in summary.family_leaderboard
+    ] == [
+        {
+            "family": "consistent_family",
+            "tier": "robust",
+            "robust": True,
+            "accepted_horizon_share": 1.0,
+            "recent_support_horizon_share": 1.0,
+            "future_journal_support_horizon_share": 1.0,
+            "warning_signal_count": 0,
+            "warning_reasons": (),
+        },
+        {
+            "family": "isolated_family",
+            "tier": "warning",
+            "robust": False,
+            "accepted_horizon_share": 1.0,
+            "recent_support_horizon_share": 1.0,
+            "future_journal_support_horizon_share": 1.0,
+            "warning_signal_count": 1,
+            "warning_reasons": ("single_horizon_fragility",),
+        },
+        {
+            "family": "fragile_family",
+            "tier": "warning",
+            "robust": False,
+            "accepted_horizon_share": 0.5,
+            "recent_support_horizon_share": 1.0,
+            "future_journal_support_horizon_share": 1.0,
+            "warning_signal_count": 1,
+            "warning_reasons": ("adjacent_horizon_dropoff",),
+        },
+    ]
+    assert summary.family_leaderboard[0].mean_brier_improvement > 0.0
+    assert summary.family_leaderboard[0].mean_hybrid_net_pnl_bps > 0.0
+    assert summary.family_leaderboard[-1].mean_brier_improvement < 0.0
+    assert summary.family_leaderboard[-1].mean_hybrid_net_pnl_bps < 0.0
+    assert summary.top_robust_families == ("consistent_family",)
+    assert summary.top_warning_prone_families == ("fragile_family", "isolated_family")
