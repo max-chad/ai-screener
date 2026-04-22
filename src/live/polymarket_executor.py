@@ -145,7 +145,7 @@ def execute_live_order(
     force_block: bool = False,
 ) -> ExecutionResult:
     reasons: list[str] = []
-    ts = float(now_ts) if now_ts is not None else time.monotonic()
+    ts = float(now_ts) if now_ts is not None else time.time()
 
     if force_block:
         return ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_forced",))

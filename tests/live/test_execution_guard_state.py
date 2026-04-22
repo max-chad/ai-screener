@@ -17,7 +17,7 @@ def test_guard_state_roundtrip_and_manual_reset(tmp_path) -> None:
         submit_error_streak=2,
         reconcile_error_streak=1,
         tripped=True,
-        cooldown_until=1234.5,
+        cooldown_until=1_700_000_123.5,
     )
     save_guard_state(state_path, original)
 
@@ -26,7 +26,7 @@ def test_guard_state_roundtrip_and_manual_reset(tmp_path) -> None:
     assert loaded.submit_error_streak == 2
     assert loaded.reconcile_error_streak == 1
     assert loaded.tripped is True
-    assert loaded.cooldown_until == 1234.5
+    assert loaded.cooldown_until == 1_700_000_123.5
 
     reset = apply_guard_control(loaded, ExecutionGuardControl(force_block=False, manual_reset=True))
     assert reset.error_streak == 0
@@ -34,6 +34,23 @@ def test_guard_state_roundtrip_and_manual_reset(tmp_path) -> None:
     assert reset.reconcile_error_streak == 0
     assert reset.tripped is False
     assert reset.cooldown_until is None
+
+
+def test_load_guard_state_resets_legacy_monotonic_cooldown_payload(tmp_path) -> None:
+    state_path = tmp_path / "execution_guard.json"
+    state_path.write_text(
+        '{"error_streak": 3, "submit_error_streak": 2, "reconcile_error_streak": 1, '
+        '"tripped": true, "cooldown_until": 370028.037486315}',
+        encoding="utf-8",
+    )
+
+    loaded = load_guard_state(state_path)
+
+    assert loaded.error_streak == 0
+    assert loaded.submit_error_streak == 0
+    assert loaded.reconcile_error_streak == 0
+    assert loaded.tripped is False
+    assert loaded.cooldown_until is None
 
 
 def test_guard_control_force_block_trips_state() -> None:

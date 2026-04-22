@@ -1,16 +1,33 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
 from src.live.polymarket_executor import ExecutionBurstGuardState
+
+# Guard cooldowns are persisted as wall-clock epoch seconds; lower values are
+# treated as legacy monotonic leftovers from older runtimes and reset on load.
+_EPOCH_FLOOR = 946684800.0
 
 
 @dataclass(slots=True, frozen=True)
 class ExecutionGuardControl:
     force_block: bool = False
     manual_reset: bool = False
+
+
+def _normalize_cooldown_value(raw_value: object) -> float | None:
+    if raw_value is None:
+        return None
+    try:
+        value = float(raw_value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
 
 
 def load_guard_state(path: Path) -> ExecutionBurstGuardState:
@@ -40,13 +57,14 @@ def load_guard_state(path: Path) -> ExecutionBurstGuardState:
     except (TypeError, ValueError):
         reconcile_streak = 0
     tripped_flag = bool(tripped)
-    if cooldown_until is None:
+    cooldown_value = _normalize_cooldown_value(cooldown_until)
+    if cooldown_value is not None and cooldown_value < _EPOCH_FLOOR:
         cooldown_value = None
-    else:
-        try:
-            cooldown_value = float(cooldown_until)
-        except (TypeError, ValueError):
-            cooldown_value = None
+        if tripped_flag:
+            streak = 0
+            submit_streak = 0
+            reconcile_streak = 0
+            tripped_flag = False
     return ExecutionBurstGuardState(
         error_streak=streak,
         submit_error_streak=submit_streak,

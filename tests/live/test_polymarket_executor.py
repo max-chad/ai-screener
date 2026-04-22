@@ -662,14 +662,52 @@ def test_executor_treats_book_lookup_failures_as_pre_submit_block() -> None:
 
     result = execute_live_order(
         _request(),
-        config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
-            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
         submitter=_submitter,
     )
 
     assert result.submitted is False
     assert result.status == "blocked"
     assert result.reasons == ("book_unavailable",)
+
+
+def test_executor_auto_cooldown_uses_wall_clock_timestamp_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = ExecutionBurstGuardState()
+    config = PolymarketExecutionConfig(
+        enabled=True,
+        mode="live_canary",
+        dry_run=False,
+        api_key="k",
+        private_key="p",
+        passphrase="pp",
+        address="0x1111111111111111111111111111111111111111",
+        l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        error_burst_limit=2,
+        error_cooldown_seconds=60.0,
+    )
+
+    monkeypatch.setattr("src.live.polymarket_executor.time.time", lambda: 1_700_000_100.0)
+    monkeypatch.setattr("src.live.polymarket_executor.time.monotonic", lambda: 123.0)
+
+    def _always_fail(payload: dict[str, object]) -> dict[str, object]:
+        raise RuntimeError("submit boom")
+
+    first = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
+    second = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
+
+    assert first.status == "error"
+    assert second.status == "error"
+    assert guard.tripped is True
+    assert guard.cooldown_until == pytest.approx(1_700_000_160.0)
 
 
 def test_executor_auto_cooldown_untrips_after_window() -> None:
@@ -680,9 +718,9 @@ def test_executor_auto_cooldown_untrips_after_window() -> None:
         dry_run=False,
         api_key="k",
         private_key="p",
-            passphrase="pp",
-            address="0x1111111111111111111111111111111111111111",
-            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        passphrase="pp",
+        address="0x1111111111111111111111111111111111111111",
+        l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
         error_burst_limit=2,
         error_cooldown_seconds=60.0,
     )
