@@ -457,10 +457,23 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         for card in summary["forecast_scorecards"]
         if card["accepted"]
     ]
+    assert summary["forecast_scorecard_recent_support_segments"] == [
+        f"{card['family']}@{card['horizon']}"
+        for card in summary["forecast_scorecards"]
+        if card["accepted"]
+    ]
+    assert summary["forecast_scorecard_stale_segments"] == []
     assert summary["forecast_scorecard_skipped_market_slices"] == []
     expected_market_by_family = {"negative_family": "m-neg", "positive_family": "m-pos"}
     for card in summary["forecast_scorecards"]:
         assert card["skipped_market_slices"] == []
+        assert card["recency"] == {
+            "recent_rows": card["rows"],
+            "legacy_rows": 0,
+            "recent_row_share": 1.0,
+            "sufficient_recent_rows": card["rows"] >= 3,
+            "staleness_warning": None,
+        }
         expected_rollups = []
         if card["accepted"]:
             expected_rollups = [
@@ -506,12 +519,14 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         "positive_family@2",
     ]
     assert payload["forecast_scorecard_market_rollup_segments"] == summary["forecast_scorecard_market_rollup_segments"]
+    assert payload["forecast_scorecard_recent_support_segments"] == summary["forecast_scorecard_recent_support_segments"]
+    assert payload["forecast_scorecard_stale_segments"] == []
     assert payload["forecast_scorecard_skipped_market_slices"] == []
     assert [
-        (card["family"], card["horizon"], card["market_rollups"], card["skipped_market_slices"])
+        (card["family"], card["horizon"], card["market_rollups"], card["skipped_market_slices"], card["recency"])
         for card in payload["forecast_scorecards"]
     ] == [
-        (card["family"], card["horizon"], card["market_rollups"], card["skipped_market_slices"])
+        (card["family"], card["horizon"], card["market_rollups"], card["skipped_market_slices"], card["recency"])
         for card in summary["forecast_scorecards"]
     ]
     assert payload["forecast_eval_primary_horizon"] == "2"

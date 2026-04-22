@@ -12,6 +12,7 @@ from src.forecast.labels import ForecastHorizonLabel, build_horizon_label_map
 from src.forecast.scorecards import (
     ForecastScorecard,
     ForecastScorecardMarketRollup,
+    ForecastScorecardRecencyDiagnostics,
     ForecastScorecardSkippedSlice,
     ForecastScorecardSkippedMarketSlice,
     ForecastScorecardSummary,
@@ -25,6 +26,7 @@ __all__ = [
     "ForecastHorizonLabel",
     "ForecastScorecard",
     "ForecastScorecardMarketRollup",
+    "ForecastScorecardRecencyDiagnostics",
     "ForecastScorecardSkippedMarketSlice",
     "ForecastScorecardSkippedSlice",
     "ForecastScorecardSummary",

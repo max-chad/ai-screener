@@ -90,6 +90,8 @@ def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() ->
         cost_bps=4.0,
         min_rows_per_market_slice=2,
         max_market_rollups_per_segment=2,
+        recent_window_rows=4,
+        min_recent_rows=3,
     )
 
     assert [(card.family, str(card.horizon), card.rows, card.evaluation.accepted) for card in summary.scorecards] == [
@@ -139,7 +141,35 @@ def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() ->
     ]
     assert weak_card.market_rollups == ()
     assert weak_card.skipped_market_slices == ()
+    assert {
+        "recent_rows": strong_card.recency.recent_rows,
+        "legacy_rows": strong_card.recency.legacy_rows,
+        "recent_row_share": round(strong_card.recency.recent_row_share, 2),
+        "sufficient": strong_card.recency.sufficient_recent_rows,
+        "warning": strong_card.recency.staleness_warning,
+    } == {
+        "recent_rows": 4,
+        "legacy_rows": 3,
+        "recent_row_share": 0.57,
+        "sufficient": True,
+        "warning": None,
+    }
+    assert {
+        "recent_rows": weak_card.recency.recent_rows,
+        "legacy_rows": weak_card.recency.legacy_rows,
+        "recent_row_share": round(weak_card.recency.recent_row_share, 2),
+        "sufficient": weak_card.recency.sufficient_recent_rows,
+        "warning": weak_card.recency.staleness_warning,
+    } == {
+        "recent_rows": 4,
+        "legacy_rows": 0,
+        "recent_row_share": 1.0,
+        "sufficient": True,
+        "warning": None,
+    }
     assert summary.market_rollup_segments == ("strong_family@1",)
+    assert summary.recent_support_segments == ("strong_family@1",)
+    assert summary.stale_segments == ()
     assert summary.dominance_warning_segments == ("weak_family@1",)
     assert [
         {
@@ -165,3 +195,41 @@ def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() ->
     ] == [
         {"family": "thin_family", "horizon": "2", "rows": 2, "reason": "insufficient_rows"},
     ]
+
+
+def test_build_forecast_scorecards_flags_stale_accepted_segments_when_recent_window_is_too_thin() -> None:
+    samples = [
+        _sample(1, family="stale_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-stale"),
+        _sample(2, family="stale_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-stale"),
+        _sample(3, family="stale_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-stale"),
+        _sample(4, family="stale_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-stale"),
+    ]
+
+    summary = build_forecast_scorecards(
+        samples,
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=4.0,
+        recent_window_rows=2,
+        min_recent_rows=3,
+    )
+
+    assert len(summary.scorecards) == 1
+    card = summary.scorecards[0]
+    assert card.evaluation.accepted is True
+    assert {
+        "recent_rows": card.recency.recent_rows,
+        "legacy_rows": card.recency.legacy_rows,
+        "recent_row_share": round(card.recency.recent_row_share, 2),
+        "sufficient": card.recency.sufficient_recent_rows,
+        "warning": card.recency.staleness_warning,
+    } == {
+        "recent_rows": 2,
+        "legacy_rows": 2,
+        "recent_row_share": 0.5,
+        "sufficient": False,
+        "warning": "insufficient_recent_rows",
+    }
+    assert summary.recent_support_segments == ()
+    assert summary.stale_segments == ("stale_family@1",)

@@ -1560,6 +1560,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 "dominant_market": scorecard.dominant_market,
                 "dominant_market_share": round(scorecard.dominant_market_share, 6),
                 "dominance_warning": scorecard.dominance_warning,
+                "recency": {
+                    "recent_rows": scorecard.recency.recent_rows,
+                    "legacy_rows": scorecard.recency.legacy_rows,
+                    "recent_row_share": round(scorecard.recency.recent_row_share, 6),
+                    "sufficient_recent_rows": scorecard.recency.sufficient_recent_rows,
+                    "staleness_warning": scorecard.recency.staleness_warning,
+                },
                 "market_rollups": [
                     {
                         "market_id": rollup.market_id,
@@ -1589,6 +1596,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_rejected_segments": list(forecast_scorecard_summary.rejected_segment_keys),
         "forecast_scorecard_dominance_warning_segments": list(forecast_scorecard_summary.dominance_warning_segments),
         "forecast_scorecard_market_rollup_segments": list(forecast_scorecard_summary.market_rollup_segments),
+        "forecast_scorecard_recent_support_segments": list(forecast_scorecard_summary.recent_support_segments),
+        "forecast_scorecard_stale_segments": list(forecast_scorecard_summary.stale_segments),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,
