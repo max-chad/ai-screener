@@ -24,6 +24,7 @@ def _payload(**overrides: object) -> dict[str, object]:
         "side": "buy",
         "notional": 2.0,
         "client_order_id": "cid-1",
+        "limit_price": 0.5,
     }
     payload.update(overrides)
     return payload
@@ -443,7 +444,7 @@ def test_signed_submitter_accepts_order_book_summary_objects() -> None:
         )
     )
 
-    response = submitter(_payload(side="buy", notional=1.0))
+    response = submitter(_payload(side="buy", notional=1.0, limit_price=0.2))
 
     assert response["order_id"] == "ord-book-object"
     assert create_order_calls
@@ -493,6 +494,48 @@ def test_signed_submitter_uses_explicit_limit_price_when_provided() -> None:
 
     assert create_order_calls
     assert create_order_calls[0]["price"] == pytest.approx(0.123)
+
+
+def test_signed_submitter_requires_limit_price_without_fetching_midpoint() -> None:
+    midpoint_calls = {"n": 0}
+    transport_calls = {"n": 0}
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            midpoint_calls["n"] += 1
+            return {"mid": 0.2}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            raise AssertionError("balance lookup should not run when limit_price is missing")
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            raise AssertionError("book lookup should not run when limit_price is missing")
+
+        def create_order(self, order_args, options=None):
+            raise AssertionError("create_order should not run when limit_price is missing")
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        transport_calls["n"] += 1
+        raise AssertionError("transport should not run when limit_price is missing")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload(limit_price=None))
+
+    assert excinfo.value.kind == "limit_price_required"
+    assert midpoint_calls["n"] == 0
+    assert transport_calls["n"] == 0
 
 
 def test_signed_submitter_rounds_sell_limit_price_up_to_tick() -> None:
@@ -655,7 +698,7 @@ def test_signed_submitter_uses_wallet_compatible_nonce(signature_type: int, expe
         )
     )
 
-    submitter(_payload(side="buy", notional=1.0, client_order_id="cid-wallet-nonce"))
+    submitter(_payload(side="buy", notional=1.0, client_order_id="cid-wallet-nonce", limit_price=0.2))
 
     assert create_order_calls
     nonce = create_order_calls[0]["nonce"]

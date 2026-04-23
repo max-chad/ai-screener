@@ -24,6 +24,7 @@ _PRE_SUBMIT_BLOCK_KINDS = {
     "balance_unavailable",
     "payload_invalid",
     "price_unavailable",
+    "limit_price_required",
     "market_token_unverified",
     "token_market_mismatch",
     "credentials_missing",

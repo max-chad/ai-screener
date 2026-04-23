@@ -209,24 +209,6 @@ def _serialize_signed_order(order: Any, *, owner: str, order_type: Any, post_onl
     return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def _extract_price(raw: Any) -> float:
-    candidates: list[Any] = []
-    if isinstance(raw, dict):
-        candidates.extend([raw.get("mid"), raw.get("midpoint"), raw.get("price")])
-    else:
-        candidates.append(raw)
-
-    for candidate in candidates:
-        try:
-            value = float(candidate)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(value) and 0.0 < value < 1.0:
-            return value
-
-    raise SubmitterRequestError("price_unavailable", retriable=False)
-
-
 def _derive_nonce(client_order_id: str) -> int:
     digest = hashlib.sha256(client_order_id.encode("utf-8")).digest()
     return int.from_bytes(digest[:8], "big") & 0x7FFFFFFF
@@ -256,9 +238,9 @@ def _side_to_clob(side: str) -> str:
     return "BUY" if side == "buy" else "SELL"
 
 
-def _normalize_limit_price(raw_price: Any) -> float | None:
+def _normalize_limit_price(raw_price: Any) -> float:
     if raw_price is None:
-        return None
+        raise SubmitterRequestError("limit_price_required", retriable=False)
     try:
         price = float(raw_price)
     except (TypeError, ValueError):
@@ -268,7 +250,7 @@ def _normalize_limit_price(raw_price: Any) -> float | None:
     return price
 
 
-def _normalize_submit_payload(payload: dict[str, Any]) -> tuple[str, str, float, str, float | None]:
+def _normalize_submit_payload(payload: dict[str, Any]) -> tuple[str, str, float, str, float]:
     token_id = _normalize_token_id(payload.get("token_id"))
     side = _normalize_side(payload.get("side"))
     notional = _normalize_notional(payload.get("notional", 0.0))
@@ -563,11 +545,7 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
 
         book = _request_with_retry(lambda: client.get_order_book(token_id), submit_policy)
         tick_size = _extract_tick_size(book)
-        raw_price = limit_price
-        if raw_price is None:
-            midpoint = _request_with_retry(lambda: client.get_midpoint(token_id), submit_policy)
-            raw_price = _extract_price(midpoint)
-        price = _coerce_price_to_tick(float(raw_price), tick_size, side, strict_bound=limit_price is not None)
+        price = _coerce_price_to_tick(limit_price, tick_size, side, strict_bound=True)
         size = notional / price
         if not math.isfinite(size) or size <= 0.0:
             raise SubmitterRequestError("payload_invalid", retriable=False)

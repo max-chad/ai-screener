@@ -16,13 +16,14 @@ from src.live.polymarket_submitter import (
 )
 
 
-def _request() -> ExecutionRequest:
+def _request(*, limit_price: float | None = 0.5) -> ExecutionRequest:
     return ExecutionRequest(
         market_id="m-safe",
         token_id="token-1",
         side="buy",
         notional=2.0,
         client_order_id="cid-1",
+        limit_price=limit_price,
     )
 
 
@@ -195,6 +196,40 @@ def test_executor_passes_limit_price_to_submitter_payload() -> None:
 
     assert result.submitted is True
     assert called_payload["limit_price"] == pytest.approx(0.42)
+
+
+def test_executor_treats_limit_price_required_as_pre_submit_block() -> None:
+    guard = ExecutionBurstGuardState()
+    called_payload = {}
+
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        called_payload.update(payload)
+        raise SubmitterRequestError(kind="limit_price_required", retriable=False)
+
+    result = execute_live_order(
+        _request(limit_price=None),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submitter,
+        guard_state=guard,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("limit_price_required",)
+    assert "limit_price" not in called_payload
+    assert guard.error_streak == 0
+    assert guard.submit_error_streak == 0
+    assert guard.reconcile_error_streak == 0
+    assert guard.tripped is False
 
 
 def test_executor_blocks_missing_token_id_in_live_canary() -> None:
@@ -423,6 +458,7 @@ def test_build_polymarket_submitter_sets_idempotency_header() -> None:
             "side": "buy",
             "notional": 2.0,
             "client_order_id": "cid-xyz",
+            "limit_price": 0.5,
         }
     )
 
@@ -494,6 +530,7 @@ def test_build_polymarket_submitter_retries_transient_failures() -> None:
         "side": "buy",
         "notional": 2.0,
         "client_order_id": "cid-retry",
+        "limit_price": 0.5,
     }
     response = submitter(payload)
 
@@ -530,6 +567,7 @@ def test_build_polymarket_submitter_adds_signature_headers() -> None:
             "side": "buy",
             "notional": 2.0,
             "client_order_id": "cid-sign",
+            "limit_price": 0.5,
         }
     )
 
@@ -613,6 +651,7 @@ def test_submitter_uses_separate_retry_policies_for_submit_and_reconcile() -> No
             "side": "buy",
             "notional": 2.0,
             "client_order_id": "cid-split",
+            "limit_price": 0.5,
         }
     )
     reconcile_resp = reconciler("ord-ok")
