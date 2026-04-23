@@ -35,6 +35,13 @@ class RetryPolicy:
     backoff_seconds: float
 
 
+@dataclass(slots=True, frozen=True)
+class _BalanceAllowanceParamsFallback:
+    asset_type: str
+    token_id: str | None = None
+    signature_type: int = -1
+
+
 class ClobClientLike(Protocol):
     def get_midpoint(self, token_id: str) -> Any: ...
 
@@ -262,6 +269,8 @@ def _normalize_submit_payload(payload: dict[str, Any]) -> tuple[str, str, float,
 
 
 _BALANCE_UNIT_SCALE = 1_000_000
+_BALANCE_ASSET_COLLATERAL = "COLLATERAL"
+_BALANCE_ASSET_CONDITIONAL = "CONDITIONAL"
 
 
 def _scaled_units(value: float) -> int:
@@ -283,6 +292,35 @@ def _extract_balance_units(payload: Any) -> int:
     return max(0, balance_units)
 
 
+def _build_balance_allowance_params(
+    config: PolymarketSubmitterConfig,
+    *,
+    asset_type: str,
+    token_id: str | None = None,
+) -> Any:
+    signature_type = int(config.signature_type)
+    if config.client_factory is not None:
+        return _BalanceAllowanceParamsFallback(
+            asset_type=asset_type,
+            token_id=token_id,
+            signature_type=signature_type,
+        )
+
+    try:
+        from py_clob_client.clob_types import AssetType, BalanceAllowanceParams  # type: ignore
+    except Exception as exc:  # pragma: no cover - runtime dependency guard.
+        raise SubmitterRequestError("client_dependency_missing", retriable=False) from exc
+
+    resolved_asset_type = (
+        AssetType.COLLATERAL if asset_type == _BALANCE_ASSET_COLLATERAL else AssetType.CONDITIONAL
+    )
+    return BalanceAllowanceParams(
+        asset_type=resolved_asset_type,
+        token_id=token_id,
+        signature_type=signature_type,
+    )
+
+
 def _assert_balance_available(
     client: ClobClientLike,
     config: PolymarketSubmitterConfig,
@@ -293,29 +331,24 @@ def _assert_balance_available(
     price: float,
     policy: RetryPolicy,
 ) -> None:
-    try:
-        from py_clob_client.clob_types import AssetType, BalanceAllowanceParams  # type: ignore
-    except Exception as exc:  # pragma: no cover - runtime dependency guard.
-        raise SubmitterRequestError("client_dependency_missing", retriable=False) from exc
-
     def _get_balance(asset_type: str, token: str | None = None) -> int:
-        params = BalanceAllowanceParams(
+        params = _build_balance_allowance_params(
+            config,
             asset_type=asset_type,
             token_id=token,
-            signature_type=int(config.signature_type),
         )
         payload = _request_with_retry(lambda: client.get_balance_allowance(params), policy)
         return _extract_balance_units(payload)
 
     if side == "buy":
-        available_collateral = _get_balance(AssetType.COLLATERAL)
+        available_collateral = _get_balance(_BALANCE_ASSET_COLLATERAL)
         required_collateral = _scaled_units(notional)
         if available_collateral < required_collateral:
             raise SubmitterRequestError("collateral_balance_insufficient", retriable=False)
         return
 
     required_position = _scaled_units(notional / price)
-    available_position = _get_balance(AssetType.CONDITIONAL, token_id)
+    available_position = _get_balance(_BALANCE_ASSET_CONDITIONAL, token_id)
     if available_position < required_position:
         raise SubmitterRequestError("conditional_token_balance_insufficient", retriable=False)
 

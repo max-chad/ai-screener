@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -106,6 +107,17 @@ def _install_fake_py_clob_client(monkeypatch, *, signer_address: str = SIGNER_AD
     monkeypatch.setitem(sys.modules, "py_clob_client.clob_types", clob_types_mod)
     monkeypatch.setitem(sys.modules, "py_clob_client.signer", signer_mod)
     return captured
+
+
+def _block_py_clob_client_clob_types_import(monkeypatch) -> None:
+    real_import = builtins.__import__
+
+    def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "py_clob_client.clob_types":
+            raise ModuleNotFoundError("No module named 'py_clob_client.clob_types'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _guarded_import)
 
 
 @pytest.mark.parametrize(
@@ -404,6 +416,85 @@ def test_signed_submitter_blocks_sell_when_conditional_balance_is_insufficient()
 
     assert excinfo.value.kind == "conditional_token_balance_insufficient"
     assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
+
+
+@pytest.mark.parametrize(
+    ("side", "expected_kind", "expected_asset_type", "expected_token_id"),
+    [
+        ("buy", "collateral_balance_insufficient", "COLLATERAL", None),
+        ("sell", "conditional_token_balance_insufficient", "CONDITIONAL", "tok-1"),
+    ],
+)
+def test_signed_submitter_uses_fake_client_balance_checks_without_clob_types(
+    monkeypatch,
+    side: str,
+    expected_kind: str,
+    expected_asset_type: str,
+    expected_token_id: str | None,
+) -> None:
+    _block_py_clob_client_clob_types_import(monkeypatch)
+    calls: list[tuple[str, str]] = []
+    balance_params: list[object] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def get_balance_allowance(self, params) -> dict[str, object]:
+            balance_params.append(params)
+            return {"balance": "0", "allowances": {}}
+
+        def create_order(self, order_args, options=None):
+            raise AssertionError("create_order should not run when balance is insufficient")
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload(side=side, notional=1.0))
+
+    assert excinfo.value.kind == expected_kind
+    assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
+    assert len(balance_params) == 1
+    params = balance_params[0]
+    assert getattr(params, "asset_type") == expected_asset_type
+    assert getattr(params, "token_id") == expected_token_id
+    assert getattr(params, "signature_type") == 0
+
+
+def test_build_polymarket_submitter_keeps_real_client_path_fail_closed_when_clob_types_missing(monkeypatch) -> None:
+    _block_py_clob_client_clob_types_import(monkeypatch)
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_polymarket_submitter(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=SIGNER_ADDRESS,
+                l1_private_key=L1_PRIVATE_KEY,
+            )
+        )
+
+    assert excinfo.value.kind == "client_dependency_missing"
 
 
 def test_signed_submitter_accepts_order_book_summary_objects() -> None:
