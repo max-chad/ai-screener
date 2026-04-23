@@ -138,6 +138,7 @@ _FAMILY_CONFIDENCE = {
 # a bounded reference floor.
 _RUNTIME_SPREAD_REFERENCE_CUTOFF = 0.2
 _RUNTIME_SPREAD_REFERENCE_FLOOR = 0.8
+_REAL_SUBMIT_MAX_DATA_AGE_SECONDS = 300.0
 
 # Timestamp-style cycle ids from legacy runs are in Unix-second range. When
 # auto-calibration is enabled we instead use contiguous cycle indices, so ignore
@@ -149,6 +150,10 @@ def _parse_bool(raw: str | None, default: bool) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _utc_now() -> dt.datetime:
+    return dt.datetime.now(tz=dt.timezone.utc)
 
 
 def _parse_markets(raw: str | None) -> tuple[str, ...]:
@@ -164,6 +169,18 @@ def _normalize_token_id(raw: Any) -> str:
     if token_id.lower() in {"none", "null", "nan"}:
         return ""
     return token_id
+
+
+def _build_duplicate_order_key(*, market_id: str, token_id: str, side: str) -> str:
+    normalized_market_id = str(market_id or "").strip()
+    normalized_token_id = str(token_id or "").strip()
+    normalized_side = str(side or "").strip().lower()
+    if normalized_side not in {"buy", "sell"}:
+        return ""
+    identity = normalized_token_id or normalized_market_id
+    if not identity:
+        return ""
+    return f"{identity}:{normalized_side}"
 
 
 def _int_env(name: str, default: int) -> int:
@@ -986,6 +1003,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     max_live_notional_per_cycle = max(0.0, _safe_float(config.executor_max_live_notional_per_cycle, 5.0))
     live_submit_attempts_in_cycle = 0
     live_submit_notional_attempted = 0.0
+    live_safety_reference_time = _utc_now()
+    seen_real_submit_order_keys: set[str] = set()
+    attempted_market_exposure: dict[str, float] = {}
+    attempted_family_exposure: dict[str, float] = {}
 
     for idx, hypothesis in enumerate(record.promoted):
         if hypothesis.hypothesis_id not in live_allowed_ids:
@@ -1019,16 +1040,40 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         side = trade_side
         notional_raw = allocation_map.get(hypothesis.hypothesis_id, metadata.get("order_notional", config.max_order_notional))
         notional = _safe_float(notional_raw, 0.0)
+        duplicate_order_key = _build_duplicate_order_key(market_id=market_id, token_id=token_id, side=side)
+        current_market_exposure = attempted_market_exposure.get(market_id, 0.0) if real_submit_mode else None
+        current_family_exposure = attempted_family_exposure.get(family, 0.0) if real_submit_mode and family else None
 
         runtime_live_decision = evaluate_live_order(
-            request=LiveOrderRequest(market_id=market_id, side=side, notional=notional),
+            request=LiveOrderRequest(
+                market_id=market_id,
+                side=side,
+                notional=notional,
+                token_id=token_id,
+                family=family,
+                freshness_timestamp=str(metadata.get("rules_snapshot_ts", "")),
+                duplicate_order_key=duplicate_order_key,
+                current_market_exposure=current_market_exposure,
+                current_family_exposure=current_family_exposure,
+            ),
             config=LiveSafetyConfig(
                 enabled=execution_config.enabled,
                 kill_switch=config.kill_switch,
                 allowed_markets=live_safety_allowed_markets,
                 max_order_notional=config.max_order_notional,
+                require_freshness=real_submit_mode,
+                max_data_age_seconds=_REAL_SUBMIT_MAX_DATA_AGE_SECONDS if real_submit_mode else None,
+                freshness_reference_time=live_safety_reference_time if real_submit_mode else None,
+                require_unique_order=real_submit_mode,
+                seen_order_keys=tuple(seen_real_submit_order_keys) if real_submit_mode else (),
+                enforce_market_exposure_limit=real_submit_mode,
+                max_cumulative_market_notional=config.allocation_max_notional_per_market if real_submit_mode else None,
+                enforce_family_exposure_limit=real_submit_mode,
+                max_cumulative_family_notional=config.allocation_max_notional_per_family if real_submit_mode else None,
             ),
         )
+        if real_submit_mode and duplicate_order_key:
+            seen_real_submit_order_keys.add(duplicate_order_key)
         if not runtime_live_decision.allowed:
             _record_execution_result(
                 ExecutionResult(
@@ -1086,6 +1131,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         if real_submit_mode and (result.submitted or result.status == "error"):
             live_submit_attempts_in_cycle += 1
             live_submit_notional_attempted += request.notional
+            attempted_market_exposure[market_id] = attempted_market_exposure.get(market_id, 0.0) + request.notional
+            if family:
+                attempted_family_exposure[family] = attempted_family_exposure.get(family, 0.0) + request.notional
 
     save_guard_state(guard_path, guard_state)
 

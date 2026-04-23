@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 from types import SimpleNamespace
 
@@ -1298,12 +1299,15 @@ def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeyp
     assert summary["execution_mode"] == "live_canary"
     assert summary["executor_dry_run"] is True
     assert summary["executions_dry_run"] >= 1
+    assert summary["executions_blocked"] == 0
     assert summary["executions_kill_switched"] == 0
     assert summary["execution_reconciliation_status_counts"] == {}
     assert summary["execution_reason_counts"].get("dry_run", 0) >= 1
 
 
-def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) -> None:
+def test_run_single_cycle_real_submit_fails_closed_when_freshness_timestamp_is_missing(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
 
@@ -1326,8 +1330,61 @@ def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) ->
             ),
         )
 
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
     monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=44,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["live_allowed"] == 1
+    assert captured_requests == []
+    assert summary["executions_blocked"] == 1
+    assert summary["execution_reason_counts"].get("freshness_timestamp_missing", 0) == 1
+
+
+def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
 
     config = CycleRunnerConfig(
         storage_dir=tmp_path / "storage",
@@ -1347,6 +1404,163 @@ def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) ->
 
     assert summary["executions_force_blocked"] >= 1
     assert summary["execution_reason_counts"].get("execution_kill_switch_forced", 0) >= 1
+
+
+def test_run_single_cycle_real_submit_blocks_duplicate_requests_within_cycle(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []},
+            {"id": "h2", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t1",
+                rationale="r1",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h2",
+                title="t2",
+                rationale="r2",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h1": 1.0, "h2": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=45,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.client_order_id for request in captured_requests] == ["45:h1:0"]
+    assert summary["executions_submitted"] == 1
+    assert summary["executions_blocked"] == 1
+    assert summary["execution_reason_counts"].get("duplicate_order_detected", 0) == 1
+
+
+def test_run_single_cycle_real_submit_blocks_market_and_family_exposure_breaches(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []},
+            {"id": "h2", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t1",
+                rationale="r1",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h2",
+                title="t2",
+                rationale="r2",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-2",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h1": 1.0, "h2": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=46,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        allocation_max_notional_per_market=1.5,
+        allocation_max_notional_per_family=1.5,
+        execution_mode="live_canary",
+        executor_dry_run=False,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.client_order_id for request in captured_requests] == ["46:h1:0"]
+    assert summary["executions_submitted"] == 1
+    assert summary["executions_blocked"] == 1
+    assert summary["execution_reason_counts"].get("market_exposure_limit_exceeded", 0) == 1
+    assert summary["execution_reason_counts"].get("family_exposure_limit_exceeded", 0) == 1
 
 
 def test_run_single_cycle_blocks_execution_below_min_adjusted_score(tmp_path, monkeypatch) -> None:
