@@ -823,6 +823,8 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert summary["forecast_scorecard_top_ambiguous_switch_families"] == []
     assert summary["forecast_scorecard_top_recurring_clear_handoff_pairs"] == []
     assert summary["forecast_scorecard_top_recurring_ambiguous_switch_pairs"] == []
+    assert summary["forecast_scorecard_top_severe_recurring_handoff_pairs"] == []
+    assert summary["forecast_scorecard_top_mild_recurring_handoff_pairs"] == []
     assert summary["forecast_scorecard_skipped_market_slices"] == []
     for card in summary["forecast_scorecards"]:
         assert card["skipped_market_slices"] == []
@@ -931,6 +933,8 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_top_ambiguous_switch_families"] == summary["forecast_scorecard_top_ambiguous_switch_families"]
     assert payload["forecast_scorecard_top_recurring_clear_handoff_pairs"] == summary["forecast_scorecard_top_recurring_clear_handoff_pairs"]
     assert payload["forecast_scorecard_top_recurring_ambiguous_switch_pairs"] == summary["forecast_scorecard_top_recurring_ambiguous_switch_pairs"]
+    assert payload["forecast_scorecard_top_severe_recurring_handoff_pairs"] == summary["forecast_scorecard_top_severe_recurring_handoff_pairs"]
+    assert payload["forecast_scorecard_top_mild_recurring_handoff_pairs"] == summary["forecast_scorecard_top_mild_recurring_handoff_pairs"]
     assert payload["forecast_scorecard_skipped_market_slices"] == []
     assert [
         (

@@ -306,9 +306,12 @@ class ForecastFamilySupportBasketDriverHandoffPairLeaderboardRow:
     ambiguous_switch_family_count: int
     severe_switch_family_count: int
     mild_switch_family_count: int
+    severe_switch_share: float
+    mild_switch_share: float
     mean_switch_severity_score: float
     mean_top_two_instability_driver_share: float
     handoff_pair_label: str
+    switch_severity_mix_label: str
 
 
 @dataclass(slots=True, frozen=True)
@@ -363,6 +366,8 @@ class ForecastScorecardSummary:
     top_ambiguous_switch_families: tuple[str, ...] = ()
     top_recurring_clear_handoff_pairs: tuple[str, ...] = ()
     top_recurring_ambiguous_switch_pairs: tuple[str, ...] = ()
+    top_severe_recurring_handoff_pairs: tuple[str, ...] = ()
+    top_mild_recurring_handoff_pairs: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
@@ -1610,6 +1615,8 @@ def _build_family_support_basket_driver_handoff_pair_leaderboard(
     tuple[ForecastFamilySupportBasketDriverHandoffPairLeaderboardRow, ...],
     tuple[str, ...],
     tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
 ]:
     grouped_rows: dict[str, list[ForecastFamilySupportBasketDriverHandoffRow]] = {}
     for row in handoff_rows:
@@ -1626,6 +1633,8 @@ def _build_family_support_basket_driver_handoff_pair_leaderboard(
         ambiguous_count = sum(1 for row in ordered_rows if row.driver_handoff_label == "ambiguous_multi_driver_switching")
         severe_count = sum(1 for row in ordered_rows if row.switch_severity_label == "severe_driver_switching")
         mild_count = sum(1 for row in ordered_rows if row.switch_severity_label == "mild_driver_switching")
+        severe_share = severe_count / family_count
+        mild_share = mild_count / family_count
         mean_switch_severity_score = sum(float(row.switch_severity_score or 0.0) for row in ordered_rows) / family_count
         mean_top_two_share = sum(float(row.top_two_instability_driver_share or 0.0) for row in ordered_rows) / family_count
         if clear_count > ambiguous_count:
@@ -1634,6 +1643,12 @@ def _build_family_support_basket_driver_handoff_pair_leaderboard(
             pair_label = "recurring_ambiguous_switch_cluster"
         else:
             pair_label = "mixed_clear_ambiguous_cluster"
+        if severe_count > mild_count:
+            severity_mix_label = "severe_switch_dominant"
+        elif mild_count > severe_count:
+            severity_mix_label = "mild_switch_dominant"
+        else:
+            severity_mix_label = "balanced_switch_mix"
         leaderboard_rows.append(
             ForecastFamilySupportBasketDriverHandoffPairLeaderboardRow(
                 driver_handoff=driver_handoff,
@@ -1644,9 +1659,12 @@ def _build_family_support_basket_driver_handoff_pair_leaderboard(
                 ambiguous_switch_family_count=ambiguous_count,
                 severe_switch_family_count=severe_count,
                 mild_switch_family_count=mild_count,
+                severe_switch_share=severe_share,
+                mild_switch_share=mild_share,
                 mean_switch_severity_score=mean_switch_severity_score,
                 mean_top_two_instability_driver_share=mean_top_two_share,
                 handoff_pair_label=pair_label,
+                switch_severity_mix_label=severity_mix_label,
             )
         )
 
@@ -1669,9 +1687,12 @@ def _build_family_support_basket_driver_handoff_pair_leaderboard(
             ambiguous_switch_family_count=row.ambiguous_switch_family_count,
             severe_switch_family_count=row.severe_switch_family_count,
             mild_switch_family_count=row.mild_switch_family_count,
+            severe_switch_share=row.severe_switch_share,
+            mild_switch_share=row.mild_switch_share,
             mean_switch_severity_score=row.mean_switch_severity_score,
             mean_top_two_instability_driver_share=row.mean_top_two_instability_driver_share,
             handoff_pair_label=row.handoff_pair_label,
+            switch_severity_mix_label=row.switch_severity_mix_label,
         )
         for index, row in enumerate(leaderboard_rows)
     )
@@ -1681,7 +1702,13 @@ def _build_family_support_basket_driver_handoff_pair_leaderboard(
     top_ambiguous_pairs = tuple(
         row.driver_handoff for row in ranked_rows if row.handoff_pair_label == "recurring_ambiguous_switch_cluster"
     )
-    return ranked_rows, top_clear_pairs, top_ambiguous_pairs
+    top_severe_pairs = tuple(
+        row.driver_handoff for row in ranked_rows if row.switch_severity_mix_label == "severe_switch_dominant"
+    )
+    top_mild_pairs = tuple(
+        row.driver_handoff for row in ranked_rows if row.switch_severity_mix_label == "mild_switch_dominant"
+    )
+    return ranked_rows, top_clear_pairs, top_ambiguous_pairs, top_severe_pairs, top_mild_pairs
 
 
 def build_forecast_scorecards(
@@ -1903,6 +1930,8 @@ def build_forecast_scorecards(
     top_ambiguous_switch_families: tuple[str, ...] = ()
     top_recurring_clear_handoff_pairs: tuple[str, ...] = ()
     top_recurring_ambiguous_switch_pairs: tuple[str, ...] = ()
+    top_severe_recurring_handoff_pairs: tuple[str, ...] = ()
+    top_mild_recurring_handoff_pairs: tuple[str, ...] = ()
     if include_family_trends and scorecards:
         recent_samples = _select_recent_family_samples(
             grouped,
@@ -2013,6 +2042,8 @@ def build_forecast_scorecards(
             family_support_basket_driver_handoff_pair_leaderboard,
             top_recurring_clear_handoff_pairs,
             top_recurring_ambiguous_switch_pairs,
+            top_severe_recurring_handoff_pairs,
+            top_mild_recurring_handoff_pairs,
         ) = _build_family_support_basket_driver_handoff_pair_leaderboard(
             family_support_basket_driver_handoff,
         )
@@ -2068,5 +2099,7 @@ def build_forecast_scorecards(
         top_ambiguous_switch_families=top_ambiguous_switch_families,
         top_recurring_clear_handoff_pairs=top_recurring_clear_handoff_pairs,
         top_recurring_ambiguous_switch_pairs=top_recurring_ambiguous_switch_pairs,
+        top_severe_recurring_handoff_pairs=top_severe_recurring_handoff_pairs,
+        top_mild_recurring_handoff_pairs=top_mild_recurring_handoff_pairs,
         skipped_market_slices=tuple(skipped_market_slices),
     )
