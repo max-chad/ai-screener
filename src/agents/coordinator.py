@@ -23,8 +23,16 @@ from src.validation.regime_guardrails import RegimeDecision, RegimeInputs, evalu
 class DecisionTrace:
     hypothesis_id: str
     market_id: str
+    base_validation_score: float
     validation_score: float
     adjusted_validation_score: float
+    semantic_penalty: float
+    forecast_penalty: float
+    validation_overlay_reasons: tuple[str, ...]
+    promotion_block_reasons: tuple[str, ...]
+    shadow_evidence_required: bool
+    shadow_promotion_eligible: bool
+    forecast_shadow_tier: str
     validation_decision: ValidationDecision
     validation_reason: str
     governance_decision: ValidationDecision
@@ -120,12 +128,13 @@ def _decision_for_score(
     score: float,
     validation_agent: ValidationAgentProtocol,
     hypothesis: Hypothesis | None = None,
+    promotion_block_reasons: tuple[str, ...] = (),
 ) -> ValidationDecision:
     policy = getattr(validation_agent, "policy", None)
     promote_threshold = _to_float(getattr(policy, "promote_threshold", 0.8), 0.8)
     monitor_threshold = _to_float(getattr(policy, "monitor_threshold", 0.5), 0.5)
     monitor_only = _to_bool(getattr(hypothesis, "metadata", {}).get("monitor_only", False), default=False)
-    if monitor_only:
+    if monitor_only or promotion_block_reasons:
         if score >= monitor_threshold:
             return "monitor"
         return "reject"
@@ -221,6 +230,11 @@ class Coordinator:
                 score=_clamp_unit(row.score),
                 decision=row.decision,
                 reason=row.reason,
+                base_score=_clamp_unit(row.base_score),
+                semantic_penalty=max(0.0, _to_float(row.semantic_penalty, 0.0)),
+                forecast_penalty=max(0.0, _to_float(row.forecast_penalty, 0.0)),
+                overlay_reasons=tuple(str(reason) for reason in row.overlay_reasons if str(reason)),
+                promotion_block_reasons=tuple(str(reason) for reason in row.promotion_block_reasons if str(reason)),
             )
 
         for hypothesis in proposed:
@@ -230,6 +244,7 @@ class Coordinator:
                     score=0.0,
                     decision="reject",
                     reason="validation_missing",
+                    base_score=_clamp_unit(hypothesis.confidence),
                 )
 
         ordered_raw_decisions = tuple(raw_validation_by_id[hypothesis.hypothesis_id] for hypothesis in proposed)
@@ -243,10 +258,16 @@ class Coordinator:
                     _clamp_unit(row.score * drift_decision.confidence_multiplier),
                     self.validation_agent,
                     row.hypothesis,
+                    row.promotion_block_reasons,
                 ),
                 reason=row.reason
                 if drift_decision.confidence_multiplier == 1.0
                 else f"{row.reason}; drift_throttle={drift_decision.confidence_multiplier:.2f}",
+                base_score=row.base_score,
+                semantic_penalty=row.semantic_penalty,
+                forecast_penalty=row.forecast_penalty,
+                overlay_reasons=row.overlay_reasons,
+                promotion_block_reasons=row.promotion_block_reasons,
             )
             for row in ordered_raw_decisions
         )
@@ -324,8 +345,16 @@ class Coordinator:
                 DecisionTrace(
                     hypothesis_id=hypothesis_id,
                     market_id=str(hypothesis.metadata.get("market_id", hypothesis_id)),
+                    base_validation_score=raw_validation.base_score,
                     validation_score=raw_validation.score,
                     adjusted_validation_score=validation_result.score,
+                    semantic_penalty=raw_validation.semantic_penalty,
+                    forecast_penalty=raw_validation.forecast_penalty,
+                    validation_overlay_reasons=raw_validation.overlay_reasons,
+                    promotion_block_reasons=raw_validation.promotion_block_reasons,
+                    shadow_evidence_required=_to_bool(hypothesis.metadata.get("runtime_shadow_evidence_required", False), default=False),
+                    shadow_promotion_eligible=_to_bool(hypothesis.metadata.get("runtime_forecast_promotion_eligible", True), default=True),
+                    forecast_shadow_tier=str(hypothesis.metadata.get("runtime_forecast_tier", "")).strip() or "missing",
                     validation_decision=validation_result.decision,
                     validation_reason=validation_result.reason,
                     governance_decision=governance_result.decision,

@@ -164,3 +164,46 @@ def test_coordinator_never_promotes_monitor_only_hypothesis_even_with_lower_prom
     assert record.governance_decisions[0].decision == "monitor"
     assert record.live_decisions == ()
     assert record.decision_traces[0].validation_decision == "monitor"
+
+
+def test_coordinator_traces_shadow_penalties_and_blocked_promotions_fail_closed() -> None:
+    seed = (
+        Hypothesis(
+            hypothesis_id="h-shadow-blocked",
+            title="shadow gated candidate",
+            rationale="runtime shadow evidence should cap promotion",
+            confidence=0.91,
+            metadata={
+                "market_id": "m-safe",
+                "order_notional": "20",
+                "trade_side": "buy",
+                "runtime_shadow_evidence_required": "true",
+                "runtime_forecast_supported": "false",
+                "runtime_forecast_promotion_eligible": "false",
+                "runtime_forecast_tier": "missing",
+            },
+        ),
+    )
+
+    coordinator = Coordinator(
+        discovery_agent=DiscoveryAgent(seed_hypotheses=seed),
+        validation_agent=ValidationAgent(policy=ValidationPolicy(promote_threshold=0.75, monitor_threshold=0.5)),
+        governance_policy=GovernancePolicy(max_daily_drawdown_bps=120),
+        live_safety_config=LiveSafetyConfig(enabled=True, kill_switch=False, allowed_markets=("m-safe",), max_order_notional=100.0),
+    )
+
+    record = coordinator.run_cycle(cycle_id=1)
+
+    assert record.promoted == ()
+    assert len(record.monitored) == 1
+    assert record.live_decisions == ()
+    trace = record.decision_traces[0]
+    assert trace.base_validation_score == 0.91
+    assert trace.forecast_penalty > 0.0
+    assert trace.semantic_penalty == 0.0
+    assert trace.shadow_evidence_required is True
+    assert trace.shadow_promotion_eligible is False
+    assert trace.forecast_shadow_tier == "missing"
+    assert trace.promotion_block_reasons == ("forecast_shadow_missing",)
+    assert trace.validation_decision == "monitor"
+    assert trace.live_reasons == ("not_promoted_for_live",)

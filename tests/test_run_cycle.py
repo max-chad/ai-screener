@@ -966,6 +966,121 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_eval_by_horizon"]["1"]["accepted"] is False
 
 
+def test_run_single_cycle_uses_runtime_shadow_evidence_to_cap_unproven_promotions(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(
+                cycle_id=index,
+                hypothesis_id=f"h-pos-{index}",
+                market_id="m-pos",
+                decision="promote",
+                decision_reason="ok",
+                validation_score=0.84,
+                adjusted_score=0.82,
+                regime_state="ok",
+                live_allowed=True,
+                family="positive_family",
+                token_id="tok-pos",
+                trade_side="buy",
+                reference_price=0.58 + index * 0.07,
+                liquidity_score=0.72,
+                volume=12000.0,
+                decision_ts=float(index),
+                semantic_claim_confidence=0.82,
+                semantic_risk_score=0.08,
+                structural_opportunity_score=0.74,
+                structural_pair_executable_edge_bps=120.0,
+                structural_pair_fill_ratio=0.88,
+            )
+            for index in range(1, 7)
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "current-pos", "family": "positive_family", "market_id": "m-pos", "rule": []},
+            {"id": "current-novel", "family": "novel_family", "market_id": "m-novel", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="current-pos",
+                title="positive shadow-backed candidate",
+                rationale="shadow evidence should allow promotion",
+                confidence=0.91,
+                metadata={
+                    "market_id": "m-pos",
+                    "token_id": "tok-pos",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "positive_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.86",
+                    "semantic_risk_score": "0.08",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="current-novel",
+                title="novel unproven candidate",
+                rationale="missing forecast shadow evidence should cap promotion",
+                confidence=0.91,
+                metadata={
+                    "market_id": "m-novel",
+                    "token_id": "tok-novel",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "novel_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.86",
+                    "semantic_risk_score": "0.72",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=100,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-pos", "m-novel"),
+        feedback_min_samples=1,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["runtime_shadow_evidence_required"] is True
+    assert summary["runtime_shadow_promotion_eligible_hypotheses"] == 1
+    assert summary["runtime_shadow_promotion_blocked_hypotheses"] == 1
+    assert summary["runtime_shadow_forecast_tier_counts"] == {"missing": 1, "robust": 1}
+    assert summary["runtime_shadow_promotion_block_reason_counts"] == {"forecast_shadow_missing": 1}
+    assert summary["runtime_validation_semantic_penalty_rows"] == 1
+    assert summary["runtime_validation_forecast_penalty_rows"] == 1
+    assert summary["runtime_validation_overlay_reason_counts"] == {
+        "forecast_shadow_missing": 1,
+        "semantic_risk_penalty": 1,
+    }
+    assert summary["promoted"] == 1
+    assert summary["monitored"] == 1
+    assert summary["rejected"] == 0
+
+    artifact_path = config.artifacts_dir / "cycle-100.json"
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["runtime_shadow_evidence_required"] is True
+    assert payload["runtime_shadow_promotion_eligible_hypotheses"] == 1
+    assert payload["runtime_shadow_promotion_blocked_hypotheses"] == 1
+    assert payload["runtime_shadow_forecast_tier_counts"] == summary["runtime_shadow_forecast_tier_counts"]
+    assert payload["runtime_shadow_promotion_block_reason_counts"] == summary["runtime_shadow_promotion_block_reason_counts"]
+    assert payload["runtime_validation_overlay_reason_counts"] == summary["runtime_validation_overlay_reason_counts"]
+
+
 def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
