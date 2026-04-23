@@ -207,7 +207,7 @@ Completed increments already merged into the active semantic-foundation PR branc
 - deterministic forecast dataset reconstruction from decision journal history plus current scan prices via `src/forecast/dataset.py`,
 - multi-horizon forecast labels from journal history via `src/forecast/labels.py`,
 - dataset-coverage diagnostics via `src/forecast/coverage.py` (family/horizon counts, concentration warnings, sparse-slice detection),
-- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, dominant-market warnings, accepted-segment market rollups for top contributing markets, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family robustness trend diagnostics, family concentration drift diagnostics, dominant-market churn diagnostics, support-core overlap diagnostics, support-basket stability diagnostics, support-basket balance leaderboard diagnostics, support-basket balance contributor diagnostics, support-basket driver concentration diagnostics, support-basket driver persistence diagnostics, support-basket driver switch severity diagnostics, support-basket driver handoff diagnostics, and support-basket driver handoff pair leaderboard diagnostics,
+- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, dominant-market warnings, accepted-segment market rollups for top contributing markets, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family robustness trend diagnostics, family concentration drift diagnostics, dominant-market churn diagnostics, support-core overlap diagnostics, support-basket stability diagnostics, support-basket balance leaderboard diagnostics, support-basket balance contributor diagnostics, support-basket driver concentration diagnostics, support-basket driver persistence diagnostics, support-basket driver switch severity diagnostics, support-basket driver handoff diagnostics, support-basket driver handoff pair leaderboard diagnostics, and support-basket driver handoff pair severity-mix diagnostics,
 - artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_dataset_horizon_counts`, `forecast_dataset_label_source_counts`, `forecast_eval`, `forecast_eval_by_horizon`, `forecast_eval_primary_horizon`, `forecast_coverage_*`, `forecast_scorecard_*`) without touching runtime promotion or live submit logic.
 
 Important implementation note:
@@ -215,33 +215,25 @@ Important implementation note:
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, accepted-segment market rollups, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family trend diagnostics, family concentration drift diagnostics, dominant-market churn diagnostics, support-core overlap diagnostics, support-basket stability diagnostics, support-basket balance leaderboard diagnostics, support-basket balance contributor diagnostics, support-basket driver concentration diagnostics, support-basket driver persistence diagnostics, support-basket driver switch severity diagnostics, support-basket driver handoff diagnostics, and support-basket driver handoff pair leaderboard diagnostics all exist, while runtime promotion and live submit decisions remain untouched.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, accepted-segment market rollups, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family trend diagnostics, family concentration drift diagnostics, dominant-market churn diagnostics, support-core overlap diagnostics, support-basket stability diagnostics, support-basket balance leaderboard diagnostics, support-basket balance contributor diagnostics, support-basket driver concentration diagnostics, support-basket driver persistence diagnostics, support-basket driver switch severity diagnostics, support-basket driver handoff diagnostics, support-basket driver handoff pair leaderboard diagnostics, and support-basket driver handoff pair severity-mix diagnostics all exist, while runtime promotion and live submit decisions remain untouched.
 
 ---
 
-## Immediate next execution slice — Wave 5 continuation: family support-basket handoff pair severity mix diagnostics
+## Progress checkpoint after Wave 5 handoff pair severity mix diagnostics
 
-Files:
-- Modify: `src/forecast/scorecards.py`
-- Modify: `src/run_cycle.py`
-- Create/update tests: `tests/forecast/test_scorecards.py`, `tests/test_run_cycle.py`
+Completed in this increment:
+- recurring handoff-pair leaderboards now expose pair-level severity-mix rows derived from the existing handoff pair leaderboard layer
+- deterministic severity-mix labels now distinguish severe-dominant, mild-dominant, and balanced recurring handoff pairs
+- cycle artifacts now surface `top_severe_recurring_handoff_pairs` and `top_mild_recurring_handoff_pairs`
 
-Objective:
-- Extend recurring handoff-pair leaderboards with deterministic severity-mix diagnostics.
-- Distinguish handoff pairs that recur mostly as severe switching from those that recur mostly as mild switching.
-- Keep the whole layer deterministic, offline-only, and advisory.
-
-Required outputs for this slice:
-- pair-level support-basket handoff severity-mix rows derived from existing handoff pair leaderboards
-- deterministic severity-mix labels summarizing severe-dominant versus mild-dominant recurring pairs
-- summary fields for top severe recurring handoff pairs and top mild recurring handoff pairs
-
-Rules for this slice:
+Guardrails preserved:
 - No live-submit path changes.
 - No runtime dependency on model inference.
 - No hidden fallback from forecast outputs into validation/promotion.
-- Diagnostics must derive only from stored historical data.
+- Diagnostics derive only from stored historical data.
 
-Exit criteria:
-- Artifacts can explain not only which handoff pairs recur, but whether they recur mostly as severe or mild switching.
-- Tests prove severity-mix rollups remain deterministic and neutral when there is no recurring handoff evidence.
+Verification checkpoint:
+- Artifacts can now explain not only which handoff pairs recur, but whether they recur mostly as severe or mild switching.
+- Tests cover both deterministic severity-mix rollups and neutral empty-evidence behavior.
+
+Next slice: TBD after reviewing the remaining Wave 5 offline-diagnostics priorities.
