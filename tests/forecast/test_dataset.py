@@ -130,3 +130,36 @@ def test_build_forecast_training_samples_prefers_future_journal_labels_and_track
     assert horizon_lookup[("h-pos-2", 1)].realized_probability == 0.74
     assert horizon_lookup[("h-pos-3", 1)].realized_probability == 0.99
     assert horizon_lookup[("h-pos-3", 1)].label_source == "current_scan"
+
+
+def test_build_forecast_training_samples_requires_exact_token_match_for_current_scan_fallback() -> None:
+    entries = [
+        DecisionJournalEntry(
+            cycle_id=1,
+            hypothesis_id="h-pos-1",
+            market_id="m-pos",
+            decision="promote",
+            decision_reason="ok",
+            validation_score=0.84,
+            adjusted_score=0.82,
+            regime_state="ok",
+            live_allowed=True,
+            family="positive_family",
+            token_id="tok-missing",
+            trade_side="buy",
+            reference_price=0.58,
+            liquidity_score=0.71,
+            volume=12_000.0,
+            decision_ts=1.0,
+            structural_pair_executable_edge_bps=120.0,
+            structural_pair_fill_ratio=0.88,
+        )
+    ]
+    current_scan_rows = [
+        {"market_id": "m-pos", "token_id": "tok-yes", "reference_price": 0.94},
+        {"market_id": "m-pos", "token_id": "tok-no", "reference_price": 0.07},
+    ]
+
+    samples = build_forecast_training_samples(entries, current_scan_rows)
+
+    assert samples == ()

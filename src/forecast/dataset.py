@@ -39,14 +39,7 @@ def _lookup_current_price(
     current_prices: dict[tuple[str, str], float],
 ) -> float | None:
     exact_key = (entry.market_id, entry.token_id)
-    current_price = current_prices.get(exact_key)
-    if current_price is not None:
-        return current_price
-    if entry.market_id:
-        fallback_key = next((key for key in current_prices if key[0] == entry.market_id), None)
-        if fallback_key is not None:
-            return current_prices.get(fallback_key)
-    return None
+    return current_prices.get(exact_key)
 
 
 def _entry_to_hypothesis(entry: DecisionJournalEntry) -> Hypothesis:

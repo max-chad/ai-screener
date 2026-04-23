@@ -42,3 +42,17 @@ def test_build_horizon_label_map_tracks_multiple_future_horizons() -> None:
     assert second_horizon.realized_probability == 0.74
     assert (4, "h3", 1) not in labels
     assert (5, "other", 1) not in labels
+
+
+def test_build_horizon_label_map_preserves_zero_probability_outcomes() -> None:
+    entries = [
+        _entry(1, "h1", price=0.41),
+        _entry(2, "h2", price=0.0),
+    ]
+
+    labels = build_horizon_label_map(entries, horizons=(1,))
+
+    first_horizon = labels[(1, "h1", 1)]
+    assert first_horizon.future_cycle_id == 2
+    assert first_horizon.realized_probability == 0.0
+    assert round(first_horizon.markout_bps, 6) == -10000.0

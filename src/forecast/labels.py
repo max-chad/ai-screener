@@ -25,6 +25,16 @@ def _safe_float(raw: object, default: float = 0.0) -> float:
     return value if math.isfinite(value) else default
 
 
+def _valid_probability(raw: object) -> float | None:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value < 0.0:
+        return None
+    return value
+
+
 def _normalized_horizons(horizons: Iterable[int]) -> tuple[int, ...]:
     return tuple(sorted({int(horizon) for horizon in horizons if int(horizon) > 0})) or (1,)
 
@@ -43,7 +53,7 @@ def _entry_lookup_key(entry: DecisionJournalEntry) -> tuple[str, str]:
 
 def _directional_markout_bps(entry: DecisionJournalEntry, future_probability: float) -> float:
     reference_price = _safe_float(entry.reference_price, 0.0)
-    if reference_price <= 0.0 or future_probability <= 0.0:
+    if reference_price <= 0.0:
         return 0.0
     side = str(entry.trade_side or "").strip().lower()
     if side == "buy":
@@ -64,7 +74,7 @@ def build_horizon_label_map(
         key = _entry_lookup_key(entry)
         if not key[0]:
             continue
-        if _safe_float(entry.reference_price, 0.0) <= 0.0:
+        if _valid_probability(entry.reference_price) is None:
             continue
         grouped_entries.setdefault(key, []).append(entry)
 
@@ -77,8 +87,8 @@ def build_horizon_label_map(
                 if future_index >= len(ordered):
                     continue
                 future_entry = ordered[future_index]
-                future_probability = _safe_float(future_entry.reference_price, 0.0)
-                if future_probability <= 0.0:
+                future_probability = _valid_probability(future_entry.reference_price)
+                if future_probability is None:
                     continue
                 label_map[(entry.cycle_id, entry.hypothesis_id, horizon)] = ForecastHorizonLabel(
                     horizon=horizon,
