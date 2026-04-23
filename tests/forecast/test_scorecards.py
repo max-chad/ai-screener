@@ -70,6 +70,36 @@ def _sample(
     )
 
 
+def test_build_forecast_scorecards_uses_market_specific_fee_context_when_provided() -> None:
+    samples = [
+        _sample(1, family="strong_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),
+        _sample(2, family="strong_family", horizon=1, prior=0.42, realized=0.0, signal_edge=-0.18, feedback_edge=-0.19, structural_edge=-0.21, market_id="market-alpha"),
+        _sample(3, family="strong_family", horizon=1, prior=0.57, realized=1.0, signal_edge=0.17, feedback_edge=0.18, structural_edge=0.20, market_id="market-alpha"),
+        _sample(4, family="strong_family", horizon=1, prior=0.43, realized=0.0, signal_edge=-0.17, feedback_edge=-0.18, structural_edge=-0.20, market_id="market-alpha"),
+        _sample(5, family="strong_family", horizon=1, prior=0.56, realized=1.0, signal_edge=0.16, feedback_edge=0.17, structural_edge=0.19, market_id="market-beta"),
+        _sample(6, family="strong_family", horizon=1, prior=0.44, realized=0.0, signal_edge=-0.16, feedback_edge=-0.17, structural_edge=-0.19, market_id="market-beta"),
+        _sample(7, family="strong_family", horizon=1, prior=0.55, realized=1.0, signal_edge=0.15, feedback_edge=0.16, structural_edge=0.18, market_id="market-gamma"),
+    ]
+
+    flat = build_forecast_scorecards(samples, min_rows_per_slice=4, min_train_size=2, n_splits=2, cost_bps=4.0)
+    dynamic = build_forecast_scorecards(
+        samples,
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=4.0,
+        current_scan_rows=[
+            {"market_id": "market-alpha", "taker_base_fee": 400},
+            {"market_id": "market-beta", "taker_base_fee": 400},
+            {"market_id": "market-gamma", "taker_base_fee": 400},
+        ],
+    )
+
+    assert dynamic.scorecards
+    assert flat.scorecards
+    assert dynamic.scorecards[0].evaluation.mean_hybrid_net_pnl_bps < flat.scorecards[0].evaluation.mean_hybrid_net_pnl_bps
+
+
 def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() -> None:
     strong_samples = [
         _sample(1, family="strong_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),

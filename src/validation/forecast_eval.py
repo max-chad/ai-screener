@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import math
 from typing import Iterable
 
+from src.clients.polymarket_constraints import estimate_taker_fee_quote
 from src.forecast.hybrid_model import ForecastTrainingSample, HybridModelConfig, fit_hybrid_model
 
 
@@ -69,20 +70,58 @@ def _calibration_error(predictions: list[float], outcomes: list[float]) -> float
     return _mean(abs(prediction - outcome) for prediction, outcome in zip(predictions, outcomes, strict=True))
 
 
-def _simulate_hybrid_net_pnl_bps(samples: list[ForecastTrainingSample], predictions: list[float], cost_bps: float) -> float:
-    cost_points = max(0.0, cost_bps) / 10_000.0
+def _build_current_scan_row_map(current_scan_rows: list[dict[str, object]] | None) -> dict[str, dict[str, object]]:
+    rows: dict[str, dict[str, object]] = {}
+    for row in current_scan_rows or []:
+        market_id = str(row.get("market_id", "")).strip()
+        if not market_id:
+            continue
+        rows.setdefault(market_id, dict(row))
+    return rows
+
+
+def _effective_cost_bps(
+    sample: ForecastTrainingSample,
+    *,
+    current_scan_row_map: dict[str, dict[str, object]],
+    fallback_cost_bps: float,
+) -> float:
+    row = current_scan_row_map.get(str(sample.feature_vector.market_id or "").strip(), {})
+    fee_quote = estimate_taker_fee_quote(
+        row,
+        price=sample.feature_vector.market_prior,
+        notional=0.0,
+        fallback_fee_bps=fallback_cost_bps,
+    )
+    return fee_quote.fee_bps
+
+
+def _simulate_hybrid_net_pnl_bps(
+    samples: list[ForecastTrainingSample],
+    predictions: list[float],
+    cost_bps: float,
+    *,
+    current_scan_row_map: dict[str, dict[str, object]] | None = None,
+) -> float:
+    effective_row_map = current_scan_row_map or {}
+    fallback_cost_bps = max(0.0, cost_bps)
     realized_pnls = []
     for sample, prediction in zip(samples, predictions, strict=True):
         prior = sample.feature_vector.market_prior
         realized = _clamp_probability(sample.realized_probability)
+        effective_cost_points = _effective_cost_bps(
+            sample,
+            current_scan_row_map=effective_row_map,
+            fallback_cost_bps=fallback_cost_bps,
+        ) / 10_000.0
         edge = prediction - prior
-        if abs(edge) <= cost_points:
+        if abs(edge) <= effective_cost_points:
             realized_pnls.append(0.0)
             continue
         if edge > 0:
-            realized_pnls.append((realized - prior - cost_points) * 10_000.0)
+            realized_pnls.append((realized - prior - effective_cost_points) * 10_000.0)
         else:
-            realized_pnls.append((prior - realized - cost_points) * 10_000.0)
+            realized_pnls.append((prior - realized - effective_cost_points) * 10_000.0)
     return _mean(realized_pnls)
 
 
@@ -110,11 +149,13 @@ def evaluate_forecast_model(
     min_train_size: int = 6,
     n_splits: int = 3,
     cost_bps: float = 4.0,
+    current_scan_rows: list[dict[str, object]] | None = None,
     model_config: HybridModelConfig | None = None,
 ) -> ForecastEvalResult:
     ordered = sorted(samples, key=lambda sample: sample.timestamp)
     windows = _walk_forward_windows(len(ordered), max(1, min_train_size), max(1, n_splits))
     fold_results: list[ForecastFoldMetrics] = []
+    current_scan_row_map = _build_current_scan_row_map(current_scan_rows)
     for train_end, test_end in windows:
         train_samples = ordered[:train_end]
         test_samples = ordered[train_end:test_end]
@@ -135,7 +176,12 @@ def evaluate_forecast_model(
                 baseline_calibration_error=_calibration_error(baseline_predictions, outcomes),
                 hybrid_calibration_error=_calibration_error(hybrid_predictions, outcomes),
                 baseline_net_pnl_bps=0.0,
-                hybrid_net_pnl_bps=_simulate_hybrid_net_pnl_bps(test_samples, hybrid_predictions, max(0.0, cost_bps)),
+                hybrid_net_pnl_bps=_simulate_hybrid_net_pnl_bps(
+                    test_samples,
+                    hybrid_predictions,
+                    max(0.0, cost_bps),
+                    current_scan_row_map=current_scan_row_map,
+                ),
             )
         )
 

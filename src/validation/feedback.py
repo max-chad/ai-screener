@@ -5,6 +5,7 @@ import math
 from types import MappingProxyType
 from typing import Mapping
 
+from src.clients.polymarket_constraints import estimate_taker_fee_quote
 from src.storage import DecisionJournalEntry
 
 
@@ -50,19 +51,30 @@ def _markout_bps(entry_price: float, current_price: float, trade_side: str, fee_
     return gross - fee_bps
 
 
-def _build_current_price_map(current_scan_rows: list[dict[str, object]]) -> dict[tuple[str, str], float]:
-    prices: dict[tuple[str, str], float] = {}
+def _build_current_row_map(current_scan_rows: list[dict[str, object]]) -> dict[tuple[str, str], dict[str, object]]:
+    rows: dict[tuple[str, str], dict[str, object]] = {}
     for row in current_scan_rows:
         market_id = str(row.get("market_id", "")).strip()
         token_id = str(row.get("token_id", "")).strip()
-        reference_price = row.get("reference_price", 0.0)
-        try:
-            price = float(reference_price)
-        except (TypeError, ValueError):
+        if not market_id:
             continue
-        if market_id and math.isfinite(price) and price > 0:
-            prices[(market_id, token_id)] = price
-    return prices
+        rows[(market_id, token_id)] = dict(row)
+    return rows
+
+
+def _lookup_current_row(
+    entry: DecisionJournalEntry,
+    current_rows: dict[tuple[str, str], dict[str, object]],
+) -> dict[str, object] | None:
+    key = (entry.market_id, entry.token_id)
+    row = current_rows.get(key)
+    if row is not None:
+        return row
+    if entry.market_id:
+        fallback_key = next((row_key for row_key in current_rows if row_key[0] == entry.market_id), None)
+        if fallback_key is not None:
+            return current_rows.get(fallback_key)
+    return None
 
 
 def _summarize_group(markouts: list[float], *, min_samples: int) -> FeedbackStats:
@@ -90,7 +102,7 @@ def summarize_feedback(
     fee_bps: float = 4.0,
 ) -> FeedbackSummary:
     effective_fee_bps = fee_bps if math.isfinite(fee_bps) and fee_bps >= 0 else 4.0
-    current_prices = _build_current_price_map(current_scan_rows)
+    current_rows = _build_current_row_map(current_scan_rows)
     family_markouts: dict[str, list[float]] = {}
     market_markouts: dict[str, list[float]] = {}
     for entry in entries:
@@ -98,14 +110,23 @@ def summarize_feedback(
             continue
         if not math.isfinite(entry.reference_price) or entry.reference_price <= 0:
             continue
-        key = (entry.market_id, entry.token_id)
-        current_price = current_prices.get(key)
-        if current_price is None and entry.market_id:
-            fallback_key = next((row_key for row_key in current_prices if row_key[0] == entry.market_id), None)
-            current_price = current_prices.get(fallback_key) if fallback_key is not None else None
-        if current_price is None or not math.isfinite(current_price) or current_price <= 0:
+        current_row = _lookup_current_row(entry, current_rows)
+        if current_row is None:
             continue
-        markout = _markout_bps(entry.reference_price, current_price, entry.trade_side, effective_fee_bps)
+        current_price = current_row.get("reference_price", 0.0)
+        try:
+            normalized_current_price = float(current_price)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(normalized_current_price) or normalized_current_price <= 0:
+            continue
+        fee_quote = estimate_taker_fee_quote(
+            current_row,
+            price=entry.reference_price,
+            notional=0.0,
+            fallback_fee_bps=effective_fee_bps,
+        )
+        markout = _markout_bps(entry.reference_price, normalized_current_price, entry.trade_side, fee_quote.fee_bps)
         if entry.family:
             family_markouts.setdefault(entry.family, []).append(markout)
         if entry.market_id:

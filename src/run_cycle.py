@@ -454,6 +454,7 @@ def _build_hypotheses(
                     "trade_side": trade_side,
                     "reference_price": str(row.get("reference_price", reference_price)),
                     "spread_bps": str(row.get("spread_bps", 18.0)),
+                    "taker_base_fee": str(row.get("taker_base_fee", "")),
                     "signal_strength": str(row.get("signal_strength", signal_strength)),
                     "liquidity_score": str(row.get("liquidity_score", liquidity_score)),
                     "volume": str(row.get("volume", volume)),
@@ -885,6 +886,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         min_train_size=2,
         n_splits=2,
         cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+        current_scan_rows=scanned,
     )
     forecast_eval_by_horizon: dict[str, dict[str, object]] = {}
     for horizon in historical_forecast_horizons:
@@ -897,6 +899,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 min_train_size=forecast_min_train_size,
                 n_splits=3,
                 cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+                current_scan_rows=scanned,
             )
         )
     forecast_eval_primary_horizon = None
@@ -981,6 +984,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
         submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
+        fallback_taker_fee_bps=max(0.0, float(config.feedback_fee_bps)),
     )
     execution_results: list[ExecutionResult] = []
     execution_result_sides: list[str] = []
@@ -1156,6 +1160,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             side=side,
             notional=notional,
             client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
+            taker_base_fee=_safe_float(hypothesis.metadata.get("taker_base_fee", 0.0), 0.0),
         )
         if real_submit_mode:
             if max_live_submits_per_cycle <= 0 or live_submit_attempts_in_cycle >= max_live_submits_per_cycle:

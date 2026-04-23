@@ -23,6 +23,17 @@ The first external review already diagnosed `research stack >> execution stack`.
 
 This supplement therefore adds a **Phase A0 truth-in-advertising layer** ahead of the broader Workstream 1 / Workstream 2 build-out from the umbrella plan.
 
+## Phase A0 checkpoint on PR #15
+
+The four immediate appendix-driven honesty gates are now represented on the active recovery branch / `PR #15`:
+
+- **A0.1 landed** — batch/live-canary microstructure families are fail-closed with `family_batch_live_ineligible`.
+- **A0.2 landed** — real resting-order mode is blocked with `resting_order_mode_unsupported` until lifecycle substrate exists.
+- **A0.3 landed** — feedback, forecast eval/scorecards, and marketable buy balance checks now share venue-faithful taker-fee math instead of flat universal fees.
+- **A0.4 landed** — the cutover-specific checklist for the 2026-04-28 CLOB change is documented.
+
+That means the next frontier is no longer “tell the truth about current batch/live capabilities”; it is **Phase A1 substrate work** (target adapter + WS/user/order-lifecycle plumbing).
+
 ## Source material
 
 Primary first-part review extract:

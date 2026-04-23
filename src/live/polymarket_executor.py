@@ -56,6 +56,7 @@ class PolymarketExecutionConfig:
     reconcile_max_attempts: int = 3
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
+    fallback_taker_fee_bps: float = 4.0
 
 
 @dataclass(slots=True)
@@ -75,6 +76,7 @@ class ExecutionRequest:
     notional: float
     client_order_id: str
     limit_price: float | None = None
+    taker_base_fee: float | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -228,6 +230,7 @@ def execute_live_order(
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
         require_resting_order_lifecycle_readiness=config.require_resting_order_lifecycle_readiness,
         resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
+        fallback_taker_fee_bps=max(0.0, float(config.fallback_taker_fee_bps)),
     )
 
     try:
@@ -252,6 +255,8 @@ def execute_live_order(
     }
     if request.limit_price is not None:
         payload["limit_price"] = request.limit_price
+    if request.taker_base_fee is not None and math.isfinite(request.taker_base_fee) and request.taker_base_fee >= 0.0:
+        payload["taker_base_fee"] = request.taker_base_fee
     try:
         response = active_submitter(payload)
     except Exception as exc:

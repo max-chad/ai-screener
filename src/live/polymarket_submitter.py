@@ -14,8 +14,10 @@ from urllib.request import Request, urlopen
 
 from src.clients.polymarket_constraints import (
     coerce_price_to_tick,
+    estimate_taker_fee_quote,
     extract_minimum_order_size,
     extract_minimum_tick_size,
+    is_marketable_limit_order,
 )
 
 HttpRequester = Callable[[str, str, dict[str, str], bytes | None, float], dict[str, Any]]
@@ -82,6 +84,7 @@ class PolymarketSubmitterConfig:
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
     timestamp_provider: TimestampProvider | None = None
+    fallback_taker_fee_bps: float = 4.0
 
 
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
@@ -336,6 +339,8 @@ def _assert_balance_available(
     side: str,
     notional: float,
     price: float,
+    book: Any,
+    submit_payload: dict[str, Any],
     policy: RetryPolicy,
 ) -> None:
     def _get_balance(asset_type: str, token: str | None = None) -> int:
@@ -349,7 +354,16 @@ def _assert_balance_available(
 
     if side == "buy":
         available_collateral = _get_balance(_BALANCE_ASSET_COLLATERAL)
-        required_collateral = _scaled_units(notional)
+        required_notional = notional
+        if is_marketable_limit_order(price, side, book):
+            fee_quote = estimate_taker_fee_quote(
+                submit_payload,
+                price=price,
+                notional=notional,
+                fallback_fee_bps=max(0.0, float(config.fallback_taker_fee_bps)),
+            )
+            required_notional += fee_quote.fee_notional
+        required_collateral = _scaled_units(required_notional)
         if available_collateral < required_collateral:
             raise SubmitterRequestError("collateral_balance_insufficient", retriable=False)
         return
@@ -597,6 +611,8 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
             side=side,
             notional=notional,
             price=price,
+            book=book,
+            submit_payload=payload,
             policy=submit_policy,
         )
         _assert_order_size_meets_minimum(book, size=size)

@@ -1718,6 +1718,7 @@ def build_forecast_scorecards(
     min_train_size: int = 2,
     n_splits: int = 2,
     cost_bps: float = 4.0,
+    current_scan_rows: list[dict[str, object]] | None = None,
     dominance_threshold: float = 0.7,
     min_rows_per_market_slice: int = 2,
     max_market_rollups_per_segment: int = 3,
@@ -1792,6 +1793,7 @@ def build_forecast_scorecards(
             min_train_size=max(1, int(min_train_size)),
             n_splits=max(1, int(n_splits)),
             cost_bps=max(0.0, float(cost_bps)),
+            current_scan_rows=current_scan_rows,
         )
         recent_rows = min(rows, recent_window_size)
         legacy_rows = max(0, rows - recent_rows)
@@ -1943,6 +1945,7 @@ def build_forecast_scorecards(
             min_train_size=min_train_size,
             n_splits=n_splits,
             cost_bps=cost_bps,
+            current_scan_rows=current_scan_rows,
             dominance_threshold=dominance_threshold,
             min_rows_per_market_slice=min_rows_per_market_slice,
             max_market_rollups_per_segment=max_market_rollups_per_segment,

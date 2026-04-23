@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass, replace
 from typing import Mapping
 
-from src.clients.polymarket_constraints import adverse_price_to_tick
+from src.clients.polymarket_constraints import adverse_price_to_tick, estimate_taker_fee_quote
 from src.signals.features import MarketFeature
 
 _MISSING_FEE_FALLBACK_BPS = 6.0
@@ -183,18 +183,14 @@ def _order_size_for_notional(notional: float, price: float) -> float:
 
 
 def _fee_terms(feature: MarketFeature, *, price: float, notional: float) -> tuple[float, float, float, str]:
-    raw_fee_rate_bps = getattr(feature, "taker_base_fee", None)
-    if raw_fee_rate_bps is None:
-        fee_bps = _MISSING_FEE_FALLBACK_BPS
-        return 0.0, fee_bps, round(notional * fee_bps / 10_000.0, 6), "missing_fallback"
-
-    fee_rate_bps = max(0.0, _safe_float(raw_fee_rate_bps, 0.0))
-    if fee_rate_bps <= 0.0 or price <= 0.0:
-        return fee_rate_bps, 0.0, 0.0, "market_info"
-
-    fee_bps = fee_rate_bps * max(0.0, 1.0 - price)
-    fee_notional = notional * fee_bps / 10_000.0
-    return round(fee_rate_bps, 6), round(fee_bps, 3), round(fee_notional, 6), "market_info"
+    quote = estimate_taker_fee_quote(
+        feature,
+        price=price,
+        notional=notional,
+        fallback_fee_bps=_MISSING_FEE_FALLBACK_BPS,
+    )
+    source = "missing_fallback" if quote.source == "fallback_floor" else quote.source
+    return quote.fee_rate_bps, quote.fee_bps, quote.fee_notional, source
 
 
 def _delay_penalty_bps(feature: MarketFeature) -> float:

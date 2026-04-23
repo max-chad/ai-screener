@@ -5,6 +5,8 @@ import pytest
 from src.clients.polymarket_constraints import (
     adverse_price_to_tick,
     coerce_price_to_tick,
+    estimate_taker_fee_quote,
+    is_marketable_limit_order,
     normalize_market_constraints,
 )
 
@@ -53,4 +55,39 @@ def test_tick_helpers_preserve_submitter_and_simulator_rounding_semantics() -> N
 
     with pytest.raises(ValueError):
         coerce_price_to_tick(0.0004, 0.001, "buy", strict_bound=True)
+
+
+def test_estimate_taker_fee_quote_uses_market_curve_before_fallback_floor() -> None:
+    dynamic = estimate_taker_fee_quote(
+        {"taker_base_fee": 400},
+        price=0.5,
+        notional=10.0,
+        fallback_fee_bps=4.0,
+    )
+    fallback = estimate_taker_fee_quote(
+        {},
+        price=0.5,
+        notional=10.0,
+        fallback_fee_bps=4.0,
+    )
+
+    assert dynamic.fee_rate_bps == pytest.approx(400.0)
+    assert dynamic.fee_bps == pytest.approx(200.0)
+    assert dynamic.fee_notional == pytest.approx(0.2)
+    assert dynamic.source == "market_info"
+    assert fallback.fee_bps == pytest.approx(4.0)
+    assert fallback.fee_notional == pytest.approx(0.004)
+    assert fallback.source == "fallback_floor"
+
+
+def test_is_marketable_limit_order_uses_top_of_book() -> None:
+    book = {
+        "bids": [{"price": "0.49", "size": "10"}],
+        "asks": [{"price": "0.51", "size": "8"}],
+    }
+
+    assert is_marketable_limit_order(0.51, "buy", book) is True
+    assert is_marketable_limit_order(0.50, "buy", book) is False
+    assert is_marketable_limit_order(0.49, "sell", book) is True
+    assert is_marketable_limit_order(0.50, "sell", book) is False
 
