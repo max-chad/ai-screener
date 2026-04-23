@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from src.live.polymarket_adapter_protocol import PolymarketAdapterCapabilities
 from src.live.polymarket_executor import (
     ExecutionBurstGuardState,
     ExecutionRequest,
@@ -408,19 +409,39 @@ def test_executor_live_canary_requires_l1_signer_key_when_not_dry_run() -> None:
     assert result.reasons == ("credentials_missing",)
 
 
-def test_executor_uses_default_submitter_builder_when_not_injected(monkeypatch) -> None:
-    called = {"build": 0, "submit": 0}
+def test_executor_uses_adapter_factory_when_submitter_and_reconciler_are_not_injected(monkeypatch) -> None:
+    called = {"factory": 0, "submit": 0, "reconcile": 0}
 
-    def _fake_build_submitter(config):
-        called["build"] += 1
+    class _FakeAdapter:
+        @property
+        def capabilities(self) -> PolymarketAdapterCapabilities:
+            return PolymarketAdapterCapabilities(submit=True, reconcile=True)
 
-        def _submit(payload: dict[str, object]) -> dict[str, object]:
+        def submit(self, payload: dict[str, object]) -> dict[str, object]:
             called["submit"] += 1
-            return {"order_id": "ord-from-builder"}
+            return {"order_id": "ord-from-adapter"}
 
-        return _submit
+        def reconcile(self, order_id: str) -> dict[str, object]:
+            called["reconcile"] += 1
+            assert order_id == "ord-from-adapter"
+            return {"status": "open"}
 
-    monkeypatch.setattr("src.live.polymarket_executor.build_polymarket_submitter", _fake_build_submitter)
+        def cancel(self, order_id: str) -> dict[str, object]:
+            raise AssertionError("unexpected cancel")
+
+        def cancel_all(self) -> dict[str, object]:
+            raise AssertionError("unexpected cancel_all")
+
+        def heartbeat(self) -> dict[str, object]:
+            raise AssertionError("unexpected heartbeat")
+
+    def _fake_build_adapter(config, *, adapter_kind: str = "legacy"):
+        called["factory"] += 1
+        assert config.address == "0x1111111111111111111111111111111111111111"
+        assert adapter_kind == "legacy"
+        return _FakeAdapter()
+
+    monkeypatch.setattr("src.live.polymarket_executor.build_polymarket_adapter", _fake_build_adapter)
 
     result = execute_live_order(
         _request(),
@@ -430,8 +451,30 @@ def test_executor_uses_default_submitter_builder_when_not_injected(monkeypatch) 
 
     assert result.submitted is True
     assert result.status == "submitted"
-    assert result.order_id == "ord-from-builder"
-    assert called == {"build": 1, "submit": 1}
+    assert result.order_id == "ord-from-adapter"
+    assert result.reconciliation_status == "open"
+    assert called == {"factory": 1, "submit": 1, "reconcile": 1}
+
+
+def test_executor_blocks_target_adapter_when_default_live_path_is_not_ready() -> None:
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            adapter_kind="target",
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("target_adapter_submit_unsupported", "target_adapter_reconcile_unsupported")
 
 
 def test_executor_reconciles_submitted_order_status() -> None:

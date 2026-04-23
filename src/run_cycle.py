@@ -81,6 +81,7 @@ class CycleRunnerConfig:
     execution_mode: str = "paper"
     executor_dry_run: bool = True
     resting_order_lifecycle_ready: bool = False
+    polymarket_adapter_kind: str = "legacy"
     executor_error_burst_limit: int = 3
     executor_error_cooldown_seconds: float = 60.0
     executor_force_block: bool = False
@@ -298,6 +299,7 @@ def load_config_from_env() -> CycleRunnerConfig:
         max_daily_drawdown_bps=_float_env("AI_SCREENER_MAX_DAILY_DRAWDOWN_BPS", 200.0),
         execution_mode=str(os.getenv("AI_SCREENER_EXECUTION_MODE", "paper") or "paper").strip(),
         executor_dry_run=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True),
+        polymarket_adapter_kind=str(os.getenv("AI_SCREENER_POLYMARKET_ADAPTER_KIND", "legacy") or "legacy").strip().lower(),
         executor_error_burst_limit=_int_env("AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT", 3),
         executor_error_cooldown_seconds=_float_env("AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS", 60.0),
         executor_force_block=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_FORCE_BLOCK"), False),
@@ -970,6 +972,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         dry_run=config.executor_dry_run,
         require_resting_order_lifecycle_readiness=real_submit_mode,
         resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
+        adapter_kind=config.polymarket_adapter_kind if config.polymarket_adapter_kind in {"legacy", "target"} else "legacy",
         api_key=config.polymarket_api_key,
         private_key=config.polymarket_private_key,
         passphrase=config.polymarket_passphrase,

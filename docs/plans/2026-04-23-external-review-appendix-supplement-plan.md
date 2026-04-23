@@ -34,6 +34,17 @@ The four immediate appendix-driven honesty gates are now represented on the acti
 
 That means the next frontier is no longer “tell the truth about current batch/live capabilities”; it is **Phase A1 substrate work** (target adapter + WS/user/order-lifecycle plumbing).
 
+## Phase A1 checkpoint on PR #15
+
+The first substrate seam increment is now landed on the branch:
+
+- executor defaults through an explicit adapter factory,
+- `legacy` remains the only default operational mode,
+- `target` exists as a protocol-valid spike that fails closed,
+- and adapter selection is now a real runtime concept instead of a docs-only future idea.
+
+That is still **not** post-cutover readiness. It just means future migration/lifecycle work can target the adapter seam directly.
+
 ## Source material
 
 Primary first-part review extract:

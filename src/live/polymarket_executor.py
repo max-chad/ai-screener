@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
+from src.live.polymarket_adapter_factory import PolymarketAdapterKind, build_polymarket_adapter
 from src.live.polymarket_submitter import (
     PolymarketSubmitterConfig,
     SubmitterRequestError,
@@ -42,6 +43,7 @@ class PolymarketExecutionConfig:
     dry_run: bool = True
     require_resting_order_lifecycle_readiness: bool = False
     resting_order_lifecycle_ready: bool = False
+    adapter_kind: PolymarketAdapterKind = "legacy"
     api_key: str = ""
     private_key: str = ""
     passphrase: str = ""
@@ -139,6 +141,35 @@ def _normalize_side(raw_side: Any) -> str:
     return side
 
 
+def _build_submitter_config(config: PolymarketExecutionConfig) -> PolymarketSubmitterConfig:
+    return PolymarketSubmitterConfig(
+        api_key=config.api_key,
+        private_key=config.private_key,
+        passphrase=config.passphrase,
+        address=config.address,
+        funder_address=config.funder_address,
+        l1_private_key=config.l1_private_key,
+        chain_id=max(1, int(config.chain_id)),
+        signature_type=max(0, int(config.signature_type)),
+        submit_max_attempts=max(1, int(config.submit_max_attempts)),
+        reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
+        submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
+        reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
+        require_resting_order_lifecycle_readiness=config.require_resting_order_lifecycle_readiness,
+        resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
+        fallback_taker_fee_bps=max(0.0, float(config.fallback_taker_fee_bps)),
+    )
+
+
+def _adapter_unsupported_reasons(adapter_kind: PolymarketAdapterKind, *, submit: bool, reconcile: bool) -> tuple[str, ...]:
+    reasons: list[str] = []
+    if not submit:
+        reasons.append(f"{adapter_kind}_adapter_submit_unsupported")
+    if not reconcile:
+        reasons.append(f"{adapter_kind}_adapter_reconcile_unsupported")
+    return tuple(reasons)
+
+
 def execute_live_order(
     request: ExecutionRequest,
     *,
@@ -215,23 +246,7 @@ def execute_live_order(
         if normalized_funder == normalized_signer:
             return ExecutionResult(submitted=False, status="blocked", reasons=("funder_matches_signer",))
 
-    submitter_config = PolymarketSubmitterConfig(
-        api_key=config.api_key,
-        private_key=config.private_key,
-        passphrase=config.passphrase,
-        address=config.address,
-        funder_address=config.funder_address,
-        l1_private_key=config.l1_private_key,
-        chain_id=max(1, int(config.chain_id)),
-        signature_type=max(0, int(config.signature_type)),
-        submit_max_attempts=max(1, int(config.submit_max_attempts)),
-        reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
-        submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
-        reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
-        require_resting_order_lifecycle_readiness=config.require_resting_order_lifecycle_readiness,
-        resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
-        fallback_taker_fee_bps=max(0.0, float(config.fallback_taker_fee_bps)),
-    )
+    submitter_config = _build_submitter_config(config)
 
     try:
         inventory_reasons = tuple(balance_checker(request)) if balance_checker is not None else ()
@@ -244,7 +259,21 @@ def execute_live_order(
     if inventory_reasons:
         return ExecutionResult(submitted=False, status="blocked", reasons=inventory_reasons)
 
-    active_submitter = submitter or build_polymarket_submitter(submitter_config)
+    active_submitter = submitter
+    active_reconciler = reconciler
+    if active_submitter is None and active_reconciler is None:
+        adapter = build_polymarket_adapter(submitter_config, adapter_kind=config.adapter_kind)
+        unsupported_reasons = _adapter_unsupported_reasons(
+            config.adapter_kind,
+            submit=adapter.capabilities.submit,
+            reconcile=adapter.capabilities.reconcile,
+        )
+        if unsupported_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=unsupported_reasons)
+        active_submitter = adapter.submit
+        active_reconciler = adapter.reconcile
+    elif active_submitter is None:
+        active_submitter = build_polymarket_submitter(submitter_config)
 
     payload = {
         "market_id": request.market_id,
@@ -283,7 +312,8 @@ def execute_live_order(
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
     try:
-        active_reconciler = reconciler or build_polymarket_reconciler(submitter_config)
+        if active_reconciler is None:
+            active_reconciler = build_polymarket_reconciler(submitter_config)
         reconcile_payload = active_reconciler(order_id)
     except Exception as exc:
         _guard_register(

@@ -4,6 +4,7 @@ from src.live.execution_guard import (
     load_guard_state,
     save_guard_state,
 )
+from src.live.polymarket_adapter_factory import PolymarketAdapterKind, build_polymarket_adapter
 from src.live.polymarket_adapter_protocol import (
     PolymarketAdapterCapabilities,
     PolymarketAdapterOperation,
@@ -19,6 +20,7 @@ from src.live.polymarket_executor import (
 )
 from src.live.polymarket_capability_probe import PolymarketCapabilityReport, probe_polymarket_capabilities
 from src.live.polymarket_legacy_adapter import LegacyPolymarketAdapter
+from src.live.polymarket_target_adapter import TargetPolymarketAdapter
 from src.live.polymarket_submitter import (
     PolymarketSubmitterConfig,
     SubmitterRequestError,
@@ -37,6 +39,8 @@ __all__ = [
     "ExecutionResult",
     "PolymarketExecutionConfig",
     "execute_live_order",
+    "PolymarketAdapterKind",
+    "build_polymarket_adapter",
     "PolymarketAdapterCapabilities",
     "PolymarketAdapterOperation",
     "PolymarketAdapterOperationUnsupportedError",
@@ -44,6 +48,7 @@ __all__ = [
     "PolymarketCapabilityReport",
     "probe_polymarket_capabilities",
     "LegacyPolymarketAdapter",
+    "TargetPolymarketAdapter",
     "PolymarketSubmitterConfig",
     "SubmitterRequestError",
     "build_polymarket_submitter",
