@@ -240,6 +240,24 @@ class ForecastFamilySupportBasketDriverConcentrationRow:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastFamilySupportBasketDriverPersistenceRow:
+    family: str
+    balance_contributor_label: str
+    driver_concentration_label: str
+    balance_leaderboard_tier: str
+    balance_leaderboard_rank: int
+    balance_instability_score: float | None
+    active_instability_driver_count: int | None
+    primary_instability_driver: str | None
+    primary_instability_driver_score: float | None
+    primary_instability_driver_share: float | None
+    secondary_instability_driver: str | None
+    secondary_instability_driver_score: float | None
+    driver_concentration_gap: float | None
+    driver_persistence_label: str
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSummary:
     scorecards: tuple[ForecastScorecard, ...]
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
@@ -273,12 +291,15 @@ class ForecastScorecardSummary:
     family_support_basket_balance_leaderboard: tuple[ForecastFamilySupportBasketBalanceLeaderboardRow, ...] = ()
     family_support_basket_balance_contributors: tuple[ForecastFamilySupportBasketBalanceContributorRow, ...] = ()
     family_support_basket_driver_concentration: tuple[ForecastFamilySupportBasketDriverConcentrationRow, ...] = ()
+    family_support_basket_driver_persistence: tuple[ForecastFamilySupportBasketDriverPersistenceRow, ...] = ()
     top_weight_rotation_families: tuple[str, ...] = ()
     top_stable_balance_families: tuple[str, ...] = ()
     top_dominant_share_drift_families: tuple[str, ...] = ()
     top_dominance_warning_drift_families: tuple[str, ...] = ()
     top_mixed_driver_families: tuple[str, ...] = ()
     top_concentrated_driver_families: tuple[str, ...] = ()
+    top_persistent_driver_families: tuple[str, ...] = ()
+    top_driver_switching_families: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
@@ -1303,6 +1324,68 @@ def _build_family_support_basket_driver_concentration(
     )
 
 
+def _build_family_support_basket_driver_persistence(
+    concentration_rows: Iterable[ForecastFamilySupportBasketDriverConcentrationRow],
+) -> tuple[
+    tuple[ForecastFamilySupportBasketDriverPersistenceRow, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    persistence_rows: list[ForecastFamilySupportBasketDriverPersistenceRow] = []
+    for row in concentration_rows:
+        if row.driver_concentration_label == "insufficient_recent_window":
+            persistence_label = "insufficient_recent_window"
+        elif row.driver_concentration_label == "stable_balance":
+            persistence_label = "persistent_stable_balance"
+        elif row.driver_concentration_label in {"single_driver_concentration", "concentrated_driver"}:
+            persistence_label = "persistent_driver"
+        else:
+            persistence_label = "driver_switching"
+
+        persistence_rows.append(
+            ForecastFamilySupportBasketDriverPersistenceRow(
+                family=row.family,
+                balance_contributor_label=row.balance_contributor_label,
+                driver_concentration_label=row.driver_concentration_label,
+                balance_leaderboard_tier=row.balance_leaderboard_tier,
+                balance_leaderboard_rank=row.balance_leaderboard_rank,
+                balance_instability_score=row.balance_instability_score,
+                active_instability_driver_count=row.active_instability_driver_count,
+                primary_instability_driver=row.primary_instability_driver,
+                primary_instability_driver_score=row.primary_instability_driver_score,
+                primary_instability_driver_share=row.primary_instability_driver_share,
+                secondary_instability_driver=row.secondary_instability_driver,
+                secondary_instability_driver_score=row.secondary_instability_driver_score,
+                driver_concentration_gap=row.driver_concentration_gap,
+                driver_persistence_label=persistence_label,
+            )
+        )
+
+    persistent_rows = [row for row in persistence_rows if row.driver_persistence_label == "persistent_driver"]
+    persistent_rows.sort(
+        key=lambda row: (
+            -(row.primary_instability_driver_share or 0.0),
+            -(row.balance_instability_score or 0.0),
+            row.balance_leaderboard_rank,
+            row.family,
+        )
+    )
+    switching_rows = [row for row in persistence_rows if row.driver_persistence_label == "driver_switching"]
+    switching_rows.sort(
+        key=lambda row: (
+            row.primary_instability_driver_share if row.primary_instability_driver_share is not None else 1.0,
+            -(row.balance_instability_score or 0.0),
+            row.balance_leaderboard_rank,
+            row.family,
+        )
+    )
+    return (
+        tuple(persistence_rows),
+        tuple(row.family for row in persistent_rows),
+        tuple(row.family for row in switching_rows),
+    )
+
+
 def build_forecast_scorecards(
     samples: Iterable[ForecastTrainingSample],
     *,
@@ -1504,12 +1587,15 @@ def build_forecast_scorecards(
     family_support_basket_balance_leaderboard: tuple[ForecastFamilySupportBasketBalanceLeaderboardRow, ...] = ()
     family_support_basket_balance_contributors: tuple[ForecastFamilySupportBasketBalanceContributorRow, ...] = ()
     family_support_basket_driver_concentration: tuple[ForecastFamilySupportBasketDriverConcentrationRow, ...] = ()
+    family_support_basket_driver_persistence: tuple[ForecastFamilySupportBasketDriverPersistenceRow, ...] = ()
     top_weight_rotation_families: tuple[str, ...] = ()
     top_stable_balance_families: tuple[str, ...] = ()
     top_dominant_share_drift_families: tuple[str, ...] = ()
     top_dominance_warning_drift_families: tuple[str, ...] = ()
     top_mixed_driver_families: tuple[str, ...] = ()
     top_concentrated_driver_families: tuple[str, ...] = ()
+    top_persistent_driver_families: tuple[str, ...] = ()
+    top_driver_switching_families: tuple[str, ...] = ()
     if include_family_trends and scorecards:
         recent_samples = _select_recent_family_samples(
             grouped,
@@ -1595,6 +1681,13 @@ def build_forecast_scorecards(
         ) = _build_family_support_basket_driver_concentration(
             family_support_basket_balance_contributors,
         )
+        (
+            family_support_basket_driver_persistence,
+            top_persistent_driver_families,
+            top_driver_switching_families,
+        ) = _build_family_support_basket_driver_persistence(
+            family_support_basket_driver_concentration,
+        )
 
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
@@ -1629,11 +1722,14 @@ def build_forecast_scorecards(
         family_support_basket_balance_leaderboard=family_support_basket_balance_leaderboard,
         family_support_basket_balance_contributors=family_support_basket_balance_contributors,
         family_support_basket_driver_concentration=family_support_basket_driver_concentration,
+        family_support_basket_driver_persistence=family_support_basket_driver_persistence,
         top_weight_rotation_families=top_weight_rotation_families,
         top_stable_balance_families=top_stable_balance_families,
         top_dominant_share_drift_families=top_dominant_share_drift_families,
         top_dominance_warning_drift_families=top_dominance_warning_drift_families,
         top_mixed_driver_families=top_mixed_driver_families,
         top_concentrated_driver_families=top_concentrated_driver_families,
+        top_persistent_driver_families=top_persistent_driver_families,
+        top_driver_switching_families=top_driver_switching_families,
         skipped_market_slices=tuple(skipped_market_slices),
     )
