@@ -5,9 +5,11 @@ from types import MappingProxyType
 from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import (
+    ForecastFamilySupportBasketDriverHandoffRow,
     ForecastFamilySupportBasketDriverPersistenceRow,
     ForecastFamilySupportBasketDriverSwitchSeverityRow,
     _build_family_support_basket_driver_handoff,
+    _build_family_support_basket_driver_handoff_pair_leaderboard,
     _build_family_support_basket_driver_switch_severity,
     build_forecast_scorecards,
 )
@@ -1488,6 +1490,7 @@ def test_build_forecast_scorecards_tracks_family_support_basket_stability() -> N
     assert stable_handoff.primary_instability_driver_share is None
     assert stable_handoff.secondary_instability_driver is None
     assert stable_handoff.secondary_instability_driver_share is None
+    assert stable_handoff.switch_severity_score is None
     assert stable_handoff.top_two_instability_driver_share is None
     assert stable_handoff.driver_handoff is None
     assert stable_handoff.driver_handoff_label == "no_driver_switching"
@@ -1504,6 +1507,7 @@ def test_build_forecast_scorecards_tracks_family_support_basket_stability() -> N
     assert broadening_handoff.primary_instability_driver_share == 1.0 / 1.75
     assert broadening_handoff.secondary_instability_driver == "dominant_market_switch"
     assert round(broadening_handoff.secondary_instability_driver_share or 0.0, 6) == 0.285714
+    assert broadening_handoff.switch_severity_score == 0.75
     assert round(broadening_handoff.top_two_instability_driver_share or 0.0, 6) == 0.857143
     assert broadening_handoff.driver_handoff == "dominance_warning->dominant_market_switch"
     assert broadening_handoff.driver_handoff_label == "clear_two_driver_handoff"
@@ -1520,12 +1524,50 @@ def test_build_forecast_scorecards_tracks_family_support_basket_stability() -> N
     assert narrowing_handoff.primary_instability_driver_share == 2.0 / 3.5
     assert narrowing_handoff.secondary_instability_driver == "dominance_warning"
     assert round(narrowing_handoff.secondary_instability_driver_share or 0.0, 6) == 0.285714
+    assert narrowing_handoff.switch_severity_score == 1.5
     assert round(narrowing_handoff.top_two_instability_driver_share or 0.0, 6) == 0.857143
     assert narrowing_handoff.driver_handoff == "support_rotation->dominance_warning"
     assert narrowing_handoff.driver_handoff_label == "clear_two_driver_handoff"
 
     assert summary.top_clear_handoff_families == ("narrowing_family", "broadening_family")
     assert summary.top_ambiguous_switch_families == ()
+
+    handoff_pair_rows = tuple(summary.family_support_basket_driver_handoff_pair_leaderboard)
+    assert tuple(row.driver_handoff for row in handoff_pair_rows) == (
+        "support_rotation->dominance_warning",
+        "dominance_warning->dominant_market_switch",
+    )
+    handoff_pair_by_name = {row.driver_handoff: row for row in handoff_pair_rows}
+
+    support_rotation_pair = handoff_pair_by_name["support_rotation->dominance_warning"]
+    assert support_rotation_pair.handoff_pair_rank == 1
+    assert support_rotation_pair.families == ("narrowing_family",)
+    assert support_rotation_pair.family_count == 1
+    assert support_rotation_pair.clear_handoff_family_count == 1
+    assert support_rotation_pair.ambiguous_switch_family_count == 0
+    assert support_rotation_pair.severe_switch_family_count == 1
+    assert support_rotation_pair.mild_switch_family_count == 0
+    assert support_rotation_pair.mean_switch_severity_score == 1.5
+    assert round(support_rotation_pair.mean_top_two_instability_driver_share, 6) == 0.857143
+    assert support_rotation_pair.handoff_pair_label == "recurring_clear_handoff"
+
+    dominance_warning_pair = handoff_pair_by_name["dominance_warning->dominant_market_switch"]
+    assert dominance_warning_pair.handoff_pair_rank == 2
+    assert dominance_warning_pair.families == ("broadening_family",)
+    assert dominance_warning_pair.family_count == 1
+    assert dominance_warning_pair.clear_handoff_family_count == 1
+    assert dominance_warning_pair.ambiguous_switch_family_count == 0
+    assert dominance_warning_pair.severe_switch_family_count == 0
+    assert dominance_warning_pair.mild_switch_family_count == 1
+    assert dominance_warning_pair.mean_switch_severity_score == 0.75
+    assert round(dominance_warning_pair.mean_top_two_instability_driver_share, 6) == 0.857143
+    assert dominance_warning_pair.handoff_pair_label == "recurring_clear_handoff"
+
+    assert summary.top_recurring_clear_handoff_pairs == (
+        "support_rotation->dominance_warning",
+        "dominance_warning->dominant_market_switch",
+    )
+    assert summary.top_recurring_ambiguous_switch_pairs == ()
 
 
 def test_build_forecast_scorecards_keeps_family_support_basket_stability_neutral_when_recent_window_is_too_small() -> None:
@@ -1650,9 +1692,11 @@ def test_build_forecast_scorecards_keeps_family_support_basket_stability_neutral
     assert handoff.primary_instability_driver_share is None
     assert handoff.secondary_instability_driver is None
     assert handoff.secondary_instability_driver_share is None
+    assert handoff.switch_severity_score is None
     assert handoff.top_two_instability_driver_share is None
     assert handoff.driver_handoff is None
     assert handoff.driver_handoff_label == "insufficient_recent_window"
+    assert summary.family_support_basket_driver_handoff_pair_leaderboard == ()
     assert summary.top_weight_rotation_families == ()
     assert summary.top_stable_balance_families == ()
     assert summary.top_dominant_share_drift_families == ()
@@ -1665,6 +1709,8 @@ def test_build_forecast_scorecards_keeps_family_support_basket_stability_neutral
     assert summary.top_mild_switch_families == ()
     assert summary.top_clear_handoff_families == ()
     assert summary.top_ambiguous_switch_families == ()
+    assert summary.top_recurring_clear_handoff_pairs == ()
+    assert summary.top_recurring_ambiguous_switch_pairs == ()
 
 
 def test_build_family_support_basket_driver_switch_severity_tracks_persistent_and_switching_families() -> None:
@@ -1833,3 +1879,166 @@ def test_build_family_support_basket_driver_handoff_distinguishes_clear_and_ambi
 
     assert top_clear_handoff_families == ("clear_handoff_family",)
     assert top_ambiguous_switch_families == ("ambiguous_family",)
+
+
+def test_build_family_support_basket_driver_handoff_pair_leaderboard_tracks_clear_and_ambiguous_pairs() -> None:
+    pair_rows, top_recurring_clear_handoff_pairs, top_recurring_ambiguous_switch_pairs = (
+        _build_family_support_basket_driver_handoff_pair_leaderboard(
+            (
+                ForecastFamilySupportBasketDriverHandoffRow(
+                    family="clear_family_alpha",
+                    switch_severity_label="severe_driver_switching",
+                    driver_persistence_label="driver_switching",
+                    balance_contributor_label="support_rotation_driver",
+                    driver_concentration_label="mixed_driver_blend",
+                    balance_leaderboard_tier="support_rotation_warning",
+                    balance_leaderboard_rank=1,
+                    active_instability_driver_count=3,
+                    primary_instability_driver="support_rotation",
+                    primary_instability_driver_share=2.0 / 3.5,
+                    secondary_instability_driver="dominance_warning",
+                    secondary_instability_driver_share=1.0 / 3.5,
+                    switch_severity_score=1.5,
+                    top_two_instability_driver_share=3.0 / 3.5,
+                    driver_handoff="support_rotation->dominance_warning",
+                    driver_handoff_label="clear_two_driver_handoff",
+                ),
+                ForecastFamilySupportBasketDriverHandoffRow(
+                    family="clear_family_beta",
+                    switch_severity_label="mild_driver_switching",
+                    driver_persistence_label="driver_switching",
+                    balance_contributor_label="support_rotation_driver",
+                    driver_concentration_label="mixed_driver_blend",
+                    balance_leaderboard_tier="weight_rotation_watch",
+                    balance_leaderboard_rank=2,
+                    active_instability_driver_count=3,
+                    primary_instability_driver="support_rotation",
+                    primary_instability_driver_share=0.6,
+                    secondary_instability_driver="dominance_warning",
+                    secondary_instability_driver_share=0.25,
+                    switch_severity_score=0.75,
+                    top_two_instability_driver_share=0.85,
+                    driver_handoff="support_rotation->dominance_warning",
+                    driver_handoff_label="clear_two_driver_handoff",
+                ),
+                ForecastFamilySupportBasketDriverHandoffRow(
+                    family="ambiguous_family_alpha",
+                    switch_severity_label="severe_driver_switching",
+                    driver_persistence_label="driver_switching",
+                    balance_contributor_label="mixed_balance_drift",
+                    driver_concentration_label="mixed_driver_blend",
+                    balance_leaderboard_tier="support_rotation_warning",
+                    balance_leaderboard_rank=3,
+                    active_instability_driver_count=4,
+                    primary_instability_driver="support_rotation",
+                    primary_instability_driver_share=0.4,
+                    secondary_instability_driver="dominant_share",
+                    secondary_instability_driver_share=0.3,
+                    switch_severity_score=1.2,
+                    top_two_instability_driver_share=0.7,
+                    driver_handoff="support_rotation->dominant_share",
+                    driver_handoff_label="ambiguous_multi_driver_switching",
+                ),
+                ForecastFamilySupportBasketDriverHandoffRow(
+                    family="mixed_family_alpha",
+                    switch_severity_label="severe_driver_switching",
+                    driver_persistence_label="driver_switching",
+                    balance_contributor_label="support_rotation_driver",
+                    driver_concentration_label="mixed_driver_blend",
+                    balance_leaderboard_tier="support_rotation_warning",
+                    balance_leaderboard_rank=4,
+                    active_instability_driver_count=3,
+                    primary_instability_driver="dominance_warning",
+                    primary_instability_driver_share=0.58,
+                    secondary_instability_driver="dominant_market_switch",
+                    secondary_instability_driver_share=0.27,
+                    switch_severity_score=1.4,
+                    top_two_instability_driver_share=0.85,
+                    driver_handoff="dominance_warning->dominant_market_switch",
+                    driver_handoff_label="clear_two_driver_handoff",
+                ),
+                ForecastFamilySupportBasketDriverHandoffRow(
+                    family="mixed_family_beta",
+                    switch_severity_label="mild_driver_switching",
+                    driver_persistence_label="driver_switching",
+                    balance_contributor_label="mixed_balance_drift",
+                    driver_concentration_label="mixed_driver_blend",
+                    balance_leaderboard_tier="weight_rotation_watch",
+                    balance_leaderboard_rank=5,
+                    active_instability_driver_count=4,
+                    primary_instability_driver="dominance_warning",
+                    primary_instability_driver_share=0.45,
+                    secondary_instability_driver="dominant_market_switch",
+                    secondary_instability_driver_share=0.25,
+                    switch_severity_score=0.5,
+                    top_two_instability_driver_share=0.7,
+                    driver_handoff="dominance_warning->dominant_market_switch",
+                    driver_handoff_label="ambiguous_multi_driver_switching",
+                ),
+                ForecastFamilySupportBasketDriverHandoffRow(
+                    family="stable_family",
+                    switch_severity_label="no_driver_switching",
+                    driver_persistence_label="persistent_stable_balance",
+                    balance_contributor_label="stable_balance",
+                    driver_concentration_label="stable_balance",
+                    balance_leaderboard_tier="stable_balance_leader",
+                    balance_leaderboard_rank=6,
+                    active_instability_driver_count=0,
+                    primary_instability_driver=None,
+                    primary_instability_driver_share=None,
+                    secondary_instability_driver=None,
+                    secondary_instability_driver_share=None,
+                    switch_severity_score=None,
+                    top_two_instability_driver_share=None,
+                    driver_handoff=None,
+                    driver_handoff_label="no_driver_switching",
+                ),
+            )
+        )
+    )
+
+    assert tuple(row.driver_handoff for row in pair_rows) == (
+        "support_rotation->dominance_warning",
+        "dominance_warning->dominant_market_switch",
+        "support_rotation->dominant_share",
+    )
+    pair_by_name = {row.driver_handoff: row for row in pair_rows}
+
+    clear_pair = pair_by_name["support_rotation->dominance_warning"]
+    assert clear_pair.handoff_pair_rank == 1
+    assert clear_pair.families == ("clear_family_alpha", "clear_family_beta")
+    assert clear_pair.family_count == 2
+    assert clear_pair.clear_handoff_family_count == 2
+    assert clear_pair.ambiguous_switch_family_count == 0
+    assert clear_pair.severe_switch_family_count == 1
+    assert clear_pair.mild_switch_family_count == 1
+    assert round(clear_pair.mean_switch_severity_score, 6) == 1.125
+    assert round(clear_pair.mean_top_two_instability_driver_share, 6) == 0.853571
+    assert clear_pair.handoff_pair_label == "recurring_clear_handoff"
+
+    mixed_pair = pair_by_name["dominance_warning->dominant_market_switch"]
+    assert mixed_pair.handoff_pair_rank == 2
+    assert mixed_pair.families == ("mixed_family_alpha", "mixed_family_beta")
+    assert mixed_pair.family_count == 2
+    assert mixed_pair.clear_handoff_family_count == 1
+    assert mixed_pair.ambiguous_switch_family_count == 1
+    assert mixed_pair.severe_switch_family_count == 1
+    assert mixed_pair.mild_switch_family_count == 1
+    assert round(mixed_pair.mean_switch_severity_score, 6) == 0.95
+    assert round(mixed_pair.mean_top_two_instability_driver_share, 6) == 0.775
+    assert mixed_pair.handoff_pair_label == "mixed_clear_ambiguous_cluster"
+
+    ambiguous_pair = pair_by_name["support_rotation->dominant_share"]
+    assert ambiguous_pair.handoff_pair_rank == 3
+    assert ambiguous_pair.families == ("ambiguous_family_alpha",)
+    assert ambiguous_pair.family_count == 1
+    assert ambiguous_pair.clear_handoff_family_count == 0
+    assert ambiguous_pair.ambiguous_switch_family_count == 1
+    assert ambiguous_pair.severe_switch_family_count == 1
+    assert ambiguous_pair.mild_switch_family_count == 0
+    assert ambiguous_pair.mean_switch_severity_score == 1.2
+    assert ambiguous_pair.mean_top_two_instability_driver_share == 0.7
+    assert ambiguous_pair.handoff_pair_label == "recurring_ambiguous_switch_cluster"
+
+    assert top_recurring_clear_handoff_pairs == ("support_rotation->dominance_warning",)
+    assert top_recurring_ambiguous_switch_pairs == ("support_rotation->dominant_share",)

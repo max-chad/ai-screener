@@ -803,12 +803,14 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
             "primary_instability_driver_share": None,
             "secondary_instability_driver": None,
             "secondary_instability_driver_share": None,
+            "switch_severity_score": None,
             "top_two_instability_driver_share": None,
             "driver_handoff": None,
             "driver_handoff_label": "no_driver_switching",
         }
         for index, row in enumerate(summary["forecast_scorecard_family_support_basket_stability"])
     ]
+    assert summary["forecast_scorecard_family_support_basket_driver_handoff_pair_leaderboard"] == []
     assert summary["forecast_scorecard_top_dominant_share_drift_families"] == []
     assert summary["forecast_scorecard_top_dominance_warning_drift_families"] == []
     assert summary["forecast_scorecard_top_mixed_driver_families"] == []
@@ -819,6 +821,8 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert summary["forecast_scorecard_top_mild_switch_families"] == []
     assert summary["forecast_scorecard_top_clear_handoff_families"] == []
     assert summary["forecast_scorecard_top_ambiguous_switch_families"] == []
+    assert summary["forecast_scorecard_top_recurring_clear_handoff_pairs"] == []
+    assert summary["forecast_scorecard_top_recurring_ambiguous_switch_pairs"] == []
     assert summary["forecast_scorecard_skipped_market_slices"] == []
     for card in summary["forecast_scorecards"]:
         assert card["skipped_market_slices"] == []
@@ -902,6 +906,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_family_support_basket_driver_persistence"] == summary["forecast_scorecard_family_support_basket_driver_persistence"]
     assert payload["forecast_scorecard_family_support_basket_driver_switch_severity"] == summary["forecast_scorecard_family_support_basket_driver_switch_severity"]
     assert payload["forecast_scorecard_family_support_basket_driver_handoff"] == summary["forecast_scorecard_family_support_basket_driver_handoff"]
+    assert payload["forecast_scorecard_family_support_basket_driver_handoff_pair_leaderboard"] == summary["forecast_scorecard_family_support_basket_driver_handoff_pair_leaderboard"]
     assert payload["forecast_scorecard_top_robust_families"] == summary["forecast_scorecard_top_robust_families"]
     assert payload["forecast_scorecard_top_warning_prone_families"] == summary["forecast_scorecard_top_warning_prone_families"]
     assert payload["forecast_scorecard_top_improving_families"] == summary["forecast_scorecard_top_improving_families"]
@@ -924,6 +929,8 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_scorecard_top_mild_switch_families"] == summary["forecast_scorecard_top_mild_switch_families"]
     assert payload["forecast_scorecard_top_clear_handoff_families"] == summary["forecast_scorecard_top_clear_handoff_families"]
     assert payload["forecast_scorecard_top_ambiguous_switch_families"] == summary["forecast_scorecard_top_ambiguous_switch_families"]
+    assert payload["forecast_scorecard_top_recurring_clear_handoff_pairs"] == summary["forecast_scorecard_top_recurring_clear_handoff_pairs"]
+    assert payload["forecast_scorecard_top_recurring_ambiguous_switch_pairs"] == summary["forecast_scorecard_top_recurring_ambiguous_switch_pairs"]
     assert payload["forecast_scorecard_skipped_market_slices"] == []
     assert [
         (

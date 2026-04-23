@@ -1999,6 +1999,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     if row.secondary_instability_driver_share is not None
                     else None
                 ),
+                "switch_severity_score": (
+                    round(row.switch_severity_score, 6)
+                    if row.switch_severity_score is not None
+                    else None
+                ),
                 "top_two_instability_driver_share": (
                     round(row.top_two_instability_driver_share, 6)
                     if row.top_two_instability_driver_share is not None
@@ -2008,6 +2013,22 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 "driver_handoff_label": row.driver_handoff_label,
             }
             for row in forecast_scorecard_summary.family_support_basket_driver_handoff
+        ],
+        "forecast_scorecard_family_support_basket_driver_handoff_pair_leaderboard": [
+            {
+                "driver_handoff": row.driver_handoff,
+                "families": list(row.families),
+                "handoff_pair_rank": row.handoff_pair_rank,
+                "family_count": row.family_count,
+                "clear_handoff_family_count": row.clear_handoff_family_count,
+                "ambiguous_switch_family_count": row.ambiguous_switch_family_count,
+                "severe_switch_family_count": row.severe_switch_family_count,
+                "mild_switch_family_count": row.mild_switch_family_count,
+                "mean_switch_severity_score": round(row.mean_switch_severity_score, 6),
+                "mean_top_two_instability_driver_share": round(row.mean_top_two_instability_driver_share, 6),
+                "handoff_pair_label": row.handoff_pair_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_driver_handoff_pair_leaderboard
         ],
         "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
         "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
@@ -2033,6 +2054,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_top_mild_switch_families": list(forecast_scorecard_summary.top_mild_switch_families),
         "forecast_scorecard_top_clear_handoff_families": list(forecast_scorecard_summary.top_clear_handoff_families),
         "forecast_scorecard_top_ambiguous_switch_families": list(forecast_scorecard_summary.top_ambiguous_switch_families),
+        "forecast_scorecard_top_recurring_clear_handoff_pairs": list(forecast_scorecard_summary.top_recurring_clear_handoff_pairs),
+        "forecast_scorecard_top_recurring_ambiguous_switch_pairs": list(forecast_scorecard_summary.top_recurring_ambiguous_switch_pairs),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,
