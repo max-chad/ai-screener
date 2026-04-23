@@ -61,6 +61,12 @@ Using live terminal fetches against `docs.polymarket.com` on 2026-04-23:
    - **User Channel** (authenticated order/trade updates)
    - **heartbeat** / `send-heartbeat`
 
+4. The cutover guidance referenced by the appendix states that:
+   - the planned cutover is **2026-04-28 around 11:00 UTC**
+   - **backward compatibility is not expected** after go-live
+   - collateral migrates to **pUSD**
+   - **open orders are expected to be wiped** during the cutover window
+
 These observations reinforce the review’s core point: the official platform story is broader and more structured than the repo’s current single submit/reconcile path.
 
 ## Audit summary

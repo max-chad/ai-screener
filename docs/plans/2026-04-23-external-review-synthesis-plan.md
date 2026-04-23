@@ -24,10 +24,14 @@ The review’s central diagnosis is that the repo is already a credible **resear
 Primary extracted review:
 - `docs/reviews/2026-04-23-external-analytical-review-extract.md`
 
+Appendix / second-part extracted review:
+- `docs/reviews/2026-04-23-external-analytical-review-appendix-extract.md`
+
 Existing repo plans explicitly folded into this umbrella plan:
 - `docs/plans/2026-04-23-faithful-execution-cost-model-plan.md`
 - `docs/plans/2026-04-23-scan-volume-shadow-recovery-plan.md`
 - `docs/plans/2026-04-23-wave6-runtime-promotion-plan.md`
+- `docs/plans/2026-04-23-external-review-appendix-supplement-plan.md`
 
 ## Central diagnosis from the review
 
@@ -76,6 +80,19 @@ Every substantive review thesis is mapped below so the synthesis plan does not q
 | Live observability is missing key metrics | Add order-age, stale-quote age, open-order counts, duplicate-attempt counts, reconcile lag, fill finality lag, cancel latency, heartbeat staleness, realized-vs-expected edge |
 | Scan coverage / quiet-cycle diagnosis is weak | Fold the existing scan-volume/shadow-recovery work into the observability baseline so quiet cycles are explainable from artifacts alone |
 | Near-term manual checks are required before trusting live | Preserve the review’s manual verification list as explicit acceptance checks between phases |
+
+## Appendix deltas from the second analytical document
+
+The appendix does not change the umbrella diagnosis, but it sharpens four implementation constraints that now need to be explicit in planning:
+
+1. **Batch-mode ≠ event-driven microstructure engine.** A 5-minute timer plus sequential REST market collection cannot honestly support latency-sensitive families like `orderbook_imbalance_reversion` or `liquidity_vacuum_dislocation` as live alpha sources.
+2. **Current resting-order support is not operational maker support.** Until WS market data, WS user state, heartbeat, cancel/replace, and an open-order ledger exist together, the current `GTC` path should be treated as incomplete infrastructure rather than a usable maker strategy.
+3. **Fee realism is a cross-path integrity requirement.** The appendix reinforces that optimistic flat-fee assumptions can poison feedback, forecast acceptance, and live buy sizing, not only structural simulation.
+4. **CLOB migration is calendar-bound.** The appendix records a dated cutover window (`2026-04-28 ~11:00 UTC`) with pUSD collateral migration and open-order wipe expectations, so migration work must stay on the critical path.
+
+These appendix deltas are expanded operationally in:
+- `docs/plans/2026-04-23-external-review-appendix-supplement-plan.md`
+- `docs/plans/2026-04-23-clob-v2-compat-audit-plan.md`
 
 ## Prioritized workstreams
 
