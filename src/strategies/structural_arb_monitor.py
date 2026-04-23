@@ -20,6 +20,7 @@ class StructuralArbAssessment:
     resize_driver: str = ""
     resize_driver_market_ids: tuple[str, ...] = ()
     stress_leg_market_ids: tuple[str, ...] = ()
+    stress_driver_reasons: tuple[str, ...] = ()
     capacity_bottleneck_market_ids: tuple[str, ...] = ()
     depth_capacity_notional: float = 0.0
     depth_utilization: float = 0.0
@@ -52,6 +53,8 @@ class StructuralArbComparison:
     recommended_edge_bps_delta: float = 0.0
     degraded_market_ids: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
+    reference_stress_leg_market_ids: tuple[str, ...] = ()
+    reference_stress_driver_reasons: tuple[str, ...] = ()
 
 
 def _safe_float(raw: object, default: float = 0.0) -> float:
@@ -169,6 +172,8 @@ def compare_structural_assessments(
         recommended_edge_bps_delta=round(selected.recommended_edge_bps - reference.recommended_edge_bps, 3),
         degraded_market_ids=degraded_market_ids,
         reasons=tuple(reasons),
+        reference_stress_leg_market_ids=reference.stress_leg_market_ids,
+        reference_stress_driver_reasons=reference.stress_driver_reasons,
     )
 
 
@@ -294,6 +299,7 @@ def assess_structural_pair(
         resize_driver=simulation.resize_driver,
         resize_driver_market_ids=simulation.resize_driver_market_ids,
         stress_leg_market_ids=simulation.stress_leg_market_ids,
+        stress_driver_reasons=simulation.stress_driver_reasons,
         capacity_bottleneck_market_ids=simulation.capacity_bottleneck_market_ids,
         depth_capacity_notional=simulation.depth_capacity_notional,
         depth_utilization=simulation.depth_utilization,

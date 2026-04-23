@@ -22,6 +22,16 @@ class FeedbackSummary:
     market: Mapping[str, FeedbackStats]
 
 
+@dataclass(slots=True, frozen=True)
+class FeedbackFeatureSnapshot:
+    family_score: float = 0.5
+    family_mean_markout_bps: float = 0.0
+    family_samples: int = 0
+    market_score: float = 0.5
+    market_mean_markout_bps: float = 0.0
+    market_samples: int = 0
+
+
 def _clamp01(value: float) -> float:
     return min(1.0, max(0.0, value))
 
@@ -109,6 +119,26 @@ def summarize_feedback(
     )
 
 
+def build_feedback_feature_snapshot(
+    *,
+    family: str,
+    market_id: str,
+    summary: FeedbackSummary | None,
+) -> FeedbackFeatureSnapshot:
+    if summary is None:
+        return FeedbackFeatureSnapshot()
+    family_stats = summary.family.get(family, FeedbackStats(samples=0, mean_markout_bps=0.0, win_rate=0.0, score=0.5))
+    market_stats = summary.market.get(market_id, FeedbackStats(samples=0, mean_markout_bps=0.0, win_rate=0.0, score=0.5))
+    return FeedbackFeatureSnapshot(
+        family_score=family_stats.score,
+        family_mean_markout_bps=family_stats.mean_markout_bps,
+        family_samples=family_stats.samples,
+        market_score=market_stats.score,
+        market_mean_markout_bps=market_stats.mean_markout_bps,
+        market_samples=market_stats.samples,
+    )
+
+
 def score_hypothesis(
     *,
     prior_confidence: float,
@@ -119,17 +149,16 @@ def score_hypothesis(
 ) -> float:
     prior = _clamp01(prior_confidence)
     strength = _clamp01(signal_strength)
-    family_stats = summary.family.get(family, FeedbackStats(samples=0, mean_markout_bps=0.0, win_rate=0.0, score=0.5))
-    market_stats = summary.market.get(market_id, FeedbackStats(samples=0, mean_markout_bps=0.0, win_rate=0.0, score=0.5))
-    family_weight = min(0.3, 0.1 * family_stats.samples)
-    market_weight = min(0.35, 0.12 * market_stats.samples)
+    snapshot = build_feedback_feature_snapshot(family=family, market_id=market_id, summary=summary)
+    family_weight = min(0.3, 0.1 * snapshot.family_samples)
+    market_weight = min(0.35, 0.12 * snapshot.market_samples)
     signal_weight = 0.2
     prior_weight = max(0.15, 1.0 - family_weight - market_weight - signal_weight)
     score = (
         prior * prior_weight
         + strength * signal_weight
-        + family_stats.score * family_weight
-        + market_stats.score * market_weight
+        + snapshot.family_score * family_weight
+        + snapshot.market_score * market_weight
     )
     return _clamp01(score)
 

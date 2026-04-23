@@ -175,9 +175,13 @@ class _StructuralOpportunityContext:
     pair_comparison_recommended_edge_bps_delta: float = 0.0
     pair_comparison_degraded_market_ids: tuple[str, ...] = ()
     pair_comparison_reasons: tuple[str, ...] = ()
+    pair_comparison_reference_stress_leg_market_ids: tuple[str, ...] = ()
+    pair_comparison_reference_stress_driver_reasons: tuple[str, ...] = ()
     pair_depth_asymmetry_ratio: float = 0.0
     pair_resize_driver: str = ""
     pair_resize_driver_market_ids: tuple[str, ...] = ()
+    pair_stress_leg_market_ids: tuple[str, ...] = ()
+    pair_stress_driver_reasons: tuple[str, ...] = ()
     pair_capacity_bottleneck_market_ids: tuple[str, ...] = ()
     pair_depth_capacity_notional: float = 0.0
     pair_depth_utilization: float = 0.0
@@ -698,9 +702,13 @@ def _pair_assessment_context(
         "pair_comparison_recommended_edge_bps_delta": arb.pair_comparison_recommended_edge_bps_delta,
         "pair_comparison_degraded_market_ids": arb.pair_comparison_degraded_market_ids,
         "pair_comparison_reasons": arb.pair_comparison_reasons,
+        "pair_comparison_reference_stress_leg_market_ids": arb.pair_comparison_reference_stress_leg_market_ids,
+        "pair_comparison_reference_stress_driver_reasons": arb.pair_comparison_reference_stress_driver_reasons,
         "pair_depth_asymmetry_ratio": arb.pair_depth_asymmetry_ratio,
         "pair_resize_driver": arb.pair_resize_driver,
         "pair_resize_driver_market_ids": arb.pair_resize_driver_market_ids,
+        "pair_stress_leg_market_ids": arb.pair_stress_leg_market_ids,
+        "pair_stress_driver_reasons": arb.pair_stress_driver_reasons,
         "pair_capacity_bottleneck_market_ids": arb.pair_capacity_bottleneck_market_ids,
         "pair_depth_capacity_notional": arb.pair_depth_capacity_notional,
         "pair_depth_utilization": arb.pair_depth_utilization,
@@ -751,6 +759,8 @@ def _assess_structural_arb(
             pair_depth_asymmetry_ratio=assessment.depth_asymmetry_ratio,
             pair_resize_driver=assessment.resize_driver,
             pair_resize_driver_market_ids=assessment.resize_driver_market_ids,
+            pair_stress_leg_market_ids=assessment.stress_leg_market_ids,
+            pair_stress_driver_reasons=assessment.stress_driver_reasons,
             pair_capacity_bottleneck_market_ids=assessment.capacity_bottleneck_market_ids,
             pair_depth_capacity_notional=assessment.depth_capacity_notional,
             pair_depth_utilization=assessment.depth_utilization,
@@ -821,6 +831,8 @@ def _with_reference_bundle_comparison(
         pair_comparison_recommended_edge_bps_delta=comparison.recommended_edge_bps_delta,
         pair_comparison_degraded_market_ids=comparison.degraded_market_ids,
         pair_comparison_reasons=comparison.reasons,
+        pair_comparison_reference_stress_leg_market_ids=comparison.reference_stress_leg_market_ids,
+        pair_comparison_reference_stress_driver_reasons=comparison.reference_stress_driver_reasons,
     )
 
 
@@ -1234,9 +1246,13 @@ def _append_monitor_row(
             "structural_pair_comparison_recommended_edge_bps_delta": opportunity.pair_comparison_recommended_edge_bps_delta,
             "structural_pair_comparison_degraded_market_ids": list(opportunity.pair_comparison_degraded_market_ids),
             "structural_pair_comparison_reasons": list(opportunity.pair_comparison_reasons),
+            "structural_pair_comparison_reference_stress_leg_market_ids": list(opportunity.pair_comparison_reference_stress_leg_market_ids),
+            "structural_pair_comparison_reference_stress_driver_reasons": list(opportunity.pair_comparison_reference_stress_driver_reasons),
             "structural_pair_depth_asymmetry_ratio": opportunity.pair_depth_asymmetry_ratio,
             "structural_pair_resize_driver": opportunity.pair_resize_driver,
             "structural_pair_resize_driver_market_ids": list(opportunity.pair_resize_driver_market_ids),
+            "structural_pair_stress_leg_market_ids": list(opportunity.pair_stress_leg_market_ids),
+            "structural_pair_stress_driver_reasons": list(opportunity.pair_stress_driver_reasons),
             "structural_pair_capacity_bottleneck_market_ids": list(opportunity.pair_capacity_bottleneck_market_ids),
             "structural_pair_depth_capacity_notional": opportunity.pair_depth_capacity_notional,
             "structural_pair_depth_utilization": opportunity.pair_depth_utilization,

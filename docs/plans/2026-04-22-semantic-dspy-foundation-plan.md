@@ -152,14 +152,18 @@ Exit criteria:
 ## Verification discipline
 
 Repo-policy commands:
-- `echo 'No lint command configured yet'`
-- `echo 'No tests configured yet'`
-- `echo 'No build command configured yet'`
+- `./scripts/lint.sh`
+- `./scripts/test.sh`
+- `./scripts/build.sh`
+
+Local convenience command:
+- `./scripts/check-local.sh`
+- `make check`
 
 Real validation commands per wave:
 - `.venv/bin/pytest -q <targeted-tests>`
 - `.venv/bin/pytest -q`
-- `.venv/bin/python -m py_compile src tests`
+- `.venv/bin/python -m compileall -q src tests`
 
 ## First implementation slice
 
@@ -175,6 +179,7 @@ Start with Wave 1 only:
 ## Progress checkpoint after PR #10 semantic iterations
 
 Completed increments already merged into the active semantic-foundation PR branch:
+- repo-local validation scripts (`scripts/lint.sh`, `scripts/test.sh`, `scripts/build.sh`, `scripts/check-local.sh`) plus OpenClaw repo-policy wiring for local lint/test/build preflight,
 - point-in-time rules snapshot metadata propagation,
 - DSPy shadow scaffold with safe fallback and disabled-by-default runtime wiring,
 - semantic shadow telemetry propagation,
@@ -194,42 +199,41 @@ Completed increments already merged into the active semantic-foundation PR branc
 - asymmetric bundle resize diagnostics (`depth_asymmetry_ratio`, `resize_driver`, resize-driver market ids) for complementary / multi-leg structural baskets,
 - generalized structural bundle composition telemetry (`composition_mode`, `composition_leg_count`, `composition_market_ids`) for multi-market complementary sets,
 - admissible sub-basket search telemetry (`search_leg_count`, `search_market_ids`, `excluded_market_ids`, `selection_reason`, `admissible_combination_count`) for cross-leg complementary composition search,
-- bundle-vs-subset comparison telemetry (`comparison_mode`, reference composition fields, score/notional/edge deltas, degraded-market ids, comparison reasons) for mixed-depth complementary execution tradeoffs.
+- bundle-vs-subset comparison telemetry (`comparison_mode`, reference composition fields, score/notional/edge deltas, degraded-market ids, comparison reasons) for mixed-depth complementary execution tradeoffs,
+- generalized stress-driver diagnostics (`stress_leg_market_ids`, `stress_driver_reasons`, reference stress attribution) plus cycle-level comparison/stress aggregation telemetry for repeated degraded-leg patterns,
+- Wave 5 bootstrap forecast modules (`src/forecast/features.py`, `src/forecast/hybrid_model.py`, `src/validation/forecast_eval.py`) for deterministic residual modeling over market priors,
+- walk-forward offline forecast evaluation hooks in `src/validation/backtester.py`,
+- feedback snapshot helpers in `src/validation/feedback.py` for reusing family/market priors inside forecast feature extraction,
+- deterministic forecast dataset reconstruction from decision journal history plus current scan prices via `src/forecast/dataset.py`,
+- multi-horizon forecast labels from journal history via `src/forecast/labels.py`,
+- dataset-coverage diagnostics via `src/forecast/coverage.py` (family/horizon counts, concentration warnings, sparse-slice detection),
+- per-family / per-horizon forecast scorecards via `src/forecast/scorecards.py` with deterministic strong/weak segment summaries, undersized-slice skips, dominant-market warnings, accepted-segment market rollups for top contributing markets, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family robustness trend diagnostics, family concentration drift diagnostics, dominant-market churn diagnostics, support-core overlap diagnostics, support-basket stability diagnostics, support-basket balance leaderboard diagnostics, support-basket balance contributor diagnostics, support-basket driver concentration diagnostics, support-basket driver persistence diagnostics, support-basket driver switch severity diagnostics, support-basket driver handoff diagnostics, support-basket driver handoff pair leaderboard diagnostics, and support-basket driver handoff pair severity-mix diagnostics,
+- artifact-level offline forecast summary fields in `src/run_cycle.py` (`forecast_dataset_rows`, `forecast_dataset_family_counts`, `forecast_dataset_horizon_counts`, `forecast_dataset_label_source_counts`, `forecast_eval`, `forecast_eval_by_horizon`, `forecast_eval_primary_horizon`, `forecast_coverage_*`, `forecast_scorecard_*`) without touching runtime promotion or live submit logic.
 
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
 - `subset` / `superset` remain open design choices rather than completed deterministic relation types.
 
-This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, and mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles. Remaining Wave 4 work is mostly about generalized stress-driver diagnostics in the simulator / structural arb layer, richer comparison-reason aggregation in artifacts, and eventually conflict cleanup against `main`.
+This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, accepted-segment market rollups, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family trend diagnostics, family concentration drift diagnostics, dominant-market churn diagnostics, support-core overlap diagnostics, support-basket stability diagnostics, support-basket balance leaderboard diagnostics, support-basket balance contributor diagnostics, support-basket driver concentration diagnostics, support-basket driver persistence diagnostics, support-basket driver switch severity diagnostics, support-basket driver handoff diagnostics, support-basket driver handoff pair leaderboard diagnostics, and support-basket driver handoff pair severity-mix diagnostics all exist, while runtime promotion and live submit decisions remain untouched.
 
 ---
 
-## Immediate next execution slice — generalized stress-driver diagnostics and comparison aggregation
+## Progress checkpoint after Wave 5 handoff pair severity mix diagnostics
 
-Files:
-- Modify: `src/sim/fill_simulator.py`
-- Modify: `src/strategies/structural_arb_monitor.py`
-- Modify: `src/strategies/structural_monitor.py`
-- Modify: `src/run_cycle.py`
-- Update tests: `tests/sim/test_fill_simulator.py`, `tests/strategies/test_structural_arb_monitor.py`, `tests/strategies/test_structural_monitor.py`, `tests/test_run_cycle.py`
+Completed in this increment:
+- recurring handoff-pair leaderboards now expose pair-level severity-mix rows derived from the existing handoff pair leaderboard layer
+- deterministic severity-mix labels now distinguish severe-dominant, mild-dominant, and balanced recurring handoff pairs
+- cycle artifacts now surface `top_severe_recurring_handoff_pairs` and `top_mild_recurring_handoff_pairs`
 
-Objective:
-- Generalize the current mixed-depth diagnostics beyond one rejected full bundle by exposing stable stress-driver attribution for the worst legs / depth bottlenecks.
-- Aggregate comparison reasons so artifacts can show which stress patterns dominate across cycles.
-- Keep all outputs monitor-only and deterministic.
-
-Required outputs for this slice:
-- generalized stress-driver telemetry in simulator / structural arb assessment
-- comparison-reason aggregation in cycle artifacts
-- clearer attribution when the losing composition is rejected because of one or two specific degraded legs
-
-Rules for this slice:
+Guardrails preserved:
 - No live-submit path changes.
-- No DSPy/LLM usage inside execution math.
-- Deterministic inputs only from parsed market / order-book state.
-- Execution-aware output remains advisory telemetry, not a promotion override.
+- No runtime dependency on model inference.
+- No hidden fallback from forecast outputs into validation/promotion.
+- Diagnostics derive only from stored historical data.
 
-Exit criteria:
-- Structural telemetry can explain not only why one subset beat one full bundle, but which stress drivers dominate repeatedly across candidate sets.
-- Tests cover repeated degraded-leg attribution and comparison-reason aggregation without changing monitor ranking semantics.
+Verification checkpoint:
+- Artifacts can now explain not only which handoff pairs recur, but whether they recur mostly as severe or mild switching.
+- Tests cover both deterministic severity-mix rollups and neutral empty-evidence behavior.
+
+Next slice: TBD after reviewing the remaining Wave 5 offline-diagnostics priorities.

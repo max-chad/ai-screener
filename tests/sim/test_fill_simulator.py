@@ -300,3 +300,5 @@ def test_simulate_structural_pair_fill_buffers_asymmetric_complementary_bundle()
     assert simulation.resize_driver == "asymmetric_bundle_buffer"
     assert simulation.resize_driver_market_ids == ("m-cut",)
     assert simulation.stress_leg_market_ids == ("m-cut",)
+    assert "resize_asymmetric_bundle_buffer" in simulation.stress_driver_reasons
+    assert "depth_asymmetry" in simulation.stress_driver_reasons

@@ -137,9 +137,13 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
             "structural_pair_comparison_recommended_edge_bps_delta": -776.6,
             "structural_pair_comparison_degraded_market_ids": ["m-fourth"],
             "structural_pair_comparison_reasons": ["selected_subset_preserves_notional", "full_bundle_partial_fill_worse"],
+            "structural_pair_comparison_reference_stress_leg_market_ids": ["m-fourth"],
+            "structural_pair_comparison_reference_stress_driver_reasons": ["capacity_clipped"],
             "structural_pair_depth_asymmetry_ratio": 2.4,
             "structural_pair_resize_driver": "asymmetric_bundle_buffer",
             "structural_pair_resize_driver_market_ids": ["m-peer"],
+            "structural_pair_stress_leg_market_ids": ["m-peer"],
+            "structural_pair_stress_driver_reasons": ["resize_asymmetric_bundle_buffer", "depth_asymmetry"],
             "rule": [],
         }
     ]
@@ -186,9 +190,13 @@ def test_build_hypotheses_propagates_structural_monitor_metadata_from_scan_rows(
     assert built[0].metadata["structural_pair_comparison_recommended_edge_bps_delta"] == "-776.6"
     assert built[0].metadata["structural_pair_comparison_degraded_market_ids"] == "m-fourth"
     assert built[0].metadata["structural_pair_comparison_reasons"] == "selected_subset_preserves_notional,full_bundle_partial_fill_worse"
+    assert built[0].metadata["structural_pair_comparison_reference_stress_leg_market_ids"] == "m-fourth"
+    assert built[0].metadata["structural_pair_comparison_reference_stress_driver_reasons"] == "capacity_clipped"
     assert built[0].metadata["structural_pair_depth_asymmetry_ratio"] == "2.4"
     assert built[0].metadata["structural_pair_resize_driver"] == "asymmetric_bundle_buffer"
     assert built[0].metadata["structural_pair_resize_driver_market_ids"] == "m-peer"
+    assert built[0].metadata["structural_pair_stress_leg_market_ids"] == "m-peer"
+    assert built[0].metadata["structural_pair_stress_driver_reasons"] == "resize_asymmetric_bundle_buffer,depth_asymmetry"
 
 
 def test_build_hypotheses_propagates_semantic_risk_monitor_metadata_from_scan_rows() -> None:
@@ -311,6 +319,646 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert journal_rows[0].clarification_seen is True
     assert journal_rows[0].revised_data_sensitive is False
     assert journal_rows[0].late_resolution_source_exposure is True
+
+
+def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(
+                cycle_id=index,
+                hypothesis_id=f"h-pos-{index}",
+                market_id="m-pos",
+                decision="promote",
+                decision_reason="ok",
+                validation_score=0.84,
+                adjusted_score=0.82,
+                regime_state="ok",
+                live_allowed=True,
+                family="positive_family",
+                token_id="tok-pos",
+                trade_side="buy",
+                reference_price=0.58 + index * 0.07,
+                liquidity_score=0.72,
+                volume=12000.0,
+                decision_ts=float(index),
+                semantic_claim_confidence=0.82,
+                semantic_risk_score=0.08,
+                structural_opportunity_score=0.74,
+                structural_pair_executable_edge_bps=120.0,
+                structural_pair_fill_ratio=0.88,
+            )
+            for index in range(1, 6)
+        ]
+        + [
+            DecisionJournalEntry(
+                cycle_id=10 + index,
+                hypothesis_id=f"h-neg-{index}",
+                market_id="m-neg",
+                decision="promote",
+                decision_reason="ok",
+                validation_score=0.18,
+                adjusted_score=0.16,
+                regime_state="ok",
+                live_allowed=True,
+                family="negative_family",
+                token_id="tok-neg",
+                trade_side="sell",
+                reference_price=0.42 - index * 0.06,
+                liquidity_score=0.68,
+                volume=9000.0,
+                decision_ts=float(10 + index),
+                semantic_claim_confidence=0.12,
+                semantic_risk_score=0.72,
+                structural_opportunity_score=0.18,
+                structural_pair_executable_edge_bps=-110.0,
+                structural_pair_fill_ratio=0.44,
+            )
+            for index in range(1, 6)
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "current-pos",
+                "family": "positive_family",
+                "market_id": "m-pos",
+                "token_id": "tok-pos",
+                "trade_side": "buy",
+                "reference_price": 0.99,
+                "signal_strength": 0.86,
+                "liquidity_score": 0.72,
+                "volume": 12000.0,
+                "semantic_claim_confidence": 0.82,
+                "semantic_risk_score": 0.08,
+                "structural_opportunity_score": 0.74,
+                "structural_pair_executable_edge_bps": 120.0,
+                "structural_pair_fill_ratio": 0.88,
+                "rule": [],
+            },
+            {
+                "id": "current-neg",
+                "family": "negative_family",
+                "market_id": "m-neg",
+                "token_id": "tok-neg",
+                "trade_side": "sell",
+                "reference_price": 0.01,
+                "signal_strength": 0.14,
+                "liquidity_score": 0.68,
+                "volume": 9000.0,
+                "semantic_claim_confidence": 0.12,
+                "semantic_risk_score": 0.72,
+                "structural_opportunity_score": 0.18,
+                "structural_pair_executable_edge_bps": -110.0,
+                "structural_pair_fill_ratio": 0.44,
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=99,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-pos", "m-neg"),
+        feedback_min_samples=1,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["forecast_dataset_rows"] == 18
+    assert summary["forecast_dataset_family_counts"] == {"negative_family": 9, "positive_family": 9}
+    assert summary["forecast_dataset_horizon_counts"] == {"1": 8, "2": 6, "3": 4}
+    assert summary["forecast_dataset_label_source_counts"] == {"future_journal": 18}
+    assert summary["forecast_coverage_family_horizon_counts"] == {
+        "negative_family": {"1": 4, "2": 3, "3": 2},
+        "positive_family": {"1": 4, "2": 3, "3": 2},
+    }
+    assert summary["forecast_coverage_sparse_slices"] == [
+        {"family": "negative_family", "horizon": "3", "rows": 2},
+        {"family": "positive_family", "horizon": "3", "rows": 2},
+    ]
+    assert summary["forecast_coverage_warning_codes"] == ["sparse_family_horizon_slice"]
+    assert {(card["family"], card["horizon"], card["rows"]) for card in summary["forecast_scorecards"]} == {
+        ("negative_family", "1", 4),
+        ("negative_family", "2", 3),
+        ("positive_family", "1", 4),
+        ("positive_family", "2", 3),
+    }
+    assert all(card["dominance_warning"] == "dominant_market_within_segment" for card in summary["forecast_scorecards"])
+    assert summary["forecast_scorecard_market_rollup_segments"] == [
+        f"{card['family']}@{card['horizon']}"
+        for card in summary["forecast_scorecards"]
+        if card["accepted"]
+    ]
+    assert summary["forecast_scorecard_recent_support_segments"] == [
+        f"{card['family']}@{card['horizon']}"
+        for card in summary["forecast_scorecards"]
+        if card["accepted"]
+    ]
+    assert summary["forecast_scorecard_stale_segments"] == []
+    assert summary["forecast_scorecard_future_journal_support_segments"] == [
+        f"{card['family']}@{card['horizon']}"
+        for card in summary["forecast_scorecards"]
+        if card["accepted"]
+    ]
+    assert summary["forecast_scorecard_evidence_warning_segments"] == []
+    family_cards: dict[str, list[dict[str, object]]] = {}
+    for card in summary["forecast_scorecards"]:
+        family_cards.setdefault(str(card["family"]), []).append(card)
+    consistency_by_family = {
+        row["family"]: row
+        for row in summary["forecast_scorecard_family_consistency"]
+    }
+    expected_robust_families: list[str] = []
+    expected_warning_families: list[str] = []
+    for family, cards in sorted(family_cards.items()):
+        ordered_cards = sorted(cards, key=lambda item: int(item["horizon"]))
+        accepted_horizons = [str(card["horizon"]) for card in ordered_cards if bool(card["accepted"])]
+        rejected_horizons = [str(card["horizon"]) for card in ordered_cards if not bool(card["accepted"])]
+        inconsistent_pairs = [
+            f"{ordered_cards[index]['horizon']}->{ordered_cards[index + 1]['horizon']}"
+            for index in range(len(ordered_cards) - 1)
+            if bool(ordered_cards[index]["accepted"]) and not bool(ordered_cards[index + 1]["accepted"])
+        ]
+        expected_warning = None
+        if accepted_horizons:
+            if inconsistent_pairs:
+                expected_warning = "adjacent_horizon_dropoff"
+            elif len(accepted_horizons) == 1:
+                expected_warning = "single_horizon_fragility"
+            elif rejected_horizons:
+                expected_warning = "mixed_horizon_outcomes"
+        expected_robust = bool(accepted_horizons) and expected_warning is None and len(accepted_horizons) >= 2 and not rejected_horizons
+        if expected_robust:
+            expected_robust_families.append(family)
+        elif expected_warning is not None:
+            expected_warning_families.append(family)
+        assert consistency_by_family[family] == {
+            "family": family,
+            "horizons_present": [str(card["horizon"]) for card in ordered_cards],
+            "accepted_horizons": accepted_horizons,
+            "rejected_horizons": rejected_horizons,
+            "accepted_horizon_share": len(accepted_horizons) / len(ordered_cards),
+            "robust_across_horizons": expected_robust,
+            "consistency_warning": expected_warning,
+            "inconsistent_adjacent_pairs": inconsistent_pairs,
+        }
+    assert summary["forecast_scorecard_robust_families"] == expected_robust_families
+    assert summary["forecast_scorecard_consistency_warning_families"] == expected_warning_families
+    expected_leaderboard_rows: list[dict[str, object]] = []
+    for family, cards in sorted(family_cards.items()):
+        ordered_cards = sorted(cards, key=lambda item: int(item["horizon"]))
+        consistency_row = consistency_by_family[family]
+        recent_support_share = sum(1 for card in ordered_cards if bool(card["recency"]["sufficient_recent_rows"])) / len(ordered_cards)
+        future_journal_support_share = sum(1 for card in ordered_cards if bool(card["evidence"]["sufficient_future_journal_support"])) / len(ordered_cards)
+        warning_reasons = tuple(
+            sorted(
+                {
+                    str(reason)
+                    for reason in [
+                        consistency_row["consistency_warning"],
+                        *[card["recency"]["staleness_warning"] for card in ordered_cards],
+                        *[card["evidence"]["evidence_warning"] for card in ordered_cards],
+                    ]
+                    if reason
+                }
+            )
+        )
+        tier = "robust" if bool(consistency_row["robust_across_horizons"]) else ("warning" if warning_reasons else "mixed")
+        expected_leaderboard_rows.append(
+            {
+                "family": family,
+                "leaderboard_tier": tier,
+                "robust_across_horizons": bool(consistency_row["robust_across_horizons"]),
+                "accepted_horizon_share": consistency_row["accepted_horizon_share"],
+                "recent_support_horizon_share": recent_support_share,
+                "future_journal_support_horizon_share": future_journal_support_share,
+                "warning_signal_count": len(warning_reasons),
+                "warning_reasons": list(warning_reasons),
+                "mean_brier_improvement": round(
+                    sum(
+                        float(card["mean_baseline_brier"]) - float(card["mean_hybrid_brier"])
+                        for card in ordered_cards
+                    ) / len(ordered_cards),
+                    6,
+                ),
+                "mean_hybrid_net_pnl_bps": round(
+                    sum(float(card["mean_hybrid_net_pnl_bps"]) for card in ordered_cards) / len(ordered_cards),
+                    6,
+                ),
+            }
+        )
+    tier_order = {"robust": 0, "mixed": 1, "warning": 2}
+    expected_leaderboard_rows.sort(
+        key=lambda row: (
+            tier_order[str(row["leaderboard_tier"])],
+            -float(row["accepted_horizon_share"]),
+            -float(row["recent_support_horizon_share"]),
+            -float(row["future_journal_support_horizon_share"]),
+            -float(row["mean_brier_improvement"]),
+            -float(row["mean_hybrid_net_pnl_bps"]),
+            str(row["family"]),
+        )
+    )
+    assert summary["forecast_scorecard_family_leaderboard"] == expected_leaderboard_rows
+    assert summary["forecast_scorecard_top_robust_families"] == [
+        str(row["family"]) for row in expected_leaderboard_rows if str(row["leaderboard_tier"]) == "robust"
+    ]
+    expected_warning_rows = [row for row in expected_leaderboard_rows if str(row["leaderboard_tier"]) == "warning"]
+    expected_warning_rows.sort(
+        key=lambda row: (
+            -int(row["warning_signal_count"]),
+            float(row["accepted_horizon_share"]),
+            float(row["recent_support_horizon_share"]),
+            float(row["future_journal_support_horizon_share"]),
+            float(row["mean_brier_improvement"]),
+            float(row["mean_hybrid_net_pnl_bps"]),
+            str(row["family"]),
+        )
+    )
+    assert summary["forecast_scorecard_top_warning_prone_families"] == [str(row["family"]) for row in expected_warning_rows]
+    trend_rows = {row["family"]: row for row in summary["forecast_scorecard_family_trends"]}
+    assert set(trend_rows) == set(family_cards)
+    for family, leaderboard_row in {
+        row["family"]: row for row in summary["forecast_scorecard_family_leaderboard"]
+    }.items():
+        trend_row = trend_rows[family]
+        assert trend_row["full_history_horizon_count"] == len(family_cards[family])
+        assert trend_row["recent_history_horizon_count"] == len(family_cards[family])
+        assert trend_row["full_history_tier"] == leaderboard_row["leaderboard_tier"]
+        assert trend_row["recent_history_tier"] == leaderboard_row["leaderboard_tier"]
+        assert trend_row["full_history_robust_across_horizons"] == leaderboard_row["robust_across_horizons"]
+        assert trend_row["recent_history_robust_across_horizons"] == leaderboard_row["robust_across_horizons"]
+        assert trend_row["accepted_horizon_share_delta"] == 0.0
+        assert trend_row["warning_signal_count_delta"] == 0
+        assert trend_row["mean_brier_improvement_delta"] == 0.0
+        assert trend_row["mean_hybrid_net_pnl_bps_delta"] == 0.0
+        assert trend_row["trend_label"] == "stable"
+    assert summary["forecast_scorecard_top_improving_families"] == []
+    assert summary["forecast_scorecard_top_decaying_families"] == []
+    expected_market_by_family = {"negative_family": "m-neg", "positive_family": "m-pos"}
+    concentration_rows = {
+        row["family"]: row for row in summary["forecast_scorecard_family_concentration_drift"]
+    }
+    assert set(concentration_rows) == set(family_cards)
+    for family in family_cards:
+        concentration_row = concentration_rows[family]
+        assert concentration_row == {
+            "family": family,
+            "full_history_horizon_count": len(family_cards[family]),
+            "recent_history_horizon_count": len(family_cards[family]),
+            "full_history_market_ids": [expected_market_by_family[family]],
+            "recent_history_market_ids": [expected_market_by_family[family]],
+            "full_history_supported_market_count": 1,
+            "recent_history_supported_market_count": 1,
+            "supported_market_count_delta": 0,
+            "full_history_mean_dominant_market_share": 1.0,
+            "recent_history_mean_dominant_market_share": 1.0,
+            "dominant_market_share_delta": 0.0,
+            "full_history_dominance_warning_share": 1.0,
+            "recent_history_dominance_warning_share": 1.0,
+            "dominance_warning_share_delta": 0.0,
+            "concentration_trend_label": "stable",
+        }
+    assert summary["forecast_scorecard_top_broadening_families"] == []
+    assert summary["forecast_scorecard_top_narrowing_families"] == []
+    churn_rows = {
+        row["family"]: row for row in summary["forecast_scorecard_family_dominant_market_churn"]
+    }
+    assert set(churn_rows) == set(family_cards)
+    for family in family_cards:
+        churn_row = churn_rows[family]
+        assert churn_row == {
+            "family": family,
+            "full_history_horizon_count": len(family_cards[family]),
+            "recent_history_horizon_count": len(family_cards[family]),
+            "full_history_dominant_market_ids": [expected_market_by_family[family]],
+            "recent_history_dominant_market_ids": [expected_market_by_family[family]],
+            "full_history_primary_dominant_market": expected_market_by_family[family],
+            "recent_history_primary_dominant_market": expected_market_by_family[family],
+            "stable_core_market_ids": [expected_market_by_family[family]],
+            "dominant_market_overlap_count": 1,
+            "dominant_market_turnover_count": 0,
+            "dominant_market_overlap_share": 1.0,
+            "primary_dominant_market_changed": False,
+            "dominant_market_churn_label": "stable_core",
+        }
+    assert summary["forecast_scorecard_top_rotating_families"] == []
+    assert summary["forecast_scorecard_top_stable_core_families"] == [
+        str(row["family"]) for row in summary["forecast_scorecard_family_dominant_market_churn"]
+    ]
+    support_core_rows = {
+        row["family"]: row for row in summary["forecast_scorecard_family_support_core_overlap"]
+    }
+    assert set(support_core_rows) == set(family_cards)
+    for family in family_cards:
+        support_row = support_core_rows[family]
+        assert support_row == {
+            "family": family,
+            "full_history_horizon_count": len(family_cards[family]),
+            "recent_history_horizon_count": len(family_cards[family]),
+            "full_history_support_market_ids": [expected_market_by_family[family]],
+            "recent_history_support_market_ids": [expected_market_by_family[family]],
+            "stable_support_core_market_ids": [expected_market_by_family[family]],
+            "support_market_overlap_count": 1,
+            "support_market_turnover_count": 0,
+            "support_market_overlap_share": 1.0,
+            "dominant_market_changed_with_stable_support_core": False,
+            "support_core_overlap_label": "stable_support_core",
+        }
+    assert summary["forecast_scorecard_top_support_rotation_families"] == []
+    assert summary["forecast_scorecard_top_stable_support_core_families"] == [
+        str(row["family"]) for row in summary["forecast_scorecard_family_support_core_overlap"]
+    ]
+    support_basket_rows = {
+        row["family"]: row for row in summary["forecast_scorecard_family_support_basket_stability"]
+    }
+    assert set(support_basket_rows) == set(family_cards)
+    for family in family_cards:
+        support_basket_row = support_basket_rows[family]
+        assert support_basket_row == {
+            "family": family,
+            "full_history_horizon_count": len(family_cards[family]),
+            "recent_history_horizon_count": len(family_cards[family]),
+            "full_history_support_market_ids": [expected_market_by_family[family]],
+            "recent_history_support_market_ids": [expected_market_by_family[family]],
+            "stable_support_core_market_ids": [expected_market_by_family[family]],
+            "full_history_mean_dominant_market_share": 1.0,
+            "recent_history_mean_dominant_market_share": 1.0,
+            "dominant_market_share_delta": 0.0,
+            "full_history_dominance_warning_share": 1.0,
+            "recent_history_dominance_warning_share": 1.0,
+            "dominance_warning_share_delta": 0.0,
+            "dominant_market_changed_with_stable_support_core": False,
+            "support_basket_stability_label": "stable_support_balance",
+        }
+    assert summary["forecast_scorecard_top_weight_rotation_families"] == []
+    assert summary["forecast_scorecard_top_stable_balance_families"] == [
+        str(row["family"]) for row in summary["forecast_scorecard_family_support_basket_stability"]
+    ]
+    assert summary["forecast_scorecard_family_support_basket_balance_leaderboard"] == [
+        {
+            "family": str(row["family"]),
+            "support_basket_stability_label": "stable_support_balance",
+            "stable_support_core_size": 1,
+            "dominant_market_changed_with_stable_support_core": False,
+            "dominant_market_share_delta": 0.0,
+            "dominance_warning_share_delta": 0.0,
+            "balance_instability_score": 0.0,
+            "balance_leaderboard_tier": "stable_balance_leader",
+            "balance_leaderboard_rank": index + 1,
+        }
+        for index, row in enumerate(summary["forecast_scorecard_family_support_basket_stability"])
+    ]
+    assert summary["forecast_scorecard_family_support_basket_balance_contributors"] == [
+        {
+            "family": str(row["family"]),
+            "support_basket_stability_label": "stable_support_balance",
+            "balance_leaderboard_tier": "stable_balance_leader",
+            "balance_leaderboard_rank": index + 1,
+            "balance_instability_score": 0.0,
+            "support_rotation_instability_component": 0.0,
+            "dominant_share_instability_component": 0.0,
+            "dominance_warning_instability_component": 0.0,
+            "dominant_market_switch_instability_component": 0.0,
+            "balance_contributor_label": "stable_balance",
+        }
+        for index, row in enumerate(summary["forecast_scorecard_family_support_basket_stability"])
+    ]
+    assert summary["forecast_scorecard_family_support_basket_driver_concentration"] == [
+        {
+            "family": str(row["family"]),
+            "balance_contributor_label": "stable_balance",
+            "balance_leaderboard_tier": "stable_balance_leader",
+            "balance_leaderboard_rank": index + 1,
+            "balance_instability_score": 0.0,
+            "active_instability_driver_count": 0,
+            "primary_instability_driver": None,
+            "primary_instability_driver_score": None,
+            "primary_instability_driver_share": None,
+            "secondary_instability_driver": None,
+            "secondary_instability_driver_score": None,
+            "driver_concentration_gap": None,
+            "driver_concentration_label": "stable_balance",
+        }
+        for index, row in enumerate(summary["forecast_scorecard_family_support_basket_stability"])
+    ]
+    assert summary["forecast_scorecard_family_support_basket_driver_persistence"] == [
+        {
+            "family": str(row["family"]),
+            "balance_contributor_label": "stable_balance",
+            "driver_concentration_label": "stable_balance",
+            "balance_leaderboard_tier": "stable_balance_leader",
+            "balance_leaderboard_rank": index + 1,
+            "balance_instability_score": 0.0,
+            "active_instability_driver_count": 0,
+            "primary_instability_driver": None,
+            "primary_instability_driver_score": None,
+            "primary_instability_driver_share": None,
+            "secondary_instability_driver": None,
+            "secondary_instability_driver_score": None,
+            "driver_concentration_gap": None,
+            "driver_persistence_label": "persistent_stable_balance",
+        }
+        for index, row in enumerate(summary["forecast_scorecard_family_support_basket_stability"])
+    ]
+    assert summary["forecast_scorecard_family_support_basket_driver_switch_severity"] == [
+        {
+            "family": str(row["family"]),
+            "driver_persistence_label": "persistent_stable_balance",
+            "balance_contributor_label": "stable_balance",
+            "driver_concentration_label": "stable_balance",
+            "balance_leaderboard_tier": "stable_balance_leader",
+            "balance_leaderboard_rank": index + 1,
+            "balance_instability_score": 0.0,
+            "active_instability_driver_count": 0,
+            "primary_instability_driver": None,
+            "primary_instability_driver_share": None,
+            "secondary_instability_driver": None,
+            "driver_concentration_gap": None,
+            "driver_switching_pressure": None,
+            "switch_severity_score": None,
+            "switch_severity_label": "no_driver_switching",
+        }
+        for index, row in enumerate(summary["forecast_scorecard_family_support_basket_stability"])
+    ]
+    assert summary["forecast_scorecard_family_support_basket_driver_handoff"] == [
+        {
+            "family": str(row["family"]),
+            "switch_severity_label": "no_driver_switching",
+            "driver_persistence_label": "persistent_stable_balance",
+            "balance_contributor_label": "stable_balance",
+            "driver_concentration_label": "stable_balance",
+            "balance_leaderboard_tier": "stable_balance_leader",
+            "balance_leaderboard_rank": index + 1,
+            "active_instability_driver_count": 0,
+            "primary_instability_driver": None,
+            "primary_instability_driver_share": None,
+            "secondary_instability_driver": None,
+            "secondary_instability_driver_share": None,
+            "switch_severity_score": None,
+            "top_two_instability_driver_share": None,
+            "driver_handoff": None,
+            "driver_handoff_label": "no_driver_switching",
+        }
+        for index, row in enumerate(summary["forecast_scorecard_family_support_basket_stability"])
+    ]
+    assert summary["forecast_scorecard_family_support_basket_driver_handoff_pair_leaderboard"] == []
+    assert summary["forecast_scorecard_top_dominant_share_drift_families"] == []
+    assert summary["forecast_scorecard_top_dominance_warning_drift_families"] == []
+    assert summary["forecast_scorecard_top_mixed_driver_families"] == []
+    assert summary["forecast_scorecard_top_concentrated_driver_families"] == []
+    assert summary["forecast_scorecard_top_persistent_driver_families"] == []
+    assert summary["forecast_scorecard_top_driver_switching_families"] == []
+    assert summary["forecast_scorecard_top_severe_switch_families"] == []
+    assert summary["forecast_scorecard_top_mild_switch_families"] == []
+    assert summary["forecast_scorecard_top_clear_handoff_families"] == []
+    assert summary["forecast_scorecard_top_ambiguous_switch_families"] == []
+    assert summary["forecast_scorecard_top_recurring_clear_handoff_pairs"] == []
+    assert summary["forecast_scorecard_top_recurring_ambiguous_switch_pairs"] == []
+    assert summary["forecast_scorecard_top_severe_recurring_handoff_pairs"] == []
+    assert summary["forecast_scorecard_top_mild_recurring_handoff_pairs"] == []
+    assert summary["forecast_scorecard_skipped_market_slices"] == []
+    for card in summary["forecast_scorecards"]:
+        assert card["skipped_market_slices"] == []
+        assert card["recency"] == {
+            "recent_rows": card["rows"],
+            "legacy_rows": 0,
+            "recent_row_share": 1.0,
+            "sufficient_recent_rows": card["rows"] >= 3,
+            "staleness_warning": None,
+        }
+        assert card["evidence"] == {
+            "label_source_counts": {"future_journal": card["rows"]},
+            "primary_label_source": "future_journal",
+            "primary_label_source_share": 1.0,
+            "future_journal_rows": card["rows"],
+            "future_journal_share": 1.0,
+            "sufficient_future_journal_support": True,
+            "evidence_warning": None,
+        }
+        expected_rollups = []
+        if card["accepted"]:
+            expected_rollups = [
+                {
+                    "market_id": expected_market_by_family[card["family"]],
+                    "rows": card["rows"],
+                    "row_share": 1.0,
+                }
+            ]
+        assert card["market_rollups"] == expected_rollups
+    assert summary["forecast_scorecard_dominance_warning_segments"] == [
+        "negative_family@1",
+        "negative_family@2",
+        "positive_family@1",
+        "positive_family@2",
+    ]
+    assert summary["forecast_scorecard_skipped_slices"] == [
+        {"family": "negative_family", "horizon": "3", "rows": 2, "reason": "insufficient_rows"},
+        {"family": "positive_family", "horizon": "3", "rows": 2, "reason": "insufficient_rows"},
+    ]
+    assert len(summary["forecast_scorecard_accepted_segments"] + summary["forecast_scorecard_rejected_segments"]) == 4
+    assert summary["forecast_eval_primary_horizon"] == "2"
+    assert summary["forecast_eval"] is not None
+    assert summary["forecast_eval"]["accepted"] is True
+    assert summary["forecast_eval_by_horizon"] is not None
+    assert set(summary["forecast_eval_by_horizon"]) == {"1", "2"}
+    assert summary["forecast_eval_by_horizon"]["1"]["accepted"] is False
+    assert summary["forecast_eval_by_horizon"]["2"]["accepted"] is True
+    assert summary["forecast_eval"]["mean_hybrid_brier"] < summary["forecast_eval"]["mean_baseline_brier"]
+
+    artifact_path = config.artifacts_dir / "cycle-99.json"
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["forecast_dataset_rows"] == 18
+    assert payload["forecast_dataset_horizon_counts"] == {"1": 8, "2": 6, "3": 4}
+    assert payload["forecast_coverage_sparse_slices"] == [
+        {"family": "negative_family", "horizon": "3", "rows": 2},
+        {"family": "positive_family", "horizon": "3", "rows": 2},
+    ]
+    assert payload["forecast_scorecard_dominance_warning_segments"] == [
+        "negative_family@1",
+        "negative_family@2",
+        "positive_family@1",
+        "positive_family@2",
+    ]
+    assert payload["forecast_scorecard_market_rollup_segments"] == summary["forecast_scorecard_market_rollup_segments"]
+    assert payload["forecast_scorecard_recent_support_segments"] == summary["forecast_scorecard_recent_support_segments"]
+    assert payload["forecast_scorecard_stale_segments"] == []
+    assert payload["forecast_scorecard_future_journal_support_segments"] == summary["forecast_scorecard_future_journal_support_segments"]
+    assert payload["forecast_scorecard_evidence_warning_segments"] == []
+    assert payload["forecast_scorecard_robust_families"] == summary["forecast_scorecard_robust_families"]
+    assert payload["forecast_scorecard_consistency_warning_families"] == summary["forecast_scorecard_consistency_warning_families"]
+    assert payload["forecast_scorecard_family_consistency"] == summary["forecast_scorecard_family_consistency"]
+    assert payload["forecast_scorecard_family_leaderboard"] == summary["forecast_scorecard_family_leaderboard"]
+    assert payload["forecast_scorecard_family_trends"] == summary["forecast_scorecard_family_trends"]
+    assert payload["forecast_scorecard_family_concentration_drift"] == summary["forecast_scorecard_family_concentration_drift"]
+    assert payload["forecast_scorecard_family_dominant_market_churn"] == summary["forecast_scorecard_family_dominant_market_churn"]
+    assert payload["forecast_scorecard_family_support_core_overlap"] == summary["forecast_scorecard_family_support_core_overlap"]
+    assert payload["forecast_scorecard_family_support_basket_stability"] == summary["forecast_scorecard_family_support_basket_stability"]
+    assert payload["forecast_scorecard_family_support_basket_balance_leaderboard"] == summary["forecast_scorecard_family_support_basket_balance_leaderboard"]
+    assert payload["forecast_scorecard_family_support_basket_balance_contributors"] == summary["forecast_scorecard_family_support_basket_balance_contributors"]
+    assert payload["forecast_scorecard_family_support_basket_driver_concentration"] == summary["forecast_scorecard_family_support_basket_driver_concentration"]
+    assert payload["forecast_scorecard_family_support_basket_driver_persistence"] == summary["forecast_scorecard_family_support_basket_driver_persistence"]
+    assert payload["forecast_scorecard_family_support_basket_driver_switch_severity"] == summary["forecast_scorecard_family_support_basket_driver_switch_severity"]
+    assert payload["forecast_scorecard_family_support_basket_driver_handoff"] == summary["forecast_scorecard_family_support_basket_driver_handoff"]
+    assert payload["forecast_scorecard_family_support_basket_driver_handoff_pair_leaderboard"] == summary["forecast_scorecard_family_support_basket_driver_handoff_pair_leaderboard"]
+    assert payload["forecast_scorecard_top_robust_families"] == summary["forecast_scorecard_top_robust_families"]
+    assert payload["forecast_scorecard_top_warning_prone_families"] == summary["forecast_scorecard_top_warning_prone_families"]
+    assert payload["forecast_scorecard_top_improving_families"] == summary["forecast_scorecard_top_improving_families"]
+    assert payload["forecast_scorecard_top_decaying_families"] == summary["forecast_scorecard_top_decaying_families"]
+    assert payload["forecast_scorecard_top_broadening_families"] == summary["forecast_scorecard_top_broadening_families"]
+    assert payload["forecast_scorecard_top_narrowing_families"] == summary["forecast_scorecard_top_narrowing_families"]
+    assert payload["forecast_scorecard_top_rotating_families"] == summary["forecast_scorecard_top_rotating_families"]
+    assert payload["forecast_scorecard_top_stable_core_families"] == summary["forecast_scorecard_top_stable_core_families"]
+    assert payload["forecast_scorecard_top_support_rotation_families"] == summary["forecast_scorecard_top_support_rotation_families"]
+    assert payload["forecast_scorecard_top_stable_support_core_families"] == summary["forecast_scorecard_top_stable_support_core_families"]
+    assert payload["forecast_scorecard_top_weight_rotation_families"] == summary["forecast_scorecard_top_weight_rotation_families"]
+    assert payload["forecast_scorecard_top_stable_balance_families"] == summary["forecast_scorecard_top_stable_balance_families"]
+    assert payload["forecast_scorecard_top_dominant_share_drift_families"] == summary["forecast_scorecard_top_dominant_share_drift_families"]
+    assert payload["forecast_scorecard_top_dominance_warning_drift_families"] == summary["forecast_scorecard_top_dominance_warning_drift_families"]
+    assert payload["forecast_scorecard_top_mixed_driver_families"] == summary["forecast_scorecard_top_mixed_driver_families"]
+    assert payload["forecast_scorecard_top_concentrated_driver_families"] == summary["forecast_scorecard_top_concentrated_driver_families"]
+    assert payload["forecast_scorecard_top_persistent_driver_families"] == summary["forecast_scorecard_top_persistent_driver_families"]
+    assert payload["forecast_scorecard_top_driver_switching_families"] == summary["forecast_scorecard_top_driver_switching_families"]
+    assert payload["forecast_scorecard_top_severe_switch_families"] == summary["forecast_scorecard_top_severe_switch_families"]
+    assert payload["forecast_scorecard_top_mild_switch_families"] == summary["forecast_scorecard_top_mild_switch_families"]
+    assert payload["forecast_scorecard_top_clear_handoff_families"] == summary["forecast_scorecard_top_clear_handoff_families"]
+    assert payload["forecast_scorecard_top_ambiguous_switch_families"] == summary["forecast_scorecard_top_ambiguous_switch_families"]
+    assert payload["forecast_scorecard_top_recurring_clear_handoff_pairs"] == summary["forecast_scorecard_top_recurring_clear_handoff_pairs"]
+    assert payload["forecast_scorecard_top_recurring_ambiguous_switch_pairs"] == summary["forecast_scorecard_top_recurring_ambiguous_switch_pairs"]
+    assert payload["forecast_scorecard_top_severe_recurring_handoff_pairs"] == summary["forecast_scorecard_top_severe_recurring_handoff_pairs"]
+    assert payload["forecast_scorecard_top_mild_recurring_handoff_pairs"] == summary["forecast_scorecard_top_mild_recurring_handoff_pairs"]
+    assert payload["forecast_scorecard_skipped_market_slices"] == []
+    assert [
+        (
+            card["family"],
+            card["horizon"],
+            card["market_rollups"],
+            card["skipped_market_slices"],
+            card["recency"],
+            card["evidence"],
+        )
+        for card in payload["forecast_scorecards"]
+    ] == [
+        (
+            card["family"],
+            card["horizon"],
+            card["market_rollups"],
+            card["skipped_market_slices"],
+            card["recency"],
+            card["evidence"],
+        )
+        for card in summary["forecast_scorecards"]
+    ]
+    assert payload["forecast_eval_primary_horizon"] == "2"
+    assert payload["forecast_eval_by_horizon"]["1"]["accepted"] is False
 
 
 def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:
@@ -2016,9 +2664,13 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                     "selected_subset_improves_viability",
                     "full_bundle_partial_fill_worse",
                 ],
+                "structural_pair_comparison_reference_stress_leg_market_ids": ["m-thin"],
+                "structural_pair_comparison_reference_stress_driver_reasons": ["capacity_clipped"],
                 "structural_pair_depth_asymmetry_ratio": 1.0,
                 "structural_pair_resize_driver": "none",
                 "structural_pair_resize_driver_market_ids": [],
+                "structural_pair_stress_leg_market_ids": [],
+                "structural_pair_stress_driver_reasons": [],
                 "structural_pair_viability_status": "viable",
                 "structural_pair_viability_reasons": [],
                 "structural_leg_fill_assumptions": [
@@ -2082,6 +2734,14 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
     assert summary["structural_pair_composition_mode_counts"] == {"pair": 1}
     assert summary["structural_pair_selection_reason_counts"] == {"admissible_sub_basket": 1}
     assert summary["structural_pair_comparison_mode_counts"] == {"selected_subset_vs_full_bundle": 1}
+    assert summary["structural_pair_stress_driver_reason_counts"] == {}
+    assert summary["structural_pair_comparison_reason_counts"] == {
+        "full_bundle_partial_fill_worse": 1,
+        "selected_subset_improves_viability": 1,
+        "selected_subset_preserves_notional": 1,
+    }
+    assert summary["structural_pair_comparison_degraded_market_counts"] == {"m-thin": 1}
+    assert summary["structural_pair_comparison_reference_stress_driver_reason_counts"] == {"capacity_clipped": 1}
     assert summary["structural_opportunity_top_candidates"] == [
         {
             "row_id": "structural_exact_equivalent_monitor:m-rich",
@@ -2142,9 +2802,13 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
                 "selected_subset_improves_viability",
                 "full_bundle_partial_fill_worse",
             ],
+            "pair_comparison_reference_stress_leg_market_ids": ["m-thin"],
+            "pair_comparison_reference_stress_driver_reasons": ["capacity_clipped"],
             "pair_depth_asymmetry_ratio": 1.0,
             "pair_resize_driver": "none",
             "pair_resize_driver_market_ids": [],
+            "pair_stress_leg_market_ids": [],
+            "pair_stress_driver_reasons": [],
             "pair_viability_status": "viable",
             "pair_viability_reasons": [],
             "simulated_edge_bps": 889.24,

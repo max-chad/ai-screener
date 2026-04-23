@@ -31,6 +31,9 @@ from src.live.polymarket_executor import (
 from src.live.safe_adapter import LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
+from src.forecast.coverage import summarize_forecast_coverage
+from src.forecast.dataset import build_forecast_training_samples
+from src.forecast.scorecards import build_forecast_scorecards
 from src.semantics.dspy_cache import JsonFileDSPyCache
 from src.semantics.dspy_pipeline import DSPySemanticPipeline
 from src.signals.scanner import InefficiencyScanner
@@ -38,6 +41,7 @@ from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
 from src.validation.calibration import CalibrationConfig
 from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
+from src.validation.forecast_eval import evaluate_forecast_model
 
 
 @dataclass(slots=True, frozen=True)
@@ -537,10 +541,26 @@ def _build_hypotheses(
                     "structural_pair_comparison_reasons": ",".join(
                         str(token).strip() for token in row.get("structural_pair_comparison_reasons", []) if str(token).strip()
                     ),
+                    "structural_pair_comparison_reference_stress_leg_market_ids": ",".join(
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reference_stress_leg_market_ids", [])
+                        if str(token).strip()
+                    ),
+                    "structural_pair_comparison_reference_stress_driver_reasons": ",".join(
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                        if str(token).strip()
+                    ),
                     "structural_pair_depth_asymmetry_ratio": str(_safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0)),
                     "structural_pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
                     "structural_pair_resize_driver_market_ids": ",".join(
                         str(token).strip() for token in row.get("structural_pair_resize_driver_market_ids", []) if str(token).strip()
+                    ),
+                    "structural_pair_stress_leg_market_ids": ",".join(
+                        str(token).strip() for token in row.get("structural_pair_stress_leg_market_ids", []) if str(token).strip()
+                    ),
+                    "structural_pair_stress_driver_reasons": ",".join(
+                        str(token).strip() for token in row.get("structural_pair_stress_driver_reasons", []) if str(token).strip()
                     ),
                     "structural_pair_capacity_bottleneck_market_ids": ",".join(
                         str(token).strip() for token in row.get("structural_pair_capacity_bottleneck_market_ids", []) if str(token).strip()
@@ -925,6 +945,50 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
 
     save_guard_state(guard_path, guard_state)
 
+    historical_forecast_horizons = (1, 2, 3)
+    historical_forecast_samples = build_forecast_training_samples(
+        [entry for entry in storage.list_decision_journal() if entry.cycle_id != record.cycle_id],
+        current_scan_rows=[],
+        horizons=historical_forecast_horizons,
+        include_current_scan_fallback=False,
+    )
+    forecast_coverage_summary = summarize_forecast_coverage(
+        historical_forecast_samples,
+        min_rows_per_family_horizon=3,
+        concentration_threshold=0.7,
+    )
+    forecast_min_train_size = max(4, int(_safe_float(config.feedback_min_samples, 3.0)) * 2)
+    forecast_scorecard_summary = build_forecast_scorecards(
+        historical_forecast_samples,
+        min_rows_per_slice=3,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+    )
+    forecast_eval_by_horizon: dict[str, dict[str, object]] = {}
+    for horizon in historical_forecast_horizons:
+        horizon_samples = [sample for sample in historical_forecast_samples if sample.horizon == horizon]
+        if len(horizon_samples) <= forecast_min_train_size:
+            continue
+        forecast_eval_by_horizon[str(horizon)] = asdict(
+            evaluate_forecast_model(
+                list(horizon_samples),
+                min_train_size=forecast_min_train_size,
+                n_splits=3,
+                cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+            )
+        )
+    forecast_eval_primary_horizon = None
+    forecast_eval = None
+    for horizon_key in sorted(forecast_eval_by_horizon, key=int):
+        if bool(forecast_eval_by_horizon[horizon_key].get("accepted", False)):
+            forecast_eval_primary_horizon = horizon_key
+            forecast_eval = forecast_eval_by_horizon[horizon_key]
+            break
+    if forecast_eval is None and forecast_eval_by_horizon:
+        forecast_eval_primary_horizon = sorted(forecast_eval_by_horizon, key=int)[0]
+        forecast_eval = forecast_eval_by_horizon[forecast_eval_primary_horizon]
+
     report = build_daily_operator_report(
         metrics=[],
         decision_journal_entries=storage.list_decision_journal(),
@@ -1152,6 +1216,90 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 }
             )
         },
+        "structural_pair_stress_driver_reason_counts": {
+            reason: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and reason in {
+                    str(token).strip()
+                    for token in row.get("structural_pair_stress_driver_reasons", [])
+                    if str(token).strip()
+                }
+            )
+            for reason in sorted(
+                {
+                    str(token).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    for token in row.get("structural_pair_stress_driver_reasons", [])
+                    if str(token).strip()
+                }
+            )
+        },
+        "structural_pair_comparison_reason_counts": {
+            reason: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and reason in {
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_reasons", [])
+                    if str(token).strip()
+                }
+            )
+            for reason in sorted(
+                {
+                    str(token).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    for token in row.get("structural_pair_comparison_reasons", [])
+                    if str(token).strip()
+                }
+            )
+        },
+        "structural_pair_comparison_degraded_market_counts": {
+            market_id: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and market_id in {
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_degraded_market_ids", [])
+                    if str(token).strip()
+                }
+            )
+            for market_id in sorted(
+                {
+                    str(token).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    for token in row.get("structural_pair_comparison_degraded_market_ids", [])
+                    if str(token).strip()
+                }
+            )
+        },
+        "structural_pair_comparison_reference_stress_driver_reason_counts": {
+            reason: sum(
+                1
+                for row in scanned
+                if bool(row.get("monitor_only", False))
+                and reason in {
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                    if str(token).strip()
+                }
+            )
+            for reason in sorted(
+                {
+                    str(token).strip()
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                    if str(token).strip()
+                }
+            )
+        },
         "structural_opportunity_max_score": max(
             [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
             default=0.0,
@@ -1262,11 +1410,31 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     for token in row.get("structural_pair_comparison_reasons", [])
                     if str(token).strip()
                 ],
+                "pair_comparison_reference_stress_leg_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_reference_stress_leg_market_ids", [])
+                    if str(token).strip()
+                ],
+                "pair_comparison_reference_stress_driver_reasons": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                    if str(token).strip()
+                ],
                 "pair_depth_asymmetry_ratio": _safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
                 "pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
                 "pair_resize_driver_market_ids": [
                     str(token).strip()
                     for token in row.get("structural_pair_resize_driver_market_ids", [])
+                    if str(token).strip()
+                ],
+                "pair_stress_leg_market_ids": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_stress_leg_market_ids", [])
+                    if str(token).strip()
+                ],
+                "pair_stress_driver_reasons": [
+                    str(token).strip()
+                    for token in row.get("structural_pair_stress_driver_reasons", [])
                     if str(token).strip()
                 ],
                 "pair_capacity_bottleneck_market_ids": [
@@ -1355,6 +1523,566 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             )
         },
         "calibration_report": asdict(record.calibration_report) if record.calibration_report is not None else None,
+        "forecast_dataset_rows": len(historical_forecast_samples),
+        "forecast_dataset_family_counts": {
+            family: sum(1 for sample in historical_forecast_samples if sample.feature_vector.family == family)
+            for family in sorted({sample.feature_vector.family for sample in historical_forecast_samples})
+        },
+        "forecast_dataset_horizon_counts": {
+            str(horizon): sum(1 for sample in historical_forecast_samples if sample.horizon == horizon)
+            for horizon in sorted({sample.horizon for sample in historical_forecast_samples})
+        },
+        "forecast_dataset_label_source_counts": {
+            source: sum(1 for sample in historical_forecast_samples if sample.label_source == source)
+            for source in sorted({sample.label_source for sample in historical_forecast_samples})
+        },
+        "forecast_coverage_family_horizon_counts": {
+            family: dict(counts)
+            for family, counts in forecast_coverage_summary.family_horizon_counts.items()
+        },
+        "forecast_coverage_market_counts": dict(forecast_coverage_summary.market_counts),
+        "forecast_coverage_sparse_slices": [
+            {"family": slice_.family, "horizon": str(slice_.horizon), "rows": slice_.rows}
+            for slice_ in forecast_coverage_summary.sparse_family_horizon_slices
+        ],
+        "forecast_coverage_warning_codes": list(forecast_coverage_summary.warning_codes),
+        "forecast_coverage_dominant_family": forecast_coverage_summary.dominant_family,
+        "forecast_coverage_dominant_family_share": round(forecast_coverage_summary.dominant_family_share, 6),
+        "forecast_coverage_dominant_market": forecast_coverage_summary.dominant_market,
+        "forecast_coverage_dominant_market_share": round(forecast_coverage_summary.dominant_market_share, 6),
+        "forecast_scorecards": [
+            {
+                "family": scorecard.family,
+                "horizon": str(scorecard.horizon),
+                "rows": scorecard.rows,
+                "accepted": scorecard.evaluation.accepted,
+                "market_counts": dict(scorecard.market_counts),
+                "dominant_market": scorecard.dominant_market,
+                "dominant_market_share": round(scorecard.dominant_market_share, 6),
+                "dominance_warning": scorecard.dominance_warning,
+                "recency": {
+                    "recent_rows": scorecard.recency.recent_rows,
+                    "legacy_rows": scorecard.recency.legacy_rows,
+                    "recent_row_share": round(scorecard.recency.recent_row_share, 6),
+                    "sufficient_recent_rows": scorecard.recency.sufficient_recent_rows,
+                    "staleness_warning": scorecard.recency.staleness_warning,
+                },
+                "evidence": {
+                    "label_source_counts": dict(scorecard.evidence.label_source_counts),
+                    "primary_label_source": scorecard.evidence.primary_label_source,
+                    "primary_label_source_share": round(scorecard.evidence.primary_label_source_share, 6),
+                    "future_journal_rows": scorecard.evidence.future_journal_rows,
+                    "future_journal_share": round(scorecard.evidence.future_journal_share, 6),
+                    "sufficient_future_journal_support": scorecard.evidence.sufficient_future_journal_support,
+                    "evidence_warning": scorecard.evidence.evidence_warning,
+                },
+                "market_rollups": [
+                    {
+                        "market_id": rollup.market_id,
+                        "rows": rollup.rows,
+                        "row_share": round(rollup.row_share, 6),
+                    }
+                    for rollup in scorecard.market_rollups
+                ],
+                "skipped_market_slices": [
+                    {
+                        "market_id": skipped.market_id,
+                        "rows": skipped.rows,
+                        "reason": skipped.reason,
+                    }
+                    for skipped in scorecard.skipped_market_slices
+                ],
+                "mean_baseline_brier": scorecard.evaluation.mean_baseline_brier,
+                "mean_hybrid_brier": scorecard.evaluation.mean_hybrid_brier,
+                "mean_baseline_log_loss": scorecard.evaluation.mean_baseline_log_loss,
+                "mean_hybrid_log_loss": scorecard.evaluation.mean_hybrid_log_loss,
+                "mean_baseline_net_pnl_bps": scorecard.evaluation.mean_baseline_net_pnl_bps,
+                "mean_hybrid_net_pnl_bps": scorecard.evaluation.mean_hybrid_net_pnl_bps,
+            }
+            for scorecard in forecast_scorecard_summary.scorecards
+        ],
+        "forecast_scorecard_accepted_segments": list(forecast_scorecard_summary.accepted_segment_keys),
+        "forecast_scorecard_rejected_segments": list(forecast_scorecard_summary.rejected_segment_keys),
+        "forecast_scorecard_dominance_warning_segments": list(forecast_scorecard_summary.dominance_warning_segments),
+        "forecast_scorecard_market_rollup_segments": list(forecast_scorecard_summary.market_rollup_segments),
+        "forecast_scorecard_recent_support_segments": list(forecast_scorecard_summary.recent_support_segments),
+        "forecast_scorecard_stale_segments": list(forecast_scorecard_summary.stale_segments),
+        "forecast_scorecard_future_journal_support_segments": list(forecast_scorecard_summary.future_journal_support_segments),
+        "forecast_scorecard_evidence_warning_segments": list(forecast_scorecard_summary.evidence_warning_segments),
+        "forecast_scorecard_family_consistency": [
+            {
+                "family": row.family,
+                "horizons_present": [str(horizon) for horizon in row.horizons_present],
+                "accepted_horizons": [str(horizon) for horizon in row.accepted_horizons],
+                "rejected_horizons": [str(horizon) for horizon in row.rejected_horizons],
+                "accepted_horizon_share": round(row.accepted_horizon_share, 6),
+                "robust_across_horizons": row.robust_across_horizons,
+                "consistency_warning": row.consistency_warning,
+                "inconsistent_adjacent_pairs": list(row.inconsistent_adjacent_pairs),
+            }
+            for row in forecast_scorecard_summary.family_consistency
+        ],
+        "forecast_scorecard_family_leaderboard": [
+            {
+                "family": row.family,
+                "leaderboard_tier": row.leaderboard_tier,
+                "robust_across_horizons": row.robust_across_horizons,
+                "accepted_horizon_share": round(row.accepted_horizon_share, 6),
+                "recent_support_horizon_share": round(row.recent_support_horizon_share, 6),
+                "future_journal_support_horizon_share": round(row.future_journal_support_horizon_share, 6),
+                "warning_signal_count": row.warning_signal_count,
+                "warning_reasons": list(row.warning_reasons),
+                "mean_brier_improvement": round(row.mean_brier_improvement, 6),
+                "mean_hybrid_net_pnl_bps": round(row.mean_hybrid_net_pnl_bps, 6),
+            }
+            for row in forecast_scorecard_summary.family_leaderboard
+        ],
+        "forecast_scorecard_family_trends": [
+            {
+                "family": row.family,
+                "full_history_horizon_count": row.full_history_horizon_count,
+                "recent_history_horizon_count": row.recent_history_horizon_count,
+                "full_history_tier": row.full_history_tier,
+                "recent_history_tier": row.recent_history_tier,
+                "full_history_robust_across_horizons": row.full_history_robust_across_horizons,
+                "recent_history_robust_across_horizons": row.recent_history_robust_across_horizons,
+                "full_history_accepted_horizon_share": round(row.full_history_accepted_horizon_share, 6),
+                "recent_history_accepted_horizon_share": (
+                    round(row.recent_history_accepted_horizon_share, 6)
+                    if row.recent_history_accepted_horizon_share is not None
+                    else None
+                ),
+                "accepted_horizon_share_delta": (
+                    round(row.accepted_horizon_share_delta, 6)
+                    if row.accepted_horizon_share_delta is not None
+                    else None
+                ),
+                "full_history_warning_signal_count": row.full_history_warning_signal_count,
+                "recent_history_warning_signal_count": row.recent_history_warning_signal_count,
+                "warning_signal_count_delta": row.warning_signal_count_delta,
+                "full_history_mean_brier_improvement": round(row.full_history_mean_brier_improvement, 6),
+                "recent_history_mean_brier_improvement": (
+                    round(row.recent_history_mean_brier_improvement, 6)
+                    if row.recent_history_mean_brier_improvement is not None
+                    else None
+                ),
+                "mean_brier_improvement_delta": (
+                    round(row.mean_brier_improvement_delta, 6)
+                    if row.mean_brier_improvement_delta is not None
+                    else None
+                ),
+                "full_history_mean_hybrid_net_pnl_bps": round(row.full_history_mean_hybrid_net_pnl_bps, 6),
+                "recent_history_mean_hybrid_net_pnl_bps": (
+                    round(row.recent_history_mean_hybrid_net_pnl_bps, 6)
+                    if row.recent_history_mean_hybrid_net_pnl_bps is not None
+                    else None
+                ),
+                "mean_hybrid_net_pnl_bps_delta": (
+                    round(row.mean_hybrid_net_pnl_bps_delta, 6)
+                    if row.mean_hybrid_net_pnl_bps_delta is not None
+                    else None
+                ),
+                "trend_label": row.trend_label,
+            }
+            for row in forecast_scorecard_summary.family_trends
+        ],
+        "forecast_scorecard_family_concentration_drift": [
+            {
+                "family": row.family,
+                "full_history_horizon_count": row.full_history_horizon_count,
+                "recent_history_horizon_count": row.recent_history_horizon_count,
+                "full_history_market_ids": list(row.full_history_market_ids),
+                "recent_history_market_ids": list(row.recent_history_market_ids),
+                "full_history_supported_market_count": row.full_history_supported_market_count,
+                "recent_history_supported_market_count": row.recent_history_supported_market_count,
+                "supported_market_count_delta": row.supported_market_count_delta,
+                "full_history_mean_dominant_market_share": round(row.full_history_mean_dominant_market_share, 6),
+                "recent_history_mean_dominant_market_share": (
+                    round(row.recent_history_mean_dominant_market_share, 6)
+                    if row.recent_history_mean_dominant_market_share is not None
+                    else None
+                ),
+                "dominant_market_share_delta": (
+                    round(row.dominant_market_share_delta, 6)
+                    if row.dominant_market_share_delta is not None
+                    else None
+                ),
+                "full_history_dominance_warning_share": round(row.full_history_dominance_warning_share, 6),
+                "recent_history_dominance_warning_share": (
+                    round(row.recent_history_dominance_warning_share, 6)
+                    if row.recent_history_dominance_warning_share is not None
+                    else None
+                ),
+                "dominance_warning_share_delta": (
+                    round(row.dominance_warning_share_delta, 6)
+                    if row.dominance_warning_share_delta is not None
+                    else None
+                ),
+                "concentration_trend_label": row.concentration_trend_label,
+            }
+            for row in forecast_scorecard_summary.family_concentration_drift
+        ],
+        "forecast_scorecard_family_dominant_market_churn": [
+            {
+                "family": row.family,
+                "full_history_horizon_count": row.full_history_horizon_count,
+                "recent_history_horizon_count": row.recent_history_horizon_count,
+                "full_history_dominant_market_ids": list(row.full_history_dominant_market_ids),
+                "recent_history_dominant_market_ids": list(row.recent_history_dominant_market_ids),
+                "full_history_primary_dominant_market": row.full_history_primary_dominant_market,
+                "recent_history_primary_dominant_market": row.recent_history_primary_dominant_market,
+                "stable_core_market_ids": list(row.stable_core_market_ids),
+                "dominant_market_overlap_count": row.dominant_market_overlap_count,
+                "dominant_market_turnover_count": row.dominant_market_turnover_count,
+                "dominant_market_overlap_share": (
+                    round(row.dominant_market_overlap_share, 6)
+                    if row.dominant_market_overlap_share is not None
+                    else None
+                ),
+                "primary_dominant_market_changed": row.primary_dominant_market_changed,
+                "dominant_market_churn_label": row.dominant_market_churn_label,
+            }
+            for row in forecast_scorecard_summary.family_dominant_market_churn
+        ],
+        "forecast_scorecard_family_support_core_overlap": [
+            {
+                "family": row.family,
+                "full_history_horizon_count": row.full_history_horizon_count,
+                "recent_history_horizon_count": row.recent_history_horizon_count,
+                "full_history_support_market_ids": list(row.full_history_support_market_ids),
+                "recent_history_support_market_ids": list(row.recent_history_support_market_ids),
+                "stable_support_core_market_ids": list(row.stable_support_core_market_ids),
+                "support_market_overlap_count": row.support_market_overlap_count,
+                "support_market_turnover_count": row.support_market_turnover_count,
+                "support_market_overlap_share": (
+                    round(row.support_market_overlap_share, 6)
+                    if row.support_market_overlap_share is not None
+                    else None
+                ),
+                "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
+                "support_core_overlap_label": row.support_core_overlap_label,
+            }
+            for row in forecast_scorecard_summary.family_support_core_overlap
+        ],
+        "forecast_scorecard_family_support_basket_stability": [
+            {
+                "family": row.family,
+                "full_history_horizon_count": row.full_history_horizon_count,
+                "recent_history_horizon_count": row.recent_history_horizon_count,
+                "full_history_support_market_ids": list(row.full_history_support_market_ids),
+                "recent_history_support_market_ids": list(row.recent_history_support_market_ids),
+                "stable_support_core_market_ids": list(row.stable_support_core_market_ids),
+                "full_history_mean_dominant_market_share": round(row.full_history_mean_dominant_market_share, 6),
+                "recent_history_mean_dominant_market_share": (
+                    round(row.recent_history_mean_dominant_market_share, 6)
+                    if row.recent_history_mean_dominant_market_share is not None
+                    else None
+                ),
+                "dominant_market_share_delta": (
+                    round(row.dominant_market_share_delta, 6)
+                    if row.dominant_market_share_delta is not None
+                    else None
+                ),
+                "full_history_dominance_warning_share": round(row.full_history_dominance_warning_share, 6),
+                "recent_history_dominance_warning_share": (
+                    round(row.recent_history_dominance_warning_share, 6)
+                    if row.recent_history_dominance_warning_share is not None
+                    else None
+                ),
+                "dominance_warning_share_delta": (
+                    round(row.dominance_warning_share_delta, 6)
+                    if row.dominance_warning_share_delta is not None
+                    else None
+                ),
+                "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
+                "support_basket_stability_label": row.support_basket_stability_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_stability
+        ],
+        "forecast_scorecard_family_support_basket_balance_leaderboard": [
+            {
+                "family": row.family,
+                "support_basket_stability_label": row.support_basket_stability_label,
+                "stable_support_core_size": row.stable_support_core_size,
+                "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
+                "dominant_market_share_delta": (
+                    round(row.dominant_market_share_delta, 6)
+                    if row.dominant_market_share_delta is not None
+                    else None
+                ),
+                "dominance_warning_share_delta": (
+                    round(row.dominance_warning_share_delta, 6)
+                    if row.dominance_warning_share_delta is not None
+                    else None
+                ),
+                "balance_instability_score": (
+                    round(row.balance_instability_score, 6)
+                    if row.balance_instability_score is not None
+                    else None
+                ),
+                "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                "balance_leaderboard_rank": row.balance_leaderboard_rank,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_balance_leaderboard
+        ],
+        "forecast_scorecard_family_support_basket_balance_contributors": [
+            {
+                "family": row.family,
+                "support_basket_stability_label": row.support_basket_stability_label,
+                "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                "balance_instability_score": (
+                    round(row.balance_instability_score, 6)
+                    if row.balance_instability_score is not None
+                    else None
+                ),
+                "support_rotation_instability_component": (
+                    round(row.support_rotation_instability_component, 6)
+                    if row.support_rotation_instability_component is not None
+                    else None
+                ),
+                "dominant_share_instability_component": (
+                    round(row.dominant_share_instability_component, 6)
+                    if row.dominant_share_instability_component is not None
+                    else None
+                ),
+                "dominance_warning_instability_component": (
+                    round(row.dominance_warning_instability_component, 6)
+                    if row.dominance_warning_instability_component is not None
+                    else None
+                ),
+                "dominant_market_switch_instability_component": (
+                    round(row.dominant_market_switch_instability_component, 6)
+                    if row.dominant_market_switch_instability_component is not None
+                    else None
+                ),
+                "balance_contributor_label": row.balance_contributor_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_balance_contributors
+        ],
+        "forecast_scorecard_family_support_basket_driver_concentration": [
+            {
+                "family": row.family,
+                "balance_contributor_label": row.balance_contributor_label,
+                "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                "balance_instability_score": (
+                    round(row.balance_instability_score, 6)
+                    if row.balance_instability_score is not None
+                    else None
+                ),
+                "active_instability_driver_count": row.active_instability_driver_count,
+                "primary_instability_driver": row.primary_instability_driver,
+                "primary_instability_driver_score": (
+                    round(row.primary_instability_driver_score, 6)
+                    if row.primary_instability_driver_score is not None
+                    else None
+                ),
+                "primary_instability_driver_share": (
+                    round(row.primary_instability_driver_share, 6)
+                    if row.primary_instability_driver_share is not None
+                    else None
+                ),
+                "secondary_instability_driver": row.secondary_instability_driver,
+                "secondary_instability_driver_score": (
+                    round(row.secondary_instability_driver_score, 6)
+                    if row.secondary_instability_driver_score is not None
+                    else None
+                ),
+                "driver_concentration_gap": (
+                    round(row.driver_concentration_gap, 6)
+                    if row.driver_concentration_gap is not None
+                    else None
+                ),
+                "driver_concentration_label": row.driver_concentration_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_driver_concentration
+        ],
+        "forecast_scorecard_family_support_basket_driver_persistence": [
+            {
+                "family": row.family,
+                "balance_contributor_label": row.balance_contributor_label,
+                "driver_concentration_label": row.driver_concentration_label,
+                "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                "balance_instability_score": (
+                    round(row.balance_instability_score, 6)
+                    if row.balance_instability_score is not None
+                    else None
+                ),
+                "active_instability_driver_count": row.active_instability_driver_count,
+                "primary_instability_driver": row.primary_instability_driver,
+                "primary_instability_driver_score": (
+                    round(row.primary_instability_driver_score, 6)
+                    if row.primary_instability_driver_score is not None
+                    else None
+                ),
+                "primary_instability_driver_share": (
+                    round(row.primary_instability_driver_share, 6)
+                    if row.primary_instability_driver_share is not None
+                    else None
+                ),
+                "secondary_instability_driver": row.secondary_instability_driver,
+                "secondary_instability_driver_score": (
+                    round(row.secondary_instability_driver_score, 6)
+                    if row.secondary_instability_driver_score is not None
+                    else None
+                ),
+                "driver_concentration_gap": (
+                    round(row.driver_concentration_gap, 6)
+                    if row.driver_concentration_gap is not None
+                    else None
+                ),
+                "driver_persistence_label": row.driver_persistence_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_driver_persistence
+        ],
+        "forecast_scorecard_family_support_basket_driver_switch_severity": [
+            {
+                "family": row.family,
+                "driver_persistence_label": row.driver_persistence_label,
+                "balance_contributor_label": row.balance_contributor_label,
+                "driver_concentration_label": row.driver_concentration_label,
+                "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                "balance_instability_score": (
+                    round(row.balance_instability_score, 6)
+                    if row.balance_instability_score is not None
+                    else None
+                ),
+                "active_instability_driver_count": row.active_instability_driver_count,
+                "primary_instability_driver": row.primary_instability_driver,
+                "primary_instability_driver_share": (
+                    round(row.primary_instability_driver_share, 6)
+                    if row.primary_instability_driver_share is not None
+                    else None
+                ),
+                "secondary_instability_driver": row.secondary_instability_driver,
+                "driver_concentration_gap": (
+                    round(row.driver_concentration_gap, 6)
+                    if row.driver_concentration_gap is not None
+                    else None
+                ),
+                "driver_switching_pressure": (
+                    round(row.driver_switching_pressure, 6)
+                    if row.driver_switching_pressure is not None
+                    else None
+                ),
+                "switch_severity_score": (
+                    round(row.switch_severity_score, 6)
+                    if row.switch_severity_score is not None
+                    else None
+                ),
+                "switch_severity_label": row.switch_severity_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_driver_switch_severity
+        ],
+        "forecast_scorecard_family_support_basket_driver_handoff": [
+            {
+                "family": row.family,
+                "switch_severity_label": row.switch_severity_label,
+                "driver_persistence_label": row.driver_persistence_label,
+                "balance_contributor_label": row.balance_contributor_label,
+                "driver_concentration_label": row.driver_concentration_label,
+                "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                "active_instability_driver_count": row.active_instability_driver_count,
+                "primary_instability_driver": row.primary_instability_driver,
+                "primary_instability_driver_share": (
+                    round(row.primary_instability_driver_share, 6)
+                    if row.primary_instability_driver_share is not None
+                    else None
+                ),
+                "secondary_instability_driver": row.secondary_instability_driver,
+                "secondary_instability_driver_share": (
+                    round(row.secondary_instability_driver_share, 6)
+                    if row.secondary_instability_driver_share is not None
+                    else None
+                ),
+                "switch_severity_score": (
+                    round(row.switch_severity_score, 6)
+                    if row.switch_severity_score is not None
+                    else None
+                ),
+                "top_two_instability_driver_share": (
+                    round(row.top_two_instability_driver_share, 6)
+                    if row.top_two_instability_driver_share is not None
+                    else None
+                ),
+                "driver_handoff": row.driver_handoff,
+                "driver_handoff_label": row.driver_handoff_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_driver_handoff
+        ],
+        "forecast_scorecard_family_support_basket_driver_handoff_pair_leaderboard": [
+            {
+                "driver_handoff": row.driver_handoff,
+                "families": list(row.families),
+                "handoff_pair_rank": row.handoff_pair_rank,
+                "family_count": row.family_count,
+                "clear_handoff_family_count": row.clear_handoff_family_count,
+                "ambiguous_switch_family_count": row.ambiguous_switch_family_count,
+                "severe_switch_family_count": row.severe_switch_family_count,
+                "mild_switch_family_count": row.mild_switch_family_count,
+                "severe_switch_share": round(row.severe_switch_share, 6),
+                "mild_switch_share": round(row.mild_switch_share, 6),
+                "mean_switch_severity_score": round(row.mean_switch_severity_score, 6),
+                "mean_top_two_instability_driver_share": round(row.mean_top_two_instability_driver_share, 6),
+                "handoff_pair_label": row.handoff_pair_label,
+                "switch_severity_mix_label": row.switch_severity_mix_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_driver_handoff_pair_leaderboard
+        ],
+        "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
+        "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
+        "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
+        "forecast_scorecard_top_warning_prone_families": list(forecast_scorecard_summary.top_warning_prone_families),
+        "forecast_scorecard_top_improving_families": list(forecast_scorecard_summary.top_improving_families),
+        "forecast_scorecard_top_decaying_families": list(forecast_scorecard_summary.top_decaying_families),
+        "forecast_scorecard_top_broadening_families": list(forecast_scorecard_summary.top_broadening_families),
+        "forecast_scorecard_top_narrowing_families": list(forecast_scorecard_summary.top_narrowing_families),
+        "forecast_scorecard_top_rotating_families": list(forecast_scorecard_summary.top_rotating_families),
+        "forecast_scorecard_top_stable_core_families": list(forecast_scorecard_summary.top_stable_core_families),
+        "forecast_scorecard_top_support_rotation_families": list(forecast_scorecard_summary.top_support_rotation_families),
+        "forecast_scorecard_top_stable_support_core_families": list(forecast_scorecard_summary.top_stable_support_core_families),
+        "forecast_scorecard_top_weight_rotation_families": list(forecast_scorecard_summary.top_weight_rotation_families),
+        "forecast_scorecard_top_stable_balance_families": list(forecast_scorecard_summary.top_stable_balance_families),
+        "forecast_scorecard_top_dominant_share_drift_families": list(forecast_scorecard_summary.top_dominant_share_drift_families),
+        "forecast_scorecard_top_dominance_warning_drift_families": list(forecast_scorecard_summary.top_dominance_warning_drift_families),
+        "forecast_scorecard_top_mixed_driver_families": list(forecast_scorecard_summary.top_mixed_driver_families),
+        "forecast_scorecard_top_concentrated_driver_families": list(forecast_scorecard_summary.top_concentrated_driver_families),
+        "forecast_scorecard_top_persistent_driver_families": list(forecast_scorecard_summary.top_persistent_driver_families),
+        "forecast_scorecard_top_driver_switching_families": list(forecast_scorecard_summary.top_driver_switching_families),
+        "forecast_scorecard_top_severe_switch_families": list(forecast_scorecard_summary.top_severe_switch_families),
+        "forecast_scorecard_top_mild_switch_families": list(forecast_scorecard_summary.top_mild_switch_families),
+        "forecast_scorecard_top_clear_handoff_families": list(forecast_scorecard_summary.top_clear_handoff_families),
+        "forecast_scorecard_top_ambiguous_switch_families": list(forecast_scorecard_summary.top_ambiguous_switch_families),
+        "forecast_scorecard_top_recurring_clear_handoff_pairs": list(forecast_scorecard_summary.top_recurring_clear_handoff_pairs),
+        "forecast_scorecard_top_recurring_ambiguous_switch_pairs": list(forecast_scorecard_summary.top_recurring_ambiguous_switch_pairs),
+        "forecast_scorecard_top_severe_recurring_handoff_pairs": list(forecast_scorecard_summary.top_severe_recurring_handoff_pairs),
+        "forecast_scorecard_top_mild_recurring_handoff_pairs": list(forecast_scorecard_summary.top_mild_recurring_handoff_pairs),
+        "forecast_scorecard_skipped_slices": [
+            {
+                "family": skipped.family,
+                "horizon": str(skipped.horizon),
+                "rows": skipped.rows,
+                "reason": skipped.reason,
+            }
+            for skipped in forecast_scorecard_summary.skipped_slices
+        ],
+        "forecast_scorecard_skipped_market_slices": [
+            {
+                "family": skipped.family,
+                "horizon": str(skipped.horizon),
+                "market_id": skipped.market_id,
+                "rows": skipped.rows,
+                "reason": skipped.reason,
+            }
+            for skipped in forecast_scorecard_summary.skipped_market_slices
+        ],
+        "forecast_eval_primary_horizon": forecast_eval_primary_horizon,
+        "forecast_eval": forecast_eval,
+        "forecast_eval_by_horizon": forecast_eval_by_horizon or None,
         "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
         "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
         "live_block_reason_counts": {
