@@ -191,6 +191,7 @@ Completed increments already merged into the active semantic-foundation PR branc
 - structural pair scaffolding,
 - structural pair object normalization,
 - structural pair viability scoring,
+- directional `subset` / `superset` relation typing plus structural subset/superset monitor rows derived from deterministic strictness comparisons,
 - deterministic structural fill simulation stub,
 - depth-aware structural arb assessment telemetry via `src/strategies/structural_arb_monitor.py`,
 - parsed bid/ask order-book ladders plus VWAP-style leg fill telemetry (`levels_consumed`, `filled_notional`, `unfilled_notional`),
@@ -213,7 +214,7 @@ Completed increments already merged into the active semantic-foundation PR branc
 Important implementation note:
 - The current structural relation taxonomy is intentionally more execution-oriented than the original high-level wave text.
 - In practice the repo now uses `complementary_action` and `comparator_split` in addition to `exact_equivalent`, `near_equivalent`, `threshold_ladder`, and `timeframe_ladder`.
-- `subset` / `superset` remain open design choices rather than completed deterministic relation types.
+- `subset` / `superset` are now implemented as directional deterministic relation overlays derived from threshold/comparator/timeframe strictness, while the execution-oriented ladder/split relation types remain available alongside them.
 
 This means Wave 3 has advanced beyond the initial monitor-only relation-typing checkpoint, and Wave 4 now covers order-book ladder parsing, VWAP-style execution telemetry, explicit basket clipping / partial-fill semantics, adaptive resized-basket guidance, asymmetric bundle hardening for complementary structures, generalized bundle-composition telemetry for multi-market complementary sets, cross-leg admissible sub-basket search for competing complementary compositions, mixed-depth bundle-vs-subset comparison telemetry for rejected full bundles, and generalized stress-driver / comparison aggregation telemetry for repeated degraded-leg patterns. Wave 5 is now in a real offline-only evaluation phase: deterministic forecast feature extraction, residual hybrid-model scaffolding, walk-forward evaluation, journal-to-dataset reconstruction, multi-horizon label generation, per-horizon coverage diagnostics, per-family/horizon scorecards, dominant-market filters, accepted-segment market rollups, recency-aware stability diagnostics, label-source / evidence-quality diagnostics, cross-horizon family consistency rollups, family robustness leaderboards, recent-vs-full-history family trend diagnostics, family concentration drift diagnostics, dominant-market churn diagnostics, support-core overlap diagnostics, support-basket stability diagnostics, support-basket balance leaderboard diagnostics, support-basket balance contributor diagnostics, support-basket driver concentration diagnostics, support-basket driver persistence diagnostics, support-basket driver switch severity diagnostics, support-basket driver handoff diagnostics, support-basket driver handoff pair leaderboard diagnostics, and support-basket driver handoff pair severity-mix diagnostics all exist, while runtime promotion and live submit decisions remain untouched.
 
@@ -236,4 +237,4 @@ Verification checkpoint:
 - Artifacts can now explain not only which handoff pairs recur, but whether they recur mostly as severe or mild switching.
 - Tests cover both deterministic severity-mix rollups and neutral empty-evidence behavior.
 
-Next slice: TBD after reviewing the remaining Wave 5 offline-diagnostics priorities.
+Next slice: TBD after reviewing the next semantic-structure gap beyond relation typing.
