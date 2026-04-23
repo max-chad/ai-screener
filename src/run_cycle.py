@@ -111,6 +111,8 @@ _FAMILY_CONFIDENCE = {
     "structural_timeframe_ladder_monitor": 0.71,
     "structural_threshold_ladder_monitor": 0.69,
     "structural_comparator_split_monitor": 0.67,
+    "structural_subset_monitor": 0.72,
+    "structural_superset_monitor": 0.64,
     "semantic_resolution_risk_monitor": 0.72,
     "semantic_title_rules_divergence_monitor": 0.72,
 }

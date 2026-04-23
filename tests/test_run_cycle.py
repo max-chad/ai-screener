@@ -9,7 +9,12 @@ import pytest
 from src.agents.discovery_agent import Hypothesis
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
-from src.run_cycle import CycleRunnerConfig, _build_hypotheses, _safe_float, apply_cli_overrides, load_config_from_env, run_single_cycle
+from src.run_cycle import _FAMILY_CONFIDENCE, CycleRunnerConfig, _build_hypotheses, _safe_float, apply_cli_overrides, load_config_from_env, run_single_cycle
+
+
+def test_family_confidence_includes_subset_superset_monitors() -> None:
+    assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
+    assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
 
 
 def test_build_hypotheses_propagates_token_id_from_scan_rows() -> None:
