@@ -1,0 +1,194 @@
+# CLOB V2 compatibility audit and migration design
+
+> **For Hermes:** execute this on `bot/276792-scan-volume-recovery-plan` as the Workstream 0 compatibility/design slice from `docs/plans/2026-04-23-external-review-synthesis-plan.md`. Keep the first pass audit-first and fail-closed: document current legacy touchpoints, define the migration seam, and land targeted compatibility probes before attempting a full runtime cutover.
+
+## Goal
+
+Make the repo’s Polymarket venue integration legible and migratable by auditing every current legacy touchpoint, grounding the expected target behavior against the current docs, and defining a low-blast-radius migration seam toward the current CLOB / SDK flow.
+
+## Why this slice is next
+
+The current PR has already closed three P0 safety slices:
+- real submit no longer silently falls back to midpoint pricing,
+- fake-client submitter balance checks are hermetic,
+- real submit now fails closed unless basic freshness / duplicate / exposure readiness checks are present.
+
+That leaves the other major Phase A item from the umbrella plan still open:
+- **CLOB V2 compatibility audit and migration design**.
+
+The external review is right that the venue integration remains a near-term operational risk. Before deeper execution work (WS order manager, lifecycle, multi-leg trading), we need a crisp map of what exactly is still legacy and what the target SDK/docs expect now.
+
+## Evidence gathered in this session
+
+### Current repo touchpoints
+
+1. `pyproject.toml`
+   - pinned dependency: `py-clob-client>=0.34.6,<0.35`
+
+2. `src/live/polymarket_submitter.py`
+   - `_build_clob_client()` still imports:
+     - `py_clob_client.client.ClobClient`
+     - `py_clob_client.clob_types.ApiCreds`
+     - `py_clob_client.signer.Signer`
+   - `_auth_headers()` still manually constructs `POLY_*` auth headers for direct REST calls
+   - submit path still serializes a signed order body and POSTs to `/order`
+   - reconcile path still GETs `/orders/{id}`
+   - `_build_order_args_factory()` still defaults to `OrderType.GTC`
+   - `_resolve_order_nonce()` still branches on `signature_type`
+
+3. `src/live/polymarket_executor.py`
+   - still assumes the current submitter/reconciler abstraction and legacy request/response shape
+
+### Current official docs signals observed via live fetches
+
+Using live terminal fetches against `docs.polymarket.com` on 2026-04-23:
+
+1. `https://docs.polymarket.com/trading/orders/create`
+   - resolves successfully and states that:
+     - BUY orders require **pUSD allowance**
+     - SELL orders require conditional token allowance
+     - the SDK handles **EIP-712 signing and submission**
+     - order types include **GTC, GTD, FOK, FAK**
+
+2. `https://docs.polymarket.com/trading/orders/cancel`
+   - resolves successfully and exposes cancel flows including:
+     - cancel single order
+     - cancel multiple orders
+     - cancel all orders
+
+3. Doc navigation text in current Mintlify output references:
+   - **Market Channel** (WebSocket orderbook/price/trade data)
+   - **User Channel** (authenticated order/trade updates)
+   - **heartbeat** / `send-heartbeat`
+
+These observations reinforce the review’s core point: the official platform story is broader and more structured than the repo’s current single submit/reconcile path.
+
+## Audit summary
+
+### What is already good enough to preserve
+
+- The repo already has a clean submitter/executor seam.
+- Recent safety slices intentionally made real submit more fail-closed, not looser.
+- The live path is now easier to test and less likely to trade silently on weak defaults.
+
+### What is clearly legacy and risky
+
+1. Dependency pin locked to older `py-clob-client` line.
+2. Manual `_auth_headers()` logic embedded in the critical submitter path.
+3. REST submit/reconcile flow modeled around the existing `/order` + `/orders/{id}` assumptions.
+4. No explicit compatibility layer that would let the repo support both current and target client flows during migration.
+5. No dedicated audit tests/probes asserting current venue expectations in one place.
+
+## Architecture for the migration seam
+
+Do **not** replace the entire live stack in one shot.
+
+Instead create a compatibility seam with three layers:
+
+### Layer 1 — venue capability probe
+
+A small probe module should answer:
+- which SDK/client path is available,
+- whether required client imports succeed,
+- whether expected endpoints / auth patterns still respond as expected,
+- whether the runtime is in legacy-only, dual-compatible, or target-ready mode.
+
+### Layer 2 — transport abstraction
+
+Split live order operations into explicit operations:
+- build order intent
+- sign order intent
+- submit order
+- reconcile order
+- cancel order(s)
+- heartbeat
+
+The goal is to stop letting `polymarket_submitter.py` own the entire legacy contract inline.
+
+### Layer 3 — client adapter(s)
+
+Support two explicit adapters during migration:
+- `legacy_clob_adapter`
+- `target_clob_adapter`
+
+Both should implement the same internal protocol so the executor/order-manager work that follows does not care which adapter is active.
+
+## Files to modify
+
+First-pass audit/design slice:
+- Create: `docs/plans/2026-04-23-clob-v2-compat-audit-plan.md`
+- Create: `src/live/polymarket_capability_probe.py`
+- Create: `tests/live/test_polymarket_capability_probe.py`
+
+Likely later migration seam files:
+- Modify: `src/live/polymarket_submitter.py`
+- Modify: `src/live/polymarket_executor.py`
+- Create: `src/live/polymarket_adapter_protocol.py`
+- Create: `src/live/polymarket_legacy_adapter.py`
+- Create: `src/live/polymarket_target_adapter.py`
+
+## Planned TDD slices
+
+### Slice 1 — codify the legacy touchpoint audit
+
+Add tests that prove a capability probe can report:
+- legacy client import availability
+- signer import availability
+- clob types import availability
+- whether manual REST signing path is still configured in this repo
+- whether the runtime is effectively `legacy_only`
+
+Implement a probe module that returns a compact capability report object.
+
+### Slice 2 — define the migration protocol
+
+Add tests for a narrow internal protocol covering:
+- submit
+- reconcile
+- cancel
+- cancel-all
+- heartbeat
+
+Do not move the whole runtime yet; only define the interface and a legacy adapter stub that wraps current behavior.
+
+### Slice 3 — isolate manual auth/signing behind the adapter
+
+Refactor the current submitter so `_auth_headers()` and legacy order serialization are no longer the public critical path. They should sit behind the legacy adapter.
+
+### Slice 4 — target-adapter spike
+
+Create a non-default target adapter that is allowed to be feature-incomplete at first, but must compile and expose the same protocol. This is where the actual SDK V2 migration will later land.
+
+## Validation
+
+Repo policy:
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH ./scripts/lint.sh`
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH ./scripts/test.sh`
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH ./scripts/build.sh`
+- `git diff --check`
+
+Targeted checks for this audit/design slice:
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/live/test_polymarket_capability_probe.py`
+- optional live probe script run in non-trading mode
+
+## Success criteria
+
+This compatibility slice is successful when:
+1. every current legacy touchpoint is enumerated in code or docs, not only implied,
+2. the repo has a capability probe that can say `legacy_only` / `dual_ready` / `target_ready`,
+3. the migration seam is defined before any deeper runtime refactor,
+4. future WS/lifecycle/multi-leg work can target the adapter protocol instead of hard-coding the current submitter contract.
+
+## Blocker criteria
+
+Stop and report if any of these is true:
+- the current official SDK/client expectations cannot be verified from available docs/runtime evidence,
+- the target client flow requires a broader auth/collateral model break than an adapter seam can safely hide,
+- there is no practical way to support legacy and target adapters side-by-side during migration.
+
+## Immediate next execution order
+
+1. Add `polymarket_capability_probe.py` + tests.
+2. Add an internal adapter protocol for submit/reconcile/cancel/heartbeat.
+3. Move the current legacy logic behind that adapter without changing runtime behavior.
+4. Only then spike a target/V2 adapter path.
