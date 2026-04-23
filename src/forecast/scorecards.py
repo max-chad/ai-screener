@@ -277,6 +277,25 @@ class ForecastFamilySupportBasketDriverSwitchSeverityRow:
 
 
 @dataclass(slots=True, frozen=True)
+class ForecastFamilySupportBasketDriverHandoffRow:
+    family: str
+    switch_severity_label: str
+    driver_persistence_label: str
+    balance_contributor_label: str
+    driver_concentration_label: str
+    balance_leaderboard_tier: str
+    balance_leaderboard_rank: int
+    active_instability_driver_count: int | None
+    primary_instability_driver: str | None
+    primary_instability_driver_share: float | None
+    secondary_instability_driver: str | None
+    secondary_instability_driver_share: float | None
+    top_two_instability_driver_share: float | None
+    driver_handoff: str | None
+    driver_handoff_label: str
+
+
+@dataclass(slots=True, frozen=True)
 class ForecastScorecardSummary:
     scorecards: tuple[ForecastScorecard, ...]
     skipped_slices: tuple[ForecastScorecardSkippedSlice, ...]
@@ -312,6 +331,7 @@ class ForecastScorecardSummary:
     family_support_basket_driver_concentration: tuple[ForecastFamilySupportBasketDriverConcentrationRow, ...] = ()
     family_support_basket_driver_persistence: tuple[ForecastFamilySupportBasketDriverPersistenceRow, ...] = ()
     family_support_basket_driver_switch_severity: tuple[ForecastFamilySupportBasketDriverSwitchSeverityRow, ...] = ()
+    family_support_basket_driver_handoff: tuple[ForecastFamilySupportBasketDriverHandoffRow, ...] = ()
     top_weight_rotation_families: tuple[str, ...] = ()
     top_stable_balance_families: tuple[str, ...] = ()
     top_dominant_share_drift_families: tuple[str, ...] = ()
@@ -322,6 +342,8 @@ class ForecastScorecardSummary:
     top_driver_switching_families: tuple[str, ...] = ()
     top_severe_switch_families: tuple[str, ...] = ()
     top_mild_switch_families: tuple[str, ...] = ()
+    top_clear_handoff_families: tuple[str, ...] = ()
+    top_ambiguous_switch_families: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
 
 
@@ -1473,6 +1495,95 @@ def _build_family_support_basket_driver_switch_severity(
     )
 
 
+def _build_family_support_basket_driver_handoff(
+    severity_rows: Iterable[ForecastFamilySupportBasketDriverSwitchSeverityRow],
+) -> tuple[
+    tuple[ForecastFamilySupportBasketDriverHandoffRow, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    handoff_rows: list[ForecastFamilySupportBasketDriverHandoffRow] = []
+    clear_rows: list[tuple[ForecastFamilySupportBasketDriverHandoffRow, float, float]] = []
+    ambiguous_rows: list[tuple[ForecastFamilySupportBasketDriverHandoffRow, float, float]] = []
+
+    for row in severity_rows:
+        secondary_share = None
+        top_two_share = None
+        handoff = None
+        if row.switch_severity_label == "insufficient_recent_window":
+            handoff_label = "insufficient_recent_window"
+        elif row.switch_severity_label == "no_driver_switching":
+            handoff_label = "no_driver_switching"
+        else:
+            total_score = float(row.balance_instability_score or 0.0)
+            primary_share = float(row.primary_instability_driver_share or 0.0)
+            primary_score = primary_share * total_score
+            if row.secondary_instability_driver is not None and total_score > 0.0 and row.driver_concentration_gap is not None:
+                secondary_score = max(primary_score - float(row.driver_concentration_gap), 0.0)
+                secondary_share = min(max(secondary_score / total_score, 0.0), 1.0)
+                top_two_share = min(primary_share + secondary_share, 1.0)
+                if row.primary_instability_driver is not None:
+                    handoff = f"{row.primary_instability_driver}->{row.secondary_instability_driver}"
+            active_driver_count = row.active_instability_driver_count or 0
+            is_clear_two_driver_handoff = (
+                row.primary_instability_driver is not None
+                and row.secondary_instability_driver is not None
+                and secondary_share is not None
+                and top_two_share is not None
+                and active_driver_count <= 3
+                and top_two_share >= 0.8
+            )
+            handoff_label = "clear_two_driver_handoff" if is_clear_two_driver_handoff else "ambiguous_multi_driver_switching"
+
+        handoff_row = ForecastFamilySupportBasketDriverHandoffRow(
+            family=row.family,
+            switch_severity_label=row.switch_severity_label,
+            driver_persistence_label=row.driver_persistence_label,
+            balance_contributor_label=row.balance_contributor_label,
+            driver_concentration_label=row.driver_concentration_label,
+            balance_leaderboard_tier=row.balance_leaderboard_tier,
+            balance_leaderboard_rank=row.balance_leaderboard_rank,
+            active_instability_driver_count=row.active_instability_driver_count,
+            primary_instability_driver=row.primary_instability_driver,
+            primary_instability_driver_share=row.primary_instability_driver_share,
+            secondary_instability_driver=row.secondary_instability_driver,
+            secondary_instability_driver_share=secondary_share,
+            top_two_instability_driver_share=top_two_share,
+            driver_handoff=handoff,
+            driver_handoff_label=handoff_label,
+        )
+        handoff_rows.append(handoff_row)
+
+        severity_score = row.switch_severity_score or 0.0
+        handoff_share = top_two_share or 0.0
+        if handoff_label == "clear_two_driver_handoff":
+            clear_rows.append((handoff_row, severity_score, handoff_share))
+        elif handoff_label == "ambiguous_multi_driver_switching":
+            ambiguous_rows.append((handoff_row, severity_score, handoff_share))
+
+    clear_rows.sort(
+        key=lambda item: (
+            -item[1],
+            -item[2],
+            item[0].balance_leaderboard_rank,
+            item[0].family,
+        )
+    )
+    ambiguous_rows.sort(
+        key=lambda item: (
+            -item[1],
+            item[2],
+            item[0].balance_leaderboard_rank,
+            item[0].family,
+        )
+    )
+    return (
+        tuple(handoff_rows),
+        tuple(row.family for row, _, _ in clear_rows),
+        tuple(row.family for row, _, _ in ambiguous_rows),
+    )
+
+
 def build_forecast_scorecards(
     samples: Iterable[ForecastTrainingSample],
     *,
@@ -1676,6 +1787,7 @@ def build_forecast_scorecards(
     family_support_basket_driver_concentration: tuple[ForecastFamilySupportBasketDriverConcentrationRow, ...] = ()
     family_support_basket_driver_persistence: tuple[ForecastFamilySupportBasketDriverPersistenceRow, ...] = ()
     family_support_basket_driver_switch_severity: tuple[ForecastFamilySupportBasketDriverSwitchSeverityRow, ...] = ()
+    family_support_basket_driver_handoff: tuple[ForecastFamilySupportBasketDriverHandoffRow, ...] = ()
     top_weight_rotation_families: tuple[str, ...] = ()
     top_stable_balance_families: tuple[str, ...] = ()
     top_dominant_share_drift_families: tuple[str, ...] = ()
@@ -1686,6 +1798,8 @@ def build_forecast_scorecards(
     top_driver_switching_families: tuple[str, ...] = ()
     top_severe_switch_families: tuple[str, ...] = ()
     top_mild_switch_families: tuple[str, ...] = ()
+    top_clear_handoff_families: tuple[str, ...] = ()
+    top_ambiguous_switch_families: tuple[str, ...] = ()
     if include_family_trends and scorecards:
         recent_samples = _select_recent_family_samples(
             grouped,
@@ -1785,6 +1899,13 @@ def build_forecast_scorecards(
         ) = _build_family_support_basket_driver_switch_severity(
             family_support_basket_driver_persistence,
         )
+        (
+            family_support_basket_driver_handoff,
+            top_clear_handoff_families,
+            top_ambiguous_switch_families,
+        ) = _build_family_support_basket_driver_handoff(
+            family_support_basket_driver_switch_severity,
+        )
 
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
@@ -1821,6 +1942,7 @@ def build_forecast_scorecards(
         family_support_basket_driver_concentration=family_support_basket_driver_concentration,
         family_support_basket_driver_persistence=family_support_basket_driver_persistence,
         family_support_basket_driver_switch_severity=family_support_basket_driver_switch_severity,
+        family_support_basket_driver_handoff=family_support_basket_driver_handoff,
         top_weight_rotation_families=top_weight_rotation_families,
         top_stable_balance_families=top_stable_balance_families,
         top_dominant_share_drift_families=top_dominant_share_drift_families,
@@ -1831,5 +1953,7 @@ def build_forecast_scorecards(
         top_driver_switching_families=top_driver_switching_families,
         top_severe_switch_families=top_severe_switch_families,
         top_mild_switch_families=top_mild_switch_families,
+        top_clear_handoff_families=top_clear_handoff_families,
+        top_ambiguous_switch_families=top_ambiguous_switch_families,
         skipped_market_slices=tuple(skipped_market_slices),
     )

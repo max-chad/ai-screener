@@ -6,6 +6,8 @@ from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import (
     ForecastFamilySupportBasketDriverPersistenceRow,
+    ForecastFamilySupportBasketDriverSwitchSeverityRow,
+    _build_family_support_basket_driver_handoff,
     _build_family_support_basket_driver_switch_severity,
     build_forecast_scorecards,
 )
@@ -1466,6 +1468,65 @@ def test_build_forecast_scorecards_tracks_family_support_basket_stability() -> N
     assert summary.top_severe_switch_families == ("narrowing_family",)
     assert summary.top_mild_switch_families == ("broadening_family",)
 
+    handoff_rows = tuple(summary.family_support_basket_driver_handoff)
+    assert tuple(row.family for row in handoff_rows) == (
+        "stable_family",
+        "broadening_family",
+        "narrowing_family",
+    )
+    handoff_by_family = {row.family: row for row in handoff_rows}
+
+    stable_handoff = handoff_by_family["stable_family"]
+    assert stable_handoff.switch_severity_label == "no_driver_switching"
+    assert stable_handoff.driver_persistence_label == "persistent_stable_balance"
+    assert stable_handoff.balance_contributor_label == "stable_balance"
+    assert stable_handoff.driver_concentration_label == "stable_balance"
+    assert stable_handoff.balance_leaderboard_tier == "stable_balance_leader"
+    assert stable_handoff.balance_leaderboard_rank == 1
+    assert stable_handoff.active_instability_driver_count == 0
+    assert stable_handoff.primary_instability_driver is None
+    assert stable_handoff.primary_instability_driver_share is None
+    assert stable_handoff.secondary_instability_driver is None
+    assert stable_handoff.secondary_instability_driver_share is None
+    assert stable_handoff.top_two_instability_driver_share is None
+    assert stable_handoff.driver_handoff is None
+    assert stable_handoff.driver_handoff_label == "no_driver_switching"
+
+    broadening_handoff = handoff_by_family["broadening_family"]
+    assert broadening_handoff.switch_severity_label == "mild_driver_switching"
+    assert broadening_handoff.driver_persistence_label == "driver_switching"
+    assert broadening_handoff.balance_contributor_label == "dominance_warning_drift_driver"
+    assert broadening_handoff.driver_concentration_label == "mixed_driver_blend"
+    assert broadening_handoff.balance_leaderboard_tier == "weight_rotation_watch"
+    assert broadening_handoff.balance_leaderboard_rank == 2
+    assert broadening_handoff.active_instability_driver_count == 3
+    assert broadening_handoff.primary_instability_driver == "dominance_warning"
+    assert broadening_handoff.primary_instability_driver_share == 1.0 / 1.75
+    assert broadening_handoff.secondary_instability_driver == "dominant_market_switch"
+    assert round(broadening_handoff.secondary_instability_driver_share or 0.0, 6) == 0.285714
+    assert round(broadening_handoff.top_two_instability_driver_share or 0.0, 6) == 0.857143
+    assert broadening_handoff.driver_handoff == "dominance_warning->dominant_market_switch"
+    assert broadening_handoff.driver_handoff_label == "clear_two_driver_handoff"
+
+    narrowing_handoff = handoff_by_family["narrowing_family"]
+    assert narrowing_handoff.switch_severity_label == "severe_driver_switching"
+    assert narrowing_handoff.driver_persistence_label == "driver_switching"
+    assert narrowing_handoff.balance_contributor_label == "support_rotation_driver"
+    assert narrowing_handoff.driver_concentration_label == "mixed_driver_blend"
+    assert narrowing_handoff.balance_leaderboard_tier == "support_rotation_warning"
+    assert narrowing_handoff.balance_leaderboard_rank == 3
+    assert narrowing_handoff.active_instability_driver_count == 3
+    assert narrowing_handoff.primary_instability_driver == "support_rotation"
+    assert narrowing_handoff.primary_instability_driver_share == 2.0 / 3.5
+    assert narrowing_handoff.secondary_instability_driver == "dominance_warning"
+    assert round(narrowing_handoff.secondary_instability_driver_share or 0.0, 6) == 0.285714
+    assert round(narrowing_handoff.top_two_instability_driver_share or 0.0, 6) == 0.857143
+    assert narrowing_handoff.driver_handoff == "support_rotation->dominance_warning"
+    assert narrowing_handoff.driver_handoff_label == "clear_two_driver_handoff"
+
+    assert summary.top_clear_handoff_families == ("narrowing_family", "broadening_family")
+    assert summary.top_ambiguous_switch_families == ()
+
 
 def test_build_forecast_scorecards_keeps_family_support_basket_stability_neutral_when_recent_window_is_too_small() -> None:
     samples = [
@@ -1575,6 +1636,23 @@ def test_build_forecast_scorecards_keeps_family_support_basket_stability_neutral
     assert severity.driver_switching_pressure is None
     assert severity.switch_severity_score is None
     assert severity.switch_severity_label == "insufficient_recent_window"
+    assert len(summary.family_support_basket_driver_handoff) == 1
+    handoff = summary.family_support_basket_driver_handoff[0]
+    assert handoff.family == "stable_family"
+    assert handoff.switch_severity_label == "insufficient_recent_window"
+    assert handoff.driver_persistence_label == "insufficient_recent_window"
+    assert handoff.balance_contributor_label == "insufficient_recent_window"
+    assert handoff.driver_concentration_label == "insufficient_recent_window"
+    assert handoff.balance_leaderboard_tier == "insufficient_recent_window"
+    assert handoff.balance_leaderboard_rank == 1
+    assert handoff.active_instability_driver_count is None
+    assert handoff.primary_instability_driver is None
+    assert handoff.primary_instability_driver_share is None
+    assert handoff.secondary_instability_driver is None
+    assert handoff.secondary_instability_driver_share is None
+    assert handoff.top_two_instability_driver_share is None
+    assert handoff.driver_handoff is None
+    assert handoff.driver_handoff_label == "insufficient_recent_window"
     assert summary.top_weight_rotation_families == ()
     assert summary.top_stable_balance_families == ()
     assert summary.top_dominant_share_drift_families == ()
@@ -1585,6 +1663,8 @@ def test_build_forecast_scorecards_keeps_family_support_basket_stability_neutral
     assert summary.top_driver_switching_families == ()
     assert summary.top_severe_switch_families == ()
     assert summary.top_mild_switch_families == ()
+    assert summary.top_clear_handoff_families == ()
+    assert summary.top_ambiguous_switch_families == ()
 
 
 def test_build_family_support_basket_driver_switch_severity_tracks_persistent_and_switching_families() -> None:
@@ -1663,3 +1743,93 @@ def test_build_family_support_basket_driver_switch_severity_tracks_persistent_an
     assert switching.switch_severity_label == "mild_driver_switching"
     assert top_severe_switch_families == ()
     assert top_mild_switch_families == ("switching_family",)
+
+
+def test_build_family_support_basket_driver_handoff_distinguishes_clear_and_ambiguous_switches() -> None:
+    handoff_rows, top_clear_handoff_families, top_ambiguous_switch_families = _build_family_support_basket_driver_handoff(
+        (
+            ForecastFamilySupportBasketDriverSwitchSeverityRow(
+                family="stable_family",
+                driver_persistence_label="persistent_stable_balance",
+                balance_contributor_label="stable_balance",
+                driver_concentration_label="stable_balance",
+                balance_leaderboard_tier="stable_balance_leader",
+                balance_leaderboard_rank=1,
+                balance_instability_score=0.0,
+                active_instability_driver_count=0,
+                primary_instability_driver=None,
+                primary_instability_driver_share=None,
+                secondary_instability_driver=None,
+                driver_concentration_gap=None,
+                driver_switching_pressure=None,
+                switch_severity_score=None,
+                switch_severity_label="no_driver_switching",
+            ),
+            ForecastFamilySupportBasketDriverSwitchSeverityRow(
+                family="clear_handoff_family",
+                driver_persistence_label="driver_switching",
+                balance_contributor_label="support_rotation_driver",
+                driver_concentration_label="mixed_driver_blend",
+                balance_leaderboard_tier="support_rotation_warning",
+                balance_leaderboard_rank=2,
+                balance_instability_score=3.5,
+                active_instability_driver_count=3,
+                primary_instability_driver="support_rotation",
+                primary_instability_driver_share=2.0 / 3.5,
+                secondary_instability_driver="dominance_warning",
+                driver_concentration_gap=1.0,
+                driver_switching_pressure=1.5 / 3.5,
+                switch_severity_score=1.5,
+                switch_severity_label="severe_driver_switching",
+            ),
+            ForecastFamilySupportBasketDriverSwitchSeverityRow(
+                family="ambiguous_family",
+                driver_persistence_label="driver_switching",
+                balance_contributor_label="mixed_balance_drift",
+                driver_concentration_label="mixed_driver_blend",
+                balance_leaderboard_tier="support_rotation_warning",
+                balance_leaderboard_rank=3,
+                balance_instability_score=2.0,
+                active_instability_driver_count=4,
+                primary_instability_driver="support_rotation",
+                primary_instability_driver_share=0.4,
+                secondary_instability_driver="dominant_share",
+                driver_concentration_gap=0.2,
+                driver_switching_pressure=0.6,
+                switch_severity_score=1.2,
+                switch_severity_label="severe_driver_switching",
+            ),
+        )
+    )
+
+    assert len(handoff_rows) == 3
+    handoff_by_family = {row.family: row for row in handoff_rows}
+
+    stable = handoff_by_family["stable_family"]
+    assert stable.secondary_instability_driver_share is None
+    assert stable.top_two_instability_driver_share is None
+    assert stable.driver_handoff is None
+    assert stable.driver_handoff_label == "no_driver_switching"
+
+    clear = handoff_by_family["clear_handoff_family"]
+    assert clear.switch_severity_label == "severe_driver_switching"
+    assert clear.primary_instability_driver == "support_rotation"
+    assert clear.secondary_instability_driver == "dominance_warning"
+    assert round(clear.secondary_instability_driver_share or 0.0, 6) == 0.285714
+    assert round(clear.top_two_instability_driver_share or 0.0, 6) == 0.857143
+    assert clear.driver_handoff == "support_rotation->dominance_warning"
+    assert clear.driver_handoff_label == "clear_two_driver_handoff"
+
+    ambiguous = handoff_by_family["ambiguous_family"]
+    assert ambiguous.switch_severity_label == "severe_driver_switching"
+    assert ambiguous.primary_instability_driver == "support_rotation"
+    assert ambiguous.secondary_instability_driver == "dominant_share"
+    assert ambiguous.secondary_instability_driver_share is not None
+    assert round(ambiguous.secondary_instability_driver_share, 6) == 0.3
+    assert ambiguous.top_two_instability_driver_share is not None
+    assert round(ambiguous.top_two_instability_driver_share, 6) == 0.7
+    assert ambiguous.driver_handoff == "support_rotation->dominant_share"
+    assert ambiguous.driver_handoff_label == "ambiguous_multi_driver_switching"
+
+    assert top_clear_handoff_families == ("clear_handoff_family",)
+    assert top_ambiguous_switch_families == ("ambiguous_family",)
