@@ -64,6 +64,8 @@ class PolymarketSubmitterConfig:
     gamma_base: str = "https://gamma-api.polymarket.com"
     clob_base: str = "https://clob.polymarket.com"
     timeout_seconds: float = 5.0
+    require_resting_order_lifecycle_readiness: bool = False
+    resting_order_lifecycle_ready: bool = False
     api_key: str = ""
     private_key: str = ""
     passphrase: str = ""
@@ -131,6 +133,11 @@ def _normalize_market_id(raw: Any) -> str:
     if not market_id or market_id.lower() in {"none", "null", "nan"}:
         raise SubmitterRequestError("payload_invalid", retriable=False)
     return market_id
+
+
+def _assert_resting_order_lifecycle_ready(config: PolymarketSubmitterConfig) -> None:
+    if config.require_resting_order_lifecycle_readiness and not config.resting_order_lifecycle_ready:
+        raise SubmitterRequestError("resting_order_mode_unsupported", retriable=False)
 
 
 def _default_http_requester(
@@ -554,6 +561,7 @@ def _build_order_args_factory(config: PolymarketSubmitterConfig) -> tuple[Callab
 
 
 def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
+    _assert_resting_order_lifecycle_ready(config)
     submit_policy = RetryPolicy(
         max_attempts=config.submit_max_attempts,
         backoff_seconds=config.submit_backoff_seconds,

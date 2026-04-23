@@ -135,7 +135,8 @@ Systemd unit names and log paths are deployment-specific examples.
 Execution modes:
 - `AI_SCREENER_EXECUTION_MODE=paper`: never submits orders.
 - `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=true`: simulates submit path with safety checks.
-- `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: performs real submit attempts to `clob.polymarket.com/order` with an explicit `X-Idempotency-Key=client_order_id`, signed auth headers (`POLY_TIMESTAMP` + `POLY_SIGNATURE`), token-to-market validation against Gamma market metadata before submit, immediate order-status reconciliation, and hard cycle caps (`AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE`, `AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE`).
+- `AI_SCREENER_EXECUTION_MODE=live_canary` + `AI_SCREENER_EXECUTOR_DRY_RUN=false`: currently fails closed with `resting_order_mode_unsupported`. The current submit path creates resting `GTC` orders, and that mode is unsupported until heartbeat monitoring, user-websocket state, an open-order ledger, and cancel/replace discipline exist together.
+- Unsupported maker-path contract: do not treat `GTC` submit capability as proof of a safe resting-order runtime. Without lifecycle infrastructure, the batch canary must not place real resting orders or silently degrade into an unmanaged maker path.
 - Error handling: submit/reconcile use separate retry/backoff policies, burst failures trip `execution_kill_switch_burst` until cooldown elapses, and guard telemetry exposes separate `guard_submit_error_streak` / `guard_reconcile_error_streak`.
 - Live-safety gate: execution runs only for promoted hypotheses with `live_allowed=true`; hypotheses blocked by allowlist/kill-switch safety are skipped before executor calls.
 - Batch/live-canary family gate: `spread_dislocation_mean_reversion`, `orderbook_imbalance_reversion`, `liquidity_vacuum_dislocation`, and `momentum_exhaustion_reversal` stay visible in scanner/offline research output, but `AI_SCREENER_EXECUTION_MODE=live_canary` treats them as batch-ineligible and fail-closes them with `family_batch_live_ineligible` before executor dispatch.
@@ -163,9 +164,9 @@ Use this as the starting point before turning `dry_run=false`:
 Recommended activation sequence:
 1. Keep `AI_SCREENER_EXECUTOR_DRY_RUN=true`, run preflight + smoke, and verify new cap fields in artifact.
 2. Set credentials (`POLYMARKET_API_KEY`, `POLYMARKET_PRIVATE_KEY`, `POLYMARKET_PASSPHRASE`, `POLYMARKET_L1_PRIVATE_KEY`, `POLY_ADDRESS`; plus `POLY_FUNDER_ADDRESS` / `POLYMARKET_SIGNATURE_TYPE` when signer != funder) and run preflight again.
-3. Validate real-submit readiness without placing orders: `AI_SCREENER_EXECUTOR_DRY_RUN=false bash deploy/scripts/live-canary-preflight.sh`.
-4. Flip to real submit: `AI_SCREENER_EXECUTOR_DRY_RUN=false` and restart timer/service. Use `AI_SCREENER_ALLOW_LIVE_SMOKE=true` only if you deliberately want a one-shot live smoke.
-5. Observe first 10-20 cycles; if any guard/cap anomalies appear, set `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true` immediately and investigate.
+3. Validate the current fail-closed contract: `AI_SCREENER_EXECUTOR_DRY_RUN=false bash deploy/scripts/live-canary-preflight.sh` should surface `resting_order_mode_unsupported`, not place orders.
+4. Do not flip batch/live-canary into real submit yet. Keep `AI_SCREENER_EXECUTOR_DRY_RUN=true` until heartbeat monitoring, user websocket state, an open-order ledger, and cancel/replace discipline are implemented.
+5. If `resting_order_mode_unsupported` does not appear when `dry_run=false`, stop and investigate before attempting any live change.
 
 ## Safe scaling protocol (momentum-first, $100 profile)
 Use this when you are already stable in dry-run and want to expand allowlist coverage without loosening risk caps.

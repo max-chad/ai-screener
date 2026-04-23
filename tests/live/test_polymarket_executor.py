@@ -91,6 +91,36 @@ def test_executor_live_canary_requires_credentials_when_not_dry_run() -> None:
     assert "credentials_missing" in result.reasons
 
 
+def test_executor_blocks_resting_order_mode_when_lifecycle_readiness_is_required() -> None:
+    submit_calls = {"n": 0}
+
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            require_resting_order_lifecycle_readiness=True,
+            resting_order_lifecycle_ready=False,
+        ),
+        submitter=_submitter,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("resting_order_mode_unsupported",)
+    assert submit_calls["n"] == 0
+
+
 def test_executor_blocks_proxy_wallet_without_explicit_funder() -> None:
     result = execute_live_order(
         _request(),

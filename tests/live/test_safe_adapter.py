@@ -169,3 +169,20 @@ def test_live_adapter_blocks_duplicate_orders_and_exposure_limit_breaches_when_e
     assert "duplicate_order_detected" in decision.reasons
     assert "market_exposure_limit_exceeded" in decision.reasons
     assert "family_exposure_limit_exceeded" in decision.reasons
+
+
+def test_live_adapter_blocks_resting_order_mode_when_lifecycle_readiness_is_required() -> None:
+    decision = evaluate_live_order(
+        LiveOrderRequest(market_id="m-safe", side="buy", notional=1.0),
+        LiveSafetyConfig(
+            enabled=True,
+            kill_switch=False,
+            allowed_markets=("m-safe",),
+            max_order_notional=100.0,
+            require_resting_order_lifecycle_readiness=True,
+            resting_order_lifecycle_ready=False,
+        ),
+    )
+
+    assert decision.allowed is False
+    assert decision.reasons == ("resting_order_mode_unsupported",)

@@ -31,6 +31,7 @@ _PRE_SUBMIT_BLOCK_KINDS = {
     "l1_private_key_missing",
     "signer_address_mismatch",
     "client_dependency_missing",
+    "resting_order_mode_unsupported",
 }
 
 
@@ -39,6 +40,8 @@ class PolymarketExecutionConfig:
     enabled: bool = False
     mode: ExecutionMode = "paper"
     dry_run: bool = True
+    require_resting_order_lifecycle_readiness: bool = False
+    resting_order_lifecycle_ready: bool = False
     api_key: str = ""
     private_key: str = ""
     passphrase: str = ""
@@ -185,6 +188,8 @@ def execute_live_order(
 
     if config.dry_run:
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+    if config.require_resting_order_lifecycle_readiness and not config.resting_order_lifecycle_ready:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("resting_order_mode_unsupported",))
 
     side = _normalize_side(request.side)
     if not side:
@@ -221,6 +226,8 @@ def execute_live_order(
         reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
         submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
+        require_resting_order_lifecycle_readiness=config.require_resting_order_lifecycle_readiness,
+        resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
     )
 
     try:

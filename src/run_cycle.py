@@ -80,6 +80,7 @@ class CycleRunnerConfig:
     max_daily_drawdown_bps: float = 200.0
     execution_mode: str = "paper"
     executor_dry_run: bool = True
+    resting_order_lifecycle_ready: bool = False
     executor_error_burst_limit: int = 3
     executor_error_cooldown_seconds: float = 60.0
     executor_force_block: bool = False
@@ -926,7 +927,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     monitor_threshold = max(0.0, min(1.0, config.monitor_threshold))
     if monitor_threshold > promote_threshold:
         monitor_threshold = promote_threshold
-    batch_live_blocked_families = _BATCH_LIVE_INELIGIBLE_FAMILIES if config.execution_mode == "live_canary" else ()
+    execution_mode = config.execution_mode if config.execution_mode in {"paper", "live_canary"} else "paper"
+    real_submit_mode = config.enable_live and execution_mode == "live_canary" and not config.executor_dry_run
+    batch_live_blocked_families = _BATCH_LIVE_INELIGIBLE_FAMILIES if execution_mode == "live_canary" else ()
 
     calibration_config = _build_calibration_config(config)
     auto_calibration_every_n_cycles = max(0, int(_safe_float(config.auto_calibration_every_n_cycles, 0.0)))
@@ -946,6 +949,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             kill_switch=config.kill_switch,
             allowed_markets=live_safety_allowed_markets,
             blocked_families=batch_live_blocked_families,
+            require_resting_order_lifecycle_readiness=real_submit_mode,
+            resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
             max_order_notional=config.max_order_notional,
         ),
         storage=storage,
@@ -958,8 +963,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
 
     execution_config = PolymarketExecutionConfig(
         enabled=config.enable_live,
-        mode=config.execution_mode if config.execution_mode in {"paper", "live_canary"} else "paper",
+        mode=execution_mode,
         dry_run=config.executor_dry_run,
+        require_resting_order_lifecycle_readiness=real_submit_mode,
+        resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
         api_key=config.polymarket_api_key,
         private_key=config.polymarket_private_key,
         passphrase=config.polymarket_passphrase,
@@ -1115,6 +1122,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 enabled=execution_config.enabled,
                 kill_switch=config.kill_switch,
                 allowed_markets=live_safety_allowed_markets,
+                require_resting_order_lifecycle_readiness=real_submit_mode,
+                resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
                 max_order_notional=config.max_order_notional,
                 require_freshness=real_submit_mode,
                 max_data_age_seconds=_REAL_SUBMIT_MAX_DATA_AGE_SECONDS if real_submit_mode else None,
@@ -2505,6 +2514,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         max_daily_drawdown_bps=base.max_daily_drawdown_bps,
         execution_mode=args.execution_mode or base.execution_mode,
         executor_dry_run=False if args.executor_no_dry_run else base.executor_dry_run,
+        resting_order_lifecycle_ready=base.resting_order_lifecycle_ready,
         executor_error_burst_limit=base.executor_error_burst_limit,
         executor_error_cooldown_seconds=base.executor_error_cooldown_seconds,
         executor_force_block=base.executor_force_block,

@@ -27,6 +27,8 @@ class LiveSafetyConfig:
     kill_switch: bool = True
     allowed_markets: tuple[str, ...] = ()
     blocked_families: tuple[str, ...] = ()
+    require_resting_order_lifecycle_readiness: bool = False
+    resting_order_lifecycle_ready: bool = False
     max_order_notional: float = 100.0
     require_freshness: bool = False
     max_data_age_seconds: float | None = None
@@ -77,6 +79,8 @@ def evaluate_live_order(request: LiveOrderRequest, config: LiveSafetyConfig) -> 
     family_eligibility = evaluate_live_family_eligibility(request, config)
     reasons.extend(family_eligibility.reasons)
 
+    if config.require_resting_order_lifecycle_readiness and not config.resting_order_lifecycle_ready:
+        reasons.append("resting_order_mode_unsupported")
     if not config.enabled:
         reasons.append("live_trading_disabled")
     if config.kill_switch:

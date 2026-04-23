@@ -162,6 +162,18 @@ def test_build_polymarket_submitter_requires_l1_private_key_for_clob_client(monk
     assert excinfo.value.kind == "l1_private_key_missing"
 
 
+def test_build_polymarket_submitter_blocks_resting_order_mode_when_lifecycle_readiness_is_required() -> None:
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_polymarket_submitter(
+            _requester_config(
+                require_resting_order_lifecycle_readiness=True,
+                resting_order_lifecycle_ready=False,
+            )
+        )
+
+    assert excinfo.value.kind == "resting_order_mode_unsupported"
+
+
 def test_build_polymarket_submitter_passes_signer_and_funder_split_to_clob_client(monkeypatch) -> None:
     captured = _install_fake_py_clob_client(monkeypatch)
 

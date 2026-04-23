@@ -1307,6 +1307,67 @@ def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeyp
     assert summary["execution_reason_counts"].get("dry_run", 0) >= 1
 
 
+def test_run_single_cycle_real_submit_blocks_resting_order_mode_until_lifecycle_is_ready(tmp_path, monkeypatch) -> None:
+    executed_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        executed_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=44,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert executed_requests == []
+    assert summary["live_allowed"] == 0
+    assert summary["live_blocked"] == 1
+    assert summary["executions_submitted"] == 0
+    assert summary["executions_blocked"] == 0
+    assert summary["execution_reason_counts"] == {}
+    assert summary["live_block_reason_counts"] == {"resting_order_mode_unsupported": 1}
+
+    journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=44)
+    assert len(journal_rows) == 1
+    assert journal_rows[0].live_allowed is False
+    assert journal_rows[0].live_reason == "resting_order_mode_unsupported"
+
+
 def test_run_single_cycle_real_submit_fails_closed_when_freshness_timestamp_is_missing(tmp_path, monkeypatch) -> None:
     captured_requests = []
 
@@ -1350,6 +1411,7 @@ def test_run_single_cycle_real_submit_fails_closed_when_freshness_timestamp_is_m
         allowed_markets=("m-safe",),
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
     )
 
     summary = run_single_cycle(config)
@@ -1405,6 +1467,7 @@ def test_run_single_cycle_real_submit_uses_market_snapshot_timestamp_for_freshne
         allowed_markets=("m-safe",),
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
     )
 
     summary = run_single_cycle(config)
@@ -1453,6 +1516,7 @@ def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) ->
         allowed_markets=("m-safe",),
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
         polymarket_api_key="k",
         polymarket_private_key="p",
         executor_force_block=True,
@@ -1533,6 +1597,7 @@ def test_run_single_cycle_real_submit_blocks_duplicate_requests_within_cycle(tmp
         allowed_markets=("m-safe",),
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
     )
 
     summary = run_single_cycle(config)
@@ -1614,6 +1679,7 @@ def test_run_single_cycle_real_submit_blocks_market_and_family_exposure_breaches
         allocation_max_notional_per_family=1.5,
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
     )
 
     summary = run_single_cycle(config)
@@ -2259,6 +2325,7 @@ def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, mon
         allowed_markets=("m-a", "m-b"),
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
         executor_max_live_submits_per_cycle=1,
         executor_max_live_notional_per_cycle=10.0,
     )
@@ -2345,6 +2412,7 @@ def test_run_single_cycle_enforces_notional_cap(tmp_path, monkeypatch) -> None:
         allowed_markets=("m-a", "m-b"),
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
         executor_max_live_submits_per_cycle=5,
         executor_max_live_notional_per_cycle=1.5,
     )
@@ -2405,6 +2473,7 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
         allowed_markets=("m-safe",),
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
         polymarket_api_key="api-k",
         polymarket_private_key="pk-k",
         polymarket_passphrase="pass-k",
