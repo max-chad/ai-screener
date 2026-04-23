@@ -26,6 +26,7 @@ class LiveSafetyConfig:
     enabled: bool = False
     kill_switch: bool = True
     allowed_markets: tuple[str, ...] = ()
+    blocked_families: tuple[str, ...] = ()
     max_order_notional: float = 100.0
     require_freshness: bool = False
     max_data_age_seconds: float | None = None
@@ -42,6 +43,13 @@ class LiveSafetyConfig:
 class LiveOrderDecision:
     allowed: bool
     reasons: tuple[str, ...]
+
+
+def evaluate_live_family_eligibility(request: LiveOrderRequest, config: LiveSafetyConfig) -> LiveOrderDecision:
+    family = str(request.family or "").strip()
+    if family and family in set(config.blocked_families):
+        return LiveOrderDecision(allowed=False, reasons=("family_batch_live_ineligible",))
+    return LiveOrderDecision(allowed=True, reasons=())
 
 
 def _parse_timestamp(raw: str) -> dt.datetime | None:
@@ -66,6 +74,8 @@ def _normalize_reference_time(value: dt.datetime | None) -> dt.datetime:
 
 def evaluate_live_order(request: LiveOrderRequest, config: LiveSafetyConfig) -> LiveOrderDecision:
     reasons: list[str] = []
+    family_eligibility = evaluate_live_family_eligibility(request, config)
+    reasons.extend(family_eligibility.reasons)
 
     if not config.enabled:
         reasons.append("live_trading_disabled")

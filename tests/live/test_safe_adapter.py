@@ -1,6 +1,8 @@
 import datetime as dt
 import math
 
+import pytest
+
 from src.live.safe_adapter import LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 
 
@@ -106,6 +108,36 @@ def test_live_adapter_blocks_invalid_or_stale_freshness_timestamps() -> None:
     assert invalid_decision.reasons == ("freshness_timestamp_invalid",)
     assert stale_decision.allowed is False
     assert stale_decision.reasons == ("stale_data",)
+
+
+@pytest.mark.parametrize(
+    "family",
+    (
+        "spread_dislocation_mean_reversion",
+        "orderbook_imbalance_reversion",
+        "liquidity_vacuum_dislocation",
+        "momentum_exhaustion_reversal",
+    ),
+)
+def test_live_adapter_blocks_batch_live_ineligible_microstructure_families_when_configured(family: str) -> None:
+    decision = evaluate_live_order(
+        LiveOrderRequest(market_id="m-safe", side="buy", notional=1.0, family=family),
+        LiveSafetyConfig(
+            enabled=True,
+            kill_switch=False,
+            allowed_markets=("m-safe",),
+            max_order_notional=100.0,
+            blocked_families=(
+                "spread_dislocation_mean_reversion",
+                "orderbook_imbalance_reversion",
+                "liquidity_vacuum_dislocation",
+                "momentum_exhaustion_reversal",
+            ),
+        ),
+    )
+
+    assert decision.allowed is False
+    assert decision.reasons == ("family_batch_live_ineligible",)
 
 
 def test_live_adapter_blocks_duplicate_orders_and_exposure_limit_breaches_when_enabled() -> None:

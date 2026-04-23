@@ -28,7 +28,13 @@ from src.live.polymarket_executor import (
     PolymarketExecutionConfig,
     execute_live_order,
 )
-from src.live.safe_adapter import LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
+from src.live.safe_adapter import (
+    LiveOrderDecision,
+    LiveOrderRequest,
+    LiveSafetyConfig,
+    evaluate_live_family_eligibility,
+    evaluate_live_order,
+)
 from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
 from src.forecast.coverage import summarize_forecast_coverage
@@ -139,6 +145,12 @@ _FAMILY_CONFIDENCE = {
 _RUNTIME_SPREAD_REFERENCE_CUTOFF = 0.2
 _RUNTIME_SPREAD_REFERENCE_FLOOR = 0.8
 _REAL_SUBMIT_MAX_DATA_AGE_SECONDS = 300.0
+_BATCH_LIVE_INELIGIBLE_FAMILIES = (
+    "spread_dislocation_mean_reversion",
+    "orderbook_imbalance_reversion",
+    "liquidity_vacuum_dislocation",
+    "momentum_exhaustion_reversal",
+)
 
 # Timestamp-style cycle ids from legacy runs are in Unix-second range. When
 # auto-calibration is enabled we instead use contiguous cycle indices, so ignore
@@ -914,6 +926,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     monitor_threshold = max(0.0, min(1.0, config.monitor_threshold))
     if monitor_threshold > promote_threshold:
         monitor_threshold = promote_threshold
+    batch_live_blocked_families = _BATCH_LIVE_INELIGIBLE_FAMILIES if config.execution_mode == "live_canary" else ()
 
     calibration_config = _build_calibration_config(config)
     auto_calibration_every_n_cycles = max(0, int(_safe_float(config.auto_calibration_every_n_cycles, 0.0)))
@@ -932,6 +945,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             enabled=config.enable_live,
             kill_switch=config.kill_switch,
             allowed_markets=live_safety_allowed_markets,
+            blocked_families=batch_live_blocked_families,
             max_order_notional=config.max_order_notional,
         ),
         storage=storage,
@@ -980,7 +994,47 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     )
     guard_state = apply_guard_control(loaded_guard, guard_control)
 
-    live_allowed_ids = {trace.hypothesis_id for trace in record.decision_traces if trace.live_allowed}
+    trace_by_id = {trace.hypothesis_id: trace for trace in record.decision_traces}
+    runtime_live_decisions_by_id: dict[str, LiveOrderDecision] = {}
+    runtime_live_rows: list[tuple[LiveOrderDecision, str]] = []
+    batch_live_family_gate_enabled = execution_config.mode == "live_canary"
+
+    for idx, hypothesis in enumerate(record.promoted):
+        family = str(hypothesis.metadata.get("family", "") or "").strip()
+        base_live_decision = record.live_decisions[idx] if idx < len(record.live_decisions) else None
+        if base_live_decision is None:
+            trace = trace_by_id.get(hypothesis.hypothesis_id)
+            base_live_decision = LiveOrderDecision(
+                allowed=bool(getattr(trace, "live_allowed", False)) if trace is not None else False,
+                reasons=tuple(getattr(trace, "live_reasons", ()) or ()) if trace is not None else (),
+            )
+
+        runtime_live_decision = LiveOrderDecision(
+            allowed=bool(getattr(base_live_decision, "allowed", False)),
+            reasons=tuple(getattr(base_live_decision, "reasons", ()) or ()),
+        )
+
+        if batch_live_family_gate_enabled and runtime_live_decision.allowed:
+            trade_side = str(hypothesis.metadata.get("trade_side", "")).strip().lower()
+            normalized_side = trade_side if trade_side in {"buy", "sell"} else "buy"
+            family_eligibility = evaluate_live_family_eligibility(
+                request=LiveOrderRequest(
+                    market_id=str(hypothesis.metadata.get("market_id", hypothesis.hypothesis_id)),
+                    side=normalized_side,
+                    notional=_safe_float(hypothesis.metadata.get("order_notional", config.max_order_notional), 0.0),
+                    family=family,
+                ),
+                config=LiveSafetyConfig(blocked_families=batch_live_blocked_families),
+            )
+            if not family_eligibility.allowed:
+                runtime_live_decision = family_eligibility
+
+        runtime_live_decisions_by_id[hypothesis.hypothesis_id] = runtime_live_decision
+        runtime_live_rows.append((runtime_live_decision, family or "unknown"))
+
+    live_allowed_ids = {
+        hypothesis_id for hypothesis_id, live_decision in runtime_live_decisions_by_id.items() if live_decision.allowed
+    }
     min_adjusted_score = max(0.0, min(1.0, _safe_float(config.execution_min_adjusted_score, 0.82)))
     executions_score_blocked = 0
     executions_allocation_blocked = 0
@@ -1146,6 +1200,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     )
     execution_reasons = sorted({reason for row in execution_results for reason in row.reasons})
     execution_rows = tuple(zip(execution_results, execution_result_sides, execution_result_families, strict=True))
+    live_block_reasons = sorted(
+        {
+            reason
+            for live_decision, _ in runtime_live_rows
+            if not live_decision.allowed
+            for reason in live_decision.reasons
+        }
+    )
     runtime_shadow_traces = tuple(
         trace for trace in record.decision_traces if bool(getattr(trace, "shadow_evidence_required", False))
     )
@@ -2304,20 +2366,30 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             1 for trace in record.decision_traces if float(getattr(trace, "forecast_penalty", 0.0) or 0.0) > 0.0
         ),
         "runtime_validation_overlay_reason_counts": runtime_validation_overlay_reason_counts,
-        "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
-        "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
+        "live_allowed": sum(1 for live_decision, _ in runtime_live_rows if live_decision.allowed),
+        "live_blocked": sum(1 for live_decision, _ in runtime_live_rows if not live_decision.allowed),
         "live_block_reason_counts": {
             reason: sum(
-                1 for row in record.live_decisions if (not row.allowed and reason in row.reasons)
+                1 for live_decision, _ in runtime_live_rows if (not live_decision.allowed and reason in live_decision.reasons)
             )
-            for reason in sorted(
-                {
-                    reason
-                    for row in record.live_decisions
-                    if not row.allowed
-                    for reason in row.reasons
-                }
-            )
+            for reason in live_block_reasons
+        },
+        "live_block_reason_family_counts": {
+            reason: {
+                family: sum(
+                    1
+                    for live_decision, row_family in runtime_live_rows
+                    if row_family == family and (not live_decision.allowed and reason in live_decision.reasons)
+                )
+                for family in sorted(
+                    {
+                        row_family
+                        for live_decision, row_family in runtime_live_rows
+                        if not live_decision.allowed and reason in live_decision.reasons
+                    }
+                )
+            }
+            for reason in live_block_reasons
         },
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
