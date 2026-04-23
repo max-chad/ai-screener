@@ -244,3 +244,15 @@ Stop and report if any of these becomes true:
 3. Upgrade `fill_simulator.py` with fee / delay / unwind terms.
 4. Swap `structural_arb_monitor.py` off the `6 bps × legs` heuristic.
 5. Only then decide whether extra top-level telemetry fields are worth the schema touch.
+
+## Implementation evidence
+
+Completed in `bot/276792-wave6-runtime-promotion`:
+
+| Plan item | Evidence |
+| --- | --- |
+| CLOB market info reaches `MarketFeature` | `PolymarketClient.get_clob_market_info()`, `PolymarketIngestor.collect_market_bundle()`, and `parse_market_features()` now carry `minimum_tick_size`, `minimum_order_size`, `seconds_delay`, maker/taker fees, rewards, tags, and `clear_book_on_start`. |
+| Shared constraints helper prevents submitter/simulator drift | `src/clients/polymarket_constraints.py` owns market-info normalization plus submitter-compatible tick coercion; `src/live/polymarket_submitter.py` imports it for tick/min-size checks. |
+| Simulator replaces heuristic execution costs | `src/sim/fill_simulator.py` models adverse tick rounding, minimum-size blocking, taker fee burden, delay haircut, and residual-unwind penalty in exported leg assumptions. |
+| Structural scoring uses simulated fee burden | `src/strategies/structural_arb_monitor.py` sets `fee_floor_bps` from `simulation.fee_burden_bps`; `structural_pair_cost_floor_bps` now reflects spread + depth/delay/unwind reserve + simulated fees. |
+| Telemetry stayed narrow | No storage or run-cycle schema widening was required; the new audit fields are exported through existing `structural_leg_fill_assumptions` plus existing pair-level fields. |

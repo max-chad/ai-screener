@@ -32,6 +32,55 @@ def test_collect_market_bundle_skips_tokens_with_transport_errors() -> None:
     assert bundle["token_id"] == "good-token"
 
 
+def test_collect_market_bundle_attaches_clob_market_info_once_per_market() -> None:
+    calls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        calls.append(url)
+        if "/markets/c1" in url:
+            return {
+                "condition_id": "c1",
+                "minimum_tick_size": "0.001",
+                "minimum_order_size": "5",
+                "seconds_delay": 4,
+                "maker_base_fee": 0,
+                "taker_base_fee": 300,
+                "rewards": {"min_size": "20", "max_spread": "3"},
+                "tags": ["finance"],
+                "clearBookOnStart": False,
+            }
+        if "/book" in url:
+            return {"bids": [], "tick_size": "0.01", "min_order_size": "10"}
+        if "/midpoint" in url:
+            return {"mid": "0.5"}
+        if "/price" in url:
+            return {"price": "0.5"}
+        if "/spread" in url:
+            return {"spread": "0.01"}
+        if "/trades" in url:
+            return {"trades": []}
+        return []
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+    bundle = ingestor.collect_market_bundle(
+        {
+            "id": "m1",
+            "clob_token_ids": ["tok-a", "tok-b"],
+            "condition_id": "c1",
+        }
+    )
+
+    assert bundle["market_info"]["minimum_tick_size"] == 0.001
+    assert bundle["market_info"]["minimum_order_size"] == 5.0
+    assert bundle["market_info"]["seconds_delay"] == 4.0
+    assert bundle["market_info"]["taker_base_fee"] == 300.0
+    assert bundle["market_info"]["rewards_min_size"] == 20.0
+    assert bundle["market_info"]["rewards_max_spread"] == 3.0
+    assert bundle["market_info"]["market_tags"] == ("finance",)
+    assert bundle["token_data"]["tok-a"]["market_info"] == bundle["market_info"]
+    assert len([url for url in calls if "/markets/c1" in url]) == 1
+
+
 def test_ingest_skips_markets_that_fail_bundle_collection() -> None:
     class _FakeIngestor(PolymarketIngestor):
         def discover_markets(self, limit: int = 50):

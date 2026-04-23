@@ -317,7 +317,7 @@ def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivale
         {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
     ]
     assert rich_row["structural_pair_notional_hint"] == 2.0
-    assert rich_row["structural_pair_cost_floor_bps"] == 21.0
+    assert rich_row["structural_pair_cost_floor_bps"] == pytest.approx(30.3, abs=0.001)
     assert rich_row["structural_pair_displayed_edge_bps"] == pytest.approx(900.0, abs=0.001)
     assert rich_row["structural_pair_effective_spread_bps"] == pytest.approx(10.5, abs=0.001)
     assert rich_row["structural_pair_slippage_reserve_bps"] > 0.0
@@ -340,6 +340,10 @@ def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivale
     assert rich_row["structural_leg_fill_assumptions"][0]["available_depth_notional"] > 0.0
     assert rich_row["structural_leg_fill_assumptions"][0]["depth_utilization"] > 0.0
     assert rich_row["structural_leg_fill_assumptions"][0]["depth_penalty_bps"] >= 0.0
+    assert rich_row["structural_leg_fill_assumptions"][0]["fee_bps"] == pytest.approx(6.0, abs=0.001)
+    assert rich_row["structural_leg_fill_assumptions"][0]["fee_source"] == "missing_fallback"
+    assert "delay_penalty_bps" in rich_row["structural_leg_fill_assumptions"][0]
+    assert "unwind_penalty_bps" in rich_row["structural_leg_fill_assumptions"][0]
     assert rich_row["structural_leg_fill_assumptions"][1]["market_id"] == "m-cheap"
     assert rich_row["structural_leg_fill_assumptions"][1]["action"] == "buy"
     assert rich_row["structural_leg_fill_assumptions"][1]["effective_spread_bps"] == pytest.approx(4.5, abs=0.001)
@@ -398,7 +402,7 @@ def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivale
         {"market_id": "m-25", "action": "buy", "role": "hedge"},
     ]
     assert strict_row["structural_pair_notional_hint"] == 2.0
-    assert strict_row["structural_pair_cost_floor_bps"] == 27.0
+    assert strict_row["structural_pair_cost_floor_bps"] == pytest.approx(30.7, abs=0.001)
     assert strict_row["structural_pair_displayed_edge_bps"] == pytest.approx(1600.0, abs=0.001)
     assert strict_row["structural_pair_effective_spread_bps"] == pytest.approx(13.5, abs=0.001)
     assert strict_row["structural_pair_slippage_reserve_bps"] > 0.0
@@ -463,7 +467,7 @@ def test_generate_structural_monitor_rows_adds_sell_bundle_template_for_compleme
         {"market_id": "m-hold", "action": "sell", "role": "bundle_leg"},
     ]
     assert cut_row["structural_pair_notional_hint"] == 2.0
-    assert cut_row["structural_pair_cost_floor_bps"] == 21.0
+    assert cut_row["structural_pair_cost_floor_bps"] == pytest.approx(31.0, abs=0.001)
     assert cut_row["structural_pair_composition_mode"] == "pair"
     assert cut_row["structural_pair_composition_leg_count"] == 2
     assert cut_row["structural_pair_composition_market_ids"] == ["m-cut", "m-hold"]

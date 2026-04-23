@@ -49,6 +49,15 @@ class MarketFeature:
     book_depth_notional: float | None = None
     bid_book_levels: tuple[tuple[float, float], ...] = ()
     ask_book_levels: tuple[tuple[float, float], ...] = ()
+    minimum_tick_size: float | None = None
+    minimum_order_size: float | None = None
+    seconds_delay: float | None = None
+    maker_base_fee: float | None = None
+    taker_base_fee: float | None = None
+    rewards_min_size: float | None = None
+    rewards_max_spread: float | None = None
+    clear_book_on_start: bool = False
+    market_tags: tuple[str, ...] = ()
     oracle_lag_seconds: float | None = None
     dislocation_bps: float | None = None
     spread_bps: float | None = None

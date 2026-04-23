@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from src.clients.polymarket_constraints import normalize_market_constraints
 from src.semantics.rules_snapshot import build_rules_snapshot
 from src.signals.features import MarketFeature
 
@@ -435,6 +436,8 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
         rules_text = str(market.get("rules_text", "") or "").strip()
         resolution_source = str(market.get("resolution_source", "") or "").strip()
         end_date = str(market.get("end_date", "") or "").strip()
+        market_info = bundle.get("market_info") if isinstance(bundle.get("market_info"), dict) else {}
+        constraints = normalize_market_constraints(market_info, bundle.get("book", {}))
         snapshot = build_rules_snapshot(
             question=question,
             rules_text=rules_text,
@@ -469,6 +472,15 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
                 book_depth_notional=snap.book_depth_notional,
                 bid_book_levels=snap.bid_book_levels,
                 ask_book_levels=snap.ask_book_levels,
+                minimum_tick_size=constraints["minimum_tick_size"],
+                minimum_order_size=constraints["minimum_order_size"],
+                seconds_delay=constraints["seconds_delay"],
+                maker_base_fee=constraints["maker_base_fee"],
+                taker_base_fee=constraints["taker_base_fee"],
+                rewards_min_size=constraints["rewards_min_size"],
+                rewards_max_spread=constraints["rewards_max_spread"],
+                clear_book_on_start=constraints["clear_book_on_start"],
+                market_tags=constraints["market_tags"],
                 oracle_lag_seconds=snap.oracle_lag_seconds,
                 spread_bps=snap.spread_bps,
                 dislocation_bps=snap.dislocation_bps,

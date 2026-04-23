@@ -141,6 +141,55 @@ def test_assess_structural_pair_uses_book_vwap_and_capacity_reasons() -> None:
     assert assessment.leg_fill_assumptions[1]["levels_consumed"] == 2
 
 
+def test_assess_structural_pair_uses_simulated_fee_delay_and_unwind_costs() -> None:
+    assessment = assess_structural_pair(
+        pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
+        trade_template="sell_rich_buy_cheap",
+        displayed_edge_bps=900.0,
+        leg_plan=(
+            {"market_id": "m-rich", "action": "sell", "role": "primary"},
+            {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+        ),
+        features_by_market={
+            "m-rich": MarketFeature(
+                market_id="m-rich",
+                token_id="tok-rich",
+                reference_price=0.6,
+                spread_bps=0.0,
+                liquidity_score=1.0,
+                volume=50000.0,
+                bid_book_levels=((0.6, 40.0),),
+                ask_book_levels=((0.62, 40.0),),
+                taker_base_fee=300.0,
+                seconds_delay=4.0,
+            ),
+            "m-cheap": MarketFeature(
+                market_id="m-cheap",
+                token_id="tok-cheap",
+                reference_price=0.5,
+                spread_bps=0.0,
+                liquidity_score=1.0,
+                volume=50000.0,
+                ask_book_levels=((0.5, 20.0),),
+                bid_book_levels=((0.49, 20.0),),
+                taker_base_fee=300.0,
+                seconds_delay=4.0,
+            ),
+        },
+    )
+
+    assert assessment.fee_floor_bps == pytest.approx(270.0, abs=0.001)
+    assert assessment.slippage_reserve_bps > 0.0
+    assert assessment.executable_edge_bps < 900.0 - assessment.fee_floor_bps
+    assert assessment.partial_fill_status == "clipped"
+    assert "pair_partial_fill_clipped" in assessment.viability_reasons
+    assert "residual_unwind_penalty" in assessment.stress_driver_reasons
+    assert assessment.leg_fill_assumptions[0]["fee_source"] == "market_info"
+    assert assessment.leg_fill_assumptions[0]["delay_penalty_bps"] == pytest.approx(2.0)
+    assert assessment.leg_fill_assumptions[0]["unwind_penalty_bps"] > 0.0
+    assert assessment.leg_fill_assumptions[0]["residual_unwind_notional"] > 0.0
+
+
 def test_assess_structural_pair_marks_clipped_partial_fill_as_thin() -> None:
     assessment = assess_structural_pair(
         pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",

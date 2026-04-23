@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Mapping
 
+from src.clients.polymarket_constraints import adverse_price_to_tick
 from src.signals.features import MarketFeature
+
+_MISSING_FEE_FALLBACK_BPS = 6.0
+_DELAY_PENALTY_BPS_PER_SECOND = 0.5
+_MAX_DELAY_PENALTY_BPS = 75.0
+_MAX_UNWIND_PENALTY_BPS = 250.0
 
 
 @dataclass(slots=True, frozen=True)
@@ -23,6 +29,17 @@ class SimulatedLegFill:
     filled_notional: float
     unfilled_notional: float
     levels_consumed: int
+    tick_size: float = 0.0
+    minimum_order_size: float = 0.0
+    fee_rate_bps: float = 0.0
+    fee_bps: float = 0.0
+    fee_notional: float = 0.0
+    fee_source: str = "missing_fallback"
+    delay_seconds: float = 0.0
+    delay_penalty_bps: float = 0.0
+    unwind_penalty_bps: float = 0.0
+    residual_unwind_notional: float = 0.0
+    size_rounded: float = 0.0
 
 
 @dataclass(slots=True, frozen=True)
@@ -44,6 +61,9 @@ class StructuralFillSimulation:
     depth_utilization: float = 0.0
     effective_spread_bps: float = 0.0
     slippage_reserve_bps: float = 0.0
+    fee_burden_bps: float = 0.0
+    delay_penalty_bps: float = 0.0
+    unwind_penalty_bps: float = 0.0
     simulated_edge_bps: float = 0.0
     fill_confidence: float = 0.0
     leg_fills: tuple[SimulatedLegFill, ...] = ()
@@ -132,6 +152,58 @@ def _execution_bps(reference_price: float, execution_price: float, action: str) 
     return 0.0
 
 
+def _feature_tick_size(feature: MarketFeature) -> float:
+    tick_size = _safe_float(getattr(feature, "minimum_tick_size", 0.0), 0.0)
+    if tick_size <= 0.0 or tick_size >= 1.0:
+        return 0.0
+    return tick_size
+
+
+def _feature_minimum_order_size(feature: MarketFeature) -> float:
+    return max(0.0, _safe_float(getattr(feature, "minimum_order_size", 0.0), 0.0))
+
+
+def _feature_delay_seconds(feature: MarketFeature) -> float:
+    return max(0.0, _safe_float(getattr(feature, "seconds_delay", 0.0), 0.0))
+
+
+def _round_fill_price_for_tick(price: float, tick_size: float, action: str) -> float:
+    if tick_size <= 0.0:
+        return price
+    try:
+        return adverse_price_to_tick(price, tick_size, action)
+    except ValueError:
+        return price
+
+
+def _order_size_for_notional(notional: float, price: float) -> float:
+    if price <= 0.0:
+        return 0.0
+    return max(0.0, notional / price)
+
+
+def _fee_terms(feature: MarketFeature, *, price: float, notional: float) -> tuple[float, float, float, str]:
+    raw_fee_rate_bps = getattr(feature, "taker_base_fee", None)
+    if raw_fee_rate_bps is None:
+        fee_bps = _MISSING_FEE_FALLBACK_BPS
+        return 0.0, fee_bps, round(notional * fee_bps / 10_000.0, 6), "missing_fallback"
+
+    fee_rate_bps = max(0.0, _safe_float(raw_fee_rate_bps, 0.0))
+    if fee_rate_bps <= 0.0 or price <= 0.0:
+        return fee_rate_bps, 0.0, 0.0, "market_info"
+
+    fee_bps = fee_rate_bps * max(0.0, 1.0 - price)
+    fee_notional = notional * fee_bps / 10_000.0
+    return round(fee_rate_bps, 6), round(fee_bps, 3), round(fee_notional, 6), "market_info"
+
+
+def _delay_penalty_bps(feature: MarketFeature) -> float:
+    delay_seconds = _feature_delay_seconds(feature)
+    if delay_seconds <= 0.0:
+        return 0.0
+    return round(min(_MAX_DELAY_PENALTY_BPS, delay_seconds * _DELAY_PENALTY_BPS_PER_SECOND), 3)
+
+
 def _simulate_book_execution(
     *,
     levels: tuple[tuple[float, float], ...],
@@ -192,22 +264,64 @@ def _simulate_leg_fill(
     if reference_price <= 0.0:
         return None
     half_spread_bps = max(0.0, _safe_float(feature.spread_bps, 0.0)) / 2.0
+    tick_size = _feature_tick_size(feature)
+    minimum_order_size = _feature_minimum_order_size(feature)
+    delay_seconds = _feature_delay_seconds(feature)
+    delay_penalty_bps = _delay_penalty_bps(feature)
     available_depth_notional = _available_depth_notional_from_feature(feature, action)
     depth_utilization = float("inf") if available_depth_notional <= 0.0 else round(target_notional / available_depth_notional, 6)
     levels = _book_levels_for_action(feature, action)
 
     if levels:
-        best_price = levels[0][0]
-        assumed_fill_price, filled_notional, unfilled_notional, levels_consumed = _simulate_book_execution(
+        best_price = _round_fill_price_for_tick(levels[0][0], tick_size, action)
+        raw_assumed_fill_price, raw_filled_notional, raw_unfilled_notional, levels_consumed = _simulate_book_execution(
             levels=levels,
             target_notional=target_notional,
         )
-        if filled_notional <= 0.0:
+        if raw_filled_notional <= 0.0:
             return None
+        assumed_fill_price = _round_fill_price_for_tick(raw_assumed_fill_price, tick_size, action)
+        size_rounded = round(_order_size_for_notional(target_notional, assumed_fill_price), 6)
+        if minimum_order_size > 0.0 and size_rounded + 1e-9 < minimum_order_size:
+            fee_rate_bps, fee_bps, fee_notional, fee_source = _fee_terms(
+                feature,
+                price=assumed_fill_price,
+                notional=0.0,
+            )
+            return SimulatedLegFill(
+                market_id=feature.market_id,
+                action=action,
+                reference_price=round(reference_price, 6),
+                assumed_fill_price=round(assumed_fill_price, 6),
+                half_spread_bps=round(half_spread_bps, 3),
+                effective_spread_bps=round(_execution_bps(reference_price, best_price, action), 3),
+                slippage_bps=0.0,
+                depth_penalty_bps=0.0,
+                available_depth_notional=round(available_depth_notional, 6),
+                target_notional=round(target_notional, 3),
+                depth_utilization=round(depth_utilization, 6) if math.isfinite(depth_utilization) else float("inf"),
+                filled_notional=0.0,
+                unfilled_notional=round(target_notional, 6),
+                levels_consumed=0,
+                tick_size=round(tick_size, 12),
+                minimum_order_size=round(minimum_order_size, 6),
+                fee_rate_bps=fee_rate_bps,
+                fee_bps=fee_bps,
+                fee_notional=fee_notional,
+                fee_source=fee_source,
+                delay_seconds=round(delay_seconds, 3),
+                delay_penalty_bps=delay_penalty_bps,
+                size_rounded=size_rounded,
+            )
         effective_spread_bps = round(_execution_bps(reference_price, best_price, action), 3)
         total_execution_bps = round(_execution_bps(reference_price, assumed_fill_price, action), 3)
         depth_penalty_bps = round(max(0.0, total_execution_bps - effective_spread_bps), 3)
         slippage_bps = depth_penalty_bps
+        fee_rate_bps, fee_bps, fee_notional, fee_source = _fee_terms(
+            feature,
+            price=assumed_fill_price,
+            notional=raw_filled_notional,
+        )
         return SimulatedLegFill(
             market_id=feature.market_id,
             action=action,
@@ -220,9 +334,18 @@ def _simulate_leg_fill(
             available_depth_notional=round(available_depth_notional, 6),
             target_notional=round(target_notional, 3),
             depth_utilization=round(depth_utilization, 6) if math.isfinite(depth_utilization) else float("inf"),
-            filled_notional=round(filled_notional, 6),
-            unfilled_notional=round(unfilled_notional, 6),
+            filled_notional=round(raw_filled_notional, 6),
+            unfilled_notional=round(raw_unfilled_notional, 6),
             levels_consumed=levels_consumed,
+            tick_size=round(tick_size, 12),
+            minimum_order_size=round(minimum_order_size, 6),
+            fee_rate_bps=fee_rate_bps,
+            fee_bps=fee_bps,
+            fee_notional=fee_notional,
+            fee_source=fee_source,
+            delay_seconds=round(delay_seconds, 3),
+            delay_penalty_bps=delay_penalty_bps,
+            size_rounded=size_rounded,
         )
 
     slippage_bps, depth_utilization, depth_penalty_bps = _leg_slippage_bps(
@@ -231,9 +354,21 @@ def _simulate_leg_fill(
         target_notional=target_notional,
     )
     total_bps = (half_spread_bps + slippage_bps) / 10_000.0
-    assumed_fill_price = reference_price * (1.0 + total_bps) if action == "buy" else reference_price * (1.0 - total_bps)
+    raw_assumed_fill_price = reference_price * (1.0 + total_bps) if action == "buy" else reference_price * (1.0 - total_bps)
+    assumed_fill_price = _round_fill_price_for_tick(raw_assumed_fill_price, tick_size, action)
+    total_execution_bps = _execution_bps(reference_price, assumed_fill_price, action)
+    slippage_bps = round(max(0.0, total_execution_bps - half_spread_bps), 3)
+    depth_penalty_bps = round(max(depth_penalty_bps, slippage_bps), 3)
+    size_rounded = round(_order_size_for_notional(target_notional, assumed_fill_price), 6)
     filled_notional = round(min(target_notional, available_depth_notional) if available_depth_notional > 0.0 else 0.0, 6)
+    if minimum_order_size > 0.0 and size_rounded + 1e-9 < minimum_order_size:
+        filled_notional = 0.0
     unfilled_notional = round(max(0.0, target_notional - filled_notional), 6)
+    fee_rate_bps, fee_bps, fee_notional, fee_source = _fee_terms(
+        feature,
+        price=assumed_fill_price,
+        notional=filled_notional,
+    )
     return SimulatedLegFill(
         market_id=feature.market_id,
         action=action,
@@ -249,7 +384,83 @@ def _simulate_leg_fill(
         filled_notional=filled_notional,
         unfilled_notional=unfilled_notional,
         levels_consumed=0,
+        tick_size=round(tick_size, 12),
+        minimum_order_size=round(minimum_order_size, 6),
+        fee_rate_bps=fee_rate_bps,
+        fee_bps=fee_bps,
+        fee_notional=fee_notional,
+        fee_source=fee_source,
+        delay_seconds=round(delay_seconds, 3),
+        delay_penalty_bps=delay_penalty_bps,
+        size_rounded=size_rounded,
     )
+
+
+def _opposite_action(action: str) -> str:
+    return "sell" if action == "buy" else "buy"
+
+
+def _estimate_unwind_penalty_bps(
+    *,
+    feature: MarketFeature,
+    leg: SimulatedLegFill,
+    residual_notional: float,
+) -> float:
+    if residual_notional <= 0.0 or leg.assumed_fill_price <= 0.0:
+        return 0.0
+    opposite_action = _opposite_action(leg.action)
+    levels = _book_levels_for_action(feature, opposite_action)
+    if levels:
+        unwind_price, filled_notional, unfilled_notional, _levels_consumed = _simulate_book_execution(
+            levels=levels,
+            target_notional=residual_notional,
+        )
+        if filled_notional > 0.0 and unwind_price > 0.0:
+            market_penalty = _execution_bps(leg.assumed_fill_price, unwind_price, opposite_action)
+            shortfall_penalty = (
+                min(1.0, unfilled_notional / residual_notional) * 75.0
+                if residual_notional > 0.0
+                else 0.0
+            )
+            return round(min(_MAX_UNWIND_PENALTY_BPS, market_penalty + shortfall_penalty), 3)
+    residual_ratio = min(1.0, residual_notional / leg.target_notional) if leg.target_notional > 0.0 else 1.0
+    return round(min(_MAX_UNWIND_PENALTY_BPS, 25.0 + residual_ratio * 75.0), 3)
+
+
+def _apply_residual_unwind_penalties(
+    *,
+    leg_fills: tuple[SimulatedLegFill, ...],
+    features_by_market: Mapping[str, MarketFeature],
+    executable_notional: float,
+) -> tuple[SimulatedLegFill, ...]:
+    updated: list[SimulatedLegFill] = []
+    for leg in leg_fills:
+        residual_notional = round(max(0.0, leg.filled_notional - executable_notional), 6)
+        if residual_notional <= 1e-9:
+            updated.append(leg)
+            continue
+        feature = features_by_market.get(leg.market_id)
+        if feature is None:
+            updated.append(
+                replace(
+                    leg,
+                    residual_unwind_notional=residual_notional,
+                    unwind_penalty_bps=_MAX_UNWIND_PENALTY_BPS,
+                )
+            )
+            continue
+        updated.append(
+            replace(
+                leg,
+                residual_unwind_notional=residual_notional,
+                unwind_penalty_bps=_estimate_unwind_penalty_bps(
+                    feature=feature,
+                    leg=leg,
+                    residual_notional=residual_notional,
+                ),
+            )
+        )
+    return tuple(updated)
 
 
 def _fill_confidence(leg_fills: tuple[SimulatedLegFill, ...], features_by_market: Mapping[str, MarketFeature]) -> float:
@@ -378,6 +589,7 @@ def _stress_driver_reasons(
     resize_driver: str,
     depth_asymmetry_ratio: float,
     depth_utilization: float,
+    unwind_penalty_bps: float = 0.0,
 ) -> tuple[str, ...]:
     reasons: list[str] = []
     if partial_fill_status == "blocked":
@@ -396,6 +608,9 @@ def _stress_driver_reasons(
 
     if depth_asymmetry_ratio >= 2.0:
         reasons.append("depth_asymmetry")
+
+    if unwind_penalty_bps > 0.0:
+        reasons.append("residual_unwind_penalty")
 
     if math.isfinite(depth_utilization):
         if depth_utilization > 1.0:
@@ -454,6 +669,11 @@ def simulate_structural_pair_fill(
         partial_fill_status = "clipped"
     else:
         partial_fill_status = "full"
+    frozen_leg_fills = _apply_residual_unwind_penalties(
+        leg_fills=frozen_leg_fills,
+        features_by_market=features_by_market,
+        executable_notional=executable_notional,
+    )
     recommended_notional = _recommended_pair_notional(
         target_notional=resolved_target_notional,
         executable_notional=executable_notional,
@@ -501,9 +721,16 @@ def simulate_structural_pair_fill(
         resize_driver=resize_driver,
         depth_asymmetry_ratio=depth_asymmetry_ratio,
         depth_utilization=depth_utilization,
+        unwind_penalty_bps=sum(leg.unwind_penalty_bps for leg in frozen_leg_fills),
     )
     effective_spread_bps = round(sum(leg.effective_spread_bps for leg in frozen_leg_fills), 3)
-    slippage_reserve_bps = round(sum(leg.slippage_bps for leg in frozen_leg_fills), 3)
+    fee_burden_bps = round(sum(leg.fee_bps for leg in frozen_leg_fills), 3)
+    delay_penalty_bps = round(sum(leg.delay_penalty_bps for leg in frozen_leg_fills), 3)
+    unwind_penalty_bps = round(sum(leg.unwind_penalty_bps for leg in frozen_leg_fills), 3)
+    slippage_reserve_bps = round(
+        sum(leg.slippage_bps + leg.delay_penalty_bps + leg.unwind_penalty_bps for leg in frozen_leg_fills),
+        3,
+    )
     return StructuralFillSimulation(
         pair_id=normalized_pair_id,
         target_notional=round(resolved_target_notional, 3),
@@ -522,6 +749,9 @@ def simulate_structural_pair_fill(
         depth_utilization=round(depth_utilization, 6) if math.isfinite(depth_utilization) else float("inf"),
         effective_spread_bps=effective_spread_bps,
         slippage_reserve_bps=slippage_reserve_bps,
+        fee_burden_bps=fee_burden_bps,
+        delay_penalty_bps=delay_penalty_bps,
+        unwind_penalty_bps=unwind_penalty_bps,
         simulated_edge_bps=_simulated_edge_bps(trade_template, frozen_leg_fills),
         fill_confidence=_fill_confidence(frozen_leg_fills, features_by_market),
         leg_fills=frozen_leg_fills,
