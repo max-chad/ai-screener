@@ -1,0 +1,239 @@
+# Scan volume and runtime shadow recovery plan
+
+> **For Hermes:** implement this on `bot/276792-scan-volume-recovery-plan`. Keep the first pass narrowly diagnostic-and-conservative: restore effective scan coverage, add stage-by-stage observability, and only compare alternative shadow policies in artifacts before changing live runtime behavior.
+
+## Goal
+
+Recover effective case coverage in live canary runs and make low-volume / zero-promotion behavior explicitly diagnosable, without weakening fail-closed live safety.
+
+## Why this is the next slice
+
+The latest deployed runtime is healthy from an execution-safety perspective, but it is now too quiet to be operationally informative:
+
+- the latest completed service cycle (`cycle-1776957420.json`) scanned `206` rows and promoted `0`,
+- recent pre-deploy cycles were typically scanning roughly `368-377` rows with `81-91` promotions,
+- the manual diagnostic run with `AI_SCREENER_MARKET_LIMIT=10` only produced `24-29` rows, which made the system look much smaller than it really was,
+- the latest full cycle also shows `51` promotion-capable rows blocked by `forecast_global_shadow_not_accepted`.
+
+This means two different problems are currently entangled:
+
+1. **input coverage is noisy and not target-usable-market aware**, and
+2. **runtime shadow policy is conservative enough to silence promotions even when scanning still succeeds**.
+
+The next slice should separate those effects instead of guessing.
+
+## Research findings already verified
+
+### Live runtime/config facts
+
+From `/etc/ai-screener/runner.env` and the current service process:
+
+- `AI_SCREENER_MARKET_LIMIT=50`
+- `AI_SCREENER_EXECUTION_MODE=live_canary`
+- `AI_SCREENER_EXECUTOR_DRY_RUN=true`
+- `AI_SCREENER_PROMOTE_THRESHOLD=0.76`
+- `AI_SCREENER_MONITOR_THRESHOLD=0.48`
+- `AI_SCREENER_DYNAMIC_ALLOWLIST_SIZE=0`
+
+So the production question is not “why does the service only scan 10 markets?” — it does not. The `24-29` result came from a one-off diagnostic run with an explicit temporary limit of `10`.
+
+### Verified discovery behavior from this session
+
+Using live probes against the current runtime code:
+
+1. `PolymarketIngestor.discover_markets(limit=10)` returned `46` discovered rows.
+2. The same configuration only produced `26` usable bundles with token/book data.
+3. `limit=20` returned `89` discovered rows but only `51` usable bundles.
+4. `PolymarketClient.get_markets(limit=10)` alone returned `10/10` bookable markets.
+5. `PolymarketClient.get_events(limit=10)` expanded to `36` event-derived market rows, of which:
+   - `16` were bookable,
+   - `19` had no usable book,
+   - `1` had no `clob_token_ids`.
+6. The unusable event-derived rows were not abstract failures — live `get_book(token_id)` calls returned `HTTP 404` for them.
+
+### Verified runtime-shadow behavior from this session
+
+From `cycle-1776957420.json`:
+
+- `scanned_hypotheses=206`
+- `promoted=0`
+- `monitored=84`
+- `rejected=122`
+- `runtime_shadow_evidence_required=true`
+- `runtime_shadow_promotion_blocked_hypotheses=51`
+- `runtime_shadow_promotion_block_reason_counts={"forecast_global_shadow_not_accepted": 51}`
+- `forecast_eval.accepted=false`
+
+So low visible activity currently comes from **both** a discovery/coverage issue and a global forecast-shadow block.
+
+## Architecture
+
+Treat this as a two-lane recovery problem.
+
+### Lane A — coverage recovery
+
+Make discovery and ingest target **usable/bookable market coverage**, not just raw upstream row count.
+
+Principles:
+- `/markets` is the canonical primary source.
+- `/events` is a supplemental expansion source, not equal-weight primary discovery.
+- a discovered market should count toward useful coverage only when it has the minimum data needed to build a bundle (`clob_token_ids` + at least one usable book).
+- stage-by-stage counters must explain where rows are being lost.
+
+### Lane B — shadow-policy diagnosis
+
+Keep the current live decision path fail-closed for now, but add explicit counterfactual diagnostics showing:
+- how many rows would have promoted without the global shadow-accept gate,
+- how many were blocked only by the global gate versus family-level evidence,
+- which families dominate the blocked set.
+
+Do **not** weaken the live path in the first implementation slice. First make the evidence auditable.
+
+## Non-goals
+
+- No immediate funded-live rollout.
+- No removal of allowlists, kill switch, or executor caps.
+- No semantic-model rewrite.
+- No broad strategy-threshold retuning in the first pass.
+- No silent relaxation of `forecast_global_shadow_not_accepted` without compare-only evidence.
+
+## Files to modify
+
+Primary:
+- `src/clients/polymarket_client.py`
+- `src/ingest/polymarket_ingestor.py`
+- `src/signals/scanner.py`
+- `src/run_cycle.py`
+
+Likely / optional depending on implementation shape:
+- `src/agents/validation_agent.py`
+- `src/forecast/scorecards.py`
+
+Tests:
+- `tests/clients/test_polymarket_client.py`
+- `tests/ingest/test_polymarket_ingestor.py`
+- `tests/signals/test_scanner.py`
+- `tests/agents/test_validation_agent.py`
+- `tests/test_run_cycle.py`
+
+Docs:
+- `docs/plans/2026-04-23-scan-volume-shadow-recovery-plan.md`
+
+## Planned TDD slices
+
+### Slice 1 — add stage-by-stage discovery and scan observability
+
+Add failing tests that prove `run_single_cycle()` artifacts can explain:
+- how many rows came from `/markets` versus `/events`,
+- how many discovered rows were dropped for `no_clob_token_ids`,
+- how many were dropped because no token had a usable book,
+- how many usable bundles reached feature parsing,
+- per-family pre-validation hypothesis counts.
+
+Implementation notes:
+- avoid breaking current callers by adding a richer scanner result/report object instead of changing the public meaning of `scan()` abruptly,
+- prefer counters that can be emitted in cycle artifacts without widening durable storage schemas.
+
+Target artifact fields for this slice:
+- `discovery_markets_primary_count`
+- `discovery_markets_event_count`
+- `discovery_discovered_total`
+- `discovery_usable_bundle_total`
+- `discovery_drop_reason_counts`
+- `scan_family_counts`
+- `scan_source_counts`
+
+### Slice 2 — make coverage target usable bundles, not raw discovered rows
+
+Add failing tests for discovery behavior such as:
+- direct `/markets` rows are preferred before event-derived supplements,
+- event-derived rows without `clob_token_ids` never count toward target coverage,
+- event-derived rows with only `404` books never count toward target coverage,
+- the ingest path keeps fetching/supplementing until it reaches the configured usable target or exhausts a bounded fetch budget,
+- duplicates between `/markets` and `/events` do not consume usable-budget twice.
+
+Implementation notes:
+- preserve `AI_SCREENER_MARKET_LIMIT` as the user-facing knob, but reinterpret it operationally as the target count for usable bundles / effective scan input,
+- keep the first pass bounded: no unbounded crawling, no “fetch everything”,
+- if upstream pagination/overfetch semantics are ambiguous, implement a conservative overfetch budget and stop with explicit artifact proof when exhausted.
+
+### Slice 3 — export shadow counterfactuals without changing live behavior
+
+Add failing tests that prove artifacts report:
+- rows blocked by the current global shadow-accept rule,
+- rows that would still be blocked under family-level evidence even if the global gate were ignored,
+- rows that would become promotable in a compare-only alternative policy,
+- per-family counts for the blocked and recovered sets.
+
+Implementation notes:
+- this slice is compare-only; live decisions must remain unchanged,
+- prefer to compute the alternative counts in `run_cycle()` from existing decision traces / forecast metadata rather than widening journal persistence.
+
+Target artifact fields for this slice:
+- `shadow_counterfactual_current_promotes`
+- `shadow_counterfactual_no_global_gate_promotes`
+- `shadow_counterfactual_recovered_promotions`
+- `shadow_counterfactual_recovered_family_counts`
+- `shadow_counterfactual_still_blocked_reason_counts`
+
+### Slice 4 — only if compare-only evidence is compelling, prepare a separate runtime-policy follow-up
+
+This slice is explicitly conditional.
+
+Only start it after several compare-only dry-run cycles show that:
+- recovered promotions are not dominated by obviously weak families,
+- recovered rows are not mostly semantic-risk or monitor-only cases,
+- family-level evidence is materially more selective than the current all-or-nothing global gate.
+
+If those conditions hold, prepare a separate narrow follow-up plan for one of these policies:
+- allow family-robust rows to promote even when global acceptance is false,
+- or downgrade the global gate from hard promotion-block to monitor-cap for a restricted subset,
+- or keep the current global gate unchanged and conclude the real next lever is coverage only.
+
+Do not combine this follow-up with coverage recovery in the same first PR.
+
+## Validation
+
+Repo policy:
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH ./scripts/lint.sh`
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH ./scripts/test.sh`
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH ./scripts/build.sh`
+- `git diff --check`
+
+Targeted RED/GREEN loops:
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/clients/test_polymarket_client.py tests/ingest/test_polymarket_ingestor.py`
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/signals/test_scanner.py`
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/agents/test_validation_agent.py tests/test_run_cycle.py`
+
+Operational verification after implementation:
+- run one dry-run canary cycle with the normal server config,
+- confirm artifacts now expose stage-by-stage discovery counters,
+- confirm the configured `MARKET_LIMIT` is interpreted as effective usable coverage rather than raw noisy discovery count,
+- compare `shadow_counterfactual_*` metrics for several cycles before changing any runtime policy.
+
+## Success criteria
+
+The first recovery PR is successful if all of these become true:
+
+1. A cycle artifact can explain exactly where scan volume was lost.
+2. The ingest/discovery path no longer lets non-bookable event spillover dominate effective coverage.
+3. With `AI_SCREENER_MARKET_LIMIT=50`, the runtime aims for `50` usable bundles (or emits explicit exhaustion counters proving why it could not).
+4. Shadow-policy comparison becomes auditable without changing live behavior.
+5. We can answer “why was this cycle quiet?” from artifacts alone, without rerunning manual probes.
+
+## Blocker criteria
+
+Stop and report if any of these turns out true:
+
+- Gamma pagination/limit behavior does not let us target usable coverage without an unsafe amount of overfetching.
+- Event-derived rows cannot be made reliably bookable enough to justify supplementation.
+- Exporting useful counterfactual shadow metrics requires broad persistence/schema churn rather than artifact-only reporting.
+- Reaching usable coverage targets materially slows a cycle beyond acceptable live-canary latency.
+
+## Immediate next execution order
+
+1. Add discovery and scan counters to artifacts first.
+2. Change ingest/discovery semantics to target usable/bookable coverage with explicit drop reasons.
+3. Re-run dry-run service cycles and compare scanned rows, family mix, and drop reasons.
+4. Add compare-only shadow counterfactual reporting.
+5. Only then decide whether a separate runtime-shadow relaxation plan is justified.
