@@ -48,6 +48,7 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
             "liquidity_score": 0.55,
             "volume": 4321,
             "rules_hash": "abc123",
+            "market_snapshot_ts": "2026-04-22T08:10:00Z",
             "rules_snapshot_ts": "2026-04-22T08:11:00Z",
             "source_type": "official",
             "clarification_seen": True,
@@ -66,6 +67,7 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["liquidity_score"] == "0.55"
     assert built[0].metadata["volume"] == "4321"
     assert built[0].metadata["rules_hash"] == "abc123"
+    assert built[0].metadata["market_snapshot_ts"] == "2026-04-22T08:10:00Z"
     assert built[0].metadata["rules_snapshot_ts"] == "2026-04-22T08:11:00Z"
     assert built[0].metadata["source_type"] == "official"
     assert built[0].metadata["clarification_seen"] == "true"
@@ -1358,6 +1360,61 @@ def test_run_single_cycle_real_submit_fails_closed_when_freshness_timestamp_is_m
     assert summary["execution_reason_counts"].get("freshness_timestamp_missing", 0) == 1
 
 
+def test_run_single_cycle_real_submit_uses_market_snapshot_timestamp_for_freshness_gate(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-20T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=45,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.client_order_id for request in captured_requests] == ["45:h1:0"]
+    assert summary["executions_submitted"] == 1
+    assert summary["execution_reason_counts"].get("freshness_timestamp_missing", 0) == 0
+    assert summary["execution_reason_counts"].get("freshness_timestamp_stale", 0) == 0
+
+
 def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
@@ -1377,6 +1434,7 @@ def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) ->
                     "family": "spread_dislocation_mean_reversion",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
                     "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
@@ -1430,6 +1488,7 @@ def test_run_single_cycle_real_submit_blocks_duplicate_requests_within_cycle(tmp
                     "family": "spread_dislocation_mean_reversion",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
                     "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
@@ -1446,6 +1505,7 @@ def test_run_single_cycle_real_submit_blocks_duplicate_requests_within_cycle(tmp
                     "family": "spread_dislocation_mean_reversion",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
                     "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
@@ -1507,6 +1567,7 @@ def test_run_single_cycle_real_submit_blocks_market_and_family_exposure_breaches
                     "family": "spread_dislocation_mean_reversion",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
                     "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
@@ -1523,6 +1584,7 @@ def test_run_single_cycle_real_submit_blocks_market_and_family_exposure_breaches
                     "family": "spread_dislocation_mean_reversion",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
                     "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),

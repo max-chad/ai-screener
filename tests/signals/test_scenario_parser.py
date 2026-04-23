@@ -217,6 +217,7 @@ def test_parse_market_features_derives_rules_snapshot_metadata() -> None:
     assert len(features) == 1
     feature = features[0]
     assert feature.rules_hash
+    assert feature.market_snapshot_ts == "2026-04-22T08:11:00Z"
     assert feature.rules_snapshot_ts == "2026-04-22T08:11:00Z"
     assert feature.source_type == "official"
     assert feature.clarification_seen is True

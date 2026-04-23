@@ -113,6 +113,7 @@ def test_generate_hypotheses_propagates_rules_snapshot_metadata() -> None:
                 market_id="m-sem",
                 oracle_lag_seconds=180,
                 rules_hash="abc123",
+                market_snapshot_ts="2026-04-22T08:10:00Z",
                 rules_snapshot_ts="2026-04-22T08:11:00Z",
                 source_type="official",
                 clarification_seen=True,
@@ -125,6 +126,7 @@ def test_generate_hypotheses_propagates_rules_snapshot_metadata() -> None:
     assert len(out) == 1
     row = out[0]
     assert row["rules_hash"] == "abc123"
+    assert row["market_snapshot_ts"] == "2026-04-22T08:10:00Z"
     assert row["rules_snapshot_ts"] == "2026-04-22T08:11:00Z"
     assert row["source_type"] == "official"
     assert row["clarification_seen"] is True
