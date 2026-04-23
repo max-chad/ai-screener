@@ -11,6 +11,7 @@ from src.live.polymarket_executor import (
     PolymarketExecutionConfig,
     execute_live_order,
 )
+from src.live.polymarket_capability_probe import PolymarketCapabilityReport, probe_polymarket_capabilities
 from src.live.polymarket_submitter import (
     PolymarketSubmitterConfig,
     SubmitterRequestError,
@@ -29,6 +30,8 @@ __all__ = [
     "ExecutionResult",
     "PolymarketExecutionConfig",
     "execute_live_order",
+    "PolymarketCapabilityReport",
+    "probe_polymarket_capabilities",
     "PolymarketSubmitterConfig",
     "SubmitterRequestError",
     "build_polymarket_submitter",
