@@ -1100,6 +1100,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     runtime_shadow_traces = tuple(
         trace for trace in record.decision_traces if bool(getattr(trace, "shadow_evidence_required", False))
     )
+
+    def _forecast_block_reasons(trace) -> tuple[str, ...]:
+        return tuple(
+            str(reason)
+            for reason in tuple(getattr(trace, "promotion_block_reasons", ()) or ())
+            if str(reason).startswith("forecast_")
+        )
+
     runtime_shadow_forecast_tier_counts = {
         tier: sum(1 for trace in runtime_shadow_traces if getattr(trace, "forecast_shadow_tier", "") == tier)
         for tier in sorted(
@@ -1110,18 +1118,25 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
         )
     }
-    runtime_shadow_promotion_block_reason_counts = {
-        reason: sum(
-            1
-            for trace in record.decision_traces
-            if reason in tuple(getattr(trace, "promotion_block_reasons", ()) or ())
+    blocked_promotion_traces = tuple(
+        trace
+        for trace in runtime_shadow_traces
+        if _forecast_block_reasons(trace)
+        and max(
+            0.0,
+            float(getattr(trace, "base_validation_score", 0.0) or 0.0)
+            - max(0.0, float(getattr(trace, "semantic_penalty", 0.0) or 0.0)),
         )
+        >= promote_threshold
+    )
+    runtime_shadow_promotion_block_reason_counts = {
+        reason: sum(1 for trace in blocked_promotion_traces if reason in _forecast_block_reasons(trace))
         for reason in sorted(
             {
-                str(reason)
-                for trace in record.decision_traces
-                for reason in tuple(getattr(trace, "promotion_block_reasons", ()) or ())
-                if str(reason)
+                reason
+                for trace in blocked_promotion_traces
+                for reason in _forecast_block_reasons(trace)
+                if reason
             }
         )
     }
@@ -2230,9 +2245,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "runtime_shadow_promotion_eligible_hypotheses": sum(
             1 for trace in runtime_shadow_traces if bool(getattr(trace, "shadow_promotion_eligible", False))
         ),
-        "runtime_shadow_promotion_blocked_hypotheses": sum(
-            1 for trace in record.decision_traces if tuple(getattr(trace, "promotion_block_reasons", ()) or ())
-        ),
+        "runtime_shadow_promotion_blocked_hypotheses": len(blocked_promotion_traces),
         "runtime_shadow_forecast_tier_counts": runtime_shadow_forecast_tier_counts,
         "runtime_shadow_promotion_block_reason_counts": runtime_shadow_promotion_block_reason_counts,
         "runtime_validation_semantic_penalty_rows": sum(

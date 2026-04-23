@@ -108,6 +108,7 @@ def _compute_forecast_overlay(metadata: Mapping[str, object]) -> tuple[float, tu
     supported = _metadata_bool(metadata.get("runtime_forecast_supported", False))
     promotion_eligible = _metadata_bool(metadata.get("runtime_forecast_promotion_eligible", False))
     tier = str(metadata.get("runtime_forecast_tier", "")).strip().lower() or "missing"
+    explicit_block_reason = str(metadata.get("runtime_forecast_block_reason", "")).strip()
     mean_brier_improvement = _metadata_float(metadata.get("runtime_forecast_mean_brier_improvement", 0.0), 0.0)
     mean_hybrid_net_pnl_bps = _metadata_float(metadata.get("runtime_forecast_mean_hybrid_net_pnl_bps", 0.0), 0.0)
 
@@ -133,7 +134,9 @@ def _compute_forecast_overlay(metadata: Mapping[str, object]) -> tuple[float, tu
 
     block_reasons: list[str] = []
     if evidence_required and not promotion_eligible:
-        if not supported:
+        if explicit_block_reason:
+            block_reasons.append(explicit_block_reason)
+        elif not supported:
             block_reasons.append("forecast_shadow_missing")
         elif tier != "robust":
             block_reasons.append("forecast_shadow_not_robust")

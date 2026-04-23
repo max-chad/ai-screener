@@ -133,3 +133,28 @@ def test_validation_agent_allows_promotion_with_robust_forecast_shadow_evidence(
     assert result.decision == "promote"
     assert result.forecast_penalty == pytest.approx(0.0)
     assert result.promotion_block_reasons == ()
+
+
+def test_validation_agent_preserves_explicit_runtime_forecast_block_reason() -> None:
+    result = ValidationAgent(
+        policy=ValidationPolicy(promote_threshold=0.75, monitor_threshold=0.5)
+    ).evaluate(
+        [
+            _hypothesis(
+                confidence=0.91,
+                metadata={
+                    "runtime_shadow_evidence_required": "true",
+                    "runtime_forecast_supported": "true",
+                    "runtime_forecast_promotion_eligible": "false",
+                    "runtime_forecast_tier": "robust",
+                    "runtime_forecast_block_reason": "forecast_global_shadow_not_accepted",
+                    "runtime_forecast_mean_brier_improvement": "0.04",
+                    "runtime_forecast_mean_hybrid_net_pnl_bps": "12.0",
+                },
+            )
+        ]
+    )[0]
+
+    assert result.decision == "monitor"
+    assert result.reason.startswith("promotion blocked by shadow evidence")
+    assert result.promotion_block_reasons == ("forecast_global_shadow_not_accepted",)
