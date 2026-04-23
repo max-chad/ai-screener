@@ -123,6 +123,7 @@ Both should implement the same internal protocol so the executor/order-manager w
 
 First-pass audit/design slice:
 - Create: `docs/plans/2026-04-23-clob-v2-compat-audit-plan.md`
+- Create: `docs/runbooks/2026-04-28-clob-cutover-checklist.md`
 - Create: `src/live/polymarket_capability_probe.py`
 - Create: `tests/live/test_polymarket_capability_probe.py`
 
@@ -197,4 +198,5 @@ Stop and report if any of these is true:
 1. Add `polymarket_capability_probe.py` + tests.
 2. Add an internal adapter protocol for submit/reconcile/cancel/heartbeat.
 3. Move the current legacy logic behind that adapter without changing runtime behavior.
-4. Only then spike a target/V2 adapter path.
+4. Land and maintain `docs/runbooks/2026-04-28-clob-cutover-checklist.md` so the dated migration window is handled operationally, not only architecturally.
+5. Only then spike a target/V2 adapter path.
