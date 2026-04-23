@@ -100,6 +100,8 @@ _RELATION_MONITOR_FAMILY = {
     "timeframe_ladder": "structural_timeframe_ladder_monitor",
     "threshold_ladder": "structural_threshold_ladder_monitor",
     "comparator_split": "structural_comparator_split_monitor",
+    "subset": "structural_subset_monitor",
+    "superset": "structural_superset_monitor",
 }
 _RELATION_MONITOR_SIGNAL_BASE = {
     "exact_equivalent": 0.74,
@@ -108,6 +110,8 @@ _RELATION_MONITOR_SIGNAL_BASE = {
     "timeframe_ladder": 0.71,
     "threshold_ladder": 0.69,
     "comparator_split": 0.67,
+    "subset": 0.72,
+    "superset": 0.64,
 }
 
 
@@ -398,22 +402,52 @@ def _same_numeric_scope(left: _ClaimSignature, right: _ClaimSignature) -> bool:
 
 
 
-def _classify_relation_pair(left_signature: _ClaimSignature, right_signature: _ClaimSignature) -> tuple[str, ...]:
-    relation_types: set[str] = set()
+def _directional_subset_superset_types(
+    left_signature: _ClaimSignature,
+    right_signature: _ClaimSignature,
+    *,
+    include_threshold: bool,
+    include_comparator: bool,
+    include_timeframe: bool,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    votes: list[int] = []
+    if include_threshold:
+        votes.append(_compare_threshold_strictness(left_signature, right_signature))
+    if include_comparator:
+        votes.append(_compare_comparator_strictness(left_signature, right_signature))
+    if include_timeframe:
+        votes.append(_compare_timeframe_strictness(left_signature, right_signature))
+    if not votes or any(vote == 0 for vote in votes) or any(vote != votes[0] for vote in votes[1:]):
+        return (), ()
+    if votes[0] == 1:
+        return ("subset",), ("superset",)
+    return ("superset",), ("subset",)
+
+
+
+def _classify_relation_pair(
+    left_signature: _ClaimSignature,
+    right_signature: _ClaimSignature,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    left_relation_types: set[str] = set()
+    right_relation_types: set[str] = set()
     shared_actions = bool(left_signature.actions & right_signature.actions)
     same_temporal_scope = _same_temporal_scope(left_signature, right_signature)
     same_numeric_scope = _same_numeric_scope(left_signature, right_signature)
 
     if _actions_conflict(left_signature, right_signature) and same_temporal_scope and same_numeric_scope:
-        relation_types.add("complementary_action")
-    if (
+        left_relation_types.add("complementary_action")
+        right_relation_types.add("complementary_action")
+    include_timeframe = (
         shared_actions
         and _supports_timeframe_ladder(left_signature, right_signature)
         and not same_temporal_scope
         and same_numeric_scope
-    ):
-        relation_types.add("timeframe_ladder")
-    if (
+    )
+    if include_timeframe:
+        left_relation_types.add("timeframe_ladder")
+        right_relation_types.add("timeframe_ladder")
+    include_threshold = (
         shared_actions
         and same_temporal_scope
         and left_signature.comparators
@@ -421,9 +455,11 @@ def _classify_relation_pair(left_signature: _ClaimSignature, right_signature: _C
         and left_signature.numeric_thresholds
         and right_signature.numeric_thresholds
         and left_signature.numeric_thresholds != right_signature.numeric_thresholds
-    ):
-        relation_types.add("threshold_ladder")
-    if (
+    )
+    if include_threshold:
+        left_relation_types.add("threshold_ladder")
+        right_relation_types.add("threshold_ladder")
+    include_comparator = (
         shared_actions
         and same_temporal_scope
         and left_signature.numeric_thresholds
@@ -431,9 +467,20 @@ def _classify_relation_pair(left_signature: _ClaimSignature, right_signature: _C
         and left_signature.comparators
         and right_signature.comparators
         and left_signature.comparators != right_signature.comparators
-    ):
-        relation_types.add("comparator_split")
-    return tuple(sorted(relation_types))
+    )
+    if include_comparator:
+        left_relation_types.add("comparator_split")
+        right_relation_types.add("comparator_split")
+    left_directional_types, right_directional_types = _directional_subset_superset_types(
+        left_signature,
+        right_signature,
+        include_threshold=include_threshold,
+        include_comparator=include_comparator,
+        include_timeframe=include_timeframe,
+    )
+    left_relation_types.update(left_directional_types)
+    right_relation_types.update(right_directional_types)
+    return tuple(sorted(left_relation_types)), tuple(sorted(right_relation_types))
 
 
 
@@ -1048,6 +1095,36 @@ def _build_structural_opportunity(
             strictness = _compare_timeframe_strictness(current_signature, peer_signature)
             case = "strict_timeframe_overpriced"
             summary = "stricter timeframe priced above looser timeframe"
+        elif relation_type == "subset":
+            strictness = 0
+            case = ""
+            summary = ""
+            for candidate_strictness, candidate_case, candidate_summary in (
+                (
+                    _compare_threshold_strictness(current_signature, peer_signature),
+                    "strict_threshold_overpriced",
+                    "stricter threshold priced above looser threshold",
+                ),
+                (
+                    _compare_comparator_strictness(current_signature, peer_signature),
+                    "strict_comparator_overpriced",
+                    "stricter comparator priced above looser comparator",
+                ),
+                (
+                    _compare_timeframe_strictness(current_signature, peer_signature),
+                    "strict_timeframe_overpriced",
+                    "stricter timeframe priced above looser timeframe",
+                ),
+            ):
+                if candidate_strictness == 1:
+                    strictness = 1
+                    case = candidate_case
+                    summary = candidate_summary
+                    break
+        elif relation_type == "superset":
+            strictness = 0
+            case = ""
+            summary = ""
         else:
             strictness = 0
             case = ""
@@ -1124,18 +1201,19 @@ def _collect_relation_evidence(
             continue
         for index, left_feature in enumerate(cluster_features):
             for right_feature in cluster_features[index + 1 :]:
-                relation_types = _classify_relation_pair(
+                left_relation_types, right_relation_types = _classify_relation_pair(
                     signatures_by_market[left_feature.market_id],
                     signatures_by_market[right_feature.market_id],
                 )
-                if not relation_types:
+                if not left_relation_types and not right_relation_types:
                     continue
-                relation_types_by_market[left_feature.market_id].update(relation_types)
-                relation_types_by_market[right_feature.market_id].update(relation_types)
+                relation_types_by_market[left_feature.market_id].update(left_relation_types)
+                relation_types_by_market[right_feature.market_id].update(right_relation_types)
                 relation_peers_by_market[left_feature.market_id].add(right_feature.market_id)
                 relation_peers_by_market[right_feature.market_id].add(left_feature.market_id)
-                for relation_type in relation_types:
+                for relation_type in left_relation_types:
                     relation_type_peers_by_market[left_feature.market_id][relation_type].add(right_feature.market_id)
+                for relation_type in right_relation_types:
                     relation_type_peers_by_market[right_feature.market_id][relation_type].add(left_feature.market_id)
     return relation_types_by_market, relation_peers_by_market, relation_type_peers_by_market
 

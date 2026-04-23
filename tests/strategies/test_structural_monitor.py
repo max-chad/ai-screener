@@ -107,6 +107,8 @@ def test_annotate_structural_relations_detects_complementary_actions_within_same
     assert by_market["m-cut"].claim_relation_peer_market_ids == ("m-hold",)
     assert by_market["m-cut"].claim_relation_types == ("complementary_action",)
     assert by_market["m-hold"].claim_relation_types == ("complementary_action",)
+    assert "subset" not in by_market["m-cut"].claim_relation_types
+    assert "superset" not in by_market["m-cut"].claim_relation_types
     assert by_market["m-solo"].claim_relation_count == 0
     assert by_market["m-solo"].claim_relation_types == ()
 
@@ -130,8 +132,31 @@ def test_annotate_structural_relations_detects_timeframe_ladders() -> None:
 
     by_market = {feature.market_id: feature for feature in annotated}
 
-    assert by_market["m-june"].claim_relation_types == ("timeframe_ladder",)
-    assert by_market["m-july"].claim_relation_types == ("timeframe_ladder",)
+    assert by_market["m-june"].claim_relation_types == ("subset", "timeframe_ladder")
+    assert by_market["m-july"].claim_relation_types == ("superset", "timeframe_ladder")
+
+
+
+def test_annotate_structural_relations_avoids_subset_tags_for_incomparable_temporal_families() -> None:
+    annotated = annotate_structural_relations(
+        [
+            MarketFeature(
+                market_id="m-by-june-50",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed cut rates by at least 50 bps by June 2026?",
+            ),
+            MarketFeature(
+                market_id="m-after-june-25",
+                claim_cluster_id="event:e-fed",
+                question="Will the Fed cut rates by at least 25 bps after June 2026?",
+            ),
+        ]
+    )
+
+    by_market = {feature.market_id: feature for feature in annotated}
+
+    assert by_market["m-by-june-50"].claim_relation_types == ()
+    assert by_market["m-after-june-25"].claim_relation_types == ()
 
 
 
@@ -162,6 +187,9 @@ def test_annotate_structural_relations_detects_threshold_and_comparator_splits()
     assert "threshold_ladder" in by_market["m-50"].claim_relation_types
     assert "comparator_split" in by_market["m-25"].claim_relation_types
     assert "comparator_split" in by_market["m-over-25"].claim_relation_types
+    assert "superset" in by_market["m-25"].claim_relation_types
+    assert "subset" in by_market["m-50"].claim_relation_types
+    assert "subset" in by_market["m-over-25"].claim_relation_types
 
 
 
@@ -357,6 +385,8 @@ def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivale
 
     strict_row = subset_by_id["structural_threshold_ladder_monitor:m-50"]
     loose_row = subset_by_id["structural_threshold_ladder_monitor:m-25"]
+    subset_row = subset_by_id["structural_subset_monitor:m-50"]
+    superset_row = subset_by_id["structural_superset_monitor:m-25"]
 
     assert strict_row["structural_dislocation_case"] == "strict_threshold_overpriced"
     assert strict_row["structural_trade_template"] == "sell_strict_buy_loose"
@@ -381,6 +411,14 @@ def test_generate_structural_monitor_rows_adds_pair_trade_templates_for_equivale
     assert strict_row["structural_pair_viability_reasons"] == []
     assert loose_row["structural_trade_template"] == ""
     assert loose_row["structural_net_edge_bps"] == 0.0
+    assert subset_row["claim_relation_type"] == "subset"
+    assert subset_row["claim_relation_peer_market_ids"] == ["m-25"]
+    assert subset_row["structural_trade_template"] == "sell_strict_buy_loose"
+    assert subset_row["structural_pair_id"] == strict_row["structural_pair_id"]
+    assert superset_row["claim_relation_type"] == "superset"
+    assert superset_row["claim_relation_peer_market_ids"] == ["m-50"]
+    assert superset_row["structural_trade_template"] == ""
+    assert superset_row["structural_net_edge_bps"] == 0.0
 
 
 
