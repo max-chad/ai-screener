@@ -1937,6 +1937,46 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
             for row in forecast_scorecard_summary.family_support_basket_driver_persistence
         ],
+        "forecast_scorecard_family_support_basket_driver_switch_severity": [
+            {
+                "family": row.family,
+                "driver_persistence_label": row.driver_persistence_label,
+                "balance_contributor_label": row.balance_contributor_label,
+                "driver_concentration_label": row.driver_concentration_label,
+                "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                "balance_instability_score": (
+                    round(row.balance_instability_score, 6)
+                    if row.balance_instability_score is not None
+                    else None
+                ),
+                "active_instability_driver_count": row.active_instability_driver_count,
+                "primary_instability_driver": row.primary_instability_driver,
+                "primary_instability_driver_share": (
+                    round(row.primary_instability_driver_share, 6)
+                    if row.primary_instability_driver_share is not None
+                    else None
+                ),
+                "secondary_instability_driver": row.secondary_instability_driver,
+                "driver_concentration_gap": (
+                    round(row.driver_concentration_gap, 6)
+                    if row.driver_concentration_gap is not None
+                    else None
+                ),
+                "driver_switching_pressure": (
+                    round(row.driver_switching_pressure, 6)
+                    if row.driver_switching_pressure is not None
+                    else None
+                ),
+                "switch_severity_score": (
+                    round(row.switch_severity_score, 6)
+                    if row.switch_severity_score is not None
+                    else None
+                ),
+                "switch_severity_label": row.switch_severity_label,
+            }
+            for row in forecast_scorecard_summary.family_support_basket_driver_switch_severity
+        ],
         "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
         "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
         "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
@@ -1957,6 +1997,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_top_concentrated_driver_families": list(forecast_scorecard_summary.top_concentrated_driver_families),
         "forecast_scorecard_top_persistent_driver_families": list(forecast_scorecard_summary.top_persistent_driver_families),
         "forecast_scorecard_top_driver_switching_families": list(forecast_scorecard_summary.top_driver_switching_families),
+        "forecast_scorecard_top_severe_switch_families": list(forecast_scorecard_summary.top_severe_switch_families),
+        "forecast_scorecard_top_mild_switch_families": list(forecast_scorecard_summary.top_mild_switch_families),
         "forecast_scorecard_skipped_slices": [
             {
                 "family": skipped.family,
