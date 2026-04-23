@@ -211,6 +211,127 @@ def test_simulate_structural_pair_fill_uses_book_vwap_when_levels_are_available(
     assert simulation.leg_fills[1].unfilled_notional == pytest.approx(0.0, abs=0.001)
 
 
+def test_simulate_structural_pair_fill_models_tick_rounding_as_adverse_execution() -> None:
+    simulation = simulate_structural_pair_fill(
+        pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
+        trade_template="sell_rich_buy_cheap",
+        leg_plan=(
+            {"market_id": "m-rich", "action": "sell", "role": "primary"},
+            {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+        ),
+        target_notional=20.0,
+        features_by_market={
+            "m-rich": MarketFeature(
+                market_id="m-rich",
+                reference_price=0.637,
+                spread_bps=0.0,
+                liquidity_score=1.0,
+                volume=50000.0,
+                bid_depth_notional=100.0,
+                minimum_tick_size=0.01,
+            ),
+            "m-cheap": MarketFeature(
+                market_id="m-cheap",
+                reference_price=0.542,
+                spread_bps=0.0,
+                liquidity_score=1.0,
+                volume=50000.0,
+                ask_depth_notional=100.0,
+                minimum_tick_size=0.01,
+            ),
+        },
+    )
+
+    assert simulation.leg_fills[0].assumed_fill_price == pytest.approx(0.63)
+    assert simulation.leg_fills[1].assumed_fill_price == pytest.approx(0.55)
+    assert simulation.leg_fills[0].tick_size == pytest.approx(0.01)
+    assert simulation.leg_fills[1].tick_size == pytest.approx(0.01)
+    assert simulation.simulated_edge_bps == pytest.approx(800.0, abs=0.001)
+    assert simulation.simulated_edge_bps < (0.637 - 0.542) * 10_000
+
+
+def test_simulate_structural_pair_fill_blocks_tiny_orders_below_minimum_size() -> None:
+    simulation = simulate_structural_pair_fill(
+        pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
+        trade_template="sell_rich_buy_cheap",
+        leg_plan=(
+            {"market_id": "m-rich", "action": "sell", "role": "primary"},
+            {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+        ),
+        target_notional=0.5,
+        features_by_market={
+            "m-rich": MarketFeature(
+                market_id="m-rich",
+                reference_price=0.6,
+                spread_bps=0.0,
+                liquidity_score=1.0,
+                volume=50000.0,
+                bid_depth_notional=100.0,
+                minimum_order_size=5.0,
+            ),
+            "m-cheap": MarketFeature(
+                market_id="m-cheap",
+                reference_price=0.5,
+                spread_bps=0.0,
+                liquidity_score=1.0,
+                volume=50000.0,
+                ask_depth_notional=100.0,
+                minimum_order_size=5.0,
+            ),
+        },
+    )
+
+    assert simulation.partial_fill_status == "blocked"
+    assert simulation.executable_notional == pytest.approx(0.0)
+    assert simulation.leg_fills[0].minimum_order_size == pytest.approx(5.0)
+    assert simulation.leg_fills[0].size_rounded < 5.0
+    assert simulation.leg_fills[1].size_rounded < 5.0
+
+
+def test_simulate_structural_pair_fill_uses_taker_fee_and_delay_terms() -> None:
+    simulation = simulate_structural_pair_fill(
+        pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
+        trade_template="sell_rich_buy_cheap",
+        leg_plan=(
+            {"market_id": "m-rich", "action": "sell", "role": "primary"},
+            {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+        ),
+        target_notional=20.0,
+        features_by_market={
+            "m-rich": MarketFeature(
+                market_id="m-rich",
+                reference_price=0.6,
+                spread_bps=0.0,
+                liquidity_score=1.0,
+                volume=50000.0,
+                bid_depth_notional=100.0,
+                taker_base_fee=300.0,
+                seconds_delay=4.0,
+            ),
+            "m-cheap": MarketFeature(
+                market_id="m-cheap",
+                reference_price=0.5,
+                spread_bps=0.0,
+                liquidity_score=1.0,
+                volume=50000.0,
+                ask_depth_notional=100.0,
+                taker_base_fee=300.0,
+                seconds_delay=4.0,
+            ),
+        },
+    )
+
+    assert simulation.fee_burden_bps == pytest.approx(270.0, abs=0.001)
+    assert simulation.delay_penalty_bps == pytest.approx(4.0, abs=0.001)
+    assert simulation.slippage_reserve_bps >= simulation.delay_penalty_bps
+    assert simulation.leg_fills[0].fee_rate_bps == pytest.approx(300.0)
+    assert simulation.leg_fills[0].fee_bps == pytest.approx(120.0, abs=0.001)
+    assert simulation.leg_fills[1].fee_bps == pytest.approx(150.0, abs=0.001)
+    assert simulation.leg_fills[0].fee_source == "market_info"
+    assert simulation.leg_fills[0].delay_seconds == pytest.approx(4.0)
+    assert simulation.leg_fills[0].delay_penalty_bps == pytest.approx(2.0)
+
+
 def test_simulate_structural_pair_fill_reports_clipped_basket_when_one_leg_is_shallow() -> None:
     simulation = simulate_structural_pair_fill(
         pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
@@ -250,6 +371,10 @@ def test_simulate_structural_pair_fill_reports_clipped_basket_when_one_leg_is_sh
     assert simulation.recommended_notional == pytest.approx(13.9, abs=0.001)
     assert simulation.leg_fills[1].filled_notional == pytest.approx(13.9, abs=0.001)
     assert simulation.leg_fills[1].unfilled_notional == pytest.approx(6.1, abs=0.001)
+    assert simulation.unwind_penalty_bps > 0.0
+    assert simulation.leg_fills[0].residual_unwind_notional == pytest.approx(6.1, abs=0.001)
+    assert simulation.leg_fills[0].unwind_penalty_bps > 0.0
+    assert "residual_unwind_penalty" in simulation.stress_driver_reasons
 
 
 def test_simulate_structural_pair_fill_buffers_asymmetric_complementary_bundle() -> None:

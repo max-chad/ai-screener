@@ -139,6 +139,18 @@ def test_client_endpoints_and_retry() -> None:
         calls["n"] += 1
         if "midpoint" in url and calls["n"] < 2:
             raise TimeoutError("temp")
+        if "/markets/c1" in url:
+            return {
+                "condition_id": "c1",
+                "minimum_tick_size": "0.001",
+                "minimum_order_size": "5",
+                "seconds_delay": 2,
+                "maker_base_fee": 0,
+                "taker_base_fee": 300,
+                "rewards": {"min_size": "15", "max_spread": "2.5"},
+                "tags": ["crypto"],
+                "clearBookOnStart": True,
+            }
         if "/markets" in url:
             return [{"id": "m1"}]
         if "/events" in url:
@@ -159,6 +171,15 @@ def test_client_endpoints_and_retry() -> None:
     assert client.get_markets()
     assert client.get_events()
     assert client.get_book("t") == {"bids": []}
+    market_info = client.get_clob_market_info("c1")
+    assert market_info["minimum_tick_size"] == pytest.approx(0.001)
+    assert market_info["minimum_order_size"] == pytest.approx(5.0)
+    assert market_info["seconds_delay"] == pytest.approx(2.0)
+    assert market_info["taker_base_fee"] == pytest.approx(300.0)
+    assert market_info["rewards_min_size"] == pytest.approx(15.0)
+    assert market_info["rewards_max_spread"] == pytest.approx(2.5)
+    assert market_info["clear_book_on_start"] is True
+    assert market_info["market_tags"] == ("crypto",)
     assert client.get_midpoint("t") == 0.5
     assert client.get_price("t") == 0.6
     assert client.get_spread("t") == 0.02

@@ -33,7 +33,7 @@ from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
 from src.forecast.coverage import summarize_forecast_coverage
 from src.forecast.dataset import build_forecast_training_samples
-from src.forecast.scorecards import build_forecast_scorecards
+from src.forecast.scorecards import ForecastScorecardSummary, build_forecast_scorecards
 from src.semantics.dspy_cache import JsonFileDSPyCache
 from src.semantics.dspy_pipeline import DSPySemanticPipeline
 from src.signals.scanner import InefficiencyScanner
@@ -94,6 +94,20 @@ class CycleRunnerConfig:
     polymarket_chain_id: int = 137
     polymarket_signature_type: int = 0
     semantic_shadow_enabled: bool = False
+
+
+@dataclass(slots=True, frozen=True)
+class RuntimeForecastShadowEvidence:
+    evidence_required: bool
+    supported: bool
+    promotion_eligible: bool
+    tier: str
+    block_reason: str | None = None
+    warning_signal_count: int = 0
+    warning_reasons: tuple[str, ...] = ()
+    accepted_horizon_share: float = 0.0
+    mean_brier_improvement: float = 0.0
+    mean_hybrid_net_pnl_bps: float = 0.0
 
 
 _FAMILY_CONFIDENCE = {
@@ -591,6 +605,85 @@ def _build_hypotheses(
     return tuple(seed)
 
 
+def _build_runtime_forecast_shadow_map(
+    forecast_scorecard_summary: ForecastScorecardSummary,
+    forecast_eval: dict[str, object] | None,
+) -> dict[str, RuntimeForecastShadowEvidence]:
+    evidence_required = bool(forecast_scorecard_summary.family_leaderboard)
+    global_shadow_accepted = bool((forecast_eval or {}).get("accepted", False))
+    shadow_map: dict[str, RuntimeForecastShadowEvidence] = {}
+    for row in forecast_scorecard_summary.family_leaderboard:
+        tier = str(row.leaderboard_tier).strip() or "missing"
+        block_reason = None
+        promotion_eligible = False
+        if not global_shadow_accepted:
+            block_reason = "forecast_global_shadow_not_accepted"
+        elif not row.robust_across_horizons or tier != "robust":
+            block_reason = "forecast_shadow_not_robust"
+        elif row.mean_brier_improvement <= 0.0:
+            block_reason = "forecast_shadow_nonpositive_brier"
+        elif row.mean_hybrid_net_pnl_bps <= 0.0:
+            block_reason = "forecast_shadow_nonpositive_net_pnl"
+        else:
+            promotion_eligible = True
+        shadow_map[row.family] = RuntimeForecastShadowEvidence(
+            evidence_required=evidence_required,
+            supported=True,
+            promotion_eligible=promotion_eligible,
+            tier=tier,
+            block_reason=block_reason,
+            warning_signal_count=int(row.warning_signal_count),
+            warning_reasons=tuple(str(reason) for reason in row.warning_reasons if str(reason)),
+            accepted_horizon_share=float(row.accepted_horizon_share),
+            mean_brier_improvement=float(row.mean_brier_improvement),
+            mean_hybrid_net_pnl_bps=float(row.mean_hybrid_net_pnl_bps),
+        )
+    return shadow_map
+
+
+def _attach_runtime_shadow_metadata(
+    hypotheses: tuple[Hypothesis, ...],
+    *,
+    forecast_scorecard_summary: ForecastScorecardSummary,
+    forecast_eval: dict[str, object] | None,
+) -> tuple[Hypothesis, ...]:
+    shadow_map = _build_runtime_forecast_shadow_map(forecast_scorecard_summary, forecast_eval)
+    evidence_required = any(evidence.evidence_required for evidence in shadow_map.values())
+    default_evidence = RuntimeForecastShadowEvidence(
+        evidence_required=evidence_required,
+        supported=False,
+        promotion_eligible=not evidence_required,
+        tier="missing",
+        block_reason="forecast_shadow_missing" if evidence_required else None,
+    )
+    attached: list[Hypothesis] = []
+    for hypothesis in hypotheses:
+        family = str(hypothesis.metadata.get("family", "")).strip()
+        evidence = shadow_map.get(family, default_evidence)
+        attached.append(
+            Hypothesis(
+                hypothesis_id=hypothesis.hypothesis_id,
+                title=hypothesis.title,
+                rationale=hypothesis.rationale,
+                confidence=hypothesis.confidence,
+                metadata={
+                    **hypothesis.metadata,
+                    "runtime_shadow_evidence_required": str(evidence.evidence_required).lower(),
+                    "runtime_forecast_supported": str(evidence.supported).lower(),
+                    "runtime_forecast_promotion_eligible": str(evidence.promotion_eligible).lower(),
+                    "runtime_forecast_tier": evidence.tier,
+                    "runtime_forecast_block_reason": str(evidence.block_reason or ""),
+                    "runtime_forecast_warning_signal_count": str(evidence.warning_signal_count),
+                    "runtime_forecast_warning_reasons": ",".join(evidence.warning_reasons),
+                    "runtime_forecast_accepted_horizon_share": str(evidence.accepted_horizon_share),
+                    "runtime_forecast_mean_brier_improvement": str(evidence.mean_brier_improvement),
+                    "runtime_forecast_mean_hybrid_net_pnl_bps": str(evidence.mean_hybrid_net_pnl_bps),
+                },
+            )
+        )
+    return tuple(attached)
+
+
 def _resolve_allowed_markets(config: CycleRunnerConfig, summary: FeedbackSummary) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
     dynamic_markets: tuple[str, ...] = ()
     effective_markets = config.allowed_markets
@@ -735,13 +828,62 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         semantic_pipeline=semantic_pipeline,
     )
     scanned = scanner.scan(limit=config.market_limit)
+    journal_entries_before_cycle = storage.list_decision_journal()
     feedback_summary = summarize_feedback(
-        storage.list_decision_journal(),
+        journal_entries_before_cycle,
         scanned,
         min_samples=config.feedback_min_samples,
         fee_bps=config.feedback_fee_bps,
     )
-    hypotheses = _build_hypotheses(scanned, feedback_summary)
+    historical_forecast_horizons = (1, 2, 3)
+    historical_forecast_samples = build_forecast_training_samples(
+        journal_entries_before_cycle,
+        current_scan_rows=[],
+        horizons=historical_forecast_horizons,
+        include_current_scan_fallback=False,
+    )
+    forecast_coverage_summary = summarize_forecast_coverage(
+        historical_forecast_samples,
+        min_rows_per_family_horizon=3,
+        concentration_threshold=0.7,
+    )
+    forecast_min_train_size = max(4, int(_safe_float(config.feedback_min_samples, 3.0)) * 2)
+    forecast_scorecard_summary = build_forecast_scorecards(
+        historical_forecast_samples,
+        min_rows_per_slice=3,
+        min_train_size=2,
+        n_splits=2,
+        cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+    )
+    forecast_eval_by_horizon: dict[str, dict[str, object]] = {}
+    for horizon in historical_forecast_horizons:
+        horizon_samples = [sample for sample in historical_forecast_samples if sample.horizon == horizon]
+        if len(horizon_samples) <= forecast_min_train_size:
+            continue
+        forecast_eval_by_horizon[str(horizon)] = asdict(
+            evaluate_forecast_model(
+                list(horizon_samples),
+                min_train_size=forecast_min_train_size,
+                n_splits=3,
+                cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+            )
+        )
+    forecast_eval_primary_horizon = None
+    forecast_eval = None
+    for horizon_key in sorted(forecast_eval_by_horizon, key=int):
+        if bool(forecast_eval_by_horizon[horizon_key].get("accepted", False)):
+            forecast_eval_primary_horizon = horizon_key
+            forecast_eval = forecast_eval_by_horizon[horizon_key]
+            break
+    if forecast_eval is None and forecast_eval_by_horizon:
+        forecast_eval_primary_horizon = sorted(forecast_eval_by_horizon, key=int)[0]
+        forecast_eval = forecast_eval_by_horizon[forecast_eval_primary_horizon]
+
+    hypotheses = _attach_runtime_shadow_metadata(
+        _build_hypotheses(scanned, feedback_summary),
+        forecast_scorecard_summary=forecast_scorecard_summary,
+        forecast_eval=forecast_eval,
+    )
     effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(config, feedback_summary)
     live_safety_allowed_markets = effective_allowed_markets
     if config.enable_live and dynamic_allowlist_fail_closed:
@@ -947,50 +1089,6 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
 
     save_guard_state(guard_path, guard_state)
 
-    historical_forecast_horizons = (1, 2, 3)
-    historical_forecast_samples = build_forecast_training_samples(
-        [entry for entry in storage.list_decision_journal() if entry.cycle_id != record.cycle_id],
-        current_scan_rows=[],
-        horizons=historical_forecast_horizons,
-        include_current_scan_fallback=False,
-    )
-    forecast_coverage_summary = summarize_forecast_coverage(
-        historical_forecast_samples,
-        min_rows_per_family_horizon=3,
-        concentration_threshold=0.7,
-    )
-    forecast_min_train_size = max(4, int(_safe_float(config.feedback_min_samples, 3.0)) * 2)
-    forecast_scorecard_summary = build_forecast_scorecards(
-        historical_forecast_samples,
-        min_rows_per_slice=3,
-        min_train_size=2,
-        n_splits=2,
-        cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
-    )
-    forecast_eval_by_horizon: dict[str, dict[str, object]] = {}
-    for horizon in historical_forecast_horizons:
-        horizon_samples = [sample for sample in historical_forecast_samples if sample.horizon == horizon]
-        if len(horizon_samples) <= forecast_min_train_size:
-            continue
-        forecast_eval_by_horizon[str(horizon)] = asdict(
-            evaluate_forecast_model(
-                list(horizon_samples),
-                min_train_size=forecast_min_train_size,
-                n_splits=3,
-                cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
-            )
-        )
-    forecast_eval_primary_horizon = None
-    forecast_eval = None
-    for horizon_key in sorted(forecast_eval_by_horizon, key=int):
-        if bool(forecast_eval_by_horizon[horizon_key].get("accepted", False)):
-            forecast_eval_primary_horizon = horizon_key
-            forecast_eval = forecast_eval_by_horizon[horizon_key]
-            break
-    if forecast_eval is None and forecast_eval_by_horizon:
-        forecast_eval_primary_horizon = sorted(forecast_eval_by_horizon, key=int)[0]
-        forecast_eval = forecast_eval_by_horizon[forecast_eval_primary_horizon]
-
     report = build_daily_operator_report(
         metrics=[],
         decision_journal_entries=storage.list_decision_journal(),
@@ -999,6 +1097,64 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     )
     execution_reasons = sorted({reason for row in execution_results for reason in row.reasons})
     execution_rows = tuple(zip(execution_results, execution_result_sides, execution_result_families, strict=True))
+    runtime_shadow_traces = tuple(
+        trace for trace in record.decision_traces if bool(getattr(trace, "shadow_evidence_required", False))
+    )
+
+    def _forecast_block_reasons(trace) -> tuple[str, ...]:
+        return tuple(
+            str(reason)
+            for reason in tuple(getattr(trace, "promotion_block_reasons", ()) or ())
+            if str(reason).startswith("forecast_")
+        )
+
+    runtime_shadow_forecast_tier_counts = {
+        tier: sum(1 for trace in runtime_shadow_traces if getattr(trace, "forecast_shadow_tier", "") == tier)
+        for tier in sorted(
+            {
+                str(getattr(trace, "forecast_shadow_tier", "")).strip()
+                for trace in runtime_shadow_traces
+                if str(getattr(trace, "forecast_shadow_tier", "")).strip()
+            }
+        )
+    }
+    blocked_promotion_traces = tuple(
+        trace
+        for trace in runtime_shadow_traces
+        if _forecast_block_reasons(trace)
+        and max(
+            0.0,
+            float(getattr(trace, "base_validation_score", 0.0) or 0.0)
+            - max(0.0, float(getattr(trace, "semantic_penalty", 0.0) or 0.0)),
+        )
+        >= promote_threshold
+    )
+    runtime_shadow_promotion_block_reason_counts = {
+        reason: sum(1 for trace in blocked_promotion_traces if reason in _forecast_block_reasons(trace))
+        for reason in sorted(
+            {
+                reason
+                for trace in blocked_promotion_traces
+                for reason in _forecast_block_reasons(trace)
+                if reason
+            }
+        )
+    }
+    runtime_validation_overlay_reason_counts = {
+        reason: sum(
+            1
+            for trace in record.decision_traces
+            if reason in tuple(getattr(trace, "validation_overlay_reasons", ()) or ())
+        )
+        for reason in sorted(
+            {
+                str(reason)
+                for trace in record.decision_traces
+                for reason in tuple(getattr(trace, "validation_overlay_reasons", ()) or ())
+                if str(reason)
+            }
+        )
+    }
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -2085,6 +2241,20 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_eval_primary_horizon": forecast_eval_primary_horizon,
         "forecast_eval": forecast_eval,
         "forecast_eval_by_horizon": forecast_eval_by_horizon or None,
+        "runtime_shadow_evidence_required": bool(runtime_shadow_traces),
+        "runtime_shadow_promotion_eligible_hypotheses": sum(
+            1 for trace in runtime_shadow_traces if bool(getattr(trace, "shadow_promotion_eligible", False))
+        ),
+        "runtime_shadow_promotion_blocked_hypotheses": len(blocked_promotion_traces),
+        "runtime_shadow_forecast_tier_counts": runtime_shadow_forecast_tier_counts,
+        "runtime_shadow_promotion_block_reason_counts": runtime_shadow_promotion_block_reason_counts,
+        "runtime_validation_semantic_penalty_rows": sum(
+            1 for trace in record.decision_traces if float(getattr(trace, "semantic_penalty", 0.0) or 0.0) > 0.0
+        ),
+        "runtime_validation_forecast_penalty_rows": sum(
+            1 for trace in record.decision_traces if float(getattr(trace, "forecast_penalty", 0.0) or 0.0) > 0.0
+        ),
+        "runtime_validation_overlay_reason_counts": runtime_validation_overlay_reason_counts,
         "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
         "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
         "live_block_reason_counts": {

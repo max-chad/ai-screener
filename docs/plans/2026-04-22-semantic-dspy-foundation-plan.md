@@ -253,5 +253,22 @@ Guardrails preserved:
 - No hidden fallback from forecast outputs into validation/promotion.
 - Offline scorecards remain advisory evidence only.
 
+---
+
+## Wave 6 closeout / runtime scoring promotion checkpoint
+
+Wave 6 is considered closed in the repo state because:
+- `src/agents/validation_agent.py` now applies one-way conservative runtime overlays: semantic ambiguity / risk may lower validation scores, and forecast shadow evidence may cap would-be promotions to monitor / reject, but shadow layers never boost scores above baseline confidence,
+- `tests/agents/test_validation_agent.py` now covers semantic penalty lowering, semantic ambiguity promotion blocks, missing forecast shadow evidence caps, and robust forecast shadow evidence promotion,
+- `tests/agents/test_coordinator_safety.py::test_coordinator_traces_shadow_penalties_and_blocked_promotions_fail_closed` proves coordinator traces preserve shadow penalties / block reasons while still refusing to open the live path for non-promoted rows,
+- `tests/test_run_cycle.py::test_run_single_cycle_uses_runtime_shadow_evidence_to_cap_unproven_promotions` proves `run_cycle` derives runtime shadow evidence from offline forecast history before validation, exposes summary/artifact counts for shadow penalties / block reasons, promotes shadow-backed rows, and caps unproven rows,
+- previously existing live-safety tests still stay green, confirming the shadow layer only constrains upstream validation and does not bypass deterministic kill switch / allowlist / score / execution gates.
+
+Guardrails preserved:
+- Semantic / forecast shadow layers only lower scores or cap promotions; they never grant a promotion that baseline scoring would not already allow.
+- Governance, regime throttling, live safety, allocation, submit caps, and executor kill switches remain downstream deterministic gates.
+- No DSPy call or ML inference was added to the live-critical path.
+- Runtime artifacts now expose shadow-evidence counts and block reasons so promotion decisions remain auditable.
+
 Next slice:
-- Wave 6 — controlled promotion into runtime scoring, starting with advisory wiring of offline forecast / semantic evidence into `validation_agent`, `coordinator`, and `run_cycle` while keeping all live submit gates deterministic and fail-closed.
+- This six-wave semantic + DSPy foundation plan is now complete; any further work should start from a new roadmap / PR rather than reopening unfinished Wave 6 items here.

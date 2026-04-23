@@ -705,9 +705,16 @@ def _pair_assessment_context(
 ) -> dict[str, object]:
     normalized_search_market_ids = _normalize_market_ids(search_market_ids) or anchor_market_ids
     normalized_anchor_market_ids = _normalize_market_ids(anchor_market_ids)
+    actual_cost_bps = round(
+        max(
+            0.0,
+            arb.pair_effective_spread_bps + arb.pair_slippage_reserve_bps + arb.pair_fee_floor_bps,
+        ),
+        3,
+    )
     return {
         "pair_notional_hint": arb.pair_notional_hint,
-        "pair_cost_floor_bps": execution_cost_bps,
+        "pair_cost_floor_bps": actual_cost_bps if actual_cost_bps > 0.0 else execution_cost_bps,
         "pair_displayed_edge_bps": arb.pair_displayed_edge_bps,
         "pair_effective_spread_bps": arb.pair_effective_spread_bps,
         "pair_slippage_reserve_bps": arb.pair_slippage_reserve_bps,
@@ -950,7 +957,7 @@ def _build_structural_opportunity(
                 ),
                 trade_template=trade_template,
                 anchor_market_ids=anchor_market_ids,
-                net_edge_bps=max(0.0, gap_bps - execution_cost_bps),
+                net_edge_bps=arb.pair_executable_edge_bps,
                 pair_id=pair_id,
                 leg_plan=leg_plan,
                 **_pair_assessment_context(
@@ -995,7 +1002,6 @@ def _build_structural_opportunity(
             gap_bps = max(0.0, (current_price + peer_price - 1.0) * 10_000)
             if gap_bps <= 0.0:
                 continue
-            net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
             anchor_market_ids = tuple(sorted((feature.market_id, peer_id)))
             trade_template = "sell_complementary_bundle"
             pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
@@ -1019,7 +1025,7 @@ def _build_structural_opportunity(
                 ),
                 trade_template=trade_template,
                 anchor_market_ids=anchor_market_ids,
-                net_edge_bps=net_edge_bps,
+                net_edge_bps=arb.pair_executable_edge_bps,
                 pair_id=pair_id,
                 leg_plan=leg_plan,
                 **_pair_assessment_context(
@@ -1038,7 +1044,6 @@ def _build_structural_opportunity(
             gap_bps = max(0.0, (current_price - peer_price) * 10_000)
             if gap_bps <= 0.0:
                 continue
-            net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
             case = "equivalent_price_gap" if relation_type == "exact_equivalent" else "near_equivalent_price_gap"
             summary = "equivalent claim priced above peer" if relation_type == "exact_equivalent" else "near-equivalent claim priced above peer"
             trade_template = "sell_rich_buy_cheap"
@@ -1064,7 +1069,7 @@ def _build_structural_opportunity(
                 ),
                 trade_template=trade_template,
                 anchor_market_ids=anchor_market_ids,
-                net_edge_bps=net_edge_bps,
+                net_edge_bps=arb.pair_executable_edge_bps,
                 pair_id=pair_id,
                 leg_plan=leg_plan,
                 **_pair_assessment_context(
@@ -1135,7 +1140,6 @@ def _build_structural_opportunity(
         gap_bps = max(0.0, (current_price - peer_price) * 10_000)
         if gap_bps <= 0.0:
             continue
-        net_edge_bps = max(0.0, gap_bps - execution_cost_bps)
         trade_template = "sell_strict_buy_loose"
         anchor_market_ids = (feature.market_id, peer_id)
         pair_id = _build_structural_pair_id(trade_template, anchor_market_ids)
@@ -1159,7 +1163,7 @@ def _build_structural_opportunity(
             ),
             trade_template=trade_template,
             anchor_market_ids=anchor_market_ids,
-            net_edge_bps=net_edge_bps,
+            net_edge_bps=arb.pair_executable_edge_bps,
             pair_id=pair_id,
             leg_plan=leg_plan,
             **_pair_assessment_context(

@@ -12,6 +12,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from src.clients.polymarket_constraints import (
+    coerce_price_to_tick,
+    extract_minimum_order_size,
+    extract_minimum_tick_size,
+)
+
 HttpRequester = Callable[[str, str, dict[str, str], bytes | None, float], dict[str, Any]]
 TimestampProvider = Callable[[], int]
 
@@ -333,58 +339,26 @@ def _assert_balance_available(
 
 
 def _extract_min_order_size(payload: Any) -> float:
-    raw_value: Any | None = None
-    if isinstance(payload, dict):
-        raw_value = payload.get("min_order_size")
-    else:
-        raw_value = getattr(payload, "min_order_size", None)
-        if raw_value is None and hasattr(payload, "__dict__") and isinstance(payload.__dict__, dict):
-            raw_value = payload.__dict__.get("min_order_size")
-    try:
-        min_order_size = float(raw_value)
-    except (TypeError, ValueError) as exc:
-        raise SubmitterRequestError("book_unavailable", retriable=False) from exc
-    if not math.isfinite(min_order_size) or min_order_size <= 0.0:
+    min_order_size = extract_minimum_order_size(payload)
+    if min_order_size is None:
         raise SubmitterRequestError("book_unavailable", retriable=False)
     return min_order_size
 
 
 def _extract_tick_size(payload: Any) -> float:
-    raw_value: Any | None = None
-    if isinstance(payload, dict):
-        raw_value = payload.get("tick_size")
-    else:
-        raw_value = getattr(payload, "tick_size", None)
-        if raw_value is None and hasattr(payload, "__dict__") and isinstance(payload.__dict__, dict):
-            raw_value = payload.__dict__.get("tick_size")
-    try:
-        tick_size = float(raw_value)
-    except (TypeError, ValueError) as exc:
-        raise SubmitterRequestError("book_unavailable", retriable=False) from exc
-    if not math.isfinite(tick_size) or tick_size <= 0.0 or tick_size >= 1.0:
+    tick_size = extract_minimum_tick_size(payload)
+    if tick_size is None:
         raise SubmitterRequestError("book_unavailable", retriable=False)
     return tick_size
 
 
 def _coerce_price_to_tick(price: float, tick_size: float, side: str, *, strict_bound: bool = False) -> float:
-    if not math.isfinite(price) or not (0.0 < price < 1.0):
-        raise SubmitterRequestError("payload_invalid", retriable=False)
-    if not math.isfinite(tick_size) or tick_size <= 0.0 or tick_size >= 1.0:
-        raise SubmitterRequestError("book_unavailable", retriable=False)
-    steps_raw = price / tick_size
-    if side == "sell":
-        steps = math.ceil(steps_raw - 1e-12)
-    else:
-        steps = math.floor(steps_raw + 1e-12)
-    rounded = steps * tick_size
-    rounded = max(tick_size, min(1.0 - tick_size, rounded))
-    rounded = round(rounded, 12)
-    if strict_bound:
-        if side == "sell" and rounded + 1e-12 < price:
-            raise SubmitterRequestError("payload_invalid", retriable=False)
-        if side == "buy" and rounded - 1e-12 > price:
-            raise SubmitterRequestError("payload_invalid", retriable=False)
-    return rounded
+    try:
+        return coerce_price_to_tick(price, tick_size, side, strict_bound=strict_bound)
+    except ValueError as exc:
+        if not math.isfinite(tick_size) or tick_size <= 0.0 or tick_size >= 1.0:
+            raise SubmitterRequestError("book_unavailable", retriable=False) from exc
+        raise SubmitterRequestError("payload_invalid", retriable=False) from exc
 
 
 def _assert_order_size_meets_minimum(book: Any, *, size: float) -> None:

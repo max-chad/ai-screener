@@ -245,3 +245,64 @@ def test_parse_market_features_propagates_depth_metrics() -> None:
     assert feature.book_depth_notional == pytest.approx(372.0)
     assert feature.bid_book_levels == ((0.49, 400.0), (0.48, 100.0))
     assert feature.ask_book_levels == ((0.51, 200.0), (0.52, 50.0))
+
+
+def test_parse_market_features_propagates_market_info_constraints_with_book_fallback() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {"id": "m-constraints", "outcome_prices": ["0.5", "0.5"]},
+                "market_info": {
+                    "minimum_tick_size": "0.001",
+                    "minimum_order_size": "5",
+                    "seconds_delay": "7",
+                    "maker_base_fee": 0,
+                    "taker_base_fee": 300,
+                    "rewards": {"min_size": "25", "max_spread": "2.5"},
+                    "tags": ["sports", "nba"],
+                    "clearBookOnStart": True,
+                },
+                "midpoint": 0.5,
+                "spread": 0.01,
+                "book": {
+                    "bids": [[0.49, 400]],
+                    "asks": [[0.51, 200]],
+                    "tick_size": "0.01",
+                    "min_order_size": "10",
+                },
+            }
+        ]
+    )
+
+    assert len(features) == 1
+    feature = features[0]
+    assert feature.minimum_tick_size == pytest.approx(0.001)
+    assert feature.minimum_order_size == pytest.approx(5.0)
+    assert feature.seconds_delay == pytest.approx(7.0)
+    assert feature.maker_base_fee == pytest.approx(0.0)
+    assert feature.taker_base_fee == pytest.approx(300.0)
+    assert feature.rewards_min_size == pytest.approx(25.0)
+    assert feature.rewards_max_spread == pytest.approx(2.5)
+    assert feature.clear_book_on_start is True
+    assert feature.market_tags == ("sports", "nba")
+
+
+def test_parse_market_features_falls_back_to_book_tick_and_min_size() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {"id": "m-book-constraints", "outcome_prices": ["0.5", "0.5"]},
+                "midpoint": 0.5,
+                "spread": 0.01,
+                "book": {
+                    "bids": [[0.49, 400]],
+                    "asks": [[0.51, 200]],
+                    "tick_size": "0.01",
+                    "min_order_size": "10",
+                },
+            }
+        ]
+    )
+
+    assert features[0].minimum_tick_size == pytest.approx(0.01)
+    assert features[0].minimum_order_size == pytest.approx(10.0)

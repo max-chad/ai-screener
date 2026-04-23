@@ -81,6 +81,17 @@ def _serialize_leg_fill(leg: SimulatedLegFill) -> dict[str, object]:
         "filled_notional": leg.filled_notional,
         "unfilled_notional": leg.unfilled_notional,
         "levels_consumed": leg.levels_consumed,
+        "tick_size": leg.tick_size,
+        "minimum_order_size": leg.minimum_order_size,
+        "fee_rate_bps": leg.fee_rate_bps,
+        "fee_bps": leg.fee_bps,
+        "fee_notional": leg.fee_notional,
+        "fee_source": leg.fee_source,
+        "delay_seconds": leg.delay_seconds,
+        "delay_penalty_bps": leg.delay_penalty_bps,
+        "unwind_penalty_bps": leg.unwind_penalty_bps,
+        "residual_unwind_notional": leg.residual_unwind_notional,
+        "size_rounded": leg.size_rounded,
     }
 
 
@@ -199,8 +210,7 @@ def assess_structural_pair(
     if not simulation.leg_fills:
         return StructuralArbAssessment(pair_id=normalized_pair_id)
 
-    leg_count = max(1, len(simulation.leg_fills))
-    fee_floor_bps = round(6.0 * leg_count, 3)
+    fee_floor_bps = round(simulation.fee_burden_bps, 3)
     executable_edge_bps = _execution_edge_bps(
         displayed_edge_bps=displayed_edge_bps,
         effective_spread_bps=simulation.effective_spread_bps,

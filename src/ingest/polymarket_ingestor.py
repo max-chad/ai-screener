@@ -43,6 +43,13 @@ class PolymarketIngestor:
 
         condition_id = str(market.get("condition_id", ""))
         trades = self._safe_call(lambda: self.client.get_trades(condition_id, limit=50), []) if condition_id else []
+        market_info = (
+            self._safe_call(lambda: self.client.get_clob_market_info(condition_id), {})
+            if condition_id
+            else {}
+        )
+        if not isinstance(market_info, dict):
+            market_info = {}
 
         token_data: dict[str, dict[str, Any]] = {}
         for token_id in tokens:
@@ -56,6 +63,7 @@ class PolymarketIngestor:
 
             token_data[token_id] = {
                 "book": book,
+                "market_info": market_info,
                 "midpoint": float(midpoint),
                 "price": float(price),
                 "spread": float(spread),
@@ -79,6 +87,7 @@ class PolymarketIngestor:
 
         return {
             "market": market,
+            "market_info": market_info,
             "snapshot_ts": snapshot_ts,
             "token_id": primary_token_id,
             "token_data": token_data,
