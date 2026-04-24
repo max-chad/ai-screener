@@ -6,7 +6,7 @@ This file preserves the second-part analytical appendix and fact correction as s
 
 ---
 
-Поправлю один факт из прошлого ответа, чтобы не изображать из себя брокера с амнезией. По текущей официальной документации Polymarket, cutover на CLOB V2 запланирован на 28 апреля 2026 около 11:00 UTC, после go-live обратной совместимости не будет, collateral меняется на pUSD, а открытые ордера во время cutover будут wiped. То есть migration-риск абсолютно реален, просто он не “уже вчера”, а буквально на носу. 
+Поправлю один факт из прошлого ответа, чтобы не изображать из себя брокера с амнезией. По текущей официальной документации Polymarket, cutover на CLOB V2 запланирован на 28 апреля 2026 около 11:00 UTC, после go-live обратной совместимости не будет, collateral меняется на pUSD, а открытые ордера во время cutover будут wiped. То есть migration-риск абсолютно реален, просто он не “уже вчера”, а буквально на носу.
 
 Ниже обещанный appendix. Самое жесткое наблюдение заранее: репо не HFT-бот. Это batch screener с canary-submitter’ом. Рынок, к сожалению, не вознаграждает за красивые названия файлов.
 
@@ -76,7 +76,7 @@ cancel-all
 
 open-order ledger
 
-По официальным docs, GTC/GTD это resting orders, post-only нужен для гарантированного maker-behavior, live orderbook/fills надо вести через WebSocket market + user channels, а без валидного heartbeat open orders авто-отменяются примерно через 10 секунд с буфером до 5 секунд. Docs еще и прямо советуют cancel stale quotes и use GTD for events. 
+По официальным docs, GTC/GTD это resting orders, post-only нужен для гарантированного maker-behavior, live orderbook/fills надо вести через WebSocket market + user channels, а без валидного heartbeat open orders авто-отменяются примерно через 10 секунд с буфером до 5 секунд. Docs еще и прямо советуют cancel stale quotes и use GTD for events.
 
 Как влияет на PnL/риск:
 Если venue ведет себя по docs, ваш supposedly-resting GTC order живет максимум около 10-15 секунд, а цикл у вас раз в 300 секунд. То есть duty cycle в книге примерно 3-5%. Для maker/rebate/reward-механики это почти ноль.
@@ -159,7 +159,7 @@ fee = C × feeRate × p × (1 - p).
 
 40 bps при p = 0.90
 
-Код вычитает 4 bps. То есть near-mid он систематически недооценивает taker cost примерно в 10x-50x. И buy-side pre-check в submitter вообще требует только notional, без fee buffer. 
+Код вычитает 4 bps. То есть near-mid он систематически недооценивает taker cost примерно в 10x-50x. И buy-side pre-check в submitter вообще требует только notional, без fee buffer.
 
 Как влияет на PnL/риск:
 Это прямой источник fake alpha.
@@ -221,7 +221,7 @@ round-to-tick
 отправляет post_only=False
 
 Во внутреннем плане, кстати, прямо написано, что structural opportunities надо трактовать taker-first, через FOK/FAK, пока не существует maker strategy. А живой submitter умеет только GTC.
-Официальные docs поддерживают GTC/GTD/FAK/FOK и post-only, с GTD expiration через now + 60 + N. 
+Официальные docs поддерживают GTC/GTD/FAK/FOK и post-only, с GTD expiration через now + 60 + N.
 
 Как влияет на PnL/риск:
 Исчезает стратегия исполнения как таковая.
@@ -334,7 +334,7 @@ duplicate-order block
 
 pre-catalyst no-trade window
 
-Официальные market-maker docs рекомендуют size limits, price guards, kill switch и монитор fills через user channel. Здесь из этого по-настоящему есть только kill switch-пародия и лимит на крошечный notional. 
+Официальные market-maker docs рекомендуют size limits, price guards, kill switch и монитор fills через user channel. Здесь из этого по-настоящему есть только kill switch-пародия и лимит на крошечный notional.
 
 Как влияет на PnL/риск:
 Сейчас вред сдерживается только тем, что бот торгует как испуганный хомяк:
@@ -400,7 +400,7 @@ src/live/polymarket_submitter.py:387-417, 480-527
 
 Почему это проблема:
 Репо пинит py-clob-client>=0.34.6,<0.35 и руками собирает auth/signature flow.
-При этом актуальные docs уже ведут разработчиков в CLOB V2, официальный v2 client, новый collateral и новый order/signing flow. Docs еще отдельно говорят, что manual order prep сложен, и рекомендуют использовать официальный SDK. 
+При этом актуальные docs уже ведут разработчиков в CLOB V2, официальный v2 client, новый collateral и новый order/signing flow. Docs еще отдельно говорят, что manual order prep сложен, и рекомендуют использовать официальный SDK.
 
 Как влияет на PnL/риск:
 Очень близкий operational risk:
@@ -454,12 +454,12 @@ Structural layer умеет находить реально ценные вещ�
 
 2. Самая опасная бумажная прибыль: feedback/forecast cost model
 
-Flat 4 bps при реальных taker-costs, которые near-mid легко превращаются в десятки и сотни bps, делает backtest/selection излишне оптимистичными. Это, вероятно, главный источник “бот выглядит прибыльным на бумаге”. 
+Flat 4 bps при реальных taker-costs, которые near-mid легко превращаются в десятки и сотни bps, делает backtest/selection излишне оптимистичными. Это, вероятно, главный источник “бот выглядит прибыльным на бумаге”.
 
 3. Самая неприятная live-утечка: resting-order path без heartbeat/WS/cancel
 
 Если current live path вообще что-то делает, он делает это очень коротко, плохо отслеживая собственную жизнь.
-Maker/reward-логика в таком виде не существует как операционная реальность. Docs ожидают совсем другую дисциплину. 
+Maker/reward-логика в таком виде не существует как операционная реальность. Docs ожидают совсем другую дисциплину.
 
 4. Модельная утечка: markout вместо truth
 
@@ -467,7 +467,7 @@ Maker/reward-логика в таком виде не существует ка�
 
 5. Near-term outage leakage: V2 cutover
 
-Это не про alpha. Это про то, будет ли бот вообще торговать через несколько дней. 
+Это не про alpha. Это про то, будет ли бот вообще торговать через несколько дней.
 
 ---
 
@@ -577,7 +577,7 @@ evaluate_resolution_model
 evaluate_execution_model
 
 10. Мигрировать на CLOB V2 / current SDK.
-Это надо делать уже сейчас, не “после рефактора”, потому что календарь у людей существует, к сожалению. Docs прямо говорят мигрировать до cutover и использовать текущие SDK. 
+Это надо делать уже сейчас, не “после рефактора”, потому что календарь у людей существует, к сожалению. Docs прямо говорят мигрировать до cutover и использовать текущие SDK.
 
 ---
 

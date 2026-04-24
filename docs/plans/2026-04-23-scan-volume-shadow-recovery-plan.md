@@ -268,6 +268,14 @@ Landed behavior:
 - This remains offline/read-only/reporting-only: it reads selected `cycle-*.json`, emits deterministic JSON, writes no artifacts, reads no env/secrets/storage journals, changes no scanner decisions, runtime policy, live adapter behavior, submit/cancel/reconcile paths, environment defaults, or readiness semantics.
 - Readiness remains `legacy_only` / `runtime_control_plane_seeded` / `operationally_ready=false`; blockers remain `compatibility_mode_legacy_only` and `legacy_transport_active`.
 
+Operational verification after Slice 3.10:
+- A three-cycle current-code dry-run observe window was collected with `AI_SCREENER_MARKET_LIMIT=50`, isolated temp storage/artifacts, and `AI_SCREENER_EXECUTOR_DRY_RUN=true`.
+- The strict offline rollup over `/tmp/ai-screener-observe-1777051999-limit50/artifacts --latest-n 3` exited `0`, did not mutate source artifacts, and reported `evidence_complete=true`, no missing/invalid fields, no duplicate cycle ids, no skipped artifact files, and `granularity=per_candidate`.
+- Coverage recovered to the configured usable target: `discovery_usable_bundle_target=150`, `discovery_usable_bundle_total=150`, `discovery_usable_bundle_shortfall=0`, `budget_exhausted_cycle_count=0`, and `usable_shortfall_cycle_count=0` across cycles `[1777051999, 1777052000, 1777052001]`.
+- The same window scanned `124` hypotheses with `37` promoted, `12` monitored, and `75` rejected in dry-run mode; no orders were submitted and `guard_tripped=false` in each cycle.
+- Shadow counterfactual recovery was not compelling: `shadow_counterfactual_current_promotes=37`, `shadow_counterfactual_no_global_gate_promotes=37`, and `shadow_counterfactual_recovered_promotions=0`; therefore Slice 4 is not triggered by this evidence.
+- Multi-cycle candidate comparison was available with complete coverage: `candidate_key_recurrence_count=41`, `family_degradation_reason_recurrence_count=6`, `market_degradation_reason_recurrence_count=33`, and no invalid/duplicate candidate evidence cycles.
+
 ### Slice 4 — only if compare-only evidence is compelling, prepare a separate runtime-policy follow-up
 
 This slice is explicitly conditional.
