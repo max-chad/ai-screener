@@ -482,6 +482,298 @@ def test_rollup_aggregates_degradation_triggers_and_quiet_decision_drivers(tmp_p
     }
 
 
+def test_rollup_candidate_degradation_drilldown_reports_counts_and_trigger_buckets(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            discovery_candidate_rows_seen=20,
+            discovery_usable_bundle_total=13,
+            scanned_hypotheses=13,
+            proposed=13,
+            decisions=13,
+            decision_traces=13,
+            journal_entries=13,
+            promoted=0,
+            monitored=11,
+            rejected=2,
+            degradation_triggers=[
+                ["score met promote threshold; drift_throttle=0.7", 10],
+                ["monitor_only capped to monitor; drift_throttle=0.70", 3],
+            ],
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(
+            2,
+            discovery_candidate_rows_seen=20,
+            discovery_usable_bundle_total=13,
+            scanned_hypotheses=13,
+            proposed=13,
+            decisions=13,
+            decision_traces=13,
+            journal_entries=13,
+            promoted=0,
+            monitored=0,
+            rejected=13,
+            degradation_triggers=[
+                {"reason": "score met monitor threshold; drift_throttle=0.35", "count": 10},
+                {"reason": "monitor_only below monitor threshold; drift_throttle=0.35", "count": 3},
+                ["unknown degradation reason", 2],
+            ],
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    drilldown = payload["candidate_degradation_drilldown"]
+    assert drilldown["source"] == "cycle_artifacts"
+    assert drilldown["granularity"] == "candidate_counts_only"
+    assert drilldown["candidate_identity_available"] is False
+    assert drilldown["candidate_identity_reason"] == (
+        "cycle artifacts expose decision_traces and journal_entries as counts, not candidate objects"
+    )
+    assert drilldown["missing_candidate_count_fields_by_cycle"] == {}
+    assert drilldown["invalid_candidate_count_fields_by_cycle"] == {}
+    assert drilldown["candidate_count_totals"] == {
+        "discovery_candidate_rows_seen": 40,
+        "discovery_usable_bundle_total": 26,
+        "scanned_hypotheses": 26,
+        "proposed": 26,
+        "decisions": 26,
+        "decision_traces": 26,
+        "journal_entries": 26,
+        "promoted": 0,
+        "monitored": 11,
+        "rejected": 15,
+    }
+    assert drilldown["degradation_trigger_drilldown"] == {
+        "total_count": 28,
+        "trigger_kind_counts": {
+            "monitor_only_below_monitor_threshold": 3,
+            "monitor_only_capped_to_monitor": 3,
+            "score_met_monitor_threshold": 10,
+            "score_met_promote_threshold": 10,
+            "unknown": 2,
+        },
+        "drift_throttle_counts": {
+            "0.35": 13,
+            "0.70": 13,
+        },
+        "trigger_kind_drift_throttle_counts": {
+            "monitor_only_below_monitor_threshold": {"0.35": 3},
+            "monitor_only_capped_to_monitor": {"0.70": 3},
+            "score_met_monitor_threshold": {"0.35": 10},
+            "score_met_promote_threshold": {"0.70": 10},
+        },
+        "malformed_trigger_counts": {},
+    }
+    assert drilldown["cycles"] == [
+        {
+            "cycle_id": 1,
+            "candidate_counts": {
+                "discovery_candidate_rows_seen": 20,
+                "discovery_usable_bundle_total": 13,
+                "scanned_hypotheses": 13,
+                "proposed": 13,
+                "decisions": 13,
+                "decision_traces": 13,
+                "journal_entries": 13,
+                "promoted": 0,
+                "monitored": 11,
+                "rejected": 2,
+            },
+            "degradation_trigger_counts": {
+                "monitor_only capped to monitor; drift_throttle=0.70": 3,
+                "score met promote threshold; drift_throttle=0.7": 10,
+            },
+            "degradation_trigger_drilldown": {
+                "total_count": 13,
+                "trigger_kind_counts": {
+                    "monitor_only_capped_to_monitor": 3,
+                    "score_met_promote_threshold": 10,
+                },
+                "drift_throttle_counts": {"0.70": 13},
+                "trigger_kind_drift_throttle_counts": {
+                    "monitor_only_capped_to_monitor": {"0.70": 3},
+                    "score_met_promote_threshold": {"0.70": 10},
+                },
+                "malformed_trigger_counts": {},
+            },
+        },
+        {
+            "cycle_id": 2,
+            "candidate_counts": {
+                "discovery_candidate_rows_seen": 20,
+                "discovery_usable_bundle_total": 13,
+                "scanned_hypotheses": 13,
+                "proposed": 13,
+                "decisions": 13,
+                "decision_traces": 13,
+                "journal_entries": 13,
+                "promoted": 0,
+                "monitored": 0,
+                "rejected": 13,
+            },
+            "degradation_trigger_counts": {
+                "monitor_only below monitor threshold; drift_throttle=0.35": 3,
+                "score met monitor threshold; drift_throttle=0.35": 10,
+                "unknown degradation reason": 2,
+            },
+            "degradation_trigger_drilldown": {
+                "total_count": 15,
+                "trigger_kind_counts": {
+                    "monitor_only_below_monitor_threshold": 3,
+                    "score_met_monitor_threshold": 10,
+                    "unknown": 2,
+                },
+                "drift_throttle_counts": {"0.35": 13},
+                "trigger_kind_drift_throttle_counts": {
+                    "monitor_only_below_monitor_threshold": {"0.35": 3},
+                    "score_met_monitor_threshold": {"0.35": 10},
+                },
+                "malformed_trigger_counts": {},
+            },
+        },
+    ]
+
+
+def test_rollup_candidate_degradation_drilldown_reports_optional_count_gaps_without_failing_core_evidence(
+    tmp_path: Path,
+) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            discovery_candidate_rows_seen=100,
+            discovery_usable_bundle_total=100,
+            scanned_hypotheses=100,
+            proposed=100,
+            decisions=100,
+            decision_traces=100,
+            journal_entries=100,
+            degradation_triggers=[["score met promote threshold; drift_throttle=0.90", 100]],
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(
+            2,
+            discovery_candidate_rows_seen=9,
+            discovery_usable_bundle_total=5,
+            scanned_hypotheses=5,
+            decisions="not-a-count",
+            decision_traces=True,
+            journal_entries=-1,
+            rejected=5,
+            degradation_triggers=[
+                ["score below monitor threshold; drift_throttle=oops", 4],
+                ["", 3],
+                ["score met monitor threshold", "not-a-count"],
+                ["score met promote threshold; drift_throttle=0.70", 2],
+                "bad-entry",
+            ],
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-3.json",
+        _complete_artifact(
+            3,
+            discovery_candidate_rows_seen=10,
+            discovery_usable_bundle_total=6,
+            scanned_hypotheses=6,
+            proposed=6,
+            decisions=6,
+            decision_traces=6,
+            journal_entries=6,
+            rejected=6,
+            degradation_triggers=[["score below monitor threshold; drift_throttle=0.35", 6]],
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path, latest_n=2).to_dict()
+
+    drilldown = payload["candidate_degradation_drilldown"]
+    assert payload["cycle_ids"] == [2, 3]
+    assert payload["evidence_complete"] is True
+    assert [cycle["cycle_id"] for cycle in drilldown["cycles"]] == [2, 3]
+    assert drilldown["missing_candidate_count_fields_by_cycle"] == {"2": ["proposed"]}
+    assert drilldown["invalid_candidate_count_fields_by_cycle"] == {
+        "2": ["decisions", "decision_traces", "journal_entries"]
+    }
+    assert drilldown["candidate_count_totals"] == {
+        "discovery_candidate_rows_seen": 19,
+        "discovery_usable_bundle_total": 11,
+        "scanned_hypotheses": 11,
+        "proposed": 6,
+        "decisions": 6,
+        "decision_traces": 6,
+        "journal_entries": 6,
+        "promoted": 0,
+        "monitored": 0,
+        "rejected": 11,
+    }
+    assert drilldown["degradation_trigger_drilldown"] == {
+        "total_count": 12,
+        "trigger_kind_counts": {
+            "score_below_monitor_threshold": 10,
+            "score_met_promote_threshold": 2,
+        },
+        "drift_throttle_counts": {
+            "0.35": 6,
+            "0.70": 2,
+        },
+        "trigger_kind_drift_throttle_counts": {
+            "score_below_monitor_threshold": {"0.35": 6},
+            "score_met_promote_threshold": {"0.70": 2},
+        },
+        "malformed_trigger_counts": {
+            "invalid_count": 1,
+            "invalid_drift_throttle": 4,
+            "invalid_entry": 1,
+            "missing_reason": 3,
+        },
+    }
+
+
+def test_cycle_artifact_cli_emits_candidate_degradation_drilldown_deterministically(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    _write_artifact(
+        tmp_path / "cycle-5.json",
+        _complete_artifact(
+            5,
+            discovery_candidate_rows_seen=8,
+            discovery_usable_bundle_total=5,
+            scanned_hypotheses=5,
+            proposed=5,
+            decisions=5,
+            decision_traces=5,
+            journal_entries=5,
+            monitored=2,
+            rejected=3,
+            degradation_triggers=[
+                ["score met monitor threshold; drift_throttle=0.35", 2],
+                ["score below monitor threshold; drift_throttle=0.35", 3],
+            ],
+        ),
+    )
+
+    first = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "1")
+    second = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "1")
+
+    assert first.stderr == ""
+    assert second.stderr == ""
+    assert first.stdout == second.stdout
+    payload = json.loads(first.stdout)
+    assert payload == rollup_cycle_artifacts(tmp_path, latest_n=1).to_dict()
+    assert first.stdout == json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    assert payload["candidate_degradation_drilldown"]["candidate_count_totals"]["decision_traces"] == 5
+    assert payload["candidate_degradation_drilldown"]["degradation_trigger_drilldown"]["drift_throttle_counts"] == {
+        "0.35": 5
+    }
+
+
 def test_build_cycle_artifact_rollup_accepts_loaded_artifacts(tmp_path: Path) -> None:
     _write_artifact(tmp_path / "cycle-21.json", _complete_artifact(21, scanned_hypotheses=2))
 

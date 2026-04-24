@@ -48,6 +48,25 @@ _BOOL_FIELDS = ("discovery_budget_exhausted",)
 
 _REQUIRED_SLICE_FIELDS = tuple(sorted({*_NUMERIC_TOTAL_FIELDS, *_BOOL_FIELDS, *_COUNT_MAP_FIELDS}))
 
+_CANDIDATE_COUNT_FIELDS = (
+    "discovery_candidate_rows_seen",
+    "discovery_usable_bundle_total",
+    "scanned_hypotheses",
+    "proposed",
+    "decisions",
+    "decision_traces",
+    "journal_entries",
+    "promoted",
+    "monitored",
+    "rejected",
+)
+
+_CANDIDATE_IDENTITY_REASON = (
+    "cycle artifacts expose decision_traces and journal_entries as counts, not candidate objects"
+)
+
+_DRIFT_THROTTLE_RE = re.compile(r"(?:^|[;\s])drift_throttle\s*=\s*([^;\s]+)")
+
 
 @dataclass(slots=True, frozen=True)
 class CycleArtifact:
@@ -93,6 +112,7 @@ class CycleArtifactRollup:
     shadow_counterfactual_still_blocked_reason_counts: Mapping[str, int]
     degradation_trigger_counts: Mapping[str, int]
     quiet_cycle_driver_counts: Mapping[str, int]
+    candidate_degradation_drilldown: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -139,6 +159,7 @@ class CycleArtifactRollup:
             ),
             "degradation_trigger_counts": dict(self.degradation_trigger_counts),
             "quiet_cycle_driver_counts": dict(self.quiet_cycle_driver_counts),
+            "candidate_degradation_drilldown": dict(self.candidate_degradation_drilldown),
         }
 
 
@@ -243,6 +264,7 @@ def build_cycle_artifact_rollup(
         ],
         degradation_trigger_counts=_sorted_positive_counts(degradation_trigger_counts),
         quiet_cycle_driver_counts=_sorted_positive_counts(quiet_cycle_driver_counts),
+        candidate_degradation_drilldown=_build_candidate_degradation_drilldown(artifacts),
     )
 
 
@@ -432,6 +454,167 @@ def _coerce_degradation_trigger_counts(raw: Any) -> dict[str, int]:
         if reason_text and count > 0:
             counts[reason_text] += count
     return _sorted_positive_counts(counts)
+
+
+def _build_candidate_degradation_drilldown(artifacts: Sequence[CycleArtifact]) -> dict[str, object]:
+    candidate_count_totals = {field: 0 for field in _CANDIDATE_COUNT_FIELDS}
+    missing_fields_by_cycle: dict[str, list[str]] = {}
+    invalid_fields_by_cycle: dict[str, list[str]] = {}
+    cycles: list[dict[str, object]] = []
+
+    for artifact in artifacts:
+        payload = artifact.payload
+        candidate_counts = _candidate_counts(payload)
+        for field, count in candidate_counts.items():
+            candidate_count_totals[field] += count
+
+        missing_fields, invalid_fields = _candidate_count_evidence_gaps(payload)
+        cycle_id_text = str(artifact.cycle_id)
+        if missing_fields:
+            missing_fields_by_cycle[cycle_id_text] = list(missing_fields)
+        if invalid_fields:
+            invalid_fields_by_cycle[cycle_id_text] = list(invalid_fields)
+
+        raw_degradation_triggers = payload.get("degradation_triggers", ())
+        cycles.append(
+            {
+                "cycle_id": artifact.cycle_id,
+                "candidate_counts": candidate_counts,
+                "degradation_trigger_counts": _coerce_degradation_trigger_counts(raw_degradation_triggers),
+                "degradation_trigger_drilldown": _build_degradation_trigger_drilldown(
+                    (raw_degradation_triggers,)
+                ),
+            }
+        )
+
+    return {
+        "source": "cycle_artifacts",
+        "granularity": "candidate_counts_only",
+        "candidate_identity_available": False,
+        "candidate_identity_reason": _CANDIDATE_IDENTITY_REASON,
+        "missing_candidate_count_fields_by_cycle": missing_fields_by_cycle,
+        "invalid_candidate_count_fields_by_cycle": invalid_fields_by_cycle,
+        "candidate_count_totals": candidate_count_totals,
+        "degradation_trigger_drilldown": _build_degradation_trigger_drilldown(
+            artifact.payload.get("degradation_triggers", ()) for artifact in artifacts
+        ),
+        "cycles": cycles,
+    }
+
+
+def _candidate_counts(payload: Mapping[str, Any]) -> dict[str, int]:
+    return {field: _coerce_count(payload.get(field, 0)) for field in _CANDIDATE_COUNT_FIELDS}
+
+
+def _candidate_count_evidence_gaps(payload: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    missing_fields = tuple(field for field in _CANDIDATE_COUNT_FIELDS if field not in payload)
+    invalid_fields = tuple(
+        field for field in _CANDIDATE_COUNT_FIELDS if field in payload and not _is_count_value(payload[field])
+    )
+    return missing_fields, invalid_fields
+
+
+def _build_degradation_trigger_drilldown(raw_payloads: Iterable[Any]) -> dict[str, object]:
+    total_count = 0
+    trigger_kind_counts: Counter[str] = Counter()
+    drift_throttle_counts: Counter[str] = Counter()
+    trigger_kind_drift_throttle_counts: dict[str, Counter[str]] = {}
+    malformed_trigger_counts: Counter[str] = Counter()
+
+    for raw in raw_payloads:
+        for reason, count_raw in _iter_degradation_trigger_entries(raw, malformed_trigger_counts):
+            if not _is_count_value(count_raw):
+                malformed_trigger_counts["invalid_count"] += 1
+                continue
+
+            count = _coerce_count(count_raw)
+            if count <= 0:
+                continue
+
+            reason_text = str(reason).strip() if reason is not None else ""
+            if not reason_text:
+                malformed_trigger_counts["missing_reason"] += count
+                continue
+
+            trigger_kind = _classify_degradation_trigger_kind(reason_text)
+            total_count += count
+            trigger_kind_counts[trigger_kind] += count
+
+            drift_throttle = _drift_throttle_bucket(reason_text)
+            if drift_throttle == "":
+                malformed_trigger_counts["invalid_drift_throttle"] += count
+            elif drift_throttle is not None:
+                drift_throttle_counts[drift_throttle] += count
+                trigger_kind_drift_throttle_counts.setdefault(trigger_kind, Counter())[drift_throttle] += count
+
+    return {
+        "total_count": total_count,
+        "trigger_kind_counts": _sorted_positive_counts(trigger_kind_counts),
+        "drift_throttle_counts": _sorted_positive_counts(drift_throttle_counts),
+        "trigger_kind_drift_throttle_counts": _sorted_nested_positive_counts(
+            trigger_kind_drift_throttle_counts
+        ),
+        "malformed_trigger_counts": _sorted_positive_counts(malformed_trigger_counts),
+    }
+
+
+def _iter_degradation_trigger_entries(
+    raw: Any,
+    malformed_trigger_counts: Counter[str],
+) -> Iterable[tuple[Any, Any]]:
+    if isinstance(raw, Mapping):
+        for reason, count in raw.items():
+            yield reason, count
+        return
+
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return
+
+    for item in raw:
+        if isinstance(item, Mapping):
+            reason = item.get("reason") or item.get("trigger") or item.get("label")
+            yield reason, item.get("count", 1)
+        elif isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray)) and len(item) >= 2:
+            yield item[0], item[1]
+        else:
+            malformed_trigger_counts["invalid_entry"] += 1
+
+
+def _classify_degradation_trigger_kind(reason: str) -> str:
+    normalized = " ".join(reason.lower().split())
+    if "monitor_only below monitor threshold" in normalized:
+        return "monitor_only_below_monitor_threshold"
+    if "monitor_only capped to monitor" in normalized:
+        return "monitor_only_capped_to_monitor"
+    if "score below monitor threshold" in normalized:
+        return "score_below_monitor_threshold"
+    if "score met monitor threshold" in normalized:
+        return "score_met_monitor_threshold"
+    if "score met promote threshold" in normalized:
+        return "score_met_promote_threshold"
+    return "unknown"
+
+
+def _drift_throttle_bucket(reason: str) -> str | None:
+    match = _DRIFT_THROTTLE_RE.search(reason)
+    if match is None:
+        return None
+
+    try:
+        value = float(match.group(1))
+    except ValueError:
+        return ""
+    if not math.isfinite(value):
+        return ""
+    return f"{value:.2f}"
+
+
+def _sorted_nested_positive_counts(counters: Mapping[str, Counter[str]]) -> dict[str, dict[str, int]]:
+    return {
+        key: _sorted_positive_counts(counter)
+        for key, counter in sorted(counters.items())
+        if any(count > 0 for count in counter.values())
+    }
 
 
 def _sorted_positive_counts(counter: Counter[str]) -> dict[str, int]:

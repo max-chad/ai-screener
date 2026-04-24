@@ -237,6 +237,16 @@ Landed behavior:
 - `quiet_cycle_driver_counts` now classifies degradation-trigger quiet causes as `drift_throttle`, `monitor_only_gate`, and `score_below_promote_threshold` in addition to the existing coverage/budget/shadow/missing-evidence drivers.
 - This remains offline/reporting-only: it reads existing artifact JSON, changes no runtime decisions, writes no artifacts, and does not alter readiness semantics.
 
+### Slice 3.8 — offline candidate-count degradation drilldown
+
+**Status:** implemented as an offline/reporting-only extension to the existing artifact rollup/CLI. The selected `cycle-*.json` artifacts expose candidate/degradation evidence as stage counts (`proposed`, `decisions`, `decision_traces`, `journal_entries`, decision outcomes) and aggregate `degradation_triggers`; they do not expose general per-candidate/hypothesis IDs.
+
+Landed behavior:
+- `candidate_degradation_drilldown` reports `source=cycle_artifacts`, `granularity=candidate_counts_only`, and `candidate_identity_available=false` with an explicit reason instead of inventing candidate IDs.
+- The drilldown aggregates candidate-count totals and per-cycle candidate counts for discovery rows, usable bundles, scanned/proposed/decided traces, journal entries, and promoted/monitored/rejected outcomes.
+- It parses degradation trigger reasons into deterministic trigger-kind and `drift_throttle` buckets, including per-cycle trigger counts and malformed optional-trigger diagnostics, while leaving required Slice 1-3 evidence completeness unchanged.
+- This remains offline/read-only: it reads existing artifact JSON, emits deterministic CLI JSON, writes no artifacts, reads no env/secrets/storage journals, changes no runtime decisions, and does not alter readiness semantics.
+
 ### Slice 4 — only if compare-only evidence is compelling, prepare a separate runtime-policy follow-up
 
 This slice is explicitly conditional.
