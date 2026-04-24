@@ -11,6 +11,12 @@ from src.live.execution_guard import (
     load_guard_state,
     save_guard_state,
 )
+from src.live.heartbeat_watchdog import (
+    HeartbeatLevel,
+    HeartbeatStatus,
+    HeartbeatWatchdog,
+    HeartbeatWatchdogConfig,
+)
 from src.live.polymarket_adapter_factory import PolymarketAdapterKind, build_polymarket_adapter
 from src.live.polymarket_adapter_protocol import (
     PolymarketAdapterCapabilities,
@@ -54,6 +60,12 @@ from src.live.polymarket_submitter import (
     build_target_polymarket_submitter,
 )
 from src.live.safe_adapter import LiveOrderDecision, LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
+from src.live.ws_user_channel import (
+    PolymarketUserChannel,
+    UserChannelEventType,
+    UserChannelOrderUpdate,
+    UserChannelSnapshot,
+)
 
 __all__ = [
     "ManagedOrder",
@@ -65,6 +77,10 @@ __all__ = [
     "load_guard_state",
     "save_guard_state",
     "apply_guard_control",
+    "HeartbeatLevel",
+    "HeartbeatStatus",
+    "HeartbeatWatchdog",
+    "HeartbeatWatchdogConfig",
     "ExecutionBurstGuardState",
     "ExecutionRequest",
     "ExecutionResult",
@@ -103,4 +119,8 @@ __all__ = [
     "LiveOrderRequest",
     "LiveSafetyConfig",
     "evaluate_live_order",
+    "PolymarketUserChannel",
+    "UserChannelEventType",
+    "UserChannelOrderUpdate",
+    "UserChannelSnapshot",
 ]

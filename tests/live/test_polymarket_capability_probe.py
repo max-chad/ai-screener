@@ -221,7 +221,7 @@ class HeartbeatWatchdog:
 
 
 
-def test_probe_reports_current_repo_with_seeded_order_manager_but_non_operational_lifecycle() -> None:
+def test_probe_reports_current_repo_with_seeded_ws_watchdog_substrate_but_non_operational_runtime() -> None:
     report = probe_polymarket_capabilities(REPO_ROOT, importer=_importer_for(set(_SDK_MODULES)))
 
     assert report.client_import_available is True
@@ -243,17 +243,17 @@ def test_probe_reports_current_repo_with_seeded_order_manager_but_non_operationa
     assert report.readiness.target_heartbeat_supported is True
     assert report.readiness.order_manager_present is True
     assert report.readiness.order_manager_seeded is True
-    assert report.readiness.user_channel_present is False
-    assert report.readiness.heartbeat_watchdog_present is False
-    assert report.readiness.lifecycle_substrate_ready is False
+    assert report.readiness.user_channel_present is True
+    assert report.readiness.heartbeat_watchdog_present is True
+    assert report.readiness.lifecycle_substrate_ready is True
     assert report.readiness.operationally_ready is False
     assert {
         "compatibility_mode_legacy_only",
         "legacy_transport_active",
-        "user_channel_missing",
-        "heartbeat_watchdog_missing",
-        "lifecycle_substrate_missing",
     }.issubset(set(report.readiness.blockers))
+    assert "user_channel_missing" not in report.readiness.blockers
+    assert "heartbeat_watchdog_missing" not in report.readiness.blockers
+    assert "lifecycle_substrate_missing" not in report.readiness.blockers
 
 
 

@@ -190,10 +190,10 @@ The branch now has a concrete sixth Phase A1 substrate increment:
 - `src/live/polymarket_legacy_transport.py` owns the legacy manual REST/auth/signing contract (`POLY_*` headers, signed body serialization, `POST /order`, requester-based `GET /orders/{id}`).
 - `src/live/polymarket_submitter.py` contains bounded target SDK surfaces for `submit` / `reconcile` plus lifecycle-control helpers that call `client.cancel(...)`, `client.cancel_all()`, and `client.post_heartbeat(...)` without re-entangling legacy transport.
 - `src/live/order_manager.py` now seeds the lifecycle substrate with an explicit open-order ledger, terminal-state tracking, and cancel-request tracking for submitted orders.
-- `src/live/polymarket_capability_probe.py` now distinguishes `bounded_target` from `order_manager_seeded`, so the repo can honestly say the order-manager substrate exists while still blocking readiness on missing user-channel / heartbeat-watchdog integration and legacy transport retirement.
+- `src/live/polymarket_capability_probe.py` now distinguishes `bounded_target` from `order_manager_seeded`, so the repo can honestly say the seeded lifecycle substrate exists while still blocking readiness on `legacy_only`, `legacy_transport_active`, missing WS market data, cancel/replace wiring, and fuller lifecycle-state completion.
 - Default runtime behavior remains on `legacy`; real live submit still fails closed on `resting_order_mode_unsupported` until broader lifecycle substrate exists.
 
-This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, the order-manager substrate is seeded, and the remaining blockers are now user-channel / heartbeat-watchdog substrate plus legacy-transport retirement rather than a total absence of lifecycle state tracking.
+This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, the order-manager / user-channel / heartbeat-watchdog substrate is seeded, and the remaining blockers are now legacy-transport retirement plus missing WS market data, cancel/replace wiring, and fuller lifecycle-state completion rather than a total absence of lifecycle state tracking.
 
 ## Validation
 
