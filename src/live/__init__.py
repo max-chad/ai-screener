@@ -1,3 +1,10 @@
+from src.live.order_manager import (
+    ManagedOrder,
+    OrderLifecycleState,
+    OrderManager,
+    OrderManagerSubstrateCapabilities,
+    ORDER_MANAGER_SUBSTRATE_CAPABILITIES,
+)
 from src.live.execution_guard import (
     ExecutionGuardControl,
     apply_guard_control,
@@ -49,6 +56,11 @@ from src.live.polymarket_submitter import (
 from src.live.safe_adapter import LiveOrderDecision, LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
 
 __all__ = [
+    "ManagedOrder",
+    "OrderLifecycleState",
+    "OrderManager",
+    "OrderManagerSubstrateCapabilities",
+    "ORDER_MANAGER_SUBSTRATE_CAPABILITIES",
     "ExecutionGuardControl",
     "load_guard_state",
     "save_guard_state",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from src.live.order_manager import OrderManager
 from src.live.polymarket_adapter_protocol import PolymarketAdapterCapabilities
 from src.live.polymarket_executor import (
     ExecutionBurstGuardState,
@@ -553,6 +554,85 @@ def test_executor_reconciles_submitted_order_status() -> None:
     assert result.status == "submitted"
     assert result.order_id == "ord-123"
     assert result.reconciliation_status == "open"
+
+
+
+def test_executor_records_submit_and_reconcile_transitions_in_order_manager() -> None:
+    manager = OrderManager()
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        assert payload["client_order_id"] == "cid-1"
+        return {"order_id": "ord-managed"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        assert order_id == "ord-managed"
+        return {"status": "open"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+        order_manager=manager,
+    )
+
+    tracked = manager.get("ord-managed")
+
+    assert result.submitted is True
+    assert result.order_id == "ord-managed"
+    assert tracked is not None
+    assert tracked.client_order_id == "cid-1"
+    assert tracked.lifecycle_state == "open"
+    assert tracked.terminal is False
+    assert manager.active_order_ids() == ("ord-managed",)
+
+
+
+def test_executor_keeps_submitted_order_tracked_when_reconcile_errors() -> None:
+    manager = OrderManager()
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-err"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+        order_manager=manager,
+    )
+
+    tracked = manager.get("ord-err")
+
+    assert result.submitted is True
+    assert result.order_id == "ord-err"
+    assert result.reconciliation_status is None
+    assert tracked is not None
+    assert tracked.lifecycle_state == "submitted"
+    assert tracked.terminal is False
+    assert manager.active_order_ids() == ("ord-err",)
+
 
 
 def test_build_polymarket_submitter_sets_idempotency_header() -> None:

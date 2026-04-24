@@ -23,6 +23,7 @@ As of PR `#15`:
   - `src/live/polymarket_adapter_protocol.py`
   - `src/live/polymarket_legacy_adapter.py`
 - bounded target submit/reconcile/cancel/cancel_all/heartbeat exists through the SDK client path, but `AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true` is required before the runtime can use it.
+- `src/live/order_manager.py` now seeds an in-memory open-order ledger / terminal-state / cancel-request substrate, but it is not yet backed by websocket user state or heartbeat watchdogs.
 - legacy submitter path still exists and still uses manual auth/signing under the hood.
 - real `live_canary` submit is intentionally blocked with `resting_order_mode_unsupported` until heartbeat monitoring, user WS, open-order ledger, and cancel/replace discipline exist.
 
@@ -40,7 +41,7 @@ Run:
 Must confirm:
 - whether runtime still reports `legacy_only`, `dual_ready`, or `target_ready`
 - whether manual REST signing is still present in the live submit path
-- whether the remaining target blockers have narrowed to legacy transport retirement plus missing order-manager substrate rather than missing target control-surface methods
+- whether readiness has advanced to a seeded order-manager substrate while still honestly blocking on websocket user state / heartbeat watchdog integration
 
 ### 2) Treat `legacy_only` as a blocker for post-cutover real trading
 If the probe still says `legacy_only`:

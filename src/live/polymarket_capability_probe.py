@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Callable, Literal
 
 CapabilityMode = Literal["legacy_only", "dual_ready", "target_ready"]
-ReadinessStage = Literal["legacy_only", "transport_isolated_legacy", "bounded_target"]
+ReadinessStage = Literal["legacy_only", "transport_isolated_legacy", "bounded_target", "order_manager_seeded"]
 ModuleImporter = Callable[[str], object]
 _ADAPTER_CAPABILITY_KEYS = ("submit", "reconcile", "cancel", "cancel_all", "heartbeat")
+_ORDER_MANAGER_CAPABILITY_KEYS = ("open_order_ledger", "terminal_state_tracking", "cancel_request_tracking")
 
 _LEGACY_PY_CLOB_CLIENT_UPPER_BOUND = "<0.35"
 _MANUAL_SIGNING_MARKERS = (
@@ -35,6 +36,9 @@ class PolymarketReadinessReport:
     target_cancel_all_supported: bool
     target_heartbeat_supported: bool
     order_manager_present: bool
+    order_manager_seeded: bool
+    user_channel_present: bool
+    heartbeat_watchdog_present: bool
     lifecycle_substrate_ready: bool
     operationally_ready: bool
     blockers: tuple[str, ...]
@@ -65,7 +69,9 @@ def probe_polymarket_capabilities(
     adapter_factory_source = _read_text(resolved_root / "src/live/polymarket_adapter_factory.py")
     legacy_adapter_source = _read_text(resolved_root / "src/live/polymarket_legacy_adapter.py")
     target_adapter_source = _read_text(resolved_root / "src/live/polymarket_target_adapter.py")
-    order_manager_present = (resolved_root / "src/live/order_manager.py").exists()
+    order_manager_source = _read_text(resolved_root / "src/live/order_manager.py")
+    ws_user_channel_source = _read_text(resolved_root / "src/live/ws_user_channel.py")
+    heartbeat_watchdog_source = _read_text(resolved_root / "src/live/heartbeat_watchdog.py")
     pyproject_text = _read_text(resolved_root / "pyproject.toml")
 
     client_import_available = _import_available("py_clob_client.client", import_module)
@@ -88,9 +94,11 @@ def probe_polymarket_capabilities(
         adapter_factory_source=adapter_factory_source,
         legacy_adapter_source=legacy_adapter_source,
         target_adapter_source=target_adapter_source,
+        order_manager_source=order_manager_source,
+        ws_user_channel_source=ws_user_channel_source,
+        heartbeat_watchdog_source=heartbeat_watchdog_source,
         manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
         manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
-        order_manager_present=order_manager_present,
     )
 
     return PolymarketCapabilityReport(
@@ -133,23 +141,39 @@ def _build_readiness_report(
     adapter_factory_source: str,
     legacy_adapter_source: str,
     target_adapter_source: str,
+    order_manager_source: str,
+    ws_user_channel_source: str,
+    heartbeat_watchdog_source: str,
     manual_rest_signing_in_submitter: bool,
     manual_rest_signing_in_legacy_transport: bool,
-    order_manager_present: bool,
 ) -> PolymarketReadinessReport:
     adapter_protocol_present = _class_exists(adapter_protocol_source, class_name="PolymarketAdapterProtocol")
     adapter_factory_present = _function_exists(adapter_factory_source, function_name="build_polymarket_adapter")
     legacy_adapter_present = _class_exists(legacy_adapter_source, class_name="LegacyPolymarketAdapter")
     target_adapter_present = _class_exists(target_adapter_source, class_name="TargetPolymarketAdapter")
+    order_manager_present = _class_exists(order_manager_source, class_name="OrderManager")
+    user_channel_present = _class_exists(ws_user_channel_source, class_name="PolymarketUserChannel")
+    heartbeat_watchdog_present = _class_exists(heartbeat_watchdog_source, class_name="HeartbeatWatchdog")
     adapter_seam_present = adapter_protocol_present and adapter_factory_present and legacy_adapter_present
     legacy_transport_active = manual_rest_signing_in_submitter or manual_rest_signing_in_legacy_transport
     legacy_transport_isolated = manual_rest_signing_in_legacy_transport and not manual_rest_signing_in_submitter
-    target_capabilities = _extract_adapter_capabilities(
+    target_capabilities = _extract_boolean_capabilities(
         target_adapter_source,
         constant_name="TARGET_POLYMARKET_ADAPTER_CAPABILITIES",
+        constructor_name="PolymarketAdapterCapabilities",
+        keys=_ADAPTER_CAPABILITY_KEYS,
     )
+    order_manager_capabilities = _extract_boolean_capabilities(
+        order_manager_source,
+        constant_name="ORDER_MANAGER_SUBSTRATE_CAPABILITIES",
+        constructor_name="OrderManagerSubstrateCapabilities",
+        keys=_ORDER_MANAGER_CAPABILITY_KEYS,
+    )
+    order_manager_seeded = order_manager_present and all(order_manager_capabilities.values())
     lifecycle_substrate_ready = (
-        order_manager_present
+        order_manager_seeded
+        and user_channel_present
+        and heartbeat_watchdog_present
         and target_capabilities["cancel"]
         and target_capabilities["cancel_all"]
         and target_capabilities["heartbeat"]
@@ -169,6 +193,9 @@ def _build_readiness_report(
         target_adapter_present=target_adapter_present,
         target_capabilities=target_capabilities,
         order_manager_present=order_manager_present,
+        order_manager_seeded=order_manager_seeded,
+        user_channel_present=user_channel_present,
+        heartbeat_watchdog_present=heartbeat_watchdog_present,
         lifecycle_substrate_ready=lifecycle_substrate_ready,
     )
     return PolymarketReadinessReport(
@@ -176,6 +203,7 @@ def _build_readiness_report(
             adapter_seam_present=adapter_seam_present,
             legacy_transport_isolated=legacy_transport_isolated,
             target_adapter_present=target_adapter_present,
+            order_manager_seeded=order_manager_seeded,
         ),
         adapter_seam_present=adapter_seam_present,
         legacy_transport_active=legacy_transport_active,
@@ -187,6 +215,9 @@ def _build_readiness_report(
         target_cancel_all_supported=target_capabilities["cancel_all"],
         target_heartbeat_supported=target_capabilities["heartbeat"],
         order_manager_present=order_manager_present,
+        order_manager_seeded=order_manager_seeded,
+        user_channel_present=user_channel_present,
+        heartbeat_watchdog_present=heartbeat_watchdog_present,
         lifecycle_substrate_ready=lifecycle_substrate_ready,
         operationally_ready=operationally_ready,
         blockers=blockers,
@@ -200,6 +231,9 @@ def _build_readiness_blockers(
     target_adapter_present: bool,
     target_capabilities: dict[str, bool],
     order_manager_present: bool,
+    order_manager_seeded: bool,
+    user_channel_present: bool,
+    heartbeat_watchdog_present: bool,
     lifecycle_substrate_ready: bool,
 ) -> tuple[str, ...]:
     blockers: list[str] = []
@@ -216,6 +250,13 @@ def _build_readiness_blockers(
             blockers.append(f"target_adapter_{capability_name}_unsupported")
     if not order_manager_present:
         blockers.append("order_manager_missing")
+    elif not order_manager_seeded:
+        blockers.append("order_manager_substrate_incomplete")
+    else:
+        if not user_channel_present:
+            blockers.append("user_channel_missing")
+        if not heartbeat_watchdog_present:
+            blockers.append("heartbeat_watchdog_missing")
     if not lifecycle_substrate_ready:
         blockers.append("lifecycle_substrate_missing")
     return tuple(blockers)
@@ -226,9 +267,12 @@ def _classify_readiness_stage(
     adapter_seam_present: bool,
     legacy_transport_isolated: bool,
     target_adapter_present: bool,
+    order_manager_seeded: bool,
 ) -> ReadinessStage:
     if not adapter_seam_present:
         return "legacy_only"
+    if order_manager_seeded:
+        return "order_manager_seeded"
     if target_adapter_present:
         return "bounded_target"
     if legacy_transport_isolated:
@@ -252,8 +296,14 @@ def _function_exists(source: str, *, function_name: str) -> bool:
     return any(isinstance(node, ast.FunctionDef) and node.name == function_name for node in module.body)
 
 
-def _extract_adapter_capabilities(source: str, *, constant_name: str) -> dict[str, bool]:
-    default_capabilities = {key: False for key in _ADAPTER_CAPABILITY_KEYS}
+def _extract_boolean_capabilities(
+    source: str,
+    *,
+    constant_name: str,
+    constructor_name: str,
+    keys: tuple[str, ...],
+) -> dict[str, bool]:
+    default_capabilities = {key: False for key in keys}
     try:
         module = ast.parse(source)
     except SyntaxError:
@@ -266,7 +316,7 @@ def _extract_adapter_capabilities(source: str, *, constant_name: str) -> dict[st
             continue
         if not isinstance(node.value, ast.Call):
             return default_capabilities
-        if not isinstance(node.value.func, ast.Name) or node.value.func.id != "PolymarketAdapterCapabilities":
+        if not isinstance(node.value.func, ast.Name) or node.value.func.id != constructor_name:
             return default_capabilities
         capabilities = dict(default_capabilities)
         for keyword in node.value.keywords:

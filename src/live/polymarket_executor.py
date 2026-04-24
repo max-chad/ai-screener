@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
+from src.live.order_manager import OrderManager
 from src.live.polymarket_adapter_factory import PolymarketAdapterKind, build_polymarket_adapter
 from src.live.polymarket_legacy_adapter import build_legacy_polymarket_adapter
 from src.live.polymarket_submitter import PolymarketSubmitterConfig, SubmitterRequestError
@@ -176,6 +177,7 @@ def execute_live_order(
     submitter: Submitter | None = None,
     reconciler: Reconciler | None = None,
     balance_checker: BalanceChecker | None = None,
+    order_manager: OrderManager | None = None,
     guard_state: ExecutionBurstGuardState | None = None,
     now_ts: float | None = None,
     force_block: bool = False,
@@ -315,6 +317,18 @@ def execute_live_order(
         )
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
+    if order_manager is not None:
+        order_manager.register_submitted(
+            order_id,
+            market_id=request.market_id,
+            token_id=token_id,
+            side=side,
+            client_order_id=request.client_order_id,
+            limit_price=request.limit_price,
+            notional=request.notional,
+            adapter_kind=config.adapter_kind,
+        )
+
     try:
         reconcile_payload = active_reconciler(order_id)
     except Exception as exc:
@@ -352,6 +366,9 @@ def execute_live_order(
             order_id=order_id,
             reconciliation_status=None,
         )
+
+    if order_manager is not None and isinstance(reconcile_payload, dict):
+        order_manager.apply_reconcile(order_id, reconcile_payload)
 
     _guard_register(
         guard_state,
