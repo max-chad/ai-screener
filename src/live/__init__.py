@@ -17,6 +17,7 @@ from src.live.heartbeat_watchdog import (
     HeartbeatWatchdog,
     HeartbeatWatchdogConfig,
 )
+from src.live.order_state_machine import OrderStateMachine, OrderStateSnapshot, OrderStateValue
 from src.live.polymarket_adapter_factory import PolymarketAdapterKind, build_polymarket_adapter
 from src.live.polymarket_adapter_protocol import (
     PolymarketAdapterCapabilities,
@@ -60,6 +61,13 @@ from src.live.polymarket_submitter import (
     build_target_polymarket_submitter,
 )
 from src.live.safe_adapter import LiveOrderDecision, LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
+from src.live.ws_market_data import (
+    MarketDataBookLevel,
+    MarketDataEventType,
+    MarketDataSnapshot,
+    MarketDataUpdate,
+    PolymarketMarketDataChannel,
+)
 from src.live.ws_user_channel import (
     PolymarketUserChannel,
     UserChannelEventType,
@@ -81,6 +89,9 @@ __all__ = [
     "HeartbeatStatus",
     "HeartbeatWatchdog",
     "HeartbeatWatchdogConfig",
+    "OrderStateMachine",
+    "OrderStateSnapshot",
+    "OrderStateValue",
     "ExecutionBurstGuardState",
     "ExecutionRequest",
     "ExecutionResult",
@@ -119,6 +130,11 @@ __all__ = [
     "LiveOrderRequest",
     "LiveSafetyConfig",
     "evaluate_live_order",
+    "MarketDataBookLevel",
+    "MarketDataEventType",
+    "MarketDataSnapshot",
+    "MarketDataUpdate",
+    "PolymarketMarketDataChannel",
     "PolymarketUserChannel",
     "UserChannelEventType",
     "UserChannelOrderUpdate",

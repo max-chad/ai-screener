@@ -271,19 +271,14 @@ def test_probe_reports_current_repo_with_seeded_ws_watchdog_substrate_but_non_op
     assert report.readiness.order_manager_seeded is True
     assert report.readiness.user_channel_present is True
     assert report.readiness.heartbeat_watchdog_present is True
-    assert report.readiness.ws_market_data_present is False
-    assert report.readiness.order_state_machine_present is False
+    assert report.readiness.ws_market_data_present is True
+    assert report.readiness.order_state_machine_present is True
     assert report.readiness.lifecycle_substrate_ready is True
     assert report.readiness.operationally_ready is False
-    assert {
+    assert report.readiness.blockers == (
         "compatibility_mode_legacy_only",
         "legacy_transport_active",
-        "ws_market_data_missing",
-        "order_state_machine_missing",
-    }.issubset(set(report.readiness.blockers))
-    assert "user_channel_missing" not in report.readiness.blockers
-    assert "heartbeat_watchdog_missing" not in report.readiness.blockers
-    assert "lifecycle_substrate_missing" not in report.readiness.blockers
+    )
 
 
 

@@ -190,10 +190,11 @@ The branch now has a concrete sixth Phase A1 substrate increment:
 - `src/live/polymarket_legacy_transport.py` owns the legacy manual REST/auth/signing contract (`POLY_*` headers, signed body serialization, `POST /order`, requester-based `GET /orders/{id}`).
 - `src/live/polymarket_submitter.py` contains bounded target SDK surfaces for `submit` / `reconcile` plus lifecycle-control helpers that call `client.cancel(...)`, `client.cancel_all()`, and `client.post_heartbeat(...)` without re-entangling legacy transport.
 - `src/live/order_manager.py` now seeds the lifecycle substrate with an explicit open-order ledger, terminal-state tracking, and cancel-request tracking for submitted orders.
-- `src/live/polymarket_capability_probe.py` now distinguishes `bounded_target` from `order_manager_seeded`, so the repo can honestly say the seeded lifecycle substrate exists while still blocking readiness on `legacy_only`, `legacy_transport_active`, explicit `ws_market_data_missing`, explicit `order_state_machine_missing`, and the downstream cancel/replace wiring that still depends on that fuller control plane.
+- `src/live/ws_user_channel.py`, `src/live/heartbeat_watchdog.py`, `src/live/ws_market_data.py`, and `src/live/order_state_machine.py` now extend that into a bounded control-plane substrate with typed user events, heartbeat classification, top-of-book market-data state, and guarded lifecycle transitions.
+- `src/live/polymarket_capability_probe.py` now distinguishes `bounded_target` from `order_manager_seeded`, so the repo can honestly say the seeded control-plane substrate exists while still blocking readiness on `legacy_only`, `legacy_transport_active`, and the downstream runtime cancel/replace wiring that still depends on that fuller control plane.
 - Default runtime behavior remains on `legacy`; real live submit still fails closed on `resting_order_mode_unsupported` until broader lifecycle substrate exists.
 
-This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, the order-manager / user-channel / heartbeat-watchdog substrate is seeded, and the remaining blockers are now legacy-transport retirement plus explicit `ws_market_data_missing` / `order_state_machine_missing` readiness evidence, with cancel/replace wiring still downstream of that unfinished control plane rather than a total absence of lifecycle state tracking.
+This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, the order-manager / user-channel / heartbeat-watchdog / market-data / order-state-machine substrate is seeded, and the remaining blockers are now legacy compatibility mode plus active legacy transport, with cancel/replace wiring still downstream of that unfinished control plane rather than a total absence of lifecycle state tracking.
 
 ## Validation
 
@@ -226,5 +227,5 @@ Stop and report if any of these is true:
 
 1. Keep `docs/runbooks/2026-04-28-clob-cutover-checklist.md` current so the dated migration window is handled operationally, not only architecturally.
 2. The bounded target-adapter control surface and seeded order manager now exist behind explicit fail-closed runtime boundaries, so the remaining blockers are no longer generic adapter-method gaps.
-3. After the order manager exists, move on to websocket/user-channel + heartbeat-watchdog substrate (`ws_user_channel.py`, `heartbeat_watchdog.py`) and then reconnect/cancel discipline instead of treating the seeded ledger alone as live readiness.
+3. With websocket/user-channel + heartbeat-watchdog + market-data + order-state-machine substrate now present as repo evidence, move next to runtime reconnect/cancel/replace discipline instead of treating the seeded control plane alone as live readiness.
 4. Only treat the probe as operationally ready once compatibility mode, target capabilities, order-manager substrate, and the remaining lifecycle substrate all converge together.

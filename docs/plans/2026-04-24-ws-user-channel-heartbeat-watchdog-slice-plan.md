@@ -10,6 +10,10 @@ Create the next honest lifecycle substrate increment:
 
 The repo must still report `operationally_ready=false` because compatibility remains `legacy_only` and the legacy transport is still active.
 
+## Downstream status
+
+Follow-on pure-data slices now add `src/live/ws_market_data.py` and `src/live/order_state_machine.py`, so the seeded control-plane substrate evidence extends beyond user-channel + heartbeat alone. The current repo still remains non-operational because `mode=legacy_only`, `legacy_transport_active=true`, and runtime cancel/replace wiring is still downstream.
+
 ## Non-goals
 
 - no runtime websocket networking loop

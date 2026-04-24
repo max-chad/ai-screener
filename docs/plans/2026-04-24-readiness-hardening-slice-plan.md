@@ -10,6 +10,10 @@ Keep the current seeded lifecycle-substrate semantics (`order_manager`, user cha
 
 `operationally_ready` must remain false until those markers are present in addition to the existing target-ready and seeded-substrate conditions.
 
+## Current repo status after the follow-on slice
+
+Those two markers now exist in the repo as bounded pure-data modules, so the current branch reports `ws_market_data_present=true` and `order_state_machine_present=true`. That still does not make the branch operationally ready because compatibility remains `legacy_only`, the legacy transport is still active, and runtime cancel/replace wiring remains outside this probe-only evidence layer.
+
 ## Non-goals
 
 - no runtime websocket wiring
