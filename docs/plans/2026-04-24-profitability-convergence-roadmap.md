@@ -242,6 +242,8 @@ Rules:
 PATH=/opt/repos/ai-screener/.venv/bin:$PATH python -m pytest tests/validation/test_shadow_pnl.py -q
 ```
 
+**Implementation checkpoint — 2026-04-24:** Tasks 1.1 and 1.2 are implemented as a pure validation module in `src/validation/shadow_pnl.py`, with tests in `tests/validation/test_shadow_pnl.py`. This checkpoint only creates deterministic in-memory observations and a builder from `DecisionJournalEntry`; it does not add storage persistence, `run_cycle` wiring, artifact summaries, live-submit behavior, or policy changes.
+
 ---
 
 ## Task 1.3: Persist shadow trade observations as a separate JSONL stream
