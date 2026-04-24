@@ -6,9 +6,11 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+import src.live.polymarket_submitter as polymarket_submitter
 from src.live.polymarket_submitter import (
     PolymarketSubmitterConfig,
     SubmitterRequestError,
+    build_polymarket_reconciler,
     build_polymarket_submitter,
 )
 
@@ -290,6 +292,98 @@ def test_signed_submitter_posts_http_order_with_idempotency_header(monkeypatch) 
     assert post_headers["POLY_SIGNATURE"]
     assert '"order"' in str(calls[1][3])
     assert '"owner":"api-k"' in str(calls[1][3])
+
+
+def test_build_polymarket_submitter_delegates_rest_submit_through_legacy_transport(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    observed: dict[str, object] = {}
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected transport call {method} {url}")
+
+    def _submit_via_legacy_transport(config, requester, *, retry, order, order_type, client_order_id, post_only=False):
+        observed.update(
+            {
+                "config": config,
+                "requester": requester,
+                "order": order,
+                "order_type": order_type,
+                "client_order_id": client_order_id,
+                "post_only": post_only,
+            }
+        )
+        return {"order_id": "ord-legacy-transport"}
+
+    monkeypatch.setattr(
+        polymarket_submitter,
+        "submit_order_via_legacy_rest",
+        _submit_via_legacy_transport,
+        raising=False,
+    )
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+        )
+    )
+
+    response = submitter(_payload())
+
+    assert response == {"order_id": "ord-legacy-transport"}
+    assert observed["requester"] is _transport
+    assert observed["client_order_id"] == "cid-1"
+    assert observed["post_only"] is False
+    assert observed["order_type"] == "GTC"
+    assert isinstance(observed["config"], object)
+    assert observed["order"] == {
+        "token_id": "tok-1",
+        "price": 0.5,
+        "size": 4.0,
+        "side": "BUY",
+        "nonce": observed["order"]["nonce"],
+    }
+
+
+
+def test_build_polymarket_reconciler_delegates_requester_path_through_legacy_transport(monkeypatch) -> None:
+    observed: dict[str, object] = {}
+
+    def _requester(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        raise AssertionError(f"unexpected requester call {method} {url}")
+
+    def _reconcile_via_legacy_transport(config, requester, *, retry, order_id):
+        observed.update(
+            {
+                "config": config,
+                "requester": requester,
+                "order_id": order_id,
+            }
+        )
+        return {"status": "open"}
+
+    monkeypatch.setattr(
+        polymarket_submitter,
+        "reconcile_order_via_legacy_rest",
+        _reconcile_via_legacy_transport,
+        raising=False,
+    )
+
+    reconciler = build_polymarket_reconciler(_requester_config(requester=_requester))
+
+    response = reconciler("ord-123")
+
+    assert response == {"status": "open"}
+    assert observed["requester"] is _requester
+    assert observed["order_id"] == "ord-123"
+    assert isinstance(observed["config"], object)
+
 
 
 def test_signed_submitter_blocks_token_market_mismatch_before_post(monkeypatch) -> None:

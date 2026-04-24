@@ -26,6 +26,7 @@ def _write_repo_fixture(
     *,
     dependency_spec: str,
     submitter_source: str,
+    legacy_transport_source: str | None = None,
 ) -> None:
     (repo_root / "src/live").mkdir(parents=True)
     (repo_root / "pyproject.toml").write_text(
@@ -43,9 +44,21 @@ def _write_repo_fixture(
         encoding="utf-8",
     )
     (repo_root / "src/live/polymarket_submitter.py").write_text(submitter_source, encoding="utf-8")
+    if legacy_transport_source is not None:
+        (repo_root / "src/live/polymarket_legacy_transport.py").write_text(
+            legacy_transport_source,
+            encoding="utf-8",
+        )
 
 
 def _legacy_submitter_source() -> str:
+    return """
+def build_polymarket_submitter(config):
+    return lambda payload: {"ok": True}
+"""
+
+
+def _legacy_transport_source() -> str:
     return """
 def _auth_headers(config, *, method, path, body, idempotency_key=None):
     return {
@@ -54,13 +67,16 @@ def _auth_headers(config, *, method, path, body, idempotency_key=None):
     }
 
 
-def build_polymarket_submitter(config):
-    def _submit(payload):
-        order_path = "/order"
-        headers = _auth_headers(config, method="POST", path=order_path, body=b"{}", idempotency_key="cid-1")
-        return {"headers": headers}
+def submit_order_via_legacy_rest(config, requester, *, retry, order, order_type, client_order_id, post_only=False):
+    order_path = "/order"
+    headers = _auth_headers(config, method="POST", path=order_path, body=b"{}", idempotency_key=client_order_id)
+    return {"headers": headers}
 
-    return _submit
+
+def reconcile_order_via_legacy_rest(config, requester, *, retry, order_id):
+    order_path = f"/orders/{order_id}"
+    headers = _auth_headers(config, method="GET", path=order_path, body=None, idempotency_key=None)
+    return {"headers": headers}
 """
 
 
@@ -77,7 +93,8 @@ def test_probe_reports_current_repo_legacy_touchpoints_when_sdk_imports_are_avai
     assert report.client_import_available is True
     assert report.signer_import_available is True
     assert report.clob_types_import_available is True
-    assert report.manual_rest_signing_in_submitter is True
+    assert report.manual_rest_signing_in_submitter is False
+    assert report.manual_rest_signing_in_legacy_transport is True
     assert report.legacy_dependency_pin_present is True
     assert report.mode == "legacy_only"
 
@@ -88,7 +105,8 @@ def test_probe_reports_missing_sdk_imports_without_requiring_real_sdk_install() 
     assert report.client_import_available is True
     assert report.signer_import_available is False
     assert report.clob_types_import_available is False
-    assert report.manual_rest_signing_in_submitter is True
+    assert report.manual_rest_signing_in_submitter is False
+    assert report.manual_rest_signing_in_legacy_transport is True
     assert report.legacy_dependency_pin_present is True
     assert report.mode == "legacy_only"
 
@@ -103,6 +121,7 @@ def test_probe_reports_target_ready_when_legacy_markers_are_absent(tmp_path: Pat
     report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
 
     assert report.manual_rest_signing_in_submitter is False
+    assert report.manual_rest_signing_in_legacy_transport is False
     assert report.legacy_dependency_pin_present is False
     assert report.mode == "target_ready"
 
@@ -111,7 +130,8 @@ def test_probe_reports_dual_ready_for_mixed_transition_state(tmp_path: Path) -> 
     _write_repo_fixture(
         tmp_path,
         dependency_spec="py-clob-client>=0.35",
-        submitter_source=_legacy_submitter_source(),
+        submitter_source=_target_submitter_source(),
+        legacy_transport_source=_legacy_transport_source(),
     )
 
     report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
@@ -119,6 +139,7 @@ def test_probe_reports_dual_ready_for_mixed_transition_state(tmp_path: Path) -> 
     assert report.client_import_available is True
     assert report.signer_import_available is True
     assert report.clob_types_import_available is True
-    assert report.manual_rest_signing_in_submitter is True
+    assert report.manual_rest_signing_in_submitter is False
+    assert report.manual_rest_signing_in_legacy_transport is True
     assert report.legacy_dependency_pin_present is False
     assert report.mode == "dual_ready"

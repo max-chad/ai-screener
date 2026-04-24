@@ -30,13 +30,17 @@ The external review is right that the venue integration remains a near-term oper
      - `py_clob_client.client.ClobClient`
      - `py_clob_client.clob_types.ApiCreds`
      - `py_clob_client.signer.Signer`
-   - `_auth_headers()` still manually constructs `POLY_*` auth headers for direct REST calls
-   - submit path still serializes a signed order body and POSTs to `/order`
-   - reconcile path still GETs `/orders/{id}`
+   - still owns payload normalization, retry/error mapping, balance checks, and `OrderArgs` creation
+   - now delegates manual REST/auth/signing to `src/live/polymarket_legacy_transport.py`
    - `_build_order_args_factory()` still defaults to `OrderType.GTC`
    - `_resolve_order_nonce()` still branches on `signature_type`
 
-3. `src/live/polymarket_executor.py`
+3. `src/live/polymarket_legacy_transport.py`
+   - owns manual `POLY_*` auth headers for legacy REST calls
+   - serializes signed order bodies for legacy `POST /order`
+   - owns legacy requester-based `GET /orders/{id}` reconcile flow
+
+4. `src/live/polymarket_executor.py`
    - still assumes the current submitter/reconciler abstraction and legacy request/response shape
 
 ### Current official docs signals observed via live fetches
@@ -162,21 +166,33 @@ Do not move the whole runtime yet; only define the interface and a legacy adapte
 
 Refactor the current submitter so `_auth_headers()` and legacy order serialization are no longer the public critical path. They should sit behind the legacy adapter.
 
+**Landed on PR #15:**
+- `src/live/polymarket_legacy_transport.py` now owns legacy signed-order serialization, manual `POLY_*` headers, `POST /order`, and requester-based `GET /orders/{id}` reconcile calls.
+- `src/live/polymarket_submitter.py` now delegates submit/reconcile requester paths through that transport module instead of owning the legacy REST contract inline.
+- `src/live/polymarket_capability_probe.py` remains truthful by tracking manual-signing markers in the new transport module, so the repo still reports `legacy_only` rather than pretending the migration is complete.
+
 ### Slice 4 — target-adapter spike
 
 Create a non-default target adapter that is allowed to be feature-incomplete at first, but must compile and expose the same protocol. This is where the actual SDK V2 migration will later land.
 
-## Checkpoint after PR #15 substrate seam increment
+**Landed on PR #15:**
+- `src/live/polymarket_target_adapter.py` exists as a protocol-compliant fail-closed spike.
+- `src/live/polymarket_adapter_factory.py` makes `legacy` vs `target` selection explicit in runtime.
 
-The branch now has a concrete first Phase A1 execution seam:
+## Checkpoint after PR #15 transport isolation increment
+
+The branch now has a concrete second Phase A1 substrate increment:
 
 - `src/live/polymarket_adapter_factory.py` selects `legacy` vs `target` adapters explicitly.
 - `src/live/polymarket_target_adapter.py` exists as a protocol-compliant but fail-closed spike.
 - `src/live/polymarket_executor.py` defaults through the adapter factory when submitter/reconciler injections are not provided.
-- explicit submitter/reconciler override paths are now wrapped by `build_legacy_polymarket_adapter(...)`, so executor runtime still crosses the adapter boundary even in test override mode.
+- explicit submitter/reconciler override paths are wrapped by `build_legacy_polymarket_adapter(...)`, so executor runtime still crosses the adapter boundary even in test override mode.
+- `src/live/polymarket_legacy_transport.py` now owns the legacy manual REST/auth/signing contract (`POLY_*` headers, signed body serialization, `POST /order`, requester-based `GET /orders/{id}`).
+- `src/live/polymarket_submitter.py` now focuses on payload normalization, client usage, and fail-closed error mapping instead of inlining the legacy transport contract.
+- `src/live/polymarket_capability_probe.py` still reports `legacy_only` because manual transport markers remain present in the repo, just in the dedicated legacy transport module.
 - Default runtime behavior remains on `legacy`; opt-in `target` mode blocks with explicit `target_adapter_*_unsupported` reasons.
 
-This does **not** make the repo target-ready yet. It only means the runtime now crosses the migration seam by default instead of hard-coding direct submitter/reconciler builders as the sole path.
+This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default **and** the legacy transport contract is no longer owned inline by `polymarket_submitter.py`.
 
 ## Validation
 
@@ -187,7 +203,7 @@ Repo policy:
 - `git diff --check`
 
 Targeted checks for this audit/design slice:
-- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/live/test_polymarket_capability_probe.py`
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/live/test_polymarket_legacy_transport.py tests/live/test_polymarket_submitter.py tests/live/test_polymarket_capability_probe.py tests/live/test_polymarket_legacy_adapter.py tests/live/test_polymarket_executor.py`
 - optional live probe script run in non-trading mode
 
 ## Success criteria
@@ -207,8 +223,7 @@ Stop and report if any of these is true:
 
 ## Immediate next execution order
 
-1. Add `polymarket_capability_probe.py` + tests.
-2. Add an internal adapter protocol for submit/reconcile/cancel/heartbeat.
-3. Move the current legacy logic behind that adapter without changing runtime behavior.
-4. Land and maintain `docs/runbooks/2026-04-28-clob-cutover-checklist.md` so the dated migration window is handled operationally, not only architecturally.
-5. Only then spike a target/V2 adapter path.
+1. Extend the capability probe from seam-detection into a more explicit readiness report (`legacy_only` vs transport-isolated legacy vs bounded target readiness) without overstating operational readiness.
+2. Keep `docs/runbooks/2026-04-28-clob-cutover-checklist.md` current so the dated migration window is handled operationally, not only architecturally.
+3. Add the next bounded target-adapter implementation slice only after the legacy transport boundary stays stable under tests.
+4. After target transport work exists, move on to lifecycle substrate (cancel/cancel-all/heartbeat/user-channel/order ledger) instead of treating submit/reconcile alone as live readiness.

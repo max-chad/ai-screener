@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import base64
 import hashlib
-import hmac
 import json
 import math
 import time
@@ -18,6 +16,12 @@ from src.clients.polymarket_constraints import (
     extract_minimum_order_size,
     extract_minimum_tick_size,
     is_marketable_limit_order,
+)
+from src.live.polymarket_legacy_transport import (
+    LegacyPolymarketTransportConfig,
+    LegacyPolymarketTransportError,
+    reconcile_order_via_legacy_rest,
+    submit_order_via_legacy_rest,
 )
 
 HttpRequester = Callable[[str, str, dict[str, str], bytes | None, float], dict[str, Any]]
@@ -89,6 +93,18 @@ class PolymarketSubmitterConfig:
 
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
 Reconciler = Callable[[str], dict[str, Any]]
+
+
+def _build_legacy_transport_config(config: "PolymarketSubmitterConfig") -> LegacyPolymarketTransportConfig:
+    return LegacyPolymarketTransportConfig(
+        clob_base=config.clob_base,
+        timeout_seconds=config.timeout_seconds,
+        api_key=config.api_key,
+        private_key=config.private_key,
+        passphrase=config.passphrase,
+        address=config.address,
+        timestamp_provider=config.timestamp_provider,
+    )
 
 
 def _normalize_address(raw: Any) -> str:
@@ -210,22 +226,6 @@ def _validate_market_token_membership(
         raise SubmitterRequestError("token_market_mismatch", retriable=False)
 
 
-def _serialize_signed_order(order: Any, *, owner: str, order_type: Any, post_only: bool = False) -> bytes:
-    if hasattr(order, "dict") and callable(order.dict):
-        order_payload = order.dict()
-    elif isinstance(order, dict):
-        order_payload = order
-    else:
-        raise SubmitterRequestError("invalid_response", retriable=False)
-    body = {
-        "order": order_payload,
-        "owner": owner,
-        "orderType": order_type,
-        "postOnly": post_only,
-    }
-    return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
 def _derive_nonce(client_order_id: str) -> int:
     digest = hashlib.sha256(client_order_id.encode("utf-8")).digest()
     return int.from_bytes(digest[:8], "big") & 0x7FFFFFFF
@@ -236,19 +236,6 @@ def _resolve_order_nonce(signature_type: int, client_order_id: str) -> int:
     if normalized_signature_type in {1, 2}:
         return 0
     return _derive_nonce(client_order_id)
-
-
-def _extract_order_id(raw: Any) -> str:
-    if not isinstance(raw, dict):
-        return ""
-    for key in ("orderID", "order_id", "orderId", "id"):
-        value = str(raw.get(key, "")).strip()
-        if value:
-            return value
-    data = raw.get("data")
-    if isinstance(data, dict):
-        return _extract_order_id(data)
-    return ""
 
 
 def _side_to_clob(side: str) -> str:
@@ -403,56 +390,6 @@ def _assert_order_size_meets_minimum(book: Any, *, size: float) -> None:
         raise SubmitterRequestError("order_size_below_minimum", retriable=False)
 
 
-def _build_l2_signature(secret: str, *, timestamp: int, method: str, path: str, body: bytes | None) -> str:
-    decoded_secret: bytes
-    try:
-        decoded_secret = base64.urlsafe_b64decode(secret)
-        if not decoded_secret:
-            decoded_secret = secret.encode("utf-8")
-    except Exception:
-        decoded_secret = secret.encode("utf-8")
-
-    payload = f"{timestamp}{method.upper()}{path}"
-    if body:
-        payload += body.decode("utf-8")
-
-    digest = hmac.new(decoded_secret, payload.encode("utf-8"), hashlib.sha256).digest()
-    return base64.urlsafe_b64encode(digest).decode("utf-8")
-
-
-def _auth_headers(
-    config: PolymarketSubmitterConfig,
-    *,
-    method: str,
-    path: str,
-    body: bytes | None,
-    idempotency_key: str | None = None,
-) -> dict[str, str]:
-    timestamp_fn = config.timestamp_provider or (lambda: int(time.time()))
-    timestamp = int(timestamp_fn())
-    signature = _build_l2_signature(
-        config.private_key,
-        timestamp=timestamp,
-        method=method,
-        path=path,
-        body=body,
-    )
-
-    headers = {
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "User-Agent": "hermes-ai-screener/1.0",
-        "POLY_ADDRESS": config.address,
-        "POLY_SIGNATURE": signature,
-        "POLY_TIMESTAMP": str(timestamp),
-        "POLY_API_KEY": config.api_key,
-        "POLY_PASSPHRASE": config.passphrase,
-    }
-    if idempotency_key:
-        headers["X-Idempotency-Key"] = idempotency_key
-    return headers
-
-
 def _request_with_retry(call: Callable[[], Any], policy: RetryPolicy) -> Any:
     attempts = max(1, int(policy.max_attempts))
     backoff = max(0.0, float(policy.backoff_seconds))
@@ -584,6 +521,7 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
     client = _build_clob_client(config)
     order_args_factory, order_type = _build_order_args_factory(config)
     transport_requester = config.transport_requester or config.requester or _default_http_requester
+    legacy_transport_config = _build_legacy_transport_config(config)
 
     def _submit(payload: dict[str, Any]) -> dict[str, Any]:
         market_id = _normalize_market_id(payload.get("market_id"))
@@ -625,32 +563,18 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
             nonce=_resolve_order_nonce(config.signature_type, client_order_id),
         )
         order = _request_with_retry(lambda: client.create_order(order_args), submit_policy)
-        body = _serialize_signed_order(order, owner=config.api_key, order_type=order_type, post_only=False)
-        order_path = "/order"
-        headers = _auth_headers(
-            config,
-            method="POST",
-            path=order_path,
-            body=body,
-            idempotency_key=client_order_id,
-        )
-        response = _request_with_retry(
-            lambda: transport_requester(
-                "POST",
-                f"{config.clob_base}{order_path}",
-                headers,
-                body,
-                config.timeout_seconds,
-            ),
-            submit_policy,
-        )
-
-        if isinstance(response, dict):
-            normalized = dict(response)
-        else:
-            normalized = {"raw": response}
-        normalized.setdefault("order_id", _extract_order_id(normalized))
-        return normalized
+        try:
+            return submit_order_via_legacy_rest(
+                legacy_transport_config,
+                transport_requester,
+                retry=lambda call: _request_with_retry(call, submit_policy),
+                order=order,
+                order_type=order_type,
+                client_order_id=client_order_id,
+                post_only=False,
+            )
+        except LegacyPolymarketTransportError as exc:
+            raise SubmitterRequestError(exc.kind, retriable=False) from exc
 
     return _submit
 
@@ -660,32 +584,21 @@ def build_polymarket_reconciler(config: PolymarketSubmitterConfig) -> Reconciler
         max_attempts=config.reconcile_max_attempts,
         backoff_seconds=config.reconcile_backoff_seconds,
     )
+    legacy_transport_config = _build_legacy_transport_config(config)
 
     if config.requester is not None:
         requester = config.requester
 
         def _reconcile_via_requester(order_id: str) -> dict[str, Any]:
-            normalized_order_id = str(order_id or "").strip()
-            if not normalized_order_id:
-                raise SubmitterRequestError("payload_invalid", retriable=False)
-            path = f"/orders/{normalized_order_id}"
-            headers = _auth_headers(
-                config,
-                method="GET",
-                path=path,
-                body=None,
-                idempotency_key=None,
-            )
-            return _request_with_retry(
-                lambda: requester(
-                    "GET",
-                    f"{config.clob_base}{path}",
-                    headers,
-                    None,
-                    config.timeout_seconds,
-                ),
-                reconcile_policy,
-            )
+            try:
+                return reconcile_order_via_legacy_rest(
+                    legacy_transport_config,
+                    requester,
+                    retry=lambda call: _request_with_retry(call, reconcile_policy),
+                    order_id=order_id,
+                )
+            except LegacyPolymarketTransportError as exc:
+                raise SubmitterRequestError(exc.kind, retriable=False) from exc
 
         return _reconcile_via_requester
 

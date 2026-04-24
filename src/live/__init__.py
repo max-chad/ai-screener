@@ -20,6 +20,13 @@ from src.live.polymarket_executor import (
 )
 from src.live.polymarket_capability_probe import PolymarketCapabilityReport, probe_polymarket_capabilities
 from src.live.polymarket_legacy_adapter import LegacyPolymarketAdapter, build_legacy_polymarket_adapter
+from src.live.polymarket_legacy_transport import (
+    LegacyPolymarketTransportConfig,
+    LegacyPolymarketTransportError,
+    reconcile_order_via_legacy_rest,
+    serialize_signed_order,
+    submit_order_via_legacy_rest,
+)
 from src.live.polymarket_target_adapter import TargetPolymarketAdapter
 from src.live.polymarket_submitter import (
     PolymarketSubmitterConfig,
@@ -49,6 +56,11 @@ __all__ = [
     "probe_polymarket_capabilities",
     "LegacyPolymarketAdapter",
     "build_legacy_polymarket_adapter",
+    "LegacyPolymarketTransportConfig",
+    "LegacyPolymarketTransportError",
+    "submit_order_via_legacy_rest",
+    "reconcile_order_via_legacy_rest",
+    "serialize_signed_order",
     "TargetPolymarketAdapter",
     "PolymarketSubmitterConfig",
     "SubmitterRequestError",
