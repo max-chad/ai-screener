@@ -188,18 +188,16 @@ def test_probe_reports_current_repo_legacy_touchpoints_when_sdk_imports_are_avai
     assert report.readiness.target_adapter_present is True
     assert report.readiness.target_submit_supported is True
     assert report.readiness.target_reconcile_supported is True
-    assert report.readiness.target_cancel_supported is False
-    assert report.readiness.target_cancel_all_supported is False
-    assert report.readiness.target_heartbeat_supported is False
+    assert report.readiness.target_cancel_supported is True
+    assert report.readiness.target_cancel_all_supported is True
+    assert report.readiness.target_heartbeat_supported is True
     assert report.readiness.order_manager_present is False
     assert report.readiness.lifecycle_substrate_ready is False
     assert report.readiness.operationally_ready is False
     assert {
         "compatibility_mode_legacy_only",
         "legacy_transport_active",
-        "target_adapter_cancel_unsupported",
-        "target_adapter_cancel_all_unsupported",
-        "target_adapter_heartbeat_unsupported",
+        "order_manager_missing",
         "lifecycle_substrate_missing",
     }.issubset(set(report.readiness.blockers))
 
@@ -305,7 +303,13 @@ def test_probe_reports_target_compatibility_without_operational_readiness_when_l
         adapter_protocol_source=_adapter_protocol_source(),
         adapter_factory_source=_adapter_factory_source(),
         legacy_adapter_source=_legacy_adapter_source(),
-        target_adapter_source=_target_adapter_source(submit=True, reconcile=True),
+        target_adapter_source=_target_adapter_source(
+            submit=True,
+            reconcile=True,
+            cancel=True,
+            cancel_all=True,
+            heartbeat=True,
+        ),
     )
 
     report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
@@ -315,16 +319,13 @@ def test_probe_reports_target_compatibility_without_operational_readiness_when_l
     assert report.readiness.target_adapter_present is True
     assert report.readiness.target_submit_supported is True
     assert report.readiness.target_reconcile_supported is True
-    assert report.readiness.target_cancel_supported is False
-    assert report.readiness.target_cancel_all_supported is False
-    assert report.readiness.target_heartbeat_supported is False
+    assert report.readiness.target_cancel_supported is True
+    assert report.readiness.target_cancel_all_supported is True
+    assert report.readiness.target_heartbeat_supported is True
     assert report.readiness.order_manager_present is False
     assert report.readiness.lifecycle_substrate_ready is False
     assert report.readiness.operationally_ready is False
     assert {
-        "target_adapter_cancel_unsupported",
-        "target_adapter_cancel_all_unsupported",
-        "target_adapter_heartbeat_unsupported",
         "order_manager_missing",
         "lifecycle_substrate_missing",
     }.issubset(set(report.readiness.blockers))

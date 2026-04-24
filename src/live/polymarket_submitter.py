@@ -61,6 +61,12 @@ class ClobClientLike(Protocol):
 
     def get_order(self, order_id: str) -> Any: ...
 
+    def cancel(self, order_id: str) -> Any: ...
+
+    def cancel_all(self) -> Any: ...
+
+    def post_heartbeat(self, heartbeat_id: str | None) -> Any: ...
+
 
 ClientFactory = Callable[["PolymarketSubmitterConfig"], ClobClientLike]
 
@@ -94,6 +100,9 @@ class PolymarketSubmitterConfig:
 
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
 Reconciler = Callable[[str], dict[str, Any]]
+Canceler = Callable[[str], dict[str, Any]]
+CancelAller = Callable[[], dict[str, Any]]
+HeartbeatSender = Callable[[], dict[str, Any]]
 
 
 def _build_legacy_transport_config(config: "PolymarketSubmitterConfig") -> LegacyPolymarketTransportConfig:
@@ -153,6 +162,19 @@ def _normalize_market_id(raw: Any) -> str:
     if not market_id or market_id.lower() in {"none", "null", "nan"}:
         raise SubmitterRequestError("payload_invalid", retriable=False)
     return market_id
+
+
+def _normalize_order_id(raw: Any) -> str:
+    order_id = str(raw or "").strip()
+    if not order_id or order_id.lower() in {"none", "null", "nan"}:
+        raise SubmitterRequestError("payload_invalid", retriable=False)
+    return order_id
+
+
+def _normalize_client_response(response: Any) -> dict[str, Any]:
+    if isinstance(response, dict):
+        return response
+    return {"raw": response}
 
 
 def _assert_resting_order_lifecycle_ready(config: PolymarketSubmitterConfig) -> None:
@@ -640,9 +662,7 @@ def build_target_polymarket_submitter(config: PolymarketSubmitterConfig) -> Subm
             lambda: client.post_order(order, orderType=resolved_order_type, post_only=False),
             submit_policy,
         )
-        if isinstance(response, dict):
-            return response
-        return {"raw": response}
+        return _normalize_client_response(response)
 
     return _submit
 
@@ -670,13 +690,9 @@ def build_polymarket_reconciler(config: PolymarketSubmitterConfig) -> Reconciler
     client = _build_clob_client(config)
 
     def _reconcile(order_id: str) -> dict[str, Any]:
-        normalized_order_id = str(order_id or "").strip()
-        if not normalized_order_id:
-            raise SubmitterRequestError("payload_invalid", retriable=False)
+        normalized_order_id = _normalize_order_id(order_id)
         response = _request_with_retry(lambda: client.get_order(normalized_order_id), reconcile_policy)
-        if isinstance(response, dict):
-            return response
-        return {"raw": response}
+        return _normalize_client_response(response)
 
     return _reconcile
 
@@ -687,20 +703,56 @@ def build_target_polymarket_reconciler(config: PolymarketSubmitterConfig) -> Rec
     client = _build_clob_client(config)
 
     def _reconcile(order_id: str) -> dict[str, Any]:
-        normalized_order_id = str(order_id or "").strip()
-        if not normalized_order_id:
-            raise SubmitterRequestError("payload_invalid", retriable=False)
+        normalized_order_id = _normalize_order_id(order_id)
         response = _request_with_retry(lambda: client.get_order(normalized_order_id), reconcile_policy)
-        if isinstance(response, dict):
-            return response
-        return {"raw": response}
+        return _normalize_client_response(response)
 
     return _reconcile
 
 
+def build_target_polymarket_canceler(config: PolymarketSubmitterConfig) -> Canceler:
+    _assert_target_adapter_runtime_ready(config)
+    control_policy = _build_reconcile_policy(config)
+    client = _build_clob_client(config)
+
+    def _cancel(order_id: str) -> dict[str, Any]:
+        normalized_order_id = _normalize_order_id(order_id)
+        response = _request_with_retry(lambda: client.cancel(normalized_order_id), control_policy)
+        return _normalize_client_response(response)
+
+    return _cancel
+
+
+def build_target_polymarket_cancel_all(config: PolymarketSubmitterConfig) -> CancelAller:
+    _assert_target_adapter_runtime_ready(config)
+    control_policy = _build_reconcile_policy(config)
+    client = _build_clob_client(config)
+
+    def _cancel_all() -> dict[str, Any]:
+        response = _request_with_retry(client.cancel_all, control_policy)
+        return _normalize_client_response(response)
+
+    return _cancel_all
+
+
+def build_target_polymarket_heartbeat(config: PolymarketSubmitterConfig) -> HeartbeatSender:
+    _assert_target_adapter_runtime_ready(config)
+    control_policy = _build_reconcile_policy(config)
+    client = _build_clob_client(config)
+
+    def _heartbeat() -> dict[str, Any]:
+        response = _request_with_retry(lambda: client.post_heartbeat(None), control_policy)
+        return _normalize_client_response(response)
+
+    return _heartbeat
+
+
 __all__ = [
+    "CancelAller",
+    "Canceler",
     "ClobClientLike",
     "ClientFactory",
+    "HeartbeatSender",
     "PolymarketSubmitterConfig",
     "Reconciler",
     "RetryPolicy",
@@ -708,6 +760,9 @@ __all__ = [
     "SubmitterRequestError",
     "build_polymarket_reconciler",
     "build_polymarket_submitter",
+    "build_target_polymarket_cancel_all",
+    "build_target_polymarket_canceler",
+    "build_target_polymarket_heartbeat",
     "build_target_polymarket_reconciler",
     "build_target_polymarket_submitter",
 ]

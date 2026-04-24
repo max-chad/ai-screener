@@ -36,7 +36,7 @@ That means the next frontier is no longer “tell the truth about current batch/
 
 ## Phase A1 checkpoint on PR #15
 
-Four bounded substrate seam increments are now landed on the branch:
+Five bounded substrate seam increments are now landed on the branch:
 
 - executor defaults through an explicit adapter factory,
 - `legacy` remains the only default operational mode,
@@ -44,9 +44,10 @@ Four bounded substrate seam increments are now landed on the branch:
 - legacy submitter/reconciler override paths are wrapped through a legacy adapter instead of bypassing the seam inside `execute_live_order()`,
 - the legacy manual REST/auth/signing contract now lives in `src/live/polymarket_legacy_transport.py` instead of being owned inline by `polymarket_submitter.py`,
 - the capability probe separates compatibility mode from substrate readiness,
-- and bounded target submit/reconcile now exists through the SDK client path behind an explicit runtime opt-in, while cancel/cancel_all/heartbeat and lifecycle substrate remain blocking gaps.
+- bounded target submit/reconcile exists through the SDK client path behind an explicit runtime opt-in,
+- and bounded target cancel/cancel_all/heartbeat now exists through the SDK client path as well, while `order_manager.py` / lifecycle substrate remain blocking gaps.
 
-That is still **not** post-cutover readiness. It means future migration/lifecycle work can target the adapter seam directly, while the probe now explains the remaining blockers without pretending the migration is further along than it is.
+That is still **not** post-cutover readiness. It means future migration/lifecycle work can target the adapter seam directly, while the probe now explains the remaining blockers as legacy transport retirement plus missing order-manager substrate rather than pretending the migration is further along than it is.
 
 ## Source material
 
@@ -138,7 +139,7 @@ These are the appendix theses that materially sharpen the roadmap beyond the fir
 2. If the current runtime remains batch/live-canary, maker/resting behavior should stay blocked, unsupported, or clearly degraded-to-nonresting semantics.
 3. Prevent future “we added heartbeat later” regressions from silently creating duplicate-order exposure without dedupe/cancel discipline.
 
-**Checkpoint:** bounded target-adapter submit/reconcile support can exist behind an explicit runtime opt-in, but that does not relax the resting-order fail-closed contract until lifecycle infrastructure exists.
+**Checkpoint:** bounded target-adapter control-surface support can exist behind an explicit runtime opt-in, but that does not relax the resting-order fail-closed contract until lifecycle infrastructure exists.
 
 ### A0.3 — cross-path fee realism rollout
 

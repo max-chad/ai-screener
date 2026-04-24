@@ -12,6 +12,9 @@ from src.live.polymarket_submitter import (
     SubmitterRequestError,
     build_polymarket_reconciler,
     build_polymarket_submitter,
+    build_target_polymarket_cancel_all,
+    build_target_polymarket_canceler,
+    build_target_polymarket_heartbeat,
     build_target_polymarket_reconciler,
     build_target_polymarket_submitter,
 )
@@ -541,6 +544,168 @@ def test_build_target_polymarket_reconciler_uses_sdk_get_order_without_legacy_tr
 
     assert response == {"status": "filled"}
     assert calls == ["ord-123"]
+
+
+@pytest.mark.parametrize(
+    "builder",
+    [
+        build_target_polymarket_canceler,
+        build_target_polymarket_cancel_all,
+        build_target_polymarket_heartbeat,
+    ],
+)
+def test_target_lifecycle_control_builders_block_without_runtime_opt_in(builder) -> None:
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        builder(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=SIGNER_ADDRESS,
+                l1_private_key=L1_PRIVATE_KEY,
+                client_factory=lambda _config: SimpleNamespace(),
+            )
+        )
+
+    assert excinfo.value.kind == "target_adapter_runtime_not_ready"
+
+
+
+def test_build_target_polymarket_canceler_uses_sdk_cancel_without_legacy_transport() -> None:
+    calls: list[str] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            return order_args
+
+        def post_order(self, order, orderType=None, post_only: bool = False) -> dict[str, str]:
+            return {"order_id": "ord-target-sdk"}
+
+        def get_order(self, order_id: str) -> dict[str, str]:
+            return {"status": "open"}
+
+        def cancel(self, order_id: str) -> dict[str, object]:
+            calls.append(order_id)
+            return {"canceled": [order_id]}
+
+    canceler = build_target_polymarket_canceler(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            requester=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("requester path should not be used")),
+            client_factory=lambda _config: _FakeClient(),
+            enable_target_adapter_runtime=True,
+        )
+    )
+
+    response = canceler("ord-123")
+
+    assert response == {"canceled": ["ord-123"]}
+    assert calls == ["ord-123"]
+
+
+
+def test_build_target_polymarket_cancel_all_uses_sdk_cancel_all() -> None:
+    calls: list[str] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            return order_args
+
+        def post_order(self, order, orderType=None, post_only: bool = False) -> dict[str, str]:
+            return {"order_id": "ord-target-sdk"}
+
+        def get_order(self, order_id: str) -> dict[str, str]:
+            return {"status": "open"}
+
+        def cancel_all(self) -> dict[str, object]:
+            calls.append("cancel_all")
+            return {"canceled": ["ord-123", "ord-456"]}
+
+    cancel_all = build_target_polymarket_cancel_all(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            requester=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("requester path should not be used")),
+            client_factory=lambda _config: _FakeClient(),
+            enable_target_adapter_runtime=True,
+        )
+    )
+
+    response = cancel_all()
+
+    assert response == {"canceled": ["ord-123", "ord-456"]}
+    assert calls == ["cancel_all"]
+
+
+
+def test_build_target_polymarket_heartbeat_uses_sdk_post_heartbeat() -> None:
+    calls: list[object] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            return order_args
+
+        def post_order(self, order, orderType=None, post_only: bool = False) -> dict[str, str]:
+            return {"order_id": "ord-target-sdk"}
+
+        def get_order(self, order_id: str) -> dict[str, str]:
+            return {"status": "open"}
+
+        def post_heartbeat(self, heartbeat_id):
+            calls.append(heartbeat_id)
+            return {"status": "ok", "heartbeat_id": heartbeat_id}
+
+    heartbeat = build_target_polymarket_heartbeat(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            requester=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("requester path should not be used")),
+            client_factory=lambda _config: _FakeClient(),
+            enable_target_adapter_runtime=True,
+        )
+    )
+
+    response = heartbeat()
+
+    assert response == {"status": "ok", "heartbeat_id": None}
+    assert calls == [None]
 
 
 

@@ -22,9 +22,9 @@ As of PR `#15`:
 - migration seam exists:
   - `src/live/polymarket_adapter_protocol.py`
   - `src/live/polymarket_legacy_adapter.py`
-- bounded target submit/reconcile exists through the SDK client path, but `AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true` is required before the runtime can use it.
+- bounded target submit/reconcile/cancel/cancel_all/heartbeat exists through the SDK client path, but `AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true` is required before the runtime can use it.
 - legacy submitter path still exists and still uses manual auth/signing under the hood.
-- real `live_canary` submit is intentionally blocked with `resting_order_mode_unsupported` until heartbeat, user WS, open-order ledger, and cancel/replace discipline exist.
+- real `live_canary` submit is intentionally blocked with `resting_order_mode_unsupported` until heartbeat monitoring, user WS, open-order ledger, and cancel/replace discipline exist.
 
 This means the repo is in a **safe but not cutover-ready** state.
 
@@ -40,7 +40,7 @@ Run:
 Must confirm:
 - whether runtime still reports `legacy_only`, `dual_ready`, or `target_ready`
 - whether manual REST signing is still present in the live submit path
-- whether the remaining target blockers are lifecycle-only (`cancel`, `cancel_all`, `heartbeat`, order manager) rather than missing submit/reconcile support
+- whether the remaining target blockers have narrowed to legacy transport retirement plus missing order-manager substrate rather than missing target control-surface methods
 
 ### 2) Treat `legacy_only` as a blocker for post-cutover real trading
 If the probe still says `legacy_only`:
@@ -64,7 +64,7 @@ Because collateral is expected to move to `pUSD`:
 Do **not** remove the current `resting_order_mode_unsupported` block until:
 - target adapter path exists,
 - venue auth/collateral flow is verified against current docs,
-- heartbeat exists,
+- heartbeat monitoring / watchdog exists,
 - user WS exists,
 - open-order ledger exists,
 - cancel/replace and cancel-all exist,

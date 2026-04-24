@@ -33,10 +33,16 @@ from src.live.polymarket_legacy_transport import (
 )
 from src.live.polymarket_target_adapter import TargetPolymarketAdapter
 from src.live.polymarket_submitter import (
+    CancelAller,
+    Canceler,
+    HeartbeatSender,
     PolymarketSubmitterConfig,
     SubmitterRequestError,
     build_polymarket_reconciler,
     build_polymarket_submitter,
+    build_target_polymarket_cancel_all,
+    build_target_polymarket_canceler,
+    build_target_polymarket_heartbeat,
     build_target_polymarket_reconciler,
     build_target_polymarket_submitter,
 )
@@ -69,10 +75,16 @@ __all__ = [
     "reconcile_order_via_legacy_rest",
     "serialize_signed_order",
     "TargetPolymarketAdapter",
+    "CancelAller",
+    "Canceler",
+    "HeartbeatSender",
     "PolymarketSubmitterConfig",
     "SubmitterRequestError",
     "build_polymarket_submitter",
     "build_polymarket_reconciler",
+    "build_target_polymarket_cancel_all",
+    "build_target_polymarket_canceler",
+    "build_target_polymarket_heartbeat",
     "build_target_polymarket_submitter",
     "build_target_polymarket_reconciler",
     "LiveOrderDecision",
