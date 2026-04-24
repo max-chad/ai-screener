@@ -12,6 +12,11 @@ from typing import Sequence
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from src.validation.profitability_scorecards import (
+    ProfitabilityScorecardConfig,
+    build_family_profitability_scorecards,
+    profitability_scorecard_artifact_fields,
+)
 from src.validation.shadow_pnl import ShadowTradeObservation, shadow_trade_observation_from_dict
 
 _SHADOW_OBSERVATIONS_FILE = "shadow_trade_observations.jsonl"
@@ -37,6 +42,7 @@ class ShadowPnlRollup:
     thin_evidence_families: list[str]
     markout_summary: dict[str, dict[str, float | int]]
     outcome_summary: dict[str, float | int]
+    profitability_fields: dict[str, object]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -52,6 +58,7 @@ class ShadowPnlRollup:
             "thin_evidence_families": list(self.thin_evidence_families),
             "markout_summary": {key: dict(value) for key, value in self.markout_summary.items()},
             "outcome_summary": dict(self.outcome_summary),
+            **dict(self.profitability_fields),
         }
 
 
@@ -302,6 +309,7 @@ def build_shadow_pnl_rollup(
     observations: Sequence[ShadowTradeObservation],
     *,
     min_family_observations: int = 3,
+    profitability_config: ProfitabilityScorecardConfig | None = None,
 ) -> ShadowPnlRollup:
     rows = sorted(_dedupe_observations(observations), key=lambda row: (row.cycle_id, row.family, row.market_id, row.candidate_key))
     observed = [row for row in rows if row.observation_status == "observed"]
@@ -312,6 +320,8 @@ def build_shadow_pnl_rollup(
     executable_share = _round6(executable_notional / requested_notional) if requested_notional > 0.0 else 0.0
     family_rollups = _rollups_by_key(rows, key_name="family")
     market_rollups = _rollups_by_key(rows, key_name="market_id")
+    scorecards = build_family_profitability_scorecards(rows, config=profitability_config)
+    profitability_fields = profitability_scorecard_artifact_fields(scorecards)
     thin_floor = max(1, int(min_family_observations))
     thin_evidence_families = [
         str(row["family"])
@@ -335,6 +345,7 @@ def build_shadow_pnl_rollup(
         thin_evidence_families=thin_evidence_families,
         markout_summary=_markout_summary(rows),
         outcome_summary=_outcome_metrics(rows),
+        profitability_fields=profitability_fields,
     )
 
 
@@ -344,13 +355,34 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--latest-n", type=int, default=None, dest="latest_n")
     parser.add_argument("--indent", type=int, default=2, help="JSON indentation level for stdout output.")
     parser.add_argument("--min-family-observations", type=int, default=3)
+    parser.add_argument("--profitability-min-shadow-trade-candidates", type=int, default=100)
+    parser.add_argument("--profitability-min-evidence-samples", type=int, default=50)
+    parser.add_argument("--profitability-intended-live-order-size", type=float, default=1.0)
+    parser.add_argument("--profitability-max-drawdown-risk-cap", type=float, default=0.0)
+    parser.add_argument(
+        "--profitability-live-readiness-ok",
+        action="store_true",
+        help="Clear the default live-readiness-not-evaluated advisory blocker for offline scorecards.",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     observations = load_shadow_trade_observations(args.path, latest_n=args.latest_n)
-    rollup = build_shadow_pnl_rollup(observations, min_family_observations=args.min_family_observations)
+    live_readiness_blockers = () if args.profitability_live_readiness_ok else ("live_readiness_not_evaluated",)
+    profitability_config = ProfitabilityScorecardConfig(
+        min_shadow_trade_candidates=args.profitability_min_shadow_trade_candidates,
+        min_resolved_or_markout_samples=args.profitability_min_evidence_samples,
+        intended_live_order_size=args.profitability_intended_live_order_size,
+        max_drawdown_risk_cap=args.profitability_max_drawdown_risk_cap,
+        live_readiness_blockers=live_readiness_blockers,
+    )
+    rollup = build_shadow_pnl_rollup(
+        observations,
+        min_family_observations=args.min_family_observations,
+        profitability_config=profitability_config,
+    )
     print(json.dumps(rollup.to_dict(), indent=args.indent, sort_keys=True))
     return 0
 

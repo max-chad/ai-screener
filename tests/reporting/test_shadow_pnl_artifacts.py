@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from src.reporting.shadow_pnl_artifacts import build_shadow_pnl_rollup, load_shadow_trade_observations
+from src.validation.profitability_scorecards import ProfitabilityScorecardConfig
 from src.validation.shadow_pnl import ShadowTradeObservation, shadow_trade_observation_to_dict
 
 
@@ -293,3 +294,110 @@ def test_shadow_pnl_rollup_dedupes_enriched_append_only_rows_by_candidate_identi
     assert rollup["capacity_summary"]["requested_notional"] == 2.0
     assert rollup["markout_summary"]["5m"] == {"observed_count": 1, "mean_bps": 55.0}
     assert rollup["outcome_summary"]["resolved_count"] == 1
+
+
+
+def test_shadow_pnl_rollup_includes_family_profitability_advisory_fields() -> None:
+    rows = [
+        *[
+            _observation(
+                cycle_id=i,
+                candidate_key=f"good-{i}",
+                family="fam-good",
+                market_id="m-good",
+                net_entry_edge_bps=40.0,
+                markout_5m_bps=80.0,
+                markout_status_by_horizon=(("5m", "observed"),),
+                resolution_status="resolved",
+                net_resolution_pnl=1.0,
+                resolved_win_loss="win",
+            )
+            for i in range(1, 5)
+        ],
+        *[
+            _observation(
+                cycle_id=i,
+                candidate_key=f"bad-{i}",
+                family="fam-bad",
+                market_id="m-bad",
+                net_entry_edge_bps=-20.0,
+                markout_5m_bps=-50.0,
+                markout_status_by_horizon=(("5m", "observed"),),
+                resolution_status="resolved",
+                net_resolution_pnl=-1.0,
+                resolved_win_loss="loss",
+            )
+            for i in range(1, 5)
+        ],
+        _observation(
+            cycle_id=1,
+            candidate_key="thin-1",
+            family="fam-thin",
+            market_id="m-thin",
+            net_entry_edge_bps=100.0,
+            markout_5m_bps=100.0,
+            markout_status_by_horizon=(("5m", "observed"),),
+            resolution_status="resolved",
+            net_resolution_pnl=2.0,
+            resolved_win_loss="win",
+        ),
+    ]
+
+    rollup = build_shadow_pnl_rollup(
+        rows,
+        min_family_observations=1,
+        profitability_config=ProfitabilityScorecardConfig(
+            min_shadow_trade_candidates=4,
+            min_resolved_or_markout_samples=4,
+            intended_live_order_size=1.0,
+            max_drawdown_risk_cap=10.0,
+            live_readiness_blockers=(),
+        ),
+    ).to_dict()
+
+    assert rollup["profitability_scorecard_schema_version"] == "family_profitability_scorecard_v1"
+    assert rollup["profitability_advisory_only"] is True
+    assert rollup["candidate_live_canary_families"] == ["fam-good"]
+    assert rollup["negative_edge_kill_families"] == ["fam-bad"]
+    assert rollup["insufficient_evidence_families"] == ["fam-thin"]
+    assert [row["family"] for row in rollup["family_profitability_scorecards"]] == ["fam-good", "fam-bad", "fam-thin"]
+    assert rollup["family_profitability_scorecards"][0]["recommended_action"] == "advisory_candidate_live_canary_review"
+    assert rollup["family_profitability_scorecards"][0]["advisory_only"] is True
+    assert rollup["family_profitability_scorecards"][0]["not_for_runtime_policy"] is True
+    assert rollup["family_profitability_scorecards"][0]["gate_failures"] == []
+    assert rollup["shadow_observation_count"] == 9
+    assert rollup["outcome_summary"]["resolved_count"] == 9
+
+
+def test_shadow_pnl_rollup_defaults_to_readiness_not_evaluated_for_canary_gate() -> None:
+    rows = [
+        _observation(
+            cycle_id=i,
+            candidate_key=f"good-{i}",
+            family="fam-good",
+            market_id="m-good",
+            net_entry_edge_bps=40.0,
+            markout_5m_bps=80.0,
+            markout_status_by_horizon=(("5m", "observed"),),
+            resolution_status="resolved",
+            net_resolution_pnl=1.0,
+            resolved_win_loss="win",
+        )
+        for i in range(1, 5)
+    ]
+
+    rollup = build_shadow_pnl_rollup(
+        rows,
+        min_family_observations=1,
+        profitability_config=ProfitabilityScorecardConfig(
+            min_shadow_trade_candidates=4,
+            min_resolved_or_markout_samples=4,
+            intended_live_order_size=1.0,
+            max_drawdown_risk_cap=10.0,
+        ),
+    ).to_dict()
+
+    assert rollup["candidate_live_canary_families"] == []
+    assert rollup["positive_watch_families"] == ["fam-good"]
+    assert rollup["family_profitability_scorecards"][0]["profitability_label"] == "positive_watch"
+    assert "live_readiness_clear" in rollup["family_profitability_scorecards"][0]["gate_failures"]
