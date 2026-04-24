@@ -434,6 +434,54 @@ def test_quiet_cycle_driver_counts_classify_artifact_only_causes(tmp_path: Path)
     }
 
 
+def test_rollup_aggregates_degradation_triggers_and_quiet_decision_drivers(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            promoted=0,
+            degradation_triggers=[
+                ["score met promote threshold; drift_throttle=0.70", 10],
+                ["monitor_only capped to monitor; drift_throttle=0.70", 3],
+            ],
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(
+            2,
+            promoted=0,
+            degradation_triggers=[
+                ["score below monitor threshold; drift_throttle=0.35", 7],
+                ["score met monitor threshold; drift_throttle=0.35", 3],
+            ],
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-3.json",
+        _complete_artifact(
+            3,
+            promoted=1,
+            degradation_triggers=[["score below monitor threshold", 99]],
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["degradation_trigger_counts"] == {
+        "monitor_only capped to monitor; drift_throttle=0.70": 3,
+        "score below monitor threshold": 99,
+        "score below monitor threshold; drift_throttle=0.35": 7,
+        "score met monitor threshold; drift_throttle=0.35": 3,
+        "score met promote threshold; drift_throttle=0.70": 10,
+    }
+    assert payload["quiet_cycle_driver_counts"] == {
+        "drift_throttle": 2,
+        "monitor_only_gate": 1,
+        "score_below_promote_threshold": 1,
+    }
+
+
 def test_build_cycle_artifact_rollup_accepts_loaded_artifacts(tmp_path: Path) -> None:
     _write_artifact(tmp_path / "cycle-21.json", _complete_artifact(21, scanned_hypotheses=2))
 

@@ -228,6 +228,15 @@ Landed behavior:
 - The CLI requires an explicit artifact directory, reads only existing `cycle-*.json` inputs, emits JSON on stdout, writes no files, and does not import live/runtime adapter paths or read runtime env defaults. With `--strict-evidence`, incomplete evidence may also emit a diagnostic on stderr.
 - Tests prove deterministic script-path JSON output, configurable indentation, strict-evidence exit signaling, and that source artifact files are not modified by the CLI.
 
+### Slice 3.7 — offline degradation-trigger rollup
+
+**Status:** implemented after fresh dry-run evidence showed quiet cycles could be caused by drift throttling / monitor-only / score-threshold degradation triggers while Slice 3.6's rollup only reported `no_promotions_observed`.
+
+Landed behavior:
+- `degradation_trigger_counts` aggregates `degradation_triggers` from selected cycle artifacts without making it part of required evidence completeness.
+- `quiet_cycle_driver_counts` now classifies degradation-trigger quiet causes as `drift_throttle`, `monitor_only_gate`, and `score_below_promote_threshold` in addition to the existing coverage/budget/shadow/missing-evidence drivers.
+- This remains offline/reporting-only: it reads existing artifact JSON, changes no runtime decisions, writes no artifacts, and does not alter readiness semantics.
+
 ### Slice 4 — only if compare-only evidence is compelling, prepare a separate runtime-policy follow-up
 
 This slice is explicitly conditional.

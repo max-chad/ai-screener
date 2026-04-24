@@ -91,6 +91,7 @@ class CycleArtifactRollup:
     runtime_shadow_promotion_block_reason_counts: Mapping[str, int]
     shadow_counterfactual_recovered_family_counts: Mapping[str, int]
     shadow_counterfactual_still_blocked_reason_counts: Mapping[str, int]
+    degradation_trigger_counts: Mapping[str, int]
     quiet_cycle_driver_counts: Mapping[str, int]
 
     def to_dict(self) -> dict[str, object]:
@@ -136,6 +137,7 @@ class CycleArtifactRollup:
             "shadow_counterfactual_still_blocked_reason_counts": dict(
                 self.shadow_counterfactual_still_blocked_reason_counts
             ),
+            "degradation_trigger_counts": dict(self.degradation_trigger_counts),
             "quiet_cycle_driver_counts": dict(self.quiet_cycle_driver_counts),
         }
 
@@ -163,6 +165,7 @@ def build_cycle_artifact_rollup(
     invalid_fields_by_cycle: dict[int, tuple[str, ...]] = {}
     totals = {field: 0 for field in _NUMERIC_TOTAL_FIELDS}
     count_maps: dict[str, Counter[str]] = {field: Counter() for field in _COUNT_MAP_FIELDS}
+    degradation_trigger_counts: Counter[str] = Counter()
     budget_exhausted_cycle_count = 0
     usable_shortfall_cycle_count = 0
     quiet_cycle_driver_counts: Counter[str] = Counter()
@@ -188,6 +191,7 @@ def build_cycle_artifact_rollup(
 
         for field in _COUNT_MAP_FIELDS:
             count_maps[field].update(_coerce_count_mapping(payload.get(field, {})))
+        degradation_trigger_counts.update(_coerce_degradation_trigger_counts(payload.get("degradation_triggers", ())))
 
         _classify_quiet_cycle(
             payload,
@@ -237,6 +241,7 @@ def build_cycle_artifact_rollup(
         shadow_counterfactual_still_blocked_reason_counts=merged_maps[
             "shadow_counterfactual_still_blocked_reason_counts"
         ],
+        degradation_trigger_counts=_sorted_positive_counts(degradation_trigger_counts),
         quiet_cycle_driver_counts=_sorted_positive_counts(quiet_cycle_driver_counts),
     )
 
@@ -405,6 +410,30 @@ def _coerce_count_mapping(raw: Any) -> dict[str, int]:
     return counts
 
 
+def _coerce_degradation_trigger_counts(raw: Any) -> dict[str, int]:
+    if isinstance(raw, Mapping):
+        return _coerce_count_mapping(raw)
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return {}
+
+    counts: Counter[str] = Counter()
+    for item in raw:
+        if isinstance(item, Mapping):
+            reason = item.get("reason") or item.get("trigger") or item.get("label")
+            count_raw = item.get("count", 1)
+        elif isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray)) and len(item) >= 2:
+            reason = item[0]
+            count_raw = item[1]
+        else:
+            continue
+
+        reason_text = str(reason).strip() if reason is not None else ""
+        count = _coerce_count(count_raw)
+        if reason_text and count > 0:
+            counts[reason_text] += count
+    return _sorted_positive_counts(counts)
+
+
 def _sorted_positive_counts(counter: Counter[str]) -> dict[str, int]:
     return {key: counter[key] for key in sorted(counter) if counter[key] > 0}
 
@@ -432,6 +461,18 @@ def _classify_quiet_cycle(
         drivers.add("global_shadow_gate_recoverable")
     if _coerce_count_mapping(payload.get("shadow_counterfactual_still_blocked_reason_counts", {})):
         drivers.add("family_or_other_shadow_blockers")
+
+    degradation_counts = _coerce_degradation_trigger_counts(payload.get("degradation_triggers", ()))
+    degradation_reasons = tuple(reason.lower() for reason in degradation_counts)
+    if any("drift_throttle" in reason for reason in degradation_reasons):
+        drivers.add("drift_throttle")
+    if any("monitor_only" in reason for reason in degradation_reasons):
+        drivers.add("monitor_only_gate")
+    if any(
+        "score below monitor threshold" in reason or "score met monitor threshold" in reason
+        for reason in degradation_reasons
+    ):
+        drivers.add("score_below_promote_threshold")
 
     if not drivers:
         drivers.add("no_promotions_observed")
