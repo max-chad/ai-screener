@@ -1,0 +1,437 @@
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+_CYCLE_FILE_RE = re.compile(r"^cycle-(\d+)\.json$")
+
+_NUMERIC_TOTAL_FIELDS = (
+    "scanned_hypotheses",
+    "promoted",
+    "monitored",
+    "rejected",
+    "discovery_markets_primary_count",
+    "discovery_markets_event_count",
+    "discovery_discovered_total",
+    "discovery_usable_bundle_target",
+    "discovery_usable_bundle_total",
+    "discovery_candidate_budget",
+    "discovery_candidate_rows_seen",
+    "discovery_duplicate_market_count",
+    "discovery_book_probe_attempts",
+    "discovery_usable_bundle_shortfall",
+    "shadow_counterfactual_current_promotes",
+    "shadow_counterfactual_no_global_gate_promotes",
+    "shadow_counterfactual_recovered_promotions",
+)
+
+_COUNT_MAP_FIELDS = (
+    "discovery_drop_reason_counts",
+    "discovery_exhaustion_reason_counts",
+    "scan_family_counts",
+    "scan_source_counts",
+    "runtime_shadow_promotion_block_reason_counts",
+    "shadow_counterfactual_recovered_family_counts",
+    "shadow_counterfactual_still_blocked_reason_counts",
+)
+
+_BOOL_FIELDS = ("discovery_budget_exhausted",)
+
+_REQUIRED_SLICE_FIELDS = tuple(sorted({*_NUMERIC_TOTAL_FIELDS, *_BOOL_FIELDS, *_COUNT_MAP_FIELDS}))
+
+
+@dataclass(slots=True, frozen=True)
+class CycleArtifact:
+    cycle_id: int
+    path: Path
+    payload: Mapping[str, Any]
+
+
+@dataclass(slots=True, frozen=True)
+class CycleArtifactRollup:
+    cycle_ids: tuple[int, ...]
+    cycle_count: int
+    evidence_complete: bool
+    missing_fields_by_cycle: Mapping[int, tuple[str, ...]]
+    invalid_fields_by_cycle: Mapping[int, tuple[str, ...]]
+    duplicate_cycle_ids: tuple[int, ...]
+    skipped_artifact_files: tuple[str, ...]
+    scanned_hypotheses: int
+    promoted: int
+    monitored: int
+    rejected: int
+    discovery_markets_primary_count: int
+    discovery_markets_event_count: int
+    discovery_discovered_total: int
+    discovery_usable_bundle_target: int
+    discovery_usable_bundle_total: int
+    discovery_candidate_budget: int
+    discovery_candidate_rows_seen: int
+    discovery_duplicate_market_count: int
+    discovery_book_probe_attempts: int
+    discovery_usable_bundle_shortfall: int
+    budget_exhausted_cycle_count: int
+    usable_shortfall_cycle_count: int
+    shadow_counterfactual_current_promotes: int
+    shadow_counterfactual_no_global_gate_promotes: int
+    shadow_counterfactual_recovered_promotions: int
+    discovery_drop_reason_counts: Mapping[str, int]
+    discovery_exhaustion_reason_counts: Mapping[str, int]
+    scan_family_counts: Mapping[str, int]
+    scan_source_counts: Mapping[str, int]
+    runtime_shadow_promotion_block_reason_counts: Mapping[str, int]
+    shadow_counterfactual_recovered_family_counts: Mapping[str, int]
+    shadow_counterfactual_still_blocked_reason_counts: Mapping[str, int]
+    quiet_cycle_driver_counts: Mapping[str, int]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "cycle_ids": list(self.cycle_ids),
+            "cycle_count": self.cycle_count,
+            "evidence_complete": self.evidence_complete,
+            "missing_fields_by_cycle": {
+                str(cycle_id): list(fields) for cycle_id, fields in sorted(self.missing_fields_by_cycle.items())
+            },
+            "invalid_fields_by_cycle": {
+                str(cycle_id): list(fields) for cycle_id, fields in sorted(self.invalid_fields_by_cycle.items())
+            },
+            "duplicate_cycle_ids": list(self.duplicate_cycle_ids),
+            "skipped_artifact_files": list(self.skipped_artifact_files),
+            "scanned_hypotheses": self.scanned_hypotheses,
+            "promoted": self.promoted,
+            "monitored": self.monitored,
+            "rejected": self.rejected,
+            "discovery_markets_primary_count": self.discovery_markets_primary_count,
+            "discovery_markets_event_count": self.discovery_markets_event_count,
+            "discovery_discovered_total": self.discovery_discovered_total,
+            "discovery_usable_bundle_target": self.discovery_usable_bundle_target,
+            "discovery_usable_bundle_total": self.discovery_usable_bundle_total,
+            "discovery_candidate_budget": self.discovery_candidate_budget,
+            "discovery_candidate_rows_seen": self.discovery_candidate_rows_seen,
+            "discovery_duplicate_market_count": self.discovery_duplicate_market_count,
+            "discovery_book_probe_attempts": self.discovery_book_probe_attempts,
+            "discovery_usable_bundle_shortfall": self.discovery_usable_bundle_shortfall,
+            "budget_exhausted_cycle_count": self.budget_exhausted_cycle_count,
+            "usable_shortfall_cycle_count": self.usable_shortfall_cycle_count,
+            "shadow_counterfactual_current_promotes": self.shadow_counterfactual_current_promotes,
+            "shadow_counterfactual_no_global_gate_promotes": self.shadow_counterfactual_no_global_gate_promotes,
+            "shadow_counterfactual_recovered_promotions": self.shadow_counterfactual_recovered_promotions,
+            "discovery_drop_reason_counts": dict(self.discovery_drop_reason_counts),
+            "discovery_exhaustion_reason_counts": dict(self.discovery_exhaustion_reason_counts),
+            "scan_family_counts": dict(self.scan_family_counts),
+            "scan_source_counts": dict(self.scan_source_counts),
+            "runtime_shadow_promotion_block_reason_counts": dict(self.runtime_shadow_promotion_block_reason_counts),
+            "shadow_counterfactual_recovered_family_counts": dict(
+                self.shadow_counterfactual_recovered_family_counts
+            ),
+            "shadow_counterfactual_still_blocked_reason_counts": dict(
+                self.shadow_counterfactual_still_blocked_reason_counts
+            ),
+            "quiet_cycle_driver_counts": dict(self.quiet_cycle_driver_counts),
+        }
+
+
+@dataclass(slots=True, frozen=True)
+class _CycleArtifactLoadResult:
+    artifacts: tuple[CycleArtifact, ...]
+    skipped_artifact_files: tuple[str, ...]
+
+
+def load_cycle_artifacts(artifacts_dir: str | Path, *, latest_n: int | None = None) -> tuple[CycleArtifact, ...]:
+    return _load_cycle_artifacts_with_skips(artifacts_dir, latest_n=latest_n).artifacts
+
+
+def build_cycle_artifact_rollup(
+    cycles: Iterable[CycleArtifact | Mapping[str, Any]],
+    *,
+    skipped_artifact_files: Iterable[str] = (),
+) -> CycleArtifactRollup:
+    normalized = tuple(_normalize_artifact(cycle, index) for index, cycle in enumerate(cycles))
+    artifacts, duplicate_cycle_ids = _dedupe_artifacts(normalized)
+    skipped_files = tuple(sorted(str(name) for name in skipped_artifact_files))
+
+    missing_fields_by_cycle: dict[int, tuple[str, ...]] = {}
+    invalid_fields_by_cycle: dict[int, tuple[str, ...]] = {}
+    totals = {field: 0 for field in _NUMERIC_TOTAL_FIELDS}
+    count_maps: dict[str, Counter[str]] = {field: Counter() for field in _COUNT_MAP_FIELDS}
+    budget_exhausted_cycle_count = 0
+    usable_shortfall_cycle_count = 0
+    quiet_cycle_driver_counts: Counter[str] = Counter()
+
+    for artifact in artifacts:
+        payload = artifact.payload
+        missing_fields, invalid_fields = _field_evidence_gaps(payload)
+        if missing_fields:
+            missing_fields_by_cycle[artifact.cycle_id] = missing_fields
+        if invalid_fields:
+            invalid_fields_by_cycle[artifact.cycle_id] = invalid_fields
+
+        for field in _NUMERIC_TOTAL_FIELDS:
+            totals[field] += _coerce_count(payload.get(field, 0))
+
+        usable_shortfall = _coerce_count(payload.get("discovery_usable_bundle_shortfall", 0))
+        if usable_shortfall > 0:
+            usable_shortfall_cycle_count += 1
+
+        budget_exhausted = _coerce_bool(payload.get("discovery_budget_exhausted", False))
+        if budget_exhausted:
+            budget_exhausted_cycle_count += 1
+
+        for field in _COUNT_MAP_FIELDS:
+            count_maps[field].update(_coerce_count_mapping(payload.get(field, {})))
+
+        _classify_quiet_cycle(
+            payload,
+            has_evidence_gap=bool(missing_fields or invalid_fields),
+            quiet_cycle_driver_counts=quiet_cycle_driver_counts,
+        )
+
+    merged_maps = {field: _sorted_positive_counts(counter) for field, counter in count_maps.items()}
+    evidence_complete = bool(artifacts) and not (
+        missing_fields_by_cycle or invalid_fields_by_cycle or duplicate_cycle_ids or skipped_files
+    )
+    return CycleArtifactRollup(
+        cycle_ids=tuple(artifact.cycle_id for artifact in artifacts),
+        cycle_count=len(artifacts),
+        evidence_complete=evidence_complete,
+        missing_fields_by_cycle=missing_fields_by_cycle,
+        invalid_fields_by_cycle=invalid_fields_by_cycle,
+        duplicate_cycle_ids=duplicate_cycle_ids,
+        skipped_artifact_files=skipped_files,
+        scanned_hypotheses=totals["scanned_hypotheses"],
+        promoted=totals["promoted"],
+        monitored=totals["monitored"],
+        rejected=totals["rejected"],
+        discovery_markets_primary_count=totals["discovery_markets_primary_count"],
+        discovery_markets_event_count=totals["discovery_markets_event_count"],
+        discovery_discovered_total=totals["discovery_discovered_total"],
+        discovery_usable_bundle_target=totals["discovery_usable_bundle_target"],
+        discovery_usable_bundle_total=totals["discovery_usable_bundle_total"],
+        discovery_candidate_budget=totals["discovery_candidate_budget"],
+        discovery_candidate_rows_seen=totals["discovery_candidate_rows_seen"],
+        discovery_duplicate_market_count=totals["discovery_duplicate_market_count"],
+        discovery_book_probe_attempts=totals["discovery_book_probe_attempts"],
+        discovery_usable_bundle_shortfall=totals["discovery_usable_bundle_shortfall"],
+        budget_exhausted_cycle_count=budget_exhausted_cycle_count,
+        usable_shortfall_cycle_count=usable_shortfall_cycle_count,
+        shadow_counterfactual_current_promotes=totals["shadow_counterfactual_current_promotes"],
+        shadow_counterfactual_no_global_gate_promotes=totals["shadow_counterfactual_no_global_gate_promotes"],
+        shadow_counterfactual_recovered_promotions=totals["shadow_counterfactual_recovered_promotions"],
+        discovery_drop_reason_counts=merged_maps["discovery_drop_reason_counts"],
+        discovery_exhaustion_reason_counts=merged_maps["discovery_exhaustion_reason_counts"],
+        scan_family_counts=merged_maps["scan_family_counts"],
+        scan_source_counts=merged_maps["scan_source_counts"],
+        runtime_shadow_promotion_block_reason_counts=merged_maps["runtime_shadow_promotion_block_reason_counts"],
+        shadow_counterfactual_recovered_family_counts=merged_maps[
+            "shadow_counterfactual_recovered_family_counts"
+        ],
+        shadow_counterfactual_still_blocked_reason_counts=merged_maps[
+            "shadow_counterfactual_still_blocked_reason_counts"
+        ],
+        quiet_cycle_driver_counts=_sorted_positive_counts(quiet_cycle_driver_counts),
+    )
+
+
+def rollup_cycle_artifacts(artifacts_dir: str | Path, *, latest_n: int | None = None) -> CycleArtifactRollup:
+    loaded = _load_cycle_artifacts_with_skips(artifacts_dir, latest_n=latest_n)
+    return build_cycle_artifact_rollup(loaded.artifacts, skipped_artifact_files=loaded.skipped_artifact_files)
+
+
+def _load_cycle_artifacts_with_skips(artifacts_dir: str | Path, *, latest_n: int | None = None) -> _CycleArtifactLoadResult:
+    if latest_n is not None and latest_n <= 0:
+        return _CycleArtifactLoadResult(artifacts=(), skipped_artifact_files=())
+
+    path = Path(artifacts_dir)
+    artifacts: list[CycleArtifact] = []
+    skipped_files: list[str] = []
+    for artifact_path in path.glob("cycle-*.json"):
+        filename_cycle_id = _filename_cycle_id(artifact_path)
+        if filename_cycle_id is None:
+            skipped_files.append(artifact_path.name)
+            continue
+
+        payload = _load_json_object(artifact_path)
+        if payload is None:
+            skipped_files.append(artifact_path.name)
+            continue
+
+        payload_cycle_id = _coerce_optional_int(payload.get("cycle_id"))
+        if payload_cycle_id is not None and payload_cycle_id != filename_cycle_id:
+            skipped_files.append(artifact_path.name)
+            continue
+
+        artifacts.append(CycleArtifact(cycle_id=filename_cycle_id, path=artifact_path, payload=payload))
+
+    artifacts.sort(key=lambda artifact: (artifact.cycle_id, artifact.path.name))
+    if latest_n is not None:
+        selected_cycle_ids = {artifact.cycle_id for artifact in artifacts}
+        selected_cycle_ids = set(sorted(selected_cycle_ids)[-latest_n:])
+        artifacts = [artifact for artifact in artifacts if artifact.cycle_id in selected_cycle_ids]
+    return _CycleArtifactLoadResult(artifacts=tuple(artifacts), skipped_artifact_files=tuple(sorted(skipped_files)))
+
+
+def _load_json_object(path: Path) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return payload
+
+
+def _filename_cycle_id(path: Path) -> int | None:
+    match = _CYCLE_FILE_RE.match(path.name)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def _normalize_artifact(cycle: CycleArtifact | Mapping[str, Any], index: int) -> CycleArtifact:
+    if isinstance(cycle, CycleArtifact):
+        return cycle
+
+    cycle_id = _coerce_optional_int(cycle.get("cycle_id"))
+    if cycle_id is None:
+        cycle_id = index
+    return CycleArtifact(cycle_id=cycle_id, path=Path(f"<memory:{index}>"), payload=cycle)
+
+
+def _dedupe_artifacts(artifacts: Iterable[CycleArtifact]) -> tuple[tuple[CycleArtifact, ...], tuple[int, ...]]:
+    selected: list[CycleArtifact] = []
+    seen: set[int] = set()
+    duplicate_cycle_ids: set[int] = set()
+    for artifact in sorted(artifacts, key=lambda item: (item.cycle_id, item.path.name)):
+        if artifact.cycle_id in seen:
+            duplicate_cycle_ids.add(artifact.cycle_id)
+            continue
+        seen.add(artifact.cycle_id)
+        selected.append(artifact)
+    return tuple(selected), tuple(sorted(duplicate_cycle_ids))
+
+
+def _field_evidence_gaps(payload: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    missing_fields = tuple(field for field in _REQUIRED_SLICE_FIELDS if field not in payload)
+    invalid_fields: list[str] = []
+
+    for field in _NUMERIC_TOTAL_FIELDS:
+        if field in payload and not _is_count_value(payload[field]):
+            invalid_fields.append(field)
+    for field in _BOOL_FIELDS:
+        if field in payload and not _is_bool_value(payload[field]):
+            invalid_fields.append(field)
+    for field in _COUNT_MAP_FIELDS:
+        if field in payload and not _is_count_mapping(payload[field]):
+            invalid_fields.append(field)
+
+    return missing_fields, tuple(sorted(invalid_fields))
+
+
+def _coerce_optional_int(raw: Any) -> int | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        if math.isfinite(raw) and raw.is_integer():
+            return int(raw)
+        return None
+    if isinstance(raw, str):
+        value = raw.strip()
+        if value and value.lstrip("-").isdigit():
+            return int(value)
+    return None
+
+
+def _is_count_value(raw: Any) -> bool:
+    value = _coerce_optional_int(raw)
+    return value is not None and value >= 0
+
+
+def _coerce_count(raw: Any) -> int:
+    value = _coerce_optional_int(raw)
+    if value is None or value <= 0:
+        return 0
+    return value
+
+
+def _is_bool_value(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return True
+    if isinstance(raw, str):
+        return raw.strip().lower() in {"1", "true", "yes", "on", "0", "false", "no", "off"}
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return math.isfinite(float(raw)) and float(raw) in {0.0, 1.0}
+    return False
+
+
+def _coerce_bool(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw) == 1.0
+    return False
+
+
+def _is_count_mapping(raw: Any) -> bool:
+    if not isinstance(raw, Mapping):
+        return False
+    return all(str(key).strip() and _is_count_value(value) for key, value in raw.items())
+
+
+def _coerce_count_mapping(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, Mapping):
+        return {}
+
+    counts: dict[str, int] = {}
+    for key, value in raw.items():
+        normalized_key = str(key).strip()
+        if not normalized_key:
+            continue
+        count = _coerce_count(value)
+        if count > 0:
+            counts[normalized_key] = count
+    return counts
+
+
+def _sorted_positive_counts(counter: Counter[str]) -> dict[str, int]:
+    return {key: counter[key] for key in sorted(counter) if counter[key] > 0}
+
+
+def _classify_quiet_cycle(
+    payload: Mapping[str, Any],
+    *,
+    has_evidence_gap: bool,
+    quiet_cycle_driver_counts: Counter[str],
+) -> None:
+    promoted = _coerce_count(payload.get("promoted", 0))
+    if promoted > 0:
+        return
+
+    drivers: set[str] = set()
+    if has_evidence_gap:
+        drivers.add("missing_evidence")
+    if _coerce_count(payload.get("discovery_usable_bundle_shortfall", 0)) > 0:
+        drivers.add("coverage_shortfall")
+    if _coerce_bool(payload.get("discovery_budget_exhausted", False)):
+        drivers.add("budget_exhausted")
+
+    recovered_promotions = _coerce_count(payload.get("shadow_counterfactual_recovered_promotions", 0))
+    if recovered_promotions > 0:
+        drivers.add("global_shadow_gate_recoverable")
+    if _coerce_count_mapping(payload.get("shadow_counterfactual_still_blocked_reason_counts", {})):
+        drivers.add("family_or_other_shadow_blockers")
+
+    if not drivers:
+        drivers.add("no_promotions_observed")
+
+    quiet_cycle_driver_counts.update(drivers)

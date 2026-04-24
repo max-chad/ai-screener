@@ -197,6 +197,27 @@ Landed behavior:
 - The counterfactual ignores only `forecast_global_shadow_not_accepted`; family-level forecast evidence, semantic blockers, monitor-only caps, score thresholds, drift/regime, and governance remain binding in the comparison.
 - Rows counted as recovered remain blocked/monitored/rejected by the actual runtime path. The fields do not affect validation, governance, allowlists, allocation, live-safety gates, executor dispatch, adapter selection, persistence schemas, or capability readiness.
 
+### Slice 3.5 — offline multi-cycle artifact rollup/report
+
+**Status:** implemented as an offline reporting checkpoint over existing `cycle-*.json` artifacts. This does not change runtime policy, discovery, adapters, readiness, environment defaults, or live submit behavior.
+
+Add failing tests that prove operators can load a bounded latest-N artifact window and answer, from artifacts alone:
+- whether the window has complete Slice 1-3 evidence,
+- which cycles are missing Slice 1-3 evidence fields,
+- which cycles have present-but-invalid field values,
+- whether duplicate cycle IDs or skipped artifact files make the window incomplete,
+- total scanned/promoted/monitored/rejected counts,
+- total usable-bundle target/actual/shortfall counts,
+- budget-exhausted and usable-shortfall cycle counts,
+- merged discovery, scan-family/source, runtime-shadow-blocker, and shadow-counterfactual maps,
+- quiet-cycle drivers: coverage shortfall, budget exhaustion, compare-only global-shadow recovery candidates, family/other shadow blockers, missing/invalid evidence, or no promotions observed.
+
+Landed behavior:
+- `src.reporting.cycle_artifacts` loads valid JSON object artifacts matching numeric `cycle-*.json`, rejects mismatched `cycle_id` values, reports malformed/non-numeric skipped artifact files, sorts by numeric cycle ID, and bounds to latest N valid cycles.
+- `build_cycle_artifact_rollup()` and `rollup_cycle_artifacts()` return a deterministic `to_dict()` payload suitable for docs, tests, and operator copy/paste inspection.
+- Missing Slice 1-3 fields populate `missing_fields_by_cycle`; invalid numeric/bool/count-map values populate `invalid_fields_by_cycle`; duplicate IDs and skipped files are also exposed. Any of these mark `evidence_complete=false`; aggregation defaults bad/missing values to safe empty totals without crashing.
+- `shadow_counterfactual_*` remains compare-only diagnostic evidence and is not a readiness signal or permission to relax the global shadow gate.
+
 ### Slice 4 — only if compare-only evidence is compelling, prepare a separate runtime-policy follow-up
 
 This slice is explicitly conditional.

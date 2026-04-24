@@ -125,6 +125,17 @@ Systemd unit names and log paths are deployment-specific examples.
    - verify artifact fields: `execution_mode`, `effective_allowed_markets`, `configured_allowed_markets`, `auto_allowlist_markets`, `auto_allowlist_fail_closed`, `auto_allowlist_tie_extension_limit`, `auto_allowlist_near_cutoff_delta`, `auto_allowlist_near_cutoff_limit`, `dynamic_allowed_markets`, `dynamic_allowlist_fail_closed`, `allocated_notional_total`, `runtime_regime_metrics`, `runtime_drift_metrics`, `calibration_report`, `live_block_reason_counts`, `promoted_live_allow_rate`, `allowlist_block_market_counts`, `allowlist_block_top_markets`, `executor_max_live_submits_per_cycle`, `executor_max_live_notional_per_cycle`, `live_submit_attempts_in_cycle`, `live_submit_notional_attempted`, `executions_submitted`, `executions_dry_run`, `executions_blocked`, `executions_reconciled`, `executions_kill_switched`, `executions_force_blocked`, `executions_score_blocked`, `executions_allocation_blocked`, `executions_side_blocked`, `executions_cycle_cap_blocked`, `execution_reason_counts`, `execution_reason_side_counts`, `guard_tripped`, `guard_submit_error_streak`, `guard_reconcile_error_streak`, `regime_state`, `regime_reasons`, `regime_reason_counts`, `drift_reason_counts`
    - verify scan-volume proof fields: `discovery_usable_bundle_target`, `discovery_candidate_budget`, `discovery_candidate_rows_seen`, `discovery_duplicate_market_count`, `discovery_book_probe_attempts`, `discovery_usable_bundle_shortfall`, `discovery_budget_exhausted`, `discovery_exhaustion_reason_counts`
    - verify compare-only shadow counterfactual fields: `shadow_counterfactual_current_promotes`, `shadow_counterfactual_no_global_gate_promotes`, `shadow_counterfactual_recovered_promotions`, `shadow_counterfactual_recovered_family_counts`, `shadow_counterfactual_still_blocked_reason_counts`
+   - optional offline rollup for the latest artifact window:
+     ```bash
+     python - <<'PY'
+     import json
+     from src.reporting.cycle_artifacts import rollup_cycle_artifacts
+
+     rollup = rollup_cycle_artifacts("/var/lib/ai-screener/artifacts", latest_n=20)
+     print(json.dumps(rollup.to_dict(), indent=2, sort_keys=True))
+     PY
+     ```
+   - in the rollup, inspect `evidence_complete`, `missing_fields_by_cycle`, `invalid_fields_by_cycle`, `duplicate_cycle_ids`, `skipped_artifact_files`, `budget_exhausted_cycle_count`, `usable_shortfall_cycle_count`, merged blocker/count maps, and `quiet_cycle_driver_counts` before deciding whether a quiet cycle was caused by coverage shortfall, budget exhaustion, compare-only global-shadow recovery candidates, family-level shadow blockers, missing/invalid artifact evidence, duplicate/skipped artifacts, or no promotions observed. This command reads existing JSON artifacts only; it does not call the network, read runtime env, write artifacts, submit/cancel orders, or relax policy.
 
 6. Preflight + one-shot canary smoke (before enabling timer in new env):
    - `bash deploy/scripts/live-canary-preflight.sh`

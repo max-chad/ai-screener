@@ -1,0 +1,365 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from src.reporting.cycle_artifacts import (
+    build_cycle_artifact_rollup,
+    load_cycle_artifacts,
+    rollup_cycle_artifacts,
+)
+
+
+SLICE_1_TO_3_REQUIRED_FIELDS = [
+    "scanned_hypotheses",
+    "promoted",
+    "monitored",
+    "rejected",
+    "discovery_markets_primary_count",
+    "discovery_markets_event_count",
+    "discovery_discovered_total",
+    "discovery_usable_bundle_total",
+    "discovery_drop_reason_counts",
+    "scan_family_counts",
+    "scan_source_counts",
+    "discovery_usable_bundle_target",
+    "discovery_candidate_budget",
+    "discovery_candidate_rows_seen",
+    "discovery_duplicate_market_count",
+    "discovery_book_probe_attempts",
+    "discovery_usable_bundle_shortfall",
+    "discovery_budget_exhausted",
+    "discovery_exhaustion_reason_counts",
+    "runtime_shadow_promotion_block_reason_counts",
+    "shadow_counterfactual_current_promotes",
+    "shadow_counterfactual_no_global_gate_promotes",
+    "shadow_counterfactual_recovered_promotions",
+    "shadow_counterfactual_recovered_family_counts",
+    "shadow_counterfactual_still_blocked_reason_counts",
+]
+
+
+def _write_artifact(path: Path, payload: dict[str, object]) -> None:
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _complete_artifact(cycle_id: int, **overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "cycle_id": cycle_id,
+        "scanned_hypotheses": 0,
+        "promoted": 0,
+        "monitored": 0,
+        "rejected": 0,
+        "discovery_markets_primary_count": 0,
+        "discovery_markets_event_count": 0,
+        "discovery_discovered_total": 0,
+        "discovery_usable_bundle_total": 0,
+        "discovery_drop_reason_counts": {},
+        "scan_family_counts": {},
+        "scan_source_counts": {},
+        "discovery_usable_bundle_target": 0,
+        "discovery_candidate_budget": 0,
+        "discovery_candidate_rows_seen": 0,
+        "discovery_duplicate_market_count": 0,
+        "discovery_book_probe_attempts": 0,
+        "discovery_usable_bundle_shortfall": 0,
+        "discovery_budget_exhausted": False,
+        "discovery_exhaustion_reason_counts": {},
+        "runtime_shadow_promotion_block_reason_counts": {},
+        "shadow_counterfactual_current_promotes": 0,
+        "shadow_counterfactual_no_global_gate_promotes": 0,
+        "shadow_counterfactual_recovered_promotions": 0,
+        "shadow_counterfactual_recovered_family_counts": {},
+        "shadow_counterfactual_still_blocked_reason_counts": {},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_load_cycle_artifacts_returns_latest_n_sorted_by_filename_cycle_id(tmp_path: Path) -> None:
+    _write_artifact(tmp_path / "cycle-8.json", _complete_artifact(8))
+    _write_artifact(tmp_path / "cycle-2.json", _complete_artifact(2))
+    _write_artifact(tmp_path / "cycle-9.json", _complete_artifact(9))
+    _write_artifact(tmp_path / "cycle-11.json", _complete_artifact(11))
+    cycle_without_id = _complete_artifact(999)
+    cycle_without_id.pop("cycle_id")
+    _write_artifact(tmp_path / "cycle-12.json", cycle_without_id)
+    _write_artifact(tmp_path / "cycle-13.json", _complete_artifact(13))
+    (tmp_path / "cycle-99.json").write_text("{not-json", encoding="utf-8")
+    (tmp_path / "cycle-100.json").write_text("[1, 2, 3]", encoding="utf-8")
+    _write_artifact(tmp_path / "cycle-draft.json", _complete_artifact(500))
+    _write_artifact(tmp_path / "not-a-cycle.json", _complete_artifact(500))
+
+    artifacts = load_cycle_artifacts(tmp_path, latest_n=3)
+
+    assert [artifact.cycle_id for artifact in artifacts] == [11, 12, 13]
+    assert [artifact.path.name for artifact in artifacts] == [
+        "cycle-11.json",
+        "cycle-12.json",
+        "cycle-13.json",
+    ]
+
+
+def test_empty_artifact_directory_is_not_complete_evidence(tmp_path: Path) -> None:
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["cycle_ids"] == []
+    assert payload["cycle_count"] == 0
+    assert payload["evidence_complete"] is False
+    assert payload["missing_fields_by_cycle"] == {}
+    assert payload["invalid_fields_by_cycle"] == {}
+    assert payload["quiet_cycle_driver_counts"] == {}
+
+
+def test_rollup_totals_and_count_maps_are_merged_deterministically(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            scanned_hypotheses=4,
+            promoted=1,
+            monitored=2,
+            rejected=1,
+            discovery_markets_primary_count=3,
+            discovery_markets_event_count=2,
+            discovery_discovered_total=5,
+            discovery_usable_bundle_target=5,
+            discovery_usable_bundle_total=3,
+            discovery_candidate_budget=9,
+            discovery_candidate_rows_seen=7,
+            discovery_duplicate_market_count=1,
+            discovery_book_probe_attempts=4,
+            discovery_usable_bundle_shortfall=2,
+            discovery_budget_exhausted=True,
+            shadow_counterfactual_current_promotes=1,
+            shadow_counterfactual_no_global_gate_promotes=3,
+            shadow_counterfactual_recovered_promotions=2,
+            discovery_drop_reason_counts={"no_usable_book": 2, "no_clob_token_ids": 1},
+            discovery_exhaustion_reason_counts={"primary_budget_exhausted": 1},
+            scan_family_counts={"momentum": 2, "spread": 2},
+            scan_source_counts={"events": 1, "markets": 3},
+            runtime_shadow_promotion_block_reason_counts={"forecast_global_shadow_not_accepted": 2},
+            shadow_counterfactual_recovered_family_counts={"spread": 2},
+            shadow_counterfactual_still_blocked_reason_counts={},
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(
+            2,
+            scanned_hypotheses=3,
+            promoted=0,
+            monitored=1,
+            rejected=2,
+            discovery_markets_primary_count=2,
+            discovery_markets_event_count=3,
+            discovery_discovered_total=5,
+            discovery_usable_bundle_target=5,
+            discovery_usable_bundle_total=5,
+            discovery_candidate_budget=8,
+            discovery_candidate_rows_seen=8,
+            discovery_duplicate_market_count=2,
+            discovery_book_probe_attempts=5,
+            discovery_usable_bundle_shortfall=0,
+            discovery_budget_exhausted=False,
+            shadow_counterfactual_current_promotes=0,
+            shadow_counterfactual_no_global_gate_promotes=0,
+            shadow_counterfactual_recovered_promotions=0,
+            discovery_drop_reason_counts={"no_usable_book": 1},
+            discovery_exhaustion_reason_counts={"event_budget_exhausted": 2},
+            scan_family_counts={"spread": 1},
+            scan_source_counts={"markets": 3},
+            runtime_shadow_promotion_block_reason_counts={"forecast_global_shadow_not_accepted": 1},
+            shadow_counterfactual_recovered_family_counts={},
+            shadow_counterfactual_still_blocked_reason_counts={"forecast_family_not_accepted": 1},
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["cycle_ids"] == [1, 2]
+    assert payload["cycle_count"] == 2
+    assert payload["evidence_complete"] is True
+    assert payload["missing_fields_by_cycle"] == {}
+    assert payload["invalid_fields_by_cycle"] == {}
+    assert payload["scanned_hypotheses"] == 7
+    assert payload["promoted"] == 1
+    assert payload["monitored"] == 3
+    assert payload["rejected"] == 3
+    assert payload["discovery_markets_primary_count"] == 5
+    assert payload["discovery_markets_event_count"] == 5
+    assert payload["discovery_discovered_total"] == 10
+    assert payload["discovery_usable_bundle_target"] == 10
+    assert payload["discovery_usable_bundle_total"] == 8
+    assert payload["discovery_candidate_budget"] == 17
+    assert payload["discovery_candidate_rows_seen"] == 15
+    assert payload["discovery_duplicate_market_count"] == 3
+    assert payload["discovery_book_probe_attempts"] == 9
+    assert payload["discovery_usable_bundle_shortfall"] == 2
+    assert payload["budget_exhausted_cycle_count"] == 1
+    assert payload["usable_shortfall_cycle_count"] == 1
+    assert payload["shadow_counterfactual_current_promotes"] == 1
+    assert payload["shadow_counterfactual_no_global_gate_promotes"] == 3
+    assert payload["shadow_counterfactual_recovered_promotions"] == 2
+    assert payload["discovery_drop_reason_counts"] == {
+        "no_clob_token_ids": 1,
+        "no_usable_book": 3,
+    }
+    assert list(payload["discovery_drop_reason_counts"]) == ["no_clob_token_ids", "no_usable_book"]
+    assert payload["discovery_exhaustion_reason_counts"] == {
+        "event_budget_exhausted": 2,
+        "primary_budget_exhausted": 1,
+    }
+    assert payload["scan_family_counts"] == {"momentum": 2, "spread": 3}
+    assert list(payload["scan_family_counts"]) == ["momentum", "spread"]
+    assert payload["scan_source_counts"] == {"events": 1, "markets": 6}
+    assert list(payload["scan_source_counts"]) == ["events", "markets"]
+    assert payload["runtime_shadow_promotion_block_reason_counts"] == {
+        "forecast_global_shadow_not_accepted": 3,
+    }
+    assert payload["shadow_counterfactual_recovered_family_counts"] == {"spread": 2}
+    assert payload["shadow_counterfactual_still_blocked_reason_counts"] == {
+        "forecast_family_not_accepted": 1,
+    }
+
+
+@pytest.mark.parametrize("field", SLICE_1_TO_3_REQUIRED_FIELDS)
+def test_rollup_marks_each_slice_1_to_3_field_missing(tmp_path: Path, field: str) -> None:
+    artifact = _complete_artifact(7)
+    artifact.pop(field)
+    _write_artifact(tmp_path / "cycle-7.json", artifact)
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["evidence_complete"] is False
+    assert field in payload["missing_fields_by_cycle"]["7"]
+
+
+def test_rollup_marks_present_but_invalid_fields_as_incomplete_evidence(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-7.json",
+        _complete_artifact(
+            7,
+            scanned_hypotheses="not-a-number",
+            discovery_budget_exhausted="maybe",
+            discovery_drop_reason_counts=[],
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["evidence_complete"] is False
+    assert payload["invalid_fields_by_cycle"]["7"] == [
+        "discovery_budget_exhausted",
+        "discovery_drop_reason_counts",
+        "scanned_hypotheses",
+    ]
+    assert payload["scanned_hypotheses"] == 0
+    assert payload["quiet_cycle_driver_counts"] == {"missing_evidence": 1}
+
+
+def test_rollup_marks_skipped_or_mismatched_artifact_files_as_incomplete_window(tmp_path: Path) -> None:
+    _write_artifact(tmp_path / "cycle-1.json", _complete_artifact(1))
+    _write_artifact(tmp_path / "cycle-2.json", _complete_artifact(99))
+    _write_artifact(tmp_path / "cycle-draft.json", _complete_artifact(3))
+    (tmp_path / "cycle-4.json").write_text("{not-json", encoding="utf-8")
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["cycle_ids"] == [1]
+    assert payload["evidence_complete"] is False
+    assert payload["skipped_artifact_files"] == [
+        "cycle-2.json",
+        "cycle-4.json",
+        "cycle-draft.json",
+    ]
+
+
+def test_rollup_latest_n_reports_duplicate_selected_cycle_ids(tmp_path: Path) -> None:
+    _write_artifact(tmp_path / "cycle-1.json", _complete_artifact(1, scanned_hypotheses=1))
+    _write_artifact(tmp_path / "cycle-02.json", _complete_artifact(2, scanned_hypotheses=2))
+    _write_artifact(tmp_path / "cycle-2.json", _complete_artifact(2, scanned_hypotheses=3))
+
+    payload = rollup_cycle_artifacts(tmp_path, latest_n=1).to_dict()
+
+    assert payload["cycle_ids"] == [2]
+    assert payload["cycle_count"] == 1
+    assert payload["scanned_hypotheses"] == 2
+    assert payload["duplicate_cycle_ids"] == [2]
+    assert payload["evidence_complete"] is False
+
+
+def test_rollup_deduplicates_duplicate_cycle_ids_and_marks_window_incomplete() -> None:
+    payload = build_cycle_artifact_rollup(
+        [
+            _complete_artifact(1, scanned_hypotheses=2),
+            _complete_artifact(1, scanned_hypotheses=3),
+            _complete_artifact(2, scanned_hypotheses=5),
+        ]
+    ).to_dict()
+
+    assert payload["cycle_ids"] == [1, 2]
+    assert payload["cycle_count"] == 2
+    assert payload["scanned_hypotheses"] == 7
+    assert payload["duplicate_cycle_ids"] == [1]
+    assert payload["evidence_complete"] is False
+
+
+def test_quiet_cycle_driver_counts_classify_artifact_only_causes(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(1, promoted=0, discovery_usable_bundle_shortfall=2),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(2, promoted=0, discovery_budget_exhausted=True),
+    )
+    _write_artifact(
+        tmp_path / "cycle-3.json",
+        _complete_artifact(3, promoted=0, shadow_counterfactual_recovered_promotions=1),
+    )
+    _write_artifact(
+        tmp_path / "cycle-4.json",
+        _complete_artifact(
+            4,
+            promoted=0,
+            shadow_counterfactual_recovered_promotions=0,
+            shadow_counterfactual_still_blocked_reason_counts={"forecast_family_not_accepted": 2},
+        ),
+    )
+    _write_artifact(tmp_path / "cycle-5.json", {"cycle_id": 5, "promoted": 0})
+    _write_artifact(tmp_path / "cycle-6.json", _complete_artifact(6, promoted=0))
+    _write_artifact(tmp_path / "cycle-7.json", _complete_artifact(7, promoted=1, discovery_usable_bundle_shortfall=4))
+    _write_artifact(
+        tmp_path / "cycle-8.json",
+        _complete_artifact(
+            8,
+            promoted=0,
+            discovery_usable_bundle_shortfall=2,
+            discovery_budget_exhausted=True,
+            shadow_counterfactual_recovered_promotions=3,
+            shadow_counterfactual_still_blocked_reason_counts={"forecast_family_not_accepted": 1},
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["quiet_cycle_driver_counts"] == {
+        "budget_exhausted": 2,
+        "coverage_shortfall": 2,
+        "family_or_other_shadow_blockers": 2,
+        "global_shadow_gate_recoverable": 2,
+        "missing_evidence": 1,
+        "no_promotions_observed": 1,
+    }
+
+
+def test_build_cycle_artifact_rollup_accepts_loaded_artifacts(tmp_path: Path) -> None:
+    _write_artifact(tmp_path / "cycle-21.json", _complete_artifact(21, scanned_hypotheses=2))
+
+    rollup = build_cycle_artifact_rollup(load_cycle_artifacts(tmp_path))
+
+    assert rollup.to_dict()["cycle_ids"] == [21]
+    assert rollup.to_dict()["scanned_hypotheses"] == 2
