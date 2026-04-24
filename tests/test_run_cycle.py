@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.agents.discovery_agent import Hypothesis
+from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
 from src.run_cycle import _FAMILY_CONFIDENCE, CycleRunnerConfig, _build_hypotheses, _safe_float, apply_cli_overrides, load_config_from_env, run_single_cycle
@@ -328,6 +329,11 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert summary["discovery_exhaustion_reason_counts"] == {}
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
     assert summary["scan_source_counts"] == {}
+    assert summary["shadow_counterfactual_current_promotes"] == summary["promoted"]
+    assert summary["shadow_counterfactual_no_global_gate_promotes"] == summary["promoted"]
+    assert summary["shadow_counterfactual_recovered_promotions"] == 0
+    assert summary["shadow_counterfactual_recovered_family_counts"] == {}
+    assert summary["shadow_counterfactual_still_blocked_reason_counts"] == {}
 
     artifact_path = config.artifacts_dir / "cycle-42.json"
     assert artifact_path.exists()
@@ -336,6 +342,11 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert "regime_state" in payload
     assert payload["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
     assert payload["scan_source_counts"] == {}
+    assert payload["shadow_counterfactual_current_promotes"] == summary["shadow_counterfactual_current_promotes"]
+    assert payload["shadow_counterfactual_no_global_gate_promotes"] == summary["shadow_counterfactual_no_global_gate_promotes"]
+    assert payload["shadow_counterfactual_recovered_promotions"] == 0
+    assert payload["shadow_counterfactual_recovered_family_counts"] == {}
+    assert payload["shadow_counterfactual_still_blocked_reason_counts"] == {}
 
     journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=42)
     assert len(journal_rows) == 1
@@ -1060,6 +1071,349 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     ]
     assert payload["forecast_eval_primary_horizon"] == "2"
     assert payload["forecast_eval_by_horizon"]["1"]["accepted"] is False
+
+
+def _shadow_leaderboard_row(
+    family: str,
+    *,
+    tier: str = "robust",
+    robust: bool = True,
+    mean_brier_improvement: float = 0.04,
+    mean_hybrid_net_pnl_bps: float = 12.0,
+) -> ForecastFamilyLeaderboardRow:
+    return ForecastFamilyLeaderboardRow(
+        family=family,
+        leaderboard_tier=tier,
+        robust_across_horizons=robust,
+        accepted_horizon_share=1.0 if robust else 0.0,
+        recent_support_horizon_share=1.0,
+        future_journal_support_horizon_share=1.0,
+        warning_signal_count=0,
+        warning_reasons=(),
+        mean_brier_improvement=mean_brier_improvement,
+        mean_hybrid_net_pnl_bps=mean_hybrid_net_pnl_bps,
+    )
+
+
+def _shadow_scorecard_summary(*rows: ForecastFamilyLeaderboardRow) -> ForecastScorecardSummary:
+    robust_families = tuple(sorted(row.family for row in rows if row.leaderboard_tier == "robust"))
+    return ForecastScorecardSummary(
+        scorecards=(),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=tuple(rows),
+        accepted_segment_keys=(),
+        rejected_segment_keys=(),
+        robust_families=robust_families,
+        top_robust_families=robust_families,
+    )
+
+
+def test_run_single_cycle_exports_shadow_counterfactual_recovered_global_gate_promotions(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "global-blocked", "family": "robust_family", "market_id": "m-robust", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="global-blocked",
+                title="robust family behind global shadow gate",
+                rationale="actual policy should monitor, counterfactual should recover",
+                confidence=0.91,
+                metadata={
+                    "market_id": "m-robust",
+                    "token_id": "tok-robust",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "robust_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.86",
+                    "semantic_risk_score": "0.08",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle.build_forecast_scorecards",
+        lambda *args, **kwargs: _shadow_scorecard_summary(_shadow_leaderboard_row("robust_family")),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=103,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-robust",),
+        feedback_min_samples=1,
+        promote_threshold=0.8,
+        monitor_threshold=0.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["promoted"] == 0
+    assert summary["monitored"] == 1
+    assert summary["runtime_shadow_promotion_block_reason_counts"] == {"forecast_global_shadow_not_accepted": 1}
+    assert summary["shadow_counterfactual_current_promotes"] == 0
+    assert summary["shadow_counterfactual_no_global_gate_promotes"] == 1
+    assert summary["shadow_counterfactual_recovered_promotions"] == 1
+    assert summary["shadow_counterfactual_recovered_family_counts"] == {"robust_family": 1}
+    assert summary["shadow_counterfactual_still_blocked_reason_counts"] == {}
+
+    artifact_path = config.artifacts_dir / "cycle-103.json"
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["promoted"] == 0
+    assert payload["shadow_counterfactual_current_promotes"] == summary["shadow_counterfactual_current_promotes"]
+    assert payload["shadow_counterfactual_no_global_gate_promotes"] == summary["shadow_counterfactual_no_global_gate_promotes"]
+    assert payload["shadow_counterfactual_recovered_promotions"] == summary["shadow_counterfactual_recovered_promotions"]
+    assert payload["shadow_counterfactual_recovered_family_counts"] == summary["shadow_counterfactual_recovered_family_counts"]
+    assert (
+        payload["shadow_counterfactual_still_blocked_reason_counts"]
+        == summary["shadow_counterfactual_still_blocked_reason_counts"]
+    )
+
+
+def test_run_single_cycle_uses_calibrated_threshold_for_shadow_counterfactuals(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(1, "h1", "m1", "promote", "ok", 0.9, 0.9, "ok", True),
+            DecisionJournalEntry(2, "h2", "m1", "promote", "ok", 0.9, 0.9, "ok", True),
+            DecisionJournalEntry(3, "h3", "m2", "promote", "ok", 0.9, 0.9, "ok", True),
+            DecisionJournalEntry(4, "h4", "m2", "promote", "ok", 0.9, 0.9, "ok", True),
+            DecisionJournalEntry(5, "h5", "m3", "monitor", "ok", 0.7, 0.7, "ok", False),
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "calibrated-global-blocked", "family": "robust_family", "market_id": "m-cal", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="calibrated-global-blocked",
+                title="calibrated threshold keeps sub-threshold shadow candidate monitored",
+                rationale="counterfactual recovery must use the same calibrated threshold as validation",
+                confidence=0.82,
+                metadata={
+                    "market_id": "m-cal",
+                    "token_id": "tok-cal",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "robust_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.82",
+                    "semantic_risk_score": "0.08",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle.build_forecast_scorecards",
+        lambda *args, **kwargs: _shadow_scorecard_summary(_shadow_leaderboard_row("robust_family")),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=108,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-cal",),
+        feedback_min_samples=1,
+        promote_threshold=0.8,
+        monitor_threshold=0.5,
+        auto_calibration_every_n_cycles=1,
+        auto_calibration_window_cycles=200,
+        calibration_target_promote_rate=0.4,
+        calibration_tolerance=0.05,
+        calibration_threshold_step=0.05,
+        calibration_min_samples=5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["calibration_report"] is not None
+    assert summary["calibration_report"]["action"] == "tighten"
+    assert summary["promoted"] == 0
+    assert summary["monitored"] == 1
+    assert summary["runtime_shadow_promotion_block_reason_counts"] == {}
+    assert summary["shadow_counterfactual_current_promotes"] == 0
+    assert summary["shadow_counterfactual_no_global_gate_promotes"] == 0
+    assert summary["shadow_counterfactual_recovered_promotions"] == 0
+    assert summary["shadow_counterfactual_recovered_family_counts"] == {}
+    assert summary["shadow_counterfactual_still_blocked_reason_counts"] == {}
+
+
+def test_run_single_cycle_counts_family_shadow_counterfactual_blockers_when_global_gate_is_ignored(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "mixed-global-blocked", "family": "mixed_family", "market_id": "m-mixed", "rule": []},
+            {"id": "missing-global-blocked", "family": "missing_family", "market_id": "m-missing", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return tuple(
+            Hypothesis(
+                hypothesis_id=str(row["id"]),
+                title=f"{row['family']} behind global shadow gate",
+                rationale="family-level evidence should remain binding in the counterfactual",
+                confidence=0.91,
+                metadata={
+                    "market_id": str(row["market_id"]),
+                    "token_id": f"tok-{row['id']}",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": str(row["family"]),
+                    "reference_price": "0.5",
+                    "signal_strength": "0.86",
+                    "semantic_risk_score": "0.08",
+                },
+            )
+            for row in scan_rows
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle.build_forecast_scorecards",
+        lambda *args, **kwargs: _shadow_scorecard_summary(
+            _shadow_leaderboard_row("mixed_family", tier="mixed", robust=False),
+            _shadow_leaderboard_row("missing_family", tier="missing", robust=False),
+        ),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=104,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-mixed", "m-missing"),
+        feedback_min_samples=1,
+        promote_threshold=0.8,
+        monitor_threshold=0.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["promoted"] == 0
+    assert summary["shadow_counterfactual_current_promotes"] == 0
+    assert summary["shadow_counterfactual_no_global_gate_promotes"] == 0
+    assert summary["shadow_counterfactual_recovered_promotions"] == 0
+    assert summary["shadow_counterfactual_recovered_family_counts"] == {}
+    assert summary["shadow_counterfactual_still_blocked_reason_counts"] == {
+        "forecast_shadow_missing": 1,
+        "forecast_shadow_not_robust": 1,
+    }
+    assert "forecast_global_shadow_not_accepted" not in summary["shadow_counterfactual_still_blocked_reason_counts"]
+
+
+def test_run_single_cycle_excludes_non_shadow_blockers_from_shadow_counterfactual_recovery(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "semantic-blocked", "family": "robust_family", "market_id": "m-semantic", "rule": []},
+            {"id": "monitor-only", "family": "robust_family", "market_id": "m-monitor", "rule": []},
+            {"id": "below-threshold", "family": "robust_family", "market_id": "m-weak", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="semantic-blocked",
+                title="semantic blocker remains binding",
+                rationale="semantic block should exclude counterfactual recovery",
+                confidence=0.91,
+                metadata={
+                    "market_id": "m-semantic",
+                    "token_id": "tok-semantic",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "robust_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.86",
+                    "semantic_ambiguity_blocked": "true",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="monitor-only",
+                title="monitor-only row remains capped",
+                rationale="monitor-only should exclude counterfactual recovery",
+                confidence=0.91,
+                metadata={
+                    "market_id": "m-monitor",
+                    "token_id": "tok-monitor",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "robust_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.86",
+                    "monitor_only": "true",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="below-threshold",
+                title="below-threshold row remains monitored",
+                rationale="score threshold should exclude counterfactual recovery",
+                confidence=0.79,
+                metadata={
+                    "market_id": "m-weak",
+                    "token_id": "tok-weak",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "robust_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.79",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle.build_forecast_scorecards",
+        lambda *args, **kwargs: _shadow_scorecard_summary(_shadow_leaderboard_row("robust_family")),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=105,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-semantic", "m-monitor", "m-weak"),
+        feedback_min_samples=1,
+        promote_threshold=0.8,
+        monitor_threshold=0.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["promoted"] == 0
+    assert summary["shadow_counterfactual_current_promotes"] == 0
+    assert summary["shadow_counterfactual_no_global_gate_promotes"] == 0
+    assert summary["shadow_counterfactual_recovered_promotions"] == 0
+    assert summary["shadow_counterfactual_recovered_family_counts"] == {}
+    assert summary["shadow_counterfactual_still_blocked_reason_counts"] == {}
 
 
 def test_run_single_cycle_uses_runtime_shadow_evidence_to_cap_unproven_promotions(tmp_path, monkeypatch) -> None:

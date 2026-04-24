@@ -8,7 +8,7 @@ import os
 import statistics
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from src.agents.coordinator import Coordinator
 from src.agents.discovery_agent import DiscoveryAgent, Hypothesis
@@ -819,6 +819,91 @@ def _attach_runtime_shadow_metadata(
     return tuple(attached)
 
 
+def _shadow_counterfactual_family_block_reason(metadata: Mapping[str, Any]) -> str | None:
+    supported = _safe_bool(metadata.get("runtime_forecast_supported", False), False)
+    tier = str(metadata.get("runtime_forecast_tier", "")).strip().lower() or "missing"
+    mean_brier_improvement = _safe_float(metadata.get("runtime_forecast_mean_brier_improvement", 0.0), 0.0)
+    mean_hybrid_net_pnl_bps = _safe_float(metadata.get("runtime_forecast_mean_hybrid_net_pnl_bps", 0.0), 0.0)
+    if not supported or tier == "missing":
+        return "forecast_shadow_missing"
+    if tier != "robust":
+        return "forecast_shadow_not_robust"
+    if mean_brier_improvement <= 0.0:
+        return "forecast_shadow_nonpositive_brier"
+    if mean_hybrid_net_pnl_bps <= 0.0:
+        return "forecast_shadow_nonpositive_net_pnl"
+    return None
+
+
+def _shadow_counterfactual_score_without_forecast(trace: Any) -> float:
+    base_score = _safe_float(getattr(trace, "base_validation_score", 0.0), 0.0)
+    semantic_penalty = max(0.0, _safe_float(getattr(trace, "semantic_penalty", 0.0), 0.0))
+    confidence_multiplier = max(0.0, _safe_float(getattr(trace, "confidence_multiplier", 1.0), 1.0))
+    pre_drift_score = max(0.0, min(1.0, base_score - semantic_penalty))
+    return max(0.0, min(1.0, pre_drift_score * confidence_multiplier))
+
+
+def _build_shadow_counterfactual_metrics(
+    record: Any,
+    *,
+    promote_threshold: float,
+    governance_min_promote_confidence: float,
+) -> dict[str, Any]:
+    current_promotes = len(tuple(getattr(record, "promoted", ()) or ()))
+    proposed_by_id = {
+        str(getattr(hypothesis, "hypothesis_id", "")): hypothesis
+        for hypothesis in tuple(getattr(record, "proposed", ()) or ())
+    }
+    recovered_family_counts: dict[str, int] = {}
+    still_blocked_reason_counts: dict[str, int] = {}
+    score_threshold = max(
+        0.0,
+        min(1.0, _safe_float(promote_threshold, 0.8)),
+        min(1.0, _safe_float(governance_min_promote_confidence, 0.8)),
+    )
+
+    for trace in tuple(getattr(record, "decision_traces", ()) or ()):
+        block_reasons = tuple(str(reason) for reason in tuple(getattr(trace, "promotion_block_reasons", ()) or ()) if str(reason))
+        if "forecast_global_shadow_not_accepted" not in block_reasons:
+            continue
+        if any(not reason.startswith("forecast_") for reason in block_reasons):
+            continue
+
+        hypothesis = proposed_by_id.get(str(getattr(trace, "hypothesis_id", "")))
+        metadata = dict(getattr(hypothesis, "metadata", {}) or {}) if hypothesis is not None else {}
+        if _safe_bool(metadata.get("monitor_only", False), False):
+            continue
+        if str(getattr(trace, "regime_state", "ok")).strip() != "ok":
+            continue
+        if tuple(getattr(trace, "governance_reasons", ()) or ()):
+            continue
+        if _shadow_counterfactual_score_without_forecast(trace) < score_threshold:
+            continue
+
+        family_block_reason = _shadow_counterfactual_family_block_reason(metadata)
+        if family_block_reason is not None:
+            still_blocked_reason_counts[family_block_reason] = still_blocked_reason_counts.get(family_block_reason, 0) + 1
+            continue
+
+        family = str(metadata.get("family", "")).strip() or "unknown"
+        recovered_family_counts[family] = recovered_family_counts.get(family, 0) + 1
+
+    recovered_family_counts = {family: recovered_family_counts[family] for family in sorted(recovered_family_counts)}
+    still_blocked_reason_counts = {
+        reason: still_blocked_reason_counts[reason]
+        for reason in sorted(still_blocked_reason_counts)
+        if reason != "forecast_global_shadow_not_accepted"
+    }
+    recovered_promotions = sum(recovered_family_counts.values())
+    return {
+        "shadow_counterfactual_current_promotes": current_promotes,
+        "shadow_counterfactual_no_global_gate_promotes": current_promotes + recovered_promotions,
+        "shadow_counterfactual_recovered_promotions": recovered_promotions,
+        "shadow_counterfactual_recovered_family_counts": recovered_family_counts,
+        "shadow_counterfactual_still_blocked_reason_counts": still_blocked_reason_counts,
+    }
+
+
 def _resolve_allowed_markets(config: CycleRunnerConfig, summary: FeedbackSummary) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
     dynamic_markets: tuple[str, ...] = ()
     effective_markets = config.allowed_markets
@@ -1068,6 +1153,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     )
 
     record = coordinator.run_cycle(cycle_id=cycle_id, regime_metrics=runtime_regime_metrics, drift_metrics=runtime_drift_metrics)
+    active_validation_policy = getattr(coordinator.validation_agent, "policy", None)
+    active_promote_threshold = max(
+        0.0,
+        min(
+            1.0,
+            _safe_float(getattr(active_validation_policy, "promote_threshold", promote_threshold), promote_threshold),
+        ),
+    )
 
     execution_config = PolymarketExecutionConfig(
         enabled=config.enable_live,
@@ -1364,7 +1457,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             float(getattr(trace, "base_validation_score", 0.0) or 0.0)
             - max(0.0, float(getattr(trace, "semantic_penalty", 0.0) or 0.0)),
         )
-        >= promote_threshold
+        >= active_promote_threshold
     )
     runtime_shadow_promotion_block_reason_counts = {
         reason: sum(1 for trace in blocked_promotion_traces if reason in _forecast_block_reasons(trace))
@@ -1392,6 +1485,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
         )
     }
+    shadow_counterfactual_metrics = _build_shadow_counterfactual_metrics(
+        record,
+        promote_threshold=active_promote_threshold,
+        governance_min_promote_confidence=_safe_float(
+            getattr(coordinator.governance_policy, "min_promote_confidence", active_promote_threshold),
+            active_promote_threshold,
+        ),
+    )
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -2486,6 +2587,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "runtime_shadow_promotion_blocked_hypotheses": len(blocked_promotion_traces),
         "runtime_shadow_forecast_tier_counts": runtime_shadow_forecast_tier_counts,
         "runtime_shadow_promotion_block_reason_counts": runtime_shadow_promotion_block_reason_counts,
+        **shadow_counterfactual_metrics,
         "runtime_validation_semantic_penalty_rows": sum(
             1 for trace in record.decision_traces if float(getattr(trace, "semantic_penalty", 0.0) or 0.0) > 0.0
         ),

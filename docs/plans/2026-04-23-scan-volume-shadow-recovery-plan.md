@@ -192,6 +192,11 @@ Target artifact fields for this slice:
 - `shadow_counterfactual_recovered_family_counts`
 - `shadow_counterfactual_still_blocked_reason_counts`
 
+Landed behavior:
+- `run_single_cycle()` now emits compare-only `shadow_counterfactual_*` fields in the returned summary and cycle artifact.
+- The counterfactual ignores only `forecast_global_shadow_not_accepted`; family-level forecast evidence, semantic blockers, monitor-only caps, score thresholds, drift/regime, and governance remain binding in the comparison.
+- Rows counted as recovered remain blocked/monitored/rejected by the actual runtime path. The fields do not affect validation, governance, allowlists, allocation, live-safety gates, executor dispatch, adapter selection, persistence schemas, or capability readiness.
+
 ### Slice 4 — only if compare-only evidence is compelling, prepare a separate runtime-policy follow-up
 
 This slice is explicitly conditional.
