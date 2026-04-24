@@ -7,10 +7,13 @@ import pytest
 
 from src.storage import DecisionJournalEntry
 from src.validation.shadow_pnl import (
+    ShadowPriceObservation,
     ShadowTradeInput,
+    apply_markouts_to_shadow_observation,
     build_shadow_candidate_key,
     build_shadow_trade_observation,
     build_shadow_trade_observations,
+    shadow_trade_observation_from_dict,
     shadow_trade_observation_to_dict,
 )
 
@@ -28,6 +31,7 @@ def _entry(
     structural_pair_executable_edge_bps: float = 0.0,
     structural_pair_recommended_notional: float = 0.0,
     structural_leg_fill_assumptions: str = "",
+    decision_ts: float = 1000.0,
 ) -> DecisionJournalEntry:
     return DecisionJournalEntry(
         cycle_id=cycle_id,
@@ -46,6 +50,7 @@ def _entry(
         structural_pair_executable_edge_bps=structural_pair_executable_edge_bps,
         structural_pair_recommended_notional=structural_pair_recommended_notional,
         structural_leg_fill_assumptions=structural_leg_fill_assumptions,
+        decision_ts=decision_ts,
     )
 
 
@@ -63,6 +68,7 @@ def _input(**overrides: object) -> ShadowTradeInput:
         "adjusted_score": 0.79,
         "reference_price": 0.42,
         "requested_notional": 5.0,
+        "entry_ts": 1000.0,
     }
     data.update(overrides)
     return ShadowTradeInput(**data)  # type: ignore[arg-type]
@@ -190,6 +196,19 @@ def test_observation_serialization_is_deterministic_and_json_safe() -> None:
         "executable_edge_bps",
         "net_entry_edge_bps",
         "blocked_reasons",
+        "entry_ts",
+        "markout_5m_bps",
+        "markout_30m_bps",
+        "markout_2h_bps",
+        "markout_24h_bps",
+        "markout_status_by_horizon",
+        "resolution_status",
+        "resolution_price",
+        "resolved_win_loss",
+        "gross_resolution_pnl",
+        "net_resolution_pnl",
+        "outcome_source",
+        "outcome_checked_ts",
     )
     assert first["blocked_reasons"] == []
     json.dumps(first, sort_keys=True, allow_nan=False)
@@ -309,3 +328,107 @@ def test_candidate_key_matches_v1_escaped_candidate_evidence_format() -> None:
         "|trade_side=buy"
         "|hypothesis_id=hypothesis%3Dthree"
     )
+
+
+
+def test_shadow_builder_carries_entry_ts_from_decision_journal() -> None:
+    observations = build_shadow_trade_observations(
+        [_entry(decision_ts=1234.5)],
+        default_requested_notional=2.0,
+    )
+
+    assert observations[0].entry_ts == pytest.approx(1234.5)
+
+
+def test_markout_horizons_are_direction_aware_for_buy_candidates() -> None:
+    observation = build_shadow_trade_observation(_input(reference_price=0.40, trade_side="buy", entry_ts=1000.0))
+
+    updated = apply_markouts_to_shadow_observation(
+        observation,
+        [
+            ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=1290.0, price=0.99),
+            ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=1300.0, price=0.44),
+            ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=2800.0, price=0.36),
+        ],
+    )
+
+    assert updated.markout_5m_bps == pytest.approx(1000.0)
+    assert updated.markout_30m_bps == pytest.approx(-1000.0)
+    assert updated.markout_2h_bps is None
+    assert dict(updated.markout_status_by_horizon) == {
+        "5m": "observed",
+        "30m": "observed",
+        "2h": "pending",
+        "24h": "pending",
+    }
+
+
+def test_markout_horizons_are_direction_aware_for_sell_candidates() -> None:
+    observation = build_shadow_trade_observation(_input(reference_price=0.70, trade_side="sell", entry_ts=1000.0))
+
+    updated = apply_markouts_to_shadow_observation(
+        observation,
+        [ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=1300.0, price=0.63)],
+    )
+
+    assert updated.markout_5m_bps == pytest.approx(1000.0)
+    assert dict(updated.markout_status_by_horizon)["5m"] == "observed"
+
+
+def test_missing_markout_inputs_stay_pending_not_zero() -> None:
+    observation = build_shadow_trade_observation(_input(entry_ts=0.0, reference_price=0.50))
+
+    updated = apply_markouts_to_shadow_observation(
+        observation,
+        [ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=1300.0, price=0.55)],
+    )
+
+    assert updated.markout_5m_bps is None
+    assert updated.markout_30m_bps is None
+    assert set(dict(updated.markout_status_by_horizon).values()) == {"missing_entry_ts"}
+
+
+def test_old_shadow_observation_rows_load_with_pending_phase2_fields() -> None:
+    loaded = shadow_trade_observation_from_dict(
+        {
+            "cycle_id": 1,
+            "candidate_key": "old-key",
+            "market_id": "market-old",
+            "token_id": "token-old",
+            "family": "fam-old",
+            "trade_side": "buy",
+            "observation_status": "observed",
+            "entry_price": 0.5,
+            "simulated_fill_price": 0.5,
+            "requested_notional": 2.0,
+            "executable_notional": 2.0,
+            "fee_notional": 0.0,
+            "spread_slippage_bps": 0.0,
+            "executable_edge_bps": 0.0,
+            "net_entry_edge_bps": 0.0,
+            "blocked_reasons": [],
+        }
+    )
+
+    assert loaded.entry_ts == pytest.approx(0.0)
+    assert loaded.markout_5m_bps is None
+    assert loaded.markout_30m_bps is None
+    assert loaded.markout_2h_bps is None
+    assert loaded.markout_24h_bps is None
+    assert dict(loaded.markout_status_by_horizon) == {}
+    assert loaded.resolution_status == ""
+    assert loaded.net_resolution_pnl is None
+
+
+
+def test_far_future_price_is_stale_not_reused_for_short_markout_horizon() -> None:
+    observation = build_shadow_trade_observation(_input(reference_price=0.50, trade_side="buy", entry_ts=1000.0))
+
+    updated = apply_markouts_to_shadow_observation(
+        observation,
+        [ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=1900.0, price=0.60)],
+        max_observation_lag_seconds=60.0,
+    )
+
+    assert updated.markout_5m_bps is None
+    assert dict(updated.markout_status_by_horizon)["5m"] == "stale"

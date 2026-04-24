@@ -469,6 +469,8 @@ win_rate
 max_drawdown_proxy
 ```
 
+**Implementation checkpoint — 2026-04-24:** Tasks 2.1, 2.2, and 2.3 now have a monitor-only/offline foundation. `ShadowTradeObservation` carries optional entry timestamp, fixed-horizon markout fields, horizon statuses, and optional outcome/PnL fields with backward-compatible defaults for old JSONL rows. Markouts select later prices only within a bounded horizon tolerance; stale or missing prices remain non-zero-safe statuses instead of being imputed as flat. `src/validation/outcome_feedback.py` joins explicit offline outcome records by market/token and fails closed on missing, unresolved, ambiguous, or invalid inputs. `src/reporting/shadow_pnl_artifacts.py` adds markout and outcome summaries plus family/market rollups, deduping append-only enriched rows by cycle/candidate identity and emitting per-horizon observed counts so pending/missing horizons are distinguishable from truly flat observed markouts. This checkpoint does not fetch outcomes from the network, rewrite historical ledgers, alter scanner thresholds, feed scoring/allowlists, change live submit/cancel behavior, change adapters, or update readiness.
+
 **Exit criteria for Phase 2:** The system can answer whether promoted candidates had favorable markouts and eventual realized paper outcomes.
 
 ---

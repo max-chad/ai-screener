@@ -15,6 +15,12 @@ if __package__ in {None, ""}:
 from src.validation.shadow_pnl import ShadowTradeObservation, shadow_trade_observation_from_dict
 
 _SHADOW_OBSERVATIONS_FILE = "shadow_trade_observations.jsonl"
+_MARKOUT_FIELD_BY_HORIZON = {
+    "5m": "markout_5m_bps",
+    "30m": "markout_30m_bps",
+    "2h": "markout_2h_bps",
+    "24h": "markout_24h_bps",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +35,8 @@ class ShadowPnlRollup:
     entry_edge_distribution: dict[str, float | int]
     capacity_summary: dict[str, float]
     thin_evidence_families: list[str]
+    markout_summary: dict[str, dict[str, float | int]]
+    outcome_summary: dict[str, float | int]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -42,6 +50,8 @@ class ShadowPnlRollup:
             "entry_edge_distribution": dict(self.entry_edge_distribution),
             "capacity_summary": dict(self.capacity_summary),
             "thin_evidence_families": list(self.thin_evidence_families),
+            "markout_summary": {key: dict(value) for key, value in self.markout_summary.items()},
+            "outcome_summary": dict(self.outcome_summary),
         }
 
 
@@ -50,6 +60,36 @@ def _jsonl_path(path: str | Path) -> Path:
     if candidate.is_dir():
         return candidate / _SHADOW_OBSERVATIONS_FILE
     return candidate
+
+
+def _observation_identity(row: ShadowTradeObservation) -> tuple[object, ...]:
+    candidate_key = str(row.candidate_key).strip()
+    if candidate_key:
+        return (row.cycle_id, candidate_key)
+    return (row.cycle_id, row.family, row.market_id, row.token_id, row.trade_side)
+
+
+def _enrichment_score(row: ShadowTradeObservation, source_index: int) -> tuple[int, int, int, int, int]:
+    markout_count = sum(1 for value in _status_by_horizon(row).values() if value == "observed")
+    resolved = 1 if str(row.resolution_status).strip().lower() == "resolved" else 0
+    pnl_fields = sum(
+        1
+        for value in (row.resolution_price, row.gross_resolution_pnl, row.net_resolution_pnl)
+        if _finite_optional(value) is not None
+    )
+    has_entry_ts = 1 if _finite_optional(row.entry_ts) not in {None, 0.0} else 0
+    observed = 1 if row.observation_status == "observed" else 0
+    return (markout_count + resolved + pnl_fields, has_entry_ts, observed, resolved, source_index)
+
+
+def _dedupe_observations(rows: Sequence[ShadowTradeObservation]) -> list[ShadowTradeObservation]:
+    selected: dict[tuple[object, ...], tuple[tuple[int, int, int, int, int], ShadowTradeObservation]] = {}
+    for index, row in enumerate(rows):
+        identity = _observation_identity(row)
+        scored = (_enrichment_score(row, index), row)
+        if identity not in selected or scored[0] >= selected[identity][0]:
+            selected[identity] = scored
+    return [row for _score, row in selected.values()]
 
 
 def _read_shadow_jsonl(path: Path) -> list[ShadowTradeObservation]:
@@ -64,6 +104,7 @@ def _read_shadow_jsonl(path: Path) -> list[ShadowTradeObservation]:
             parsed = json.loads(line)
             if isinstance(parsed, dict):
                 rows.append(shadow_trade_observation_from_dict(parsed))
+    rows = _dedupe_observations(rows)
     rows.sort(key=lambda row: (row.cycle_id, row.family, row.market_id, row.candidate_key))
     return rows
 
@@ -84,10 +125,28 @@ def _round6(value: float) -> float:
     return round(value, 6)
 
 
+def _finite_optional(value: object) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _mean(values: list[float]) -> float:
-    if not values:
+    finite = [value for value in values if math.isfinite(value)]
+    if not finite:
         return 0.0
-    return _round6(sum(values) / len(values))
+    return _round6(sum(finite) / len(finite))
+
+
+def _median(values: list[float]) -> float:
+    finite = [value for value in values if math.isfinite(value)]
+    if not finite:
+        return 0.0
+    return _round6(float(statistics.median(finite)))
 
 
 def _edge_distribution(values: list[float]) -> dict[str, float | int]:
@@ -122,6 +181,97 @@ def _blocked_reason_counts(rows: Sequence[ShadowTradeObservation]) -> dict[str, 
     return {key: counts[key] for key in sorted(counts)}
 
 
+def _status_by_horizon(row: ShadowTradeObservation) -> dict[str, str]:
+    value = row.markout_status_by_horizon
+    if isinstance(value, dict):
+        return {str(key): str(status) for key, status in value.items() if str(key) and str(status)}
+    out: dict[str, str] = {}
+    for item in value:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            horizon = str(item[0]).strip()
+            status = str(item[1]).strip()
+            if horizon and status:
+                out[horizon] = status
+    return out
+
+
+def _markout_values(rows: Sequence[ShadowTradeObservation], horizon: str) -> list[float]:
+    field_name = _MARKOUT_FIELD_BY_HORIZON[horizon]
+    values: list[float] = []
+    for row in rows:
+        if row.observation_status != "observed":
+            continue
+        if _status_by_horizon(row).get(horizon) != "observed":
+            continue
+        value = _finite_optional(getattr(row, field_name))
+        if value is not None:
+            values.append(value)
+    return values
+
+
+def _markout_summary(rows: Sequence[ShadowTradeObservation]) -> dict[str, dict[str, float | int]]:
+    return {
+        horizon: {"observed_count": len(values), "mean_bps": _mean(values)}
+        for horizon in _MARKOUT_FIELD_BY_HORIZON
+        for values in [_markout_values(rows, horizon)]
+    }
+
+
+def _resolved_rows(rows: Sequence[ShadowTradeObservation]) -> list[ShadowTradeObservation]:
+    return [
+        row
+        for row in rows
+        if row.observation_status == "observed"
+        and str(row.resolution_status).strip().lower() == "resolved"
+        and _finite_optional(row.net_resolution_pnl) is not None
+    ]
+
+
+def _observed_rows(rows: Sequence[ShadowTradeObservation]) -> list[ShadowTradeObservation]:
+    return [row for row in rows if row.observation_status == "observed"]
+
+
+def _max_drawdown_proxy(pnls: list[float]) -> float:
+    cumulative = 0.0
+    peak = 0.0
+    max_drawdown = 0.0
+    for pnl in pnls:
+        cumulative += pnl
+        peak = max(peak, cumulative)
+        max_drawdown = max(max_drawdown, peak - cumulative)
+    return _round6(max_drawdown)
+
+
+def _outcome_metrics(rows: Sequence[ShadowTradeObservation]) -> dict[str, float | int]:
+    observed = _observed_rows(rows)
+    resolved = sorted(_resolved_rows(rows), key=lambda row: (row.cycle_id, row.candidate_key))
+    pnls = [float(row.net_resolution_pnl) for row in resolved if row.net_resolution_pnl is not None]
+    win_count = sum(1 for row in resolved if str(row.resolved_win_loss).strip().lower() == "win")
+    resolved_count = len(resolved)
+    return {
+        "resolved_count": resolved_count,
+        "pending_count": max(0, len(observed) - resolved_count),
+        "win_rate": _round6(win_count / resolved_count) if resolved_count else 0.0,
+        "mean_net_resolution_pnl": _mean(pnls),
+        "median_net_resolution_pnl": _median(pnls),
+        "max_drawdown_proxy": _max_drawdown_proxy(pnls),
+    }
+
+
+def _extended_metrics(rows: Sequence[ShadowTradeObservation]) -> dict[str, float | int]:
+    observed = _observed_rows(rows)
+    metrics: dict[str, float | int] = {
+        "sample_count": len(observed),
+        "mean_entry_edge_bps": _mean([row.net_entry_edge_bps for row in observed]),
+    }
+    for horizon in _MARKOUT_FIELD_BY_HORIZON:
+        values = _markout_values(rows, horizon)
+        metrics[f"mean_markout_{horizon}_bps"] = _mean(values)
+        metrics[f"markout_{horizon}_observed_count"] = len(values)
+    metrics.update(_outcome_metrics(rows))
+    return metrics
+
+
 def _rollups_by_key(rows: Sequence[ShadowTradeObservation], *, key_name: str) -> list[dict[str, object]]:
     grouped: dict[str, list[ShadowTradeObservation]] = {}
     for row in rows:
@@ -134,17 +284,17 @@ def _rollups_by_key(rows: Sequence[ShadowTradeObservation], *, key_name: str) ->
         group = grouped[key]
         observed = [row for row in group if row.observation_status == "observed"]
         blocked = [row for row in group if row.observation_status != "observed"]
-        rollups.append(
-            {
-                label: key,
-                "observation_count": len(group),
-                "trade_candidate_count": len(observed),
-                "blocked_count": len(blocked),
-                "requested_notional": _round6(sum(row.requested_notional for row in group)),
-                "executable_notional": _round6(sum(row.executable_notional for row in group)),
-                "mean_net_entry_edge_bps": _mean([row.net_entry_edge_bps for row in observed]),
-            }
-        )
+        row = {
+            label: key,
+            "observation_count": len(group),
+            "trade_candidate_count": len(observed),
+            "blocked_count": len(blocked),
+            "requested_notional": _round6(sum(row.requested_notional for row in group)),
+            "executable_notional": _round6(sum(row.executable_notional for row in group)),
+            "mean_net_entry_edge_bps": _mean([row.net_entry_edge_bps for row in observed]),
+        }
+        row.update(_extended_metrics(group))
+        rollups.append(row)
     return rollups
 
 
@@ -153,7 +303,7 @@ def build_shadow_pnl_rollup(
     *,
     min_family_observations: int = 3,
 ) -> ShadowPnlRollup:
-    rows = sorted(observations, key=lambda row: (row.cycle_id, row.family, row.market_id, row.candidate_key))
+    rows = sorted(_dedupe_observations(observations), key=lambda row: (row.cycle_id, row.family, row.market_id, row.candidate_key))
     observed = [row for row in rows if row.observation_status == "observed"]
     blocked = [row for row in rows if row.observation_status != "observed"]
     selected_cycle_ids = tuple(sorted({row.cycle_id for row in rows}))
@@ -183,6 +333,8 @@ def build_shadow_pnl_rollup(
             "executable_notional_share": executable_share,
         },
         thin_evidence_families=thin_evidence_families,
+        markout_summary=_markout_summary(rows),
+        outcome_summary=_outcome_metrics(rows),
     )
 
 

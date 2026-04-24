@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from src.storage import InMemoryStorage, JsonlStorage
 from src.validation.shadow_pnl import ShadowTradeObservation, shadow_trade_observation_to_dict
@@ -91,3 +92,38 @@ def test_jsonl_storage_uses_separate_shadow_trade_stream_and_ignores_unknown_fie
 
     restored_cycle = storage.list_shadow_trade_observations(cycle_id=8)
     assert restored_cycle == [blocked]
+
+
+
+def test_jsonl_storage_roundtrips_shadow_markout_and_outcome_fields(tmp_path: Path) -> None:
+    storage = JsonlStorage(tmp_path)
+    observation = _observation(cycle_id=501, candidate_key="k-phase2")
+    observation = ShadowTradeObservation(
+        **{
+            **shadow_trade_observation_to_dict(observation),
+            "entry_ts": 12345.0,
+            "markout_5m_bps": 125.0,
+            "markout_status_by_horizon": {"5m": "observed", "30m": "pending", "2h": "pending", "24h": "pending"},
+            "resolution_status": "resolved",
+            "resolution_price": 1.0,
+            "resolved_win_loss": "win",
+            "gross_resolution_pnl": 2.0,
+            "net_resolution_pnl": 1.95,
+            "outcome_source": "fixture",
+            "outcome_checked_ts": 13000.0,
+        }
+    )
+
+    storage.save_shadow_trade_observations([observation])
+    restored = storage.list_shadow_trade_observations(cycle_id=501)[0]
+
+    assert restored.entry_ts == 12345.0
+    assert restored.markout_5m_bps == 125.0
+    assert dict(restored.markout_status_by_horizon)["5m"] == "observed"
+    assert restored.resolution_status == "resolved"
+    assert restored.resolution_price == 1.0
+    assert restored.resolved_win_loss == "win"
+    assert restored.gross_resolution_pnl == 2.0
+    assert restored.net_resolution_pnl == 1.95
+    assert restored.outcome_source == "fixture"
+    assert restored.outcome_checked_ts == 13000.0

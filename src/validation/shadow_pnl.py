@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import AbstractSet
 from urllib.parse import quote
@@ -10,7 +10,28 @@ from src.storage import DecisionJournalEntry
 
 
 DEFAULT_SHADOW_DECISIONS = frozenset({"promote", "monitor"})
+SHADOW_MARKOUT_HORIZONS_SECONDS: dict[str, float] = {
+    "5m": 300.0,
+    "30m": 1_800.0,
+    "2h": 7_200.0,
+    "24h": 86_400.0,
+}
+_MARKOUT_FIELD_BY_HORIZON = {
+    "5m": "markout_5m_bps",
+    "30m": "markout_30m_bps",
+    "2h": "markout_2h_bps",
+    "24h": "markout_24h_bps",
+}
 _INVALID_IDENTIFIER_TEXTS = frozenset({"nan", "none", "null", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"})
+
+
+@dataclass(frozen=True, slots=True)
+class ShadowPriceObservation:
+    market_id: str
+    token_id: str
+    observed_ts: float
+    price: float
+    source: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +52,7 @@ class ShadowTradeInput:
     structural_pair_executable_edge_bps: float = 0.0
     structural_pair_recommended_notional: float = 0.0
     structural_leg_fill_assumptions: str = ""
+    entry_ts: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +73,19 @@ class ShadowTradeObservation:
     executable_edge_bps: float
     net_entry_edge_bps: float
     blocked_reasons: tuple[str, ...]
+    entry_ts: float = 0.0
+    markout_5m_bps: float | None = None
+    markout_30m_bps: float | None = None
+    markout_2h_bps: float | None = None
+    markout_24h_bps: float | None = None
+    markout_status_by_horizon: Mapping[str, str] | tuple[tuple[str, str], ...] = ()
+    resolution_status: str = ""
+    resolution_price: float | None = None
+    resolved_win_loss: str = ""
+    gross_resolution_pnl: float | None = None
+    net_resolution_pnl: float | None = None
+    outcome_source: str = ""
+    outcome_checked_ts: float = 0.0
 
 
 def _text(value: object) -> str:
@@ -102,6 +137,13 @@ def _valid_reference_price(value: object) -> float | None:
     return number
 
 
+def _valid_markout_price(value: object) -> float | None:
+    number = _finite_float(value, default=math.nan)
+    if not math.isfinite(number) or number < 0.0 or number > 1.0:
+        return None
+    return number
+
+
 def build_shadow_candidate_key(
     *,
     family: str,
@@ -128,6 +170,7 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
     reference_price = _valid_reference_price(row.reference_price)
     requested_notional = _non_negative_float(row.requested_notional)
     structural_notional = _positive_float(row.structural_pair_recommended_notional)
+    entry_ts = _non_negative_float(row.entry_ts)
     if structural_notional > 0.0:
         requested_notional = structural_notional
 
@@ -161,6 +204,7 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
             executable_edge_bps=0.0,
             net_entry_edge_bps=0.0,
             blocked_reasons=tuple(blocked_reasons),
+            entry_ts=entry_ts,
         )
 
     executable_edge_bps = _finite_float(row.structural_pair_executable_edge_bps)
@@ -181,6 +225,7 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
         executable_edge_bps=executable_edge_bps,
         net_entry_edge_bps=executable_edge_bps,
         blocked_reasons=(),
+        entry_ts=entry_ts,
     )
 
 
@@ -188,10 +233,46 @@ def _json_float(value: object) -> float:
     return _finite_float(value)
 
 
-def _json_optional_float(value: float | None) -> float | None:
+def _json_optional_float(value: object) -> float | None:
     if value is None:
         return None
-    return _json_float(value)
+    number = _finite_float(value, default=math.nan)
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _status_items(value: object) -> tuple[tuple[str, str], ...]:
+    if value is None:
+        return ()
+    raw_items: list[tuple[object, object]] = []
+    if isinstance(value, Mapping):
+        raw_items = list(value.items())
+    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        for item in value:
+            if isinstance(item, Mapping):
+                horizon = item.get("horizon") or item.get("key")
+                status = item.get("status") or item.get("value")
+                raw_items.append((horizon, status))
+            elif isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray)) and len(item) >= 2:
+                raw_items.append((item[0], item[1]))
+    normalized: dict[str, str] = {}
+    for horizon, status in raw_items:
+        horizon_text = _text(horizon)
+        status_text = _text(status)
+        if horizon_text and status_text:
+            normalized[horizon_text] = status_text
+    ordered: list[tuple[str, str]] = []
+    for horizon in SHADOW_MARKOUT_HORIZONS_SECONDS:
+        if horizon in normalized:
+            ordered.append((horizon, normalized[horizon]))
+    for horizon in sorted(set(normalized) - set(SHADOW_MARKOUT_HORIZONS_SECONDS)):
+        ordered.append((horizon, normalized[horizon]))
+    return tuple(ordered)
+
+
+def _status_dict(value: object) -> dict[str, str]:
+    return {horizon: status for horizon, status in _status_items(value)}
 
 
 def shadow_trade_observation_to_dict(row: ShadowTradeObservation) -> dict[str, object]:
@@ -212,6 +293,19 @@ def shadow_trade_observation_to_dict(row: ShadowTradeObservation) -> dict[str, o
         "executable_edge_bps": _json_float(row.executable_edge_bps),
         "net_entry_edge_bps": _json_float(row.net_entry_edge_bps),
         "blocked_reasons": list(row.blocked_reasons),
+        "entry_ts": _json_float(row.entry_ts),
+        "markout_5m_bps": _json_optional_float(row.markout_5m_bps),
+        "markout_30m_bps": _json_optional_float(row.markout_30m_bps),
+        "markout_2h_bps": _json_optional_float(row.markout_2h_bps),
+        "markout_24h_bps": _json_optional_float(row.markout_24h_bps),
+        "markout_status_by_horizon": _status_dict(row.markout_status_by_horizon),
+        "resolution_status": _text(row.resolution_status),
+        "resolution_price": _json_optional_float(row.resolution_price),
+        "resolved_win_loss": _text(row.resolved_win_loss),
+        "gross_resolution_pnl": _json_optional_float(row.gross_resolution_pnl),
+        "net_resolution_pnl": _json_optional_float(row.net_resolution_pnl),
+        "outcome_source": _text(row.outcome_source),
+        "outcome_checked_ts": _json_float(row.outcome_checked_ts),
     }
 
 
@@ -261,6 +355,19 @@ def shadow_trade_observation_from_dict(row: Mapping[str, object]) -> ShadowTrade
         executable_edge_bps=_finite_float(row.get("executable_edge_bps", 0.0)),
         net_entry_edge_bps=_finite_float(row.get("net_entry_edge_bps", 0.0)),
         blocked_reasons=_tuple_texts(row.get("blocked_reasons", ())),
+        entry_ts=_non_negative_float(row.get("entry_ts", 0.0)),
+        markout_5m_bps=_optional_finite_float(row.get("markout_5m_bps")),
+        markout_30m_bps=_optional_finite_float(row.get("markout_30m_bps")),
+        markout_2h_bps=_optional_finite_float(row.get("markout_2h_bps")),
+        markout_24h_bps=_optional_finite_float(row.get("markout_24h_bps")),
+        markout_status_by_horizon=_status_items(row.get("markout_status_by_horizon", ())),
+        resolution_status=_text(row.get("resolution_status", "")),
+        resolution_price=_optional_finite_float(row.get("resolution_price")),
+        resolved_win_loss=_text(row.get("resolved_win_loss", "")),
+        gross_resolution_pnl=_optional_finite_float(row.get("gross_resolution_pnl")),
+        net_resolution_pnl=_optional_finite_float(row.get("net_resolution_pnl")),
+        outcome_source=_text(row.get("outcome_source", "")),
+        outcome_checked_ts=_non_negative_float(row.get("outcome_checked_ts", 0.0)),
     )
 
 
@@ -301,6 +408,7 @@ def shadow_trade_input_from_journal_entry(
         structural_pair_executable_edge_bps=_finite_float(entry.structural_pair_executable_edge_bps),
         structural_pair_recommended_notional=structural_notional,
         structural_leg_fill_assumptions=_text(entry.structural_leg_fill_assumptions),
+        entry_ts=_non_negative_float(entry.decision_ts),
     )
 
 
@@ -328,3 +436,88 @@ def build_shadow_trade_observations(
         )
         observations.append(build_shadow_trade_observation(shadow_input))
     return observations
+
+
+def _markout_bps(*, trade_side: str, entry_price: float, future_price: float) -> float:
+    if trade_side == "buy":
+        return (future_price - entry_price) / entry_price * 10_000.0
+    if trade_side == "sell":
+        return (entry_price - future_price) / entry_price * 10_000.0
+    return 0.0
+
+
+def _matching_price_observations(
+    observation: ShadowTradeObservation,
+    price_observations: Sequence[ShadowPriceObservation],
+) -> list[ShadowPriceObservation]:
+    market_id = _identifier(observation.market_id)
+    token_id = _identifier(observation.token_id)
+    matches: list[ShadowPriceObservation] = []
+    for price_row in price_observations:
+        if _identifier(price_row.market_id) != market_id or _identifier(price_row.token_id) != token_id:
+            continue
+        observed_ts = _finite_float(price_row.observed_ts, default=math.nan)
+        price = _valid_markout_price(price_row.price)
+        if not math.isfinite(observed_ts) or price is None:
+            continue
+        matches.append(
+            ShadowPriceObservation(
+                market_id=market_id,
+                token_id=token_id,
+                observed_ts=observed_ts,
+                price=price,
+                source=_text(price_row.source),
+            )
+        )
+    matches.sort(key=lambda row: (row.observed_ts, row.source, row.price))
+    return matches
+
+
+def apply_markouts_to_shadow_observation(
+    observation: ShadowTradeObservation,
+    price_observations: Sequence[ShadowPriceObservation],
+    *,
+    horizons_seconds: Mapping[str, float] | None = None,
+    max_observation_lag_seconds: float = 300.0,
+) -> ShadowTradeObservation:
+    horizons = dict(horizons_seconds or SHADOW_MARKOUT_HORIZONS_SECONDS)
+    matching_prices = _matching_price_observations(observation, price_observations)
+    status_by_horizon: dict[str, str] = {}
+    values_by_horizon: dict[str, float | None] = {}
+    entry_ts = _finite_float(observation.entry_ts, default=0.0)
+    entry_price = _valid_reference_price(observation.entry_price)
+    trade_side = _normalized_trade_side(observation.trade_side)
+
+    for horizon, seconds in horizons.items():
+        seconds = _finite_float(seconds, default=0.0)
+        values_by_horizon[horizon] = None
+        if observation.observation_status != "observed":
+            status_by_horizon[horizon] = "blocked"
+            continue
+        if entry_ts <= 0.0:
+            status_by_horizon[horizon] = "missing_entry_ts"
+            continue
+        if entry_price is None:
+            status_by_horizon[horizon] = "missing_entry_price"
+            continue
+        if trade_side not in {"buy", "sell"}:
+            status_by_horizon[horizon] = "invalid_trade_side"
+            continue
+        target_ts = entry_ts + seconds
+        max_lag = _non_negative_float(max_observation_lag_seconds, default=300.0)
+        selected = next((row for row in matching_prices if target_ts <= row.observed_ts <= target_ts + max_lag), None)
+        if selected is None:
+            has_late_price = any(row.observed_ts > target_ts + max_lag for row in matching_prices)
+            status_by_horizon[horizon] = "stale" if has_late_price else "pending"
+            continue
+        values_by_horizon[horizon] = _markout_bps(trade_side=trade_side, entry_price=entry_price, future_price=selected.price)
+        status_by_horizon[horizon] = "observed"
+
+    return replace(
+        observation,
+        markout_5m_bps=values_by_horizon.get("5m"),
+        markout_30m_bps=values_by_horizon.get("30m"),
+        markout_2h_bps=values_by_horizon.get("2h"),
+        markout_24h_bps=values_by_horizon.get("24h"),
+        markout_status_by_horizon=_status_items(status_by_horizon),
+    )

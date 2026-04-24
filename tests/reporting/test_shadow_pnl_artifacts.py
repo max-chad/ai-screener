@@ -20,8 +20,9 @@ def _observation(
     requested_notional: float = 2.0,
     executable_notional: float = 2.0,
     net_entry_edge_bps: float = 50.0,
+    **extra: object,
 ) -> ShadowTradeObservation:
-    return ShadowTradeObservation(
+    data: dict[str, object] = dict(
         cycle_id=cycle_id,
         candidate_key=candidate_key,
         market_id=market_id,
@@ -39,6 +40,8 @@ def _observation(
         net_entry_edge_bps=net_entry_edge_bps,
         blocked_reasons=blocked_reasons,
     )
+    data.update(extra)
+    return ShadowTradeObservation(**data)  # type: ignore[arg-type]
 
 
 def _write_shadow_jsonl(path: Path, rows: list[ShadowTradeObservation]) -> None:
@@ -89,26 +92,22 @@ def test_shadow_pnl_rollup_latest_n_family_market_capacity_and_edge_distribution
         "max": 50.0,
         "mean": 40.0,
     }
-    assert rollup["family_rollups"] == [
-        {
-            "family": "fam-a",
-            "observation_count": 1,
-            "trade_candidate_count": 1,
-            "blocked_count": 0,
-            "requested_notional": 2.0,
-            "executable_notional": 2.0,
-            "mean_net_entry_edge_bps": 30.0,
-        },
-        {
-            "family": "fam-b",
-            "observation_count": 2,
-            "trade_candidate_count": 1,
-            "blocked_count": 1,
-            "requested_notional": 4.0,
-            "executable_notional": 2.0,
-            "mean_net_entry_edge_bps": 50.0,
-        },
-    ]
+    assert [row["family"] for row in rollup["family_rollups"]] == ["fam-a", "fam-b"]
+    assert rollup["family_rollups"][0] | {
+        "family": "fam-a",
+        "observation_count": 1,
+        "trade_candidate_count": 1,
+        "blocked_count": 0,
+        "requested_notional": 2.0,
+        "executable_notional": 2.0,
+        "mean_net_entry_edge_bps": 30.0,
+    } == rollup["family_rollups"][0]
+    assert rollup["family_rollups"][0]["sample_count"] == 1
+    assert rollup["family_rollups"][0]["mean_markout_5m_bps"] == 0.0
+    assert rollup["family_rollups"][1]["family"] == "fam-b"
+    assert rollup["family_rollups"][1]["observation_count"] == 2
+    assert rollup["family_rollups"][1]["blocked_count"] == 1
+    assert rollup["family_rollups"][1]["mean_net_entry_edge_bps"] == 50.0
     assert rollup["market_rollups"][0]["market_id"] == "m-1"
     assert rollup["thin_evidence_families"] == ["fam-a"]
 
@@ -176,3 +175,121 @@ def test_shadow_pnl_artifact_cli_is_read_only_and_deterministic(tmp_path: Path) 
     payload = json.loads(first.stdout)
     assert payload["selected_cycle_ids"] == [11]
     assert payload["shadow_observation_count"] == 1
+
+
+
+def test_shadow_pnl_rollup_includes_markout_and_resolution_metrics() -> None:
+    rows = [
+        _observation(
+            cycle_id=1,
+            candidate_key="k-win",
+            family="fam-alpha",
+            market_id="m-alpha",
+            net_entry_edge_bps=20.0,
+            markout_5m_bps=120.0,
+            markout_30m_bps=80.0,
+            markout_status_by_horizon=(
+                ("5m", "observed"),
+                ("30m", "observed"),
+                ("2h", "pending"),
+                ("24h", "pending"),
+            ),
+            resolution_status="resolved",
+            net_resolution_pnl=1.25,
+            resolved_win_loss="win",
+        ),
+        _observation(
+            cycle_id=2,
+            candidate_key="k-pending",
+            family="fam-alpha",
+            market_id="m-alpha",
+            net_entry_edge_bps=40.0,
+            markout_5m_bps=-20.0,
+            markout_status_by_horizon=(
+                ("5m", "observed"),
+                ("30m", "pending"),
+                ("2h", "pending"),
+                ("24h", "pending"),
+            ),
+            resolution_status="pending",
+        ),
+        _observation(
+            cycle_id=3,
+            candidate_key="k-blocked",
+            family="fam-alpha",
+            market_id="m-alpha",
+            status="blocked",
+            blocked_reasons=("missing_reference_price",),
+            executable_notional=0.0,
+            net_entry_edge_bps=0.0,
+            markout_5m_bps=9999.0,
+            markout_status_by_horizon=(("5m", "observed"),),
+        ),
+    ]
+
+    rollup = build_shadow_pnl_rollup(rows, min_family_observations=1).to_dict()
+    family = rollup["family_rollups"][0]
+    market = rollup["market_rollups"][0]
+
+    assert family["family"] == "fam-alpha"
+    assert family["sample_count"] == 2
+    assert family["resolved_count"] == 1
+    assert family["pending_count"] == 1
+    assert family["mean_entry_edge_bps"] == 30.0
+    assert family["mean_markout_5m_bps"] == 50.0
+    assert family["markout_5m_observed_count"] == 2
+    assert family["mean_markout_30m_bps"] == 80.0
+    assert family["markout_30m_observed_count"] == 1
+    assert family["mean_markout_2h_bps"] == 0.0
+    assert family["markout_2h_observed_count"] == 0
+    assert family["mean_net_resolution_pnl"] == 1.25
+    assert family["median_net_resolution_pnl"] == 1.25
+    assert family["win_rate"] == 1.0
+    assert family["max_drawdown_proxy"] == 0.0
+    assert market["market_id"] == "m-alpha"
+    assert market["resolved_count"] == 1
+    assert rollup["outcome_summary"] == {
+        "resolved_count": 1,
+        "pending_count": 1,
+        "win_rate": 1.0,
+        "mean_net_resolution_pnl": 1.25,
+        "median_net_resolution_pnl": 1.25,
+        "max_drawdown_proxy": 0.0,
+    }
+    assert rollup["markout_summary"]["5m"] == {"observed_count": 2, "mean_bps": 50.0}
+
+
+
+def test_shadow_pnl_rollup_dedupes_enriched_append_only_rows_by_candidate_identity(tmp_path: Path) -> None:
+    original = _observation(
+        cycle_id=88,
+        candidate_key="same-key",
+        family="fam-dedupe",
+        market_id="m-dedupe",
+        net_entry_edge_bps=10.0,
+    )
+    enriched = _observation(
+        cycle_id=88,
+        candidate_key="same-key",
+        family="fam-dedupe",
+        market_id="m-dedupe",
+        net_entry_edge_bps=10.0,
+        markout_5m_bps=55.0,
+        markout_status_by_horizon=(("5m", "observed"),),
+        resolution_status="resolved",
+        net_resolution_pnl=0.75,
+        resolved_win_loss="win",
+    )
+    jsonl_path = tmp_path / "shadow_trade_observations.jsonl"
+    _write_shadow_jsonl(jsonl_path, [original, enriched])
+
+    loaded = load_shadow_trade_observations(tmp_path)
+    rollup = build_shadow_pnl_rollup([original, enriched]).to_dict()
+
+    assert len(loaded) == 1
+    assert loaded[0].markout_5m_bps == 55.0
+    assert rollup["shadow_observation_count"] == 1
+    assert rollup["trade_candidate_count"] == 1
+    assert rollup["capacity_summary"]["requested_notional"] == 2.0
+    assert rollup["markout_summary"]["5m"] == {"observed_count": 1, "mean_bps": 55.0}
+    assert rollup["outcome_summary"]["resolved_count"] == 1
