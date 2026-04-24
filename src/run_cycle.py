@@ -348,6 +348,20 @@ def _safe_count(raw: Any, default: int = 0) -> int:
     return max(0, value)
 
 
+def _safe_bool(raw: Any, default: bool = False) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off", ""}:
+            return False
+    return default
+
+
 def _count_scan_families(scanned: list[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in scanned:
@@ -390,6 +404,30 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         ),
         "discovery_drop_reason_counts": _coerce_count_mapping(
             getattr(scan_report, "discovery_drop_reason_counts", {})
+        ),
+        "discovery_usable_bundle_target": _safe_count(
+            getattr(scan_report, "discovery_usable_bundle_target", 0)
+        ),
+        "discovery_candidate_budget": _safe_count(
+            getattr(scan_report, "discovery_candidate_budget", 0)
+        ),
+        "discovery_candidate_rows_seen": _safe_count(
+            getattr(scan_report, "discovery_candidate_rows_seen", 0)
+        ),
+        "discovery_duplicate_market_count": _safe_count(
+            getattr(scan_report, "discovery_duplicate_market_count", 0)
+        ),
+        "discovery_book_probe_attempts": _safe_count(
+            getattr(scan_report, "discovery_book_probe_attempts", 0)
+        ),
+        "discovery_usable_bundle_shortfall": _safe_count(
+            getattr(scan_report, "discovery_usable_bundle_shortfall", 0)
+        ),
+        "discovery_budget_exhausted": _safe_bool(
+            getattr(scan_report, "discovery_budget_exhausted", False)
+        ),
+        "discovery_exhaustion_reason_counts": _coerce_count_mapping(
+            getattr(scan_report, "discovery_exhaustion_reason_counts", {})
         ),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),

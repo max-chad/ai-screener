@@ -70,6 +70,14 @@ def test_scanner_records_scan_report_from_ingestor_report() -> None:
         discovery_usable_bundle_total=2,
         discovery_drop_reason_counts={"no_usable_book": 1},
         source_by_market_id={"m-primary": "primary", "m-event": "event"},
+        discovery_usable_bundle_target=4,
+        discovery_candidate_budget=12,
+        discovery_candidate_rows_seen=8,
+        discovery_duplicate_market_count=1,
+        discovery_book_probe_attempts=3,
+        discovery_usable_bundle_shortfall=2,
+        discovery_budget_exhausted=True,
+        discovery_exhaustion_reason_counts={"candidate_budget_exhausted": 1},
     )
     ingestor = ReportIngestor(report=ingest_report)
 
@@ -83,6 +91,16 @@ def test_scanner_records_scan_report_from_ingestor_report() -> None:
     assert scanner.last_scan_report.discovery_discovered_total == 3
     assert scanner.last_scan_report.discovery_usable_bundle_total == 2
     assert scanner.last_scan_report.discovery_drop_reason_counts == {"no_usable_book": 1}
+    assert scanner.last_scan_report.discovery_usable_bundle_target == 4
+    assert scanner.last_scan_report.discovery_candidate_budget == 12
+    assert scanner.last_scan_report.discovery_candidate_rows_seen == 8
+    assert scanner.last_scan_report.discovery_duplicate_market_count == 1
+    assert scanner.last_scan_report.discovery_book_probe_attempts == 3
+    assert scanner.last_scan_report.discovery_usable_bundle_shortfall == 2
+    assert scanner.last_scan_report.discovery_budget_exhausted is True
+    assert scanner.last_scan_report.discovery_exhaustion_reason_counts == {
+        "candidate_budget_exhausted": 1
+    }
     assert scanner.last_scan_report.scan_family_counts == {
         family: sum(1 for row in rows if row["family"] == family)
         for family in sorted({row["family"] for row in rows})

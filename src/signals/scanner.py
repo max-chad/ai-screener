@@ -24,6 +24,14 @@ class ScanReport:
     discovery_discovered_total: int = 0
     discovery_usable_bundle_total: int = 0
     discovery_drop_reason_counts: dict[str, int] = field(default_factory=dict)
+    discovery_usable_bundle_target: int = 0
+    discovery_candidate_budget: int = 0
+    discovery_candidate_rows_seen: int = 0
+    discovery_duplicate_market_count: int = 0
+    discovery_book_probe_attempts: int = 0
+    discovery_usable_bundle_shortfall: int = 0
+    discovery_budget_exhausted: bool = False
+    discovery_exhaustion_reason_counts: dict[str, int] = field(default_factory=dict)
     scan_family_counts: dict[str, int] = field(default_factory=dict)
     scan_source_counts: dict[str, int] = field(default_factory=dict)
 
@@ -60,6 +68,20 @@ def _coerce_int(raw: Any, default: int = 0) -> int:
     except (TypeError, ValueError):
         return default
     return max(0, value)
+
+
+def _coerce_bool(raw: Any, default: bool = False) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off", ""}:
+            return False
+    return default
 
 
 def _source_counts(rows: list[dict], source_by_market_id: dict[str, str]) -> dict[str, int]:
@@ -126,6 +148,30 @@ class InefficiencyScanner:
             ),
             discovery_drop_reason_counts=_coerce_count_mapping(
                 getattr(ingest_report, "discovery_drop_reason_counts", {})
+            ),
+            discovery_usable_bundle_target=_coerce_int(
+                getattr(ingest_report, "discovery_usable_bundle_target", 0)
+            ),
+            discovery_candidate_budget=_coerce_int(
+                getattr(ingest_report, "discovery_candidate_budget", 0)
+            ),
+            discovery_candidate_rows_seen=_coerce_int(
+                getattr(ingest_report, "discovery_candidate_rows_seen", 0)
+            ),
+            discovery_duplicate_market_count=_coerce_int(
+                getattr(ingest_report, "discovery_duplicate_market_count", 0)
+            ),
+            discovery_book_probe_attempts=_coerce_int(
+                getattr(ingest_report, "discovery_book_probe_attempts", 0)
+            ),
+            discovery_usable_bundle_shortfall=_coerce_int(
+                getattr(ingest_report, "discovery_usable_bundle_shortfall", 0)
+            ),
+            discovery_budget_exhausted=_coerce_bool(
+                getattr(ingest_report, "discovery_budget_exhausted", False)
+            ),
+            discovery_exhaustion_reason_counts=_coerce_count_mapping(
+                getattr(ingest_report, "discovery_exhaustion_reason_counts", {})
             ),
             scan_family_counts=_count_by_field(rows, "family"),
             scan_source_counts=_source_counts(rows, {str(k): str(v) for k, v in source_by_market_id.items()}),

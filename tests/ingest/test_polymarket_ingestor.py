@@ -2,6 +2,51 @@ from src.clients.polymarket_client import PolymarketClient
 from src.ingest.polymarket_ingestor import IngestReport, MarketDiscoveryReport, PolymarketIngestor
 
 
+class _DiscoveryClient:
+    def __init__(self, markets: list[dict], events: list[dict] | None = None) -> None:
+        self.markets = markets
+        self.events = events or []
+        self.calls: list[tuple[str, int]] = []
+
+    def get_markets(self, limit: int = 50) -> list[dict]:
+        self.calls.append(("markets", limit))
+        return self.markets[:limit]
+
+    def get_events(self, limit: int = 50) -> list[dict]:
+        self.calls.append(("events", limit))
+        return self.events[:limit]
+
+    def parse_market(self, market: dict) -> dict:
+        return dict(market)
+
+
+class _BundleCollectingIngestor(PolymarketIngestor):
+    def __init__(self, client: _DiscoveryClient, unusable_ids: set[str] | None = None) -> None:
+        super().__init__(client=client)  # type: ignore[arg-type]
+        self.unusable_ids = unusable_ids or set()
+        self.collected_market_ids: list[str] = []
+
+    def collect_market_bundle(self, market: dict) -> dict:
+        market_id = str(market["id"])
+        self.collected_market_ids.append(market_id)
+        if market_id in self.unusable_ids:
+            return {"market": market, "token_data": {}}
+        token_id = str(market["clob_token_ids"][0])
+        return {
+            "market": market,
+            "token_id": token_id,
+            "token_data": {token_id: {"book": {"bids": []}}},
+        }
+
+
+def _market(market_id: str, token_id: str | None = None) -> dict:
+    return {
+        "id": market_id,
+        "condition_id": f"condition-{market_id}",
+        "clob_token_ids": [] if token_id is None else [token_id],
+    }
+
+
 def test_collect_market_bundle_skips_tokens_with_transport_errors() -> None:
     def requester(url: str, _timeout: float):
         if "/book" in url and "bad-token" in url:
@@ -160,7 +205,41 @@ def test_discover_markets_with_report_preserves_sources_without_changing_public_
     assert report.discovery_markets_primary_count == 1
     assert report.discovery_markets_event_count == 1
     assert report.discovery_discovered_total == 2
+    assert report.discovery_duplicate_market_count == 1
     assert report.source_by_market_id == {"m-primary": "primary", "m-event": "event"}
+
+
+def test_discover_markets_keeps_legacy_event_expansion_beyond_raw_limit() -> None:
+    def requester(url: str, _timeout: float):
+        if "/markets" in url:
+            return [{"id": "m-primary", "clobTokenIds": '["tok-primary"]', "conditionId": "c-primary"}]
+        if "/events" in url:
+            return [
+                {
+                    "markets": [
+                        {"id": f"m-event-{index}", "clobTokenIds": f'["tok-event-{index}"]', "conditionId": f"c-event-{index}"}
+                        for index in range(5)
+                    ]
+                }
+            ]
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.discover_markets_with_report(limit=1)
+
+    assert [market["id"] for market in report.markets] == [
+        "m-primary",
+        "m-event-0",
+        "m-event-1",
+        "m-event-2",
+        "m-event-3",
+        "m-event-4",
+    ]
+    assert report.discovery_markets_primary_count == 1
+    assert report.discovery_markets_event_count == 5
+    assert report.discovery_discovered_total == 6
+    assert report.discovery_candidate_rows_seen == 6
 
 
 def test_ingest_with_report_counts_drop_reasons_and_preserves_ingest_api() -> None:
@@ -209,3 +288,163 @@ def test_ingest_with_report_counts_drop_reasons_and_preserves_ingest_api() -> No
         "no_usable_book": 1,
     }
     assert report.source_by_market_id["m-good"] == "primary"
+
+
+def test_legacy_discovery_report_total_is_preserved_when_source_map_is_partial() -> None:
+    class _PartialSourceReportIngestor(PolymarketIngestor):
+        def discover_markets_with_report(self, limit: int = 50) -> MarketDiscoveryReport:
+            return MarketDiscoveryReport(
+                markets=[{"id": "m-good", "clob_token_ids": ["tok-good"], "condition_id": "c-good"}],
+                discovery_markets_primary_count=1,
+                discovery_markets_event_count=0,
+                discovery_discovered_total=1,
+                source_by_market_id={},
+            )
+
+        def collect_market_bundle(self, market: dict) -> dict:
+            return {"market": market, "token_data": {"tok-good": {"book": {"bids": []}}}}
+
+    ingestor = _PartialSourceReportIngestor(client=PolymarketClient(requester=lambda _url, _timeout: {}))
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-good"]
+    assert report.discovery_markets_primary_count == 1
+    assert report.discovery_discovered_total == 1
+    assert report.discovery_usable_bundle_total == 1
+    assert report.source_by_market_id == {}
+
+
+def test_ingest_targets_usable_primary_bundles_before_events() -> None:
+    client = _DiscoveryClient(
+        markets=[
+            _market("m-primary-1", "tok-primary-1"),
+            _market("m-primary-2", "tok-primary-2"),
+            _market("m-primary-3", "tok-primary-3"),
+        ],
+        events=[{"markets": [_market("m-event", "tok-event")]}],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=2)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-primary-1", "m-primary-2"]
+    assert client.calls == [("markets", 6)]
+    assert ingestor.collected_market_ids == ["m-primary-1", "m-primary-2"]
+    assert report.discovery_usable_bundle_target == 2
+    assert report.discovery_usable_bundle_total == 2
+    assert report.discovery_book_probe_attempts == 2
+    assert report.discovery_usable_bundle_shortfall == 0
+    assert report.discovery_budget_exhausted is False
+
+
+def test_ingest_supplements_with_events_until_usable_target_when_primary_is_insufficient() -> None:
+    client = _DiscoveryClient(
+        markets=[_market("m-primary", "tok-primary")],
+        events=[
+            {
+                "markets": [
+                    _market("m-event-no-token"),
+                    _market("m-event-1", "tok-event-1"),
+                    _market("m-event-2", "tok-event-2"),
+                    _market("m-event-extra", "tok-event-extra"),
+                ]
+            }
+        ],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=3)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == [
+        "m-primary",
+        "m-event-1",
+        "m-event-2",
+    ]
+    assert client.calls == [("markets", 9), ("events", 9)]
+    assert ingestor.collected_market_ids == ["m-primary", "m-event-1", "m-event-2"]
+    assert report.discovery_drop_reason_counts == {"no_clob_token_ids": 1}
+    assert report.discovery_markets_primary_count == 1
+    assert report.discovery_markets_event_count == 3
+    assert report.discovery_candidate_rows_seen == 4
+    assert report.discovery_usable_bundle_shortfall == 0
+
+
+def test_event_rows_without_clob_token_ids_do_not_satisfy_target() -> None:
+    client = _DiscoveryClient(
+        markets=[],
+        events=[{"markets": [_market("m-event-no-token")]}],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert report.bundles == []
+    assert report.discovery_drop_reason_counts == {"no_clob_token_ids": 1}
+    assert report.discovery_usable_bundle_total == 0
+    assert report.discovery_usable_bundle_shortfall == 1
+    assert report.discovery_exhaustion_reason_counts == {"event_candidates_exhausted": 1}
+
+
+def test_rows_with_unusable_books_do_not_satisfy_target() -> None:
+    client = _DiscoveryClient(markets=[_market("m-no-book", "tok-no-book")])
+    ingestor = _BundleCollectingIngestor(client=client, unusable_ids={"m-no-book"})
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert report.bundles == []
+    assert ingestor.collected_market_ids == ["m-no-book"]
+    assert report.discovery_drop_reason_counts == {"no_usable_book": 1}
+    assert report.discovery_book_probe_attempts == 1
+    assert report.discovery_usable_bundle_shortfall == 1
+
+
+def test_duplicate_markets_from_events_are_probed_once_and_keep_primary_source() -> None:
+    client = _DiscoveryClient(
+        markets=[_market("m-dup", "tok-primary")],
+        events=[{"markets": [_market("m-dup", "tok-event-dup"), _market("m-event", "tok-event")]}],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=2)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-dup", "m-event"]
+    assert ingestor.collected_market_ids == ["m-dup", "m-event"]
+    assert report.discovery_duplicate_market_count == 1
+    assert report.source_by_market_id == {"m-dup": "primary", "m-event": "event"}
+    assert report.discovery_markets_primary_count == 1
+    assert report.discovery_markets_event_count == 1
+
+
+def test_ingest_stops_fetching_and_probing_when_usable_target_is_reached() -> None:
+    client = _DiscoveryClient(
+        markets=[_market("m-target", "tok-target"), _market("m-extra", "tok-extra")],
+        events=[{"markets": [_market("m-event-extra", "tok-event-extra")]}],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    bundles = ingestor.ingest(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in bundles] == ["m-target"]
+    assert client.calls == [("markets", 3)]
+    assert ingestor.collected_market_ids == ["m-target"]
+
+
+def test_target_unmet_emits_shortfall_and_bounded_exhaustion_telemetry() -> None:
+    client = _DiscoveryClient(
+        markets=[_market(f"m-primary-{index}") for index in range(20)],
+        events=[{"markets": [_market(f"m-event-{index}")]} for index in range(20)],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=2)
+
+    assert report.bundles == []
+    assert client.calls == [("markets", 6), ("events", 6)]
+    assert report.discovery_usable_bundle_target == 2
+    assert report.discovery_candidate_budget == 12
+    assert report.discovery_candidate_rows_seen == 12
+    assert report.discovery_drop_reason_counts == {"no_clob_token_ids": 12}
+    assert report.discovery_usable_bundle_shortfall == 2
+    assert report.discovery_budget_exhausted is True
+    assert report.discovery_exhaustion_reason_counts == {"candidate_budget_exhausted": 1}

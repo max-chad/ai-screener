@@ -318,6 +318,14 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert summary["discovery_discovered_total"] == 0
     assert summary["discovery_usable_bundle_total"] == 0
     assert summary["discovery_drop_reason_counts"] == {}
+    assert summary["discovery_usable_bundle_target"] == 0
+    assert summary["discovery_candidate_budget"] == 0
+    assert summary["discovery_candidate_rows_seen"] == 0
+    assert summary["discovery_duplicate_market_count"] == 0
+    assert summary["discovery_book_probe_attempts"] == 0
+    assert summary["discovery_usable_bundle_shortfall"] == 0
+    assert summary["discovery_budget_exhausted"] is False
+    assert summary["discovery_exhaustion_reason_counts"] == {}
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
     assert summary["scan_source_counts"] == {}
 
@@ -347,6 +355,14 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
             discovery_discovered_total=3,
             discovery_usable_bundle_total=2,
             discovery_drop_reason_counts={"no_usable_book": 1},
+            discovery_usable_bundle_target=5,
+            discovery_candidate_budget=15,
+            discovery_candidate_rows_seen=9,
+            discovery_duplicate_market_count=1,
+            discovery_book_probe_attempts=4,
+            discovery_usable_bundle_shortfall=3,
+            discovery_budget_exhausted=True,
+            discovery_exhaustion_reason_counts={"candidate_budget_exhausted": 1},
             scan_family_counts={"spread_dislocation_mean_reversion": 2},
             scan_source_counts={"primary": 1, "event": 1},
         )
@@ -385,12 +401,24 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert summary["discovery_discovered_total"] == 3
     assert summary["discovery_usable_bundle_total"] == 2
     assert summary["discovery_drop_reason_counts"] == {"no_usable_book": 1}
+    assert summary["discovery_usable_bundle_target"] == 5
+    assert summary["discovery_candidate_budget"] == 15
+    assert summary["discovery_candidate_rows_seen"] == 9
+    assert summary["discovery_duplicate_market_count"] == 1
+    assert summary["discovery_book_probe_attempts"] == 4
+    assert summary["discovery_usable_bundle_shortfall"] == 3
+    assert summary["discovery_budget_exhausted"] is True
+    assert summary["discovery_exhaustion_reason_counts"] == {"candidate_budget_exhausted": 1}
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
     assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
 
     artifact_path = config.artifacts_dir / "cycle-43.json"
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["discovery_markets_primary_count"] == 1
+    assert payload["discovery_usable_bundle_target"] == 5
+    assert payload["discovery_candidate_budget"] == 15
+    assert payload["discovery_budget_exhausted"] is True
+    assert payload["discovery_exhaustion_reason_counts"] == {"candidate_budget_exhausted": 1}
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 

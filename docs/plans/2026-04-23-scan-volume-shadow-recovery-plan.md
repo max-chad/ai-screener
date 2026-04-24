@@ -166,6 +166,13 @@ Implementation notes:
 - keep the first pass bounded: no unbounded crawling, no “fetch everything”,
 - if upstream pagination/overfetch semantics are ambiguous, implement a conservative overfetch budget and stop with explicit artifact proof when exhausted.
 
+Landed behavior:
+- `PolymarketIngestor.ingest()` and `ingest_with_report()` now treat `limit` as a usable bundle target, returning at most that many bookable bundles.
+- The ingest path probes primary `/markets` candidates first and only fetches supplemental `/events` candidates when the primary page does not satisfy the usable target.
+- Candidate exploration is bounded to a conservative one-page overfetch budget per source; artifacts report target, budget, rows seen, duplicate count, book probe attempts, shortfall, budget exhaustion, and exhaustion reasons.
+- Event rows without `clob_token_ids`, rows with no usable book, and duplicate market ids do not consume usable target coverage.
+- Scanner and cycle artifacts propagate the new telemetry with safe defaults for monkeypatched scanner tests and legacy report paths.
+
 ### Slice 3 — export shadow counterfactuals without changing live behavior
 
 Add failing tests that prove artifacts report:
