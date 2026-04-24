@@ -477,6 +477,62 @@ def test_executor_blocks_target_adapter_when_default_live_path_is_not_ready() ->
     assert result.reasons == ("target_adapter_submit_unsupported", "target_adapter_reconcile_unsupported")
 
 
+def test_executor_wraps_submitter_overrides_behind_legacy_adapter(monkeypatch) -> None:
+    called = {"legacy_builder": 0, "submit": 0, "reconcile": 0}
+
+    class _FakeAdapter:
+        @property
+        def capabilities(self) -> PolymarketAdapterCapabilities:
+            return PolymarketAdapterCapabilities(submit=True, reconcile=True)
+
+        def submit(self, payload: dict[str, object]) -> dict[str, object]:
+            called["submit"] += 1
+            assert payload["client_order_id"] == "cid-1"
+            return {"order_id": "ord-legacy-override"}
+
+        def reconcile(self, order_id: str) -> dict[str, object]:
+            called["reconcile"] += 1
+            assert order_id == "ord-legacy-override"
+            return {"status": "matched"}
+
+        def cancel(self, order_id: str) -> dict[str, object]:
+            raise AssertionError("unexpected cancel")
+
+        def cancel_all(self) -> dict[str, object]:
+            raise AssertionError("unexpected cancel_all")
+
+        def heartbeat(self) -> dict[str, object]:
+            raise AssertionError("unexpected heartbeat")
+
+    def _fake_build_legacy_adapter(config, *, submitter=None, reconciler=None):
+        called["legacy_builder"] += 1
+        assert submitter is not None
+        assert reconciler is None
+        return _FakeAdapter()
+
+    monkeypatch.setattr("src.live.polymarket_executor.build_legacy_polymarket_adapter", _fake_build_legacy_adapter)
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=lambda payload: {"order_id": "should-not-be-called-directly"},
+    )
+
+    assert result.submitted is True
+    assert result.order_id == "ord-legacy-override"
+    assert result.reconciliation_status == "matched"
+    assert called == {"legacy_builder": 1, "submit": 1, "reconcile": 1}
+
+
 def test_executor_reconciles_submitted_order_status() -> None:
     def _submit(payload: dict[str, object]) -> dict[str, object]:
         return {"order_id": "ord-123"}

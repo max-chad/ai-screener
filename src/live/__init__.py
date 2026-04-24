@@ -19,7 +19,7 @@ from src.live.polymarket_executor import (
     execute_live_order,
 )
 from src.live.polymarket_capability_probe import PolymarketCapabilityReport, probe_polymarket_capabilities
-from src.live.polymarket_legacy_adapter import LegacyPolymarketAdapter
+from src.live.polymarket_legacy_adapter import LegacyPolymarketAdapter, build_legacy_polymarket_adapter
 from src.live.polymarket_target_adapter import TargetPolymarketAdapter
 from src.live.polymarket_submitter import (
     PolymarketSubmitterConfig,
@@ -48,6 +48,7 @@ __all__ = [
     "PolymarketCapabilityReport",
     "probe_polymarket_capabilities",
     "LegacyPolymarketAdapter",
+    "build_legacy_polymarket_adapter",
     "TargetPolymarketAdapter",
     "PolymarketSubmitterConfig",
     "SubmitterRequestError",

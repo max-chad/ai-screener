@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from src.live.polymarket_adapter_protocol import PolymarketAdapterOperationUnsupportedError
-from src.live.polymarket_legacy_adapter import LegacyPolymarketAdapter
+from src.live.polymarket_legacy_adapter import LegacyPolymarketAdapter, build_legacy_polymarket_adapter
 from src.live.polymarket_submitter import PolymarketSubmitterConfig
 
 
@@ -70,6 +70,34 @@ def test_legacy_adapter_delegates_reconcile_via_existing_builder() -> None:
     assert build_calls == {"reconcile": 1}
     assert reconciled_order_ids == ["ord-legacy"]
     assert response == {"status": "open", "address": "0xdef"}
+
+
+def test_build_legacy_polymarket_adapter_wraps_override_callables() -> None:
+    observed = {"submit": [], "reconcile": []}
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        observed["submit"].append(payload)
+        return {"order_id": "ord-override"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        observed["reconcile"].append(order_id)
+        return {"status": "filled"}
+
+    adapter = build_legacy_polymarket_adapter(
+        PolymarketSubmitterConfig(address="0xabc"),
+        submitter=_submit,
+        reconciler=_reconcile,
+    )
+
+    submit_response = adapter.submit({"market_id": "m-1", "client_order_id": "cid-1"})
+    reconcile_response = adapter.reconcile("ord-override")
+
+    assert submit_response == {"order_id": "ord-override"}
+    assert reconcile_response == {"status": "filled"}
+    assert observed == {
+        "submit": [{"market_id": "m-1", "client_order_id": "cid-1"}],
+        "reconcile": ["ord-override"],
+    }
 
 
 @pytest.mark.parametrize(

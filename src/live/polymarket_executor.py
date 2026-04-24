@@ -6,12 +6,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
 from src.live.polymarket_adapter_factory import PolymarketAdapterKind, build_polymarket_adapter
-from src.live.polymarket_submitter import (
-    PolymarketSubmitterConfig,
-    SubmitterRequestError,
-    build_polymarket_reconciler,
-    build_polymarket_submitter,
-)
+from src.live.polymarket_legacy_adapter import build_legacy_polymarket_adapter
+from src.live.polymarket_submitter import PolymarketSubmitterConfig, SubmitterRequestError
 
 ExecutionMode = Literal["paper", "live_canary"]
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
@@ -270,10 +266,15 @@ def execute_live_order(
         )
         if unsupported_reasons:
             return ExecutionResult(submitted=False, status="blocked", reasons=unsupported_reasons)
-        active_submitter = adapter.submit
-        active_reconciler = adapter.reconcile
-    elif active_submitter is None:
-        active_submitter = build_polymarket_submitter(submitter_config)
+    else:
+        adapter = build_legacy_polymarket_adapter(
+            submitter_config,
+            submitter=active_submitter,
+            reconciler=active_reconciler,
+        )
+
+    active_submitter = adapter.submit
+    active_reconciler = adapter.reconcile
 
     payload = {
         "market_id": request.market_id,
@@ -312,8 +313,6 @@ def execute_live_order(
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
     try:
-        if active_reconciler is None:
-            active_reconciler = build_polymarket_reconciler(submitter_config)
         reconcile_payload = active_reconciler(order_id)
     except Exception as exc:
         _guard_register(

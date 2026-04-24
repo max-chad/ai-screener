@@ -41,7 +41,8 @@ The first substrate seam increment is now landed on the branch:
 - executor defaults through an explicit adapter factory,
 - `legacy` remains the only default operational mode,
 - `target` exists as a protocol-valid spike that fails closed,
-- and adapter selection is now a real runtime concept instead of a docs-only future idea.
+- adapter selection is now a real runtime concept instead of a docs-only future idea,
+- and legacy submitter/reconciler override paths are now wrapped through a legacy adapter instead of bypassing the seam inside `execute_live_order()`.
 
 That is still **not** post-cutover readiness. It just means future migration/lifecycle work can target the adapter seam directly.
 

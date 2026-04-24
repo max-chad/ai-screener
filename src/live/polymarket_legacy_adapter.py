@@ -19,6 +19,14 @@ from src.live.polymarket_submitter import (
 SubmitterBuilder = Callable[[PolymarketSubmitterConfig], Submitter]
 ReconcilerBuilder = Callable[[PolymarketSubmitterConfig], Reconciler]
 
+
+def _constant_submitter_builder(submitter: Submitter) -> SubmitterBuilder:
+    return lambda _config: submitter
+
+
+def _constant_reconciler_builder(reconciler: Reconciler) -> ReconcilerBuilder:
+    return lambda _config: reconciler
+
 LEGACY_POLYMARKET_ADAPTER_CAPABILITIES = PolymarketAdapterCapabilities(
     submit=True,
     reconcile=True,
@@ -66,7 +74,31 @@ class LegacyPolymarketAdapter:
         return PolymarketAdapterOperationUnsupportedError(operation, adapter_name="legacy")
 
 
+def build_legacy_polymarket_adapter(
+    config: PolymarketSubmitterConfig,
+    *,
+    submitter: Submitter | None = None,
+    reconciler: Reconciler | None = None,
+    submitter_builder: SubmitterBuilder | None = None,
+    reconciler_builder: ReconcilerBuilder | None = None,
+) -> LegacyPolymarketAdapter:
+    resolved_submitter_builder = submitter_builder
+    if resolved_submitter_builder is None:
+        resolved_submitter_builder = _constant_submitter_builder(submitter) if submitter is not None else build_polymarket_submitter
+
+    resolved_reconciler_builder = reconciler_builder
+    if resolved_reconciler_builder is None:
+        resolved_reconciler_builder = _constant_reconciler_builder(reconciler) if reconciler is not None else build_polymarket_reconciler
+
+    return LegacyPolymarketAdapter(
+        config=config,
+        submitter_builder=resolved_submitter_builder,
+        reconciler_builder=resolved_reconciler_builder,
+    )
+
+
 __all__ = [
     "LEGACY_POLYMARKET_ADAPTER_CAPABILITIES",
     "LegacyPolymarketAdapter",
+    "build_legacy_polymarket_adapter",
 ]

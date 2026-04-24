@@ -173,6 +173,7 @@ The branch now has a concrete first Phase A1 execution seam:
 - `src/live/polymarket_adapter_factory.py` selects `legacy` vs `target` adapters explicitly.
 - `src/live/polymarket_target_adapter.py` exists as a protocol-compliant but fail-closed spike.
 - `src/live/polymarket_executor.py` defaults through the adapter factory when submitter/reconciler injections are not provided.
+- explicit submitter/reconciler override paths are now wrapped by `build_legacy_polymarket_adapter(...)`, so executor runtime still crosses the adapter boundary even in test override mode.
 - Default runtime behavior remains on `legacy`; opt-in `target` mode blocks with explicit `target_adapter_*_unsupported` reasons.
 
 This does **not** make the repo target-ready yet. It only means the runtime now crosses the migration seam by default instead of hard-coding direct submitter/reconciler builders as the sole path.
