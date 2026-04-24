@@ -2495,6 +2495,70 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
     assert captured_configs[0].l1_private_key == "0xabc123"
     assert captured_configs[0].chain_id == 137
     assert captured_configs[0].signature_type == 2
+    assert captured_configs[0].enable_target_adapter_runtime is False
+
+
+def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monkeypatch) -> None:
+    captured_configs = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+        )
+
+    def _fake_runtime_gate(request, config):
+        return SimpleNamespace(allowed=True, reasons=())
+
+    def _fake_execute(request, *, config, guard_state, force_block):
+        captured_configs.append(config)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.evaluate_live_order", _fake_runtime_gate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=52,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+        polymarket_adapter_kind="target",
+        enable_target_adapter_runtime=True,
+        polymarket_api_key="api-k",
+        polymarket_private_key="pk-k",
+        polymarket_passphrase="pass-k",
+        polymarket_address="0x1111111111111111111111111111111111111111",
+        polymarket_l1_private_key="0xabc123",
+    )
+
+    run_single_cycle(config)
+
+    assert len(captured_configs) == 1
+    assert captured_configs[0].adapter_kind == "target"
+    assert captured_configs[0].enable_target_adapter_runtime is True
 
 
 def test_run_single_cycle_wires_auto_calibration_and_runtime_metrics(tmp_path, monkeypatch) -> None:
@@ -3091,11 +3155,21 @@ def test_load_config_from_env_defaults_signature_type_for_proxy_funder(monkeypat
     assert config.polymarket_signature_type == 2
 
 
+def test_load_config_from_env_parses_target_adapter_runtime_opt_in(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME", "true")
+
+    config = load_config_from_env()
+
+    assert config.enable_target_adapter_runtime is True
+
+
 def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_path) -> None:
     base = CycleRunnerConfig(
         storage_dir=tmp_path / "storage",
         artifacts_dir=tmp_path / "artifacts",
         semantic_shadow_enabled=True,
+        polymarket_adapter_kind="target",
+        enable_target_adapter_runtime=True,
         polymarket_api_key="api-k",
         polymarket_private_key="pk-k",
         polymarket_passphrase="pass-k",
@@ -3123,6 +3197,8 @@ def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_
     config = apply_cli_overrides(base, args)
 
     assert config.semantic_shadow_enabled is True
+    assert config.polymarket_adapter_kind == "target"
+    assert config.enable_target_adapter_runtime is True
     assert config.polymarket_api_key == "api-k"
     assert config.polymarket_private_key == "pk-k"
     assert config.polymarket_passphrase == "pass-k"

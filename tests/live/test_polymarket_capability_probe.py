@@ -186,8 +186,8 @@ def test_probe_reports_current_repo_legacy_touchpoints_when_sdk_imports_are_avai
     assert report.readiness.legacy_transport_active is True
     assert report.readiness.legacy_transport_isolated is True
     assert report.readiness.target_adapter_present is True
-    assert report.readiness.target_submit_supported is False
-    assert report.readiness.target_reconcile_supported is False
+    assert report.readiness.target_submit_supported is True
+    assert report.readiness.target_reconcile_supported is True
     assert report.readiness.target_cancel_supported is False
     assert report.readiness.target_cancel_all_supported is False
     assert report.readiness.target_heartbeat_supported is False
@@ -197,8 +197,9 @@ def test_probe_reports_current_repo_legacy_touchpoints_when_sdk_imports_are_avai
     assert {
         "compatibility_mode_legacy_only",
         "legacy_transport_active",
-        "target_adapter_submit_unsupported",
-        "target_adapter_reconcile_unsupported",
+        "target_adapter_cancel_unsupported",
+        "target_adapter_cancel_all_unsupported",
+        "target_adapter_heartbeat_unsupported",
         "lifecycle_substrate_missing",
     }.issubset(set(report.readiness.blockers))
 

@@ -36,15 +36,15 @@ That means the next frontier is no longer “tell the truth about current batch/
 
 ## Phase A1 checkpoint on PR #15
 
-Three bounded substrate seam increments are now landed on the branch:
+Four bounded substrate seam increments are now landed on the branch:
 
 - executor defaults through an explicit adapter factory,
 - `legacy` remains the only default operational mode,
-- `target` exists as a protocol-valid spike that fails closed,
-- adapter selection is now a real runtime concept instead of a docs-only future idea,
+- `target` exists as a protocol-valid seam instead of a docs-only future idea,
 - legacy submitter/reconciler override paths are wrapped through a legacy adapter instead of bypassing the seam inside `execute_live_order()`,
 - the legacy manual REST/auth/signing contract now lives in `src/live/polymarket_legacy_transport.py` instead of being owned inline by `polymarket_submitter.py`,
-- and the capability probe now separates compatibility mode from substrate readiness, so it can report `mode=legacy_only` while also showing `readiness.stage=bounded_target`, active legacy transport, unsupported target operations, and missing lifecycle substrate.
+- the capability probe separates compatibility mode from substrate readiness,
+- and bounded target submit/reconcile now exists through the SDK client path behind an explicit runtime opt-in, while cancel/cancel_all/heartbeat and lifecycle substrate remain blocking gaps.
 
 That is still **not** post-cutover readiness. It means future migration/lifecycle work can target the adapter seam directly, while the probe now explains the remaining blockers without pretending the migration is further along than it is.
 
@@ -137,6 +137,8 @@ These are the appendix theses that materially sharpen the roadmap beyond the fir
 1. Make the runtime contract explicit: no heartbeat/user-WS/open-order ledger means no trustworthy resting-order mode.
 2. If the current runtime remains batch/live-canary, maker/resting behavior should stay blocked, unsupported, or clearly degraded-to-nonresting semantics.
 3. Prevent future “we added heartbeat later” regressions from silently creating duplicate-order exposure without dedupe/cancel discipline.
+
+**Checkpoint:** bounded target-adapter submit/reconcile support can exist behind an explicit runtime opt-in, but that does not relax the resting-order fail-closed contract until lifecycle infrastructure exists.
 
 ### A0.3 — cross-path fee realism rollout
 

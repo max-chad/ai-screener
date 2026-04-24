@@ -474,7 +474,7 @@ def test_executor_blocks_target_adapter_when_default_live_path_is_not_ready() ->
 
     assert result.submitted is False
     assert result.status == "blocked"
-    assert result.reasons == ("target_adapter_submit_unsupported", "target_adapter_reconcile_unsupported")
+    assert result.reasons == ("target_adapter_runtime_not_ready",)
 
 
 def test_executor_wraps_submitter_overrides_behind_legacy_adapter(monkeypatch) -> None:

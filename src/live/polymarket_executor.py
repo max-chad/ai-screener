@@ -29,6 +29,7 @@ _PRE_SUBMIT_BLOCK_KINDS = {
     "signer_address_mismatch",
     "client_dependency_missing",
     "resting_order_mode_unsupported",
+    "target_adapter_runtime_not_ready",
 }
 
 
@@ -40,6 +41,7 @@ class PolymarketExecutionConfig:
     require_resting_order_lifecycle_readiness: bool = False
     resting_order_lifecycle_ready: bool = False
     adapter_kind: PolymarketAdapterKind = "legacy"
+    enable_target_adapter_runtime: bool = False
     api_key: str = ""
     private_key: str = ""
     passphrase: str = ""
@@ -153,6 +155,7 @@ def _build_submitter_config(config: PolymarketExecutionConfig) -> PolymarketSubm
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
         require_resting_order_lifecycle_readiness=config.require_resting_order_lifecycle_readiness,
         resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
+        enable_target_adapter_runtime=config.enable_target_adapter_runtime,
         fallback_taker_fee_bps=max(0.0, float(config.fallback_taker_fee_bps)),
     )
 

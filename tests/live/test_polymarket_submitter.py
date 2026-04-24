@@ -12,6 +12,8 @@ from src.live.polymarket_submitter import (
     SubmitterRequestError,
     build_polymarket_reconciler,
     build_polymarket_submitter,
+    build_target_polymarket_reconciler,
+    build_target_polymarket_submitter,
 )
 
 SIGNER_ADDRESS = "0x1111111111111111111111111111111111111111"
@@ -382,7 +384,163 @@ def test_build_polymarket_reconciler_delegates_requester_path_through_legacy_tra
     assert response == {"status": "open"}
     assert observed["requester"] is _requester
     assert observed["order_id"] == "ord-123"
-    assert isinstance(observed["config"], object)
+
+
+def test_build_target_polymarket_submitter_blocks_without_runtime_opt_in() -> None:
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_target_polymarket_submitter(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=SIGNER_ADDRESS,
+                l1_private_key=L1_PRIVATE_KEY,
+                client_factory=lambda _config: SimpleNamespace(),
+            )
+        )
+
+    assert excinfo.value.kind == "target_adapter_runtime_not_ready"
+
+
+
+def test_build_target_polymarket_submitter_uses_sdk_post_order_without_legacy_transport(monkeypatch) -> None:
+    calls: list[tuple[str, object]] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            calls.append(("create_order", order_args))
+            return {"signed": order_args}
+
+        def post_order(self, order, orderType=None, post_only: bool = False) -> dict[str, str]:
+            calls.append(("post_order", {"order": order, "orderType": orderType, "post_only": post_only}))
+            return {"order_id": "ord-target-sdk"}
+
+        def get_order(self, order_id: str) -> dict[str, str]:
+            return {"status": "open"}
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected transport call {method} {url}")
+
+    monkeypatch.setattr(
+        polymarket_submitter,
+        "submit_order_via_legacy_rest",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("legacy transport should not be used")),
+        raising=False,
+    )
+
+    submitter = build_target_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            client_factory=lambda _config: _FakeClient(),
+            enable_target_adapter_runtime=True,
+        )
+    )
+
+    response = submitter(_payload())
+
+    assert response == {"order_id": "ord-target-sdk"}
+    assert calls == [
+        (
+            "create_order",
+            {
+                "token_id": "tok-1",
+                "price": 0.5,
+                "size": 4.0,
+                "side": "BUY",
+                "nonce": calls[0][1]["nonce"],
+            },
+        ),
+        (
+            "post_order",
+            {
+                "order": {"signed": calls[0][1]},
+                "orderType": "GTC",
+                "post_only": False,
+            },
+        ),
+    ]
+
+
+def test_build_target_polymarket_reconciler_blocks_without_runtime_opt_in() -> None:
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        build_target_polymarket_reconciler(
+            PolymarketSubmitterConfig(
+                api_key="api-k",
+                private_key="api-secret",
+                passphrase="pass-k",
+                address=SIGNER_ADDRESS,
+                l1_private_key=L1_PRIVATE_KEY,
+                client_factory=lambda _config: SimpleNamespace(),
+            )
+        )
+
+    assert excinfo.value.kind == "target_adapter_runtime_not_ready"
+
+
+
+def test_build_target_polymarket_reconciler_uses_sdk_get_order_without_legacy_transport(monkeypatch) -> None:
+    calls: list[str] = []
+
+    class _FakeClient:
+        def get_midpoint(self, token_id: str) -> dict[str, float]:
+            return {"mid": 0.5}
+
+        def get_balance_allowance(self, params=None) -> dict[str, object]:
+            return {"balance": "10000000", "allowances": {}}
+
+        def get_order_book(self, token_id: str) -> dict[str, object]:
+            return {"min_order_size": "1", "tick_size": "0.001"}
+
+        def create_order(self, order_args, options=None):
+            return order_args
+
+        def post_order(self, order, orderType=None, post_only: bool = False) -> dict[str, str]:
+            return {"order_id": "ord-target-sdk"}
+
+        def get_order(self, order_id: str) -> dict[str, str]:
+            calls.append(order_id)
+            return {"status": "filled"}
+
+    monkeypatch.setattr(
+        polymarket_submitter,
+        "reconcile_order_via_legacy_rest",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("legacy transport should not be used")),
+        raising=False,
+    )
+
+    reconciler = build_target_polymarket_reconciler(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            requester=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("requester path should not be used")),
+            client_factory=lambda _config: _FakeClient(),
+            enable_target_adapter_runtime=True,
+        )
+    )
+
+    response = reconciler("ord-123")
+
+    assert response == {"status": "filled"}
+    assert calls == ["ord-123"]
 
 
 

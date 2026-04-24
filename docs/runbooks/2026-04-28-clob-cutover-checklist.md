@@ -22,6 +22,7 @@ As of PR `#15`:
 - migration seam exists:
   - `src/live/polymarket_adapter_protocol.py`
   - `src/live/polymarket_legacy_adapter.py`
+- bounded target submit/reconcile exists through the SDK client path, but `AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true` is required before the runtime can use it.
 - legacy submitter path still exists and still uses manual auth/signing under the hood.
 - real `live_canary` submit is intentionally blocked with `resting_order_mode_unsupported` until heartbeat, user WS, open-order ledger, and cancel/replace discipline exist.
 
@@ -39,13 +40,13 @@ Run:
 Must confirm:
 - whether runtime still reports `legacy_only`, `dual_ready`, or `target_ready`
 - whether manual REST signing is still present in the live submit path
-- whether target adapter work is still incomplete
+- whether the remaining target blockers are lifecycle-only (`cancel`, `cancel_all`, `heartbeat`, order manager) rather than missing submit/reconcile support
 
 ### 2) Treat `legacy_only` as a blocker for post-cutover real trading
 If the probe still says `legacy_only`:
 - do **not** enable real submit,
 - keep `AI_SCREENER_EXECUTOR_DRY_RUN=true`,
-- treat post-cutover live trading as blocked until the target adapter path exists and is verified.
+- treat post-cutover live trading as blocked until the legacy transport is retired and the remaining lifecycle blockers are verified away.
 
 ### 3) Confirm no operator is relying on surviving open orders
 Because the cutover is expected to wipe open orders:

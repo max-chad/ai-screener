@@ -179,20 +179,21 @@ Create a non-default target adapter that is allowed to be feature-incomplete at 
 - `src/live/polymarket_target_adapter.py` exists as a protocol-compliant fail-closed spike.
 - `src/live/polymarket_adapter_factory.py` makes `legacy` vs `target` selection explicit in runtime.
 
-## Checkpoint after PR #15 readiness-report increment
+## Checkpoint after PR #15 bounded target submit/reconcile increment
 
-The branch now has a concrete third Phase A1 substrate increment:
+The branch now has a concrete fourth Phase A1 substrate increment:
 
 - `src/live/polymarket_adapter_factory.py` selects `legacy` vs `target` adapters explicitly.
-- `src/live/polymarket_target_adapter.py` exists as a protocol-compliant but fail-closed spike.
+- `src/live/polymarket_target_adapter.py` now exposes bounded `submit` / `reconcile` support while keeping `cancel`, `cancel_all`, and `heartbeat` unsupported.
 - `src/live/polymarket_executor.py` defaults through the adapter factory when submitter/reconciler injections are not provided.
 - explicit submitter/reconciler override paths are wrapped by `build_legacy_polymarket_adapter(...)`, so executor runtime still crosses the adapter boundary even in test override mode.
-- `src/live/polymarket_legacy_transport.py` now owns the legacy manual REST/auth/signing contract (`POLY_*` headers, signed body serialization, `POST /order`, requester-based `GET /orders/{id}`).
-- `src/live/polymarket_submitter.py` now focuses on payload normalization, client usage, and fail-closed error mapping instead of inlining the legacy transport contract.
-- `src/live/polymarket_capability_probe.py` now separates compatibility mode from a nested readiness report, so the repo can honestly say `mode=legacy_only` while also showing `readiness.stage=bounded_target`, active legacy transport, unsupported target operations, and missing lifecycle substrate.
-- Default runtime behavior remains on `legacy`; opt-in `target` mode blocks with explicit `target_adapter_*_unsupported` reasons.
+- `src/live/polymarket_legacy_transport.py` owns the legacy manual REST/auth/signing contract (`POLY_*` headers, signed body serialization, `POST /order`, requester-based `GET /orders/{id}`).
+- `src/live/polymarket_submitter.py` now contains two bounded submission paths: the legacy manual transport path and a target SDK path that uses `client.create_order(...)`, `client.post_order(...)`, and `client.get_order(...)`.
+- the bounded target SDK path stays fail-closed by default behind `AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true`; that opt-in is not a readiness signal.
+- `src/live/polymarket_capability_probe.py` now shows that submit/reconcile are no longer generic target unsupported blockers, while cancel/cancel_all/heartbeat and lifecycle substrate still block operational readiness.
+- Default runtime behavior remains on `legacy`; real live submit still fails closed on `resting_order_mode_unsupported` until lifecycle substrate exists.
 
-This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, and the capability surface now explains the remaining blockers without theater.
+This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, bounded target submit/reconcile exists, and the remaining blockers are now the lifecycle substrate plus legacy-transport retirement rather than a total absence of target submit/reconcile code.
 
 ## Validation
 
@@ -203,7 +204,7 @@ Repo policy:
 - `git diff --check`
 
 Targeted checks for this audit/design slice:
-- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/live/test_polymarket_legacy_transport.py tests/live/test_polymarket_submitter.py tests/live/test_polymarket_capability_probe.py tests/live/test_polymarket_legacy_adapter.py tests/live/test_polymarket_executor.py`
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/live/test_polymarket_legacy_transport.py tests/live/test_polymarket_submitter.py tests/live/test_polymarket_target_adapter.py tests/live/test_polymarket_capability_probe.py tests/live/test_polymarket_legacy_adapter.py tests/live/test_polymarket_executor.py tests/test_run_cycle.py`
 - optional live probe script run in non-trading mode
 
 ## Success criteria
@@ -224,6 +225,6 @@ Stop and report if any of these is true:
 ## Immediate next execution order
 
 1. Keep `docs/runbooks/2026-04-28-clob-cutover-checklist.md` current so the dated migration window is handled operationally, not only architecturally.
-2. Add the next bounded target-adapter implementation slice so readiness blockers can shrink from `target_adapter_*_unsupported` to concrete supported operations without loosening fail-closed behavior.
+2. The bounded target-adapter submit/reconcile slice now exists behind an explicit runtime opt-in, so submit/reconcile no longer need to stay in the generic `target_adapter_*_unsupported` bucket.
 3. After target transport work exists, move on to lifecycle substrate (cancel/cancel-all/heartbeat/user-channel/order ledger) instead of treating submit/reconcile alone as live readiness.
 4. Only treat the probe as operationally ready once compatibility mode, target capabilities, and lifecycle substrate all converge together.

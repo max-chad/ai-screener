@@ -82,6 +82,7 @@ class CycleRunnerConfig:
     executor_dry_run: bool = True
     resting_order_lifecycle_ready: bool = False
     polymarket_adapter_kind: str = "legacy"
+    enable_target_adapter_runtime: bool = False
     executor_error_burst_limit: int = 3
     executor_error_cooldown_seconds: float = 60.0
     executor_force_block: bool = False
@@ -300,6 +301,10 @@ def load_config_from_env() -> CycleRunnerConfig:
         execution_mode=str(os.getenv("AI_SCREENER_EXECUTION_MODE", "paper") or "paper").strip(),
         executor_dry_run=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True),
         polymarket_adapter_kind=str(os.getenv("AI_SCREENER_POLYMARKET_ADAPTER_KIND", "legacy") or "legacy").strip().lower(),
+        enable_target_adapter_runtime=_parse_bool(
+            os.getenv("AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME"),
+            False,
+        ),
         executor_error_burst_limit=_int_env("AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT", 3),
         executor_error_cooldown_seconds=_float_env("AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS", 60.0),
         executor_force_block=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_FORCE_BLOCK"), False),
@@ -973,6 +978,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         require_resting_order_lifecycle_readiness=real_submit_mode,
         resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
         adapter_kind=config.polymarket_adapter_kind if config.polymarket_adapter_kind in {"legacy", "target"} else "legacy",
+        enable_target_adapter_runtime=config.enable_target_adapter_runtime,
         api_key=config.polymarket_api_key,
         private_key=config.polymarket_private_key,
         passphrase=config.polymarket_passphrase,
@@ -2523,6 +2529,8 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         execution_mode=args.execution_mode or base.execution_mode,
         executor_dry_run=False if args.executor_no_dry_run else base.executor_dry_run,
         resting_order_lifecycle_ready=base.resting_order_lifecycle_ready,
+        polymarket_adapter_kind=base.polymarket_adapter_kind,
+        enable_target_adapter_runtime=base.enable_target_adapter_runtime,
         executor_error_burst_limit=base.executor_error_burst_limit,
         executor_error_cooldown_seconds=base.executor_error_cooldown_seconds,
         executor_force_block=base.executor_force_block,

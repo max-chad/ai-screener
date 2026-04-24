@@ -20,8 +20,8 @@ def test_factory_builds_target_adapter_when_selected() -> None:
     adapter = build_polymarket_adapter(config=PolymarketSubmitterConfig(), adapter_kind="target")
 
     assert isinstance(adapter, TargetPolymarketAdapter)
-    assert adapter.capabilities.submit is False
-    assert adapter.capabilities.reconcile is False
+    assert adapter.capabilities.submit is True
+    assert adapter.capabilities.reconcile is True
 
 
 def test_factory_rejects_unknown_adapter_kind() -> None:
