@@ -179,9 +179,9 @@ Create a non-default target adapter that is allowed to be feature-incomplete at 
 - `src/live/polymarket_target_adapter.py` exists as a protocol-compliant fail-closed spike.
 - `src/live/polymarket_adapter_factory.py` makes `legacy` vs `target` selection explicit in runtime.
 
-## Checkpoint after PR #15 transport isolation increment
+## Checkpoint after PR #15 readiness-report increment
 
-The branch now has a concrete second Phase A1 substrate increment:
+The branch now has a concrete third Phase A1 substrate increment:
 
 - `src/live/polymarket_adapter_factory.py` selects `legacy` vs `target` adapters explicitly.
 - `src/live/polymarket_target_adapter.py` exists as a protocol-compliant but fail-closed spike.
@@ -189,10 +189,10 @@ The branch now has a concrete second Phase A1 substrate increment:
 - explicit submitter/reconciler override paths are wrapped by `build_legacy_polymarket_adapter(...)`, so executor runtime still crosses the adapter boundary even in test override mode.
 - `src/live/polymarket_legacy_transport.py` now owns the legacy manual REST/auth/signing contract (`POLY_*` headers, signed body serialization, `POST /order`, requester-based `GET /orders/{id}`).
 - `src/live/polymarket_submitter.py` now focuses on payload normalization, client usage, and fail-closed error mapping instead of inlining the legacy transport contract.
-- `src/live/polymarket_capability_probe.py` still reports `legacy_only` because manual transport markers remain present in the repo, just in the dedicated legacy transport module.
+- `src/live/polymarket_capability_probe.py` now separates compatibility mode from a nested readiness report, so the repo can honestly say `mode=legacy_only` while also showing `readiness.stage=bounded_target`, active legacy transport, unsupported target operations, and missing lifecycle substrate.
 - Default runtime behavior remains on `legacy`; opt-in `target` mode blocks with explicit `target_adapter_*_unsupported` reasons.
 
-This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default **and** the legacy transport contract is no longer owned inline by `polymarket_submitter.py`.
+This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, and the capability surface now explains the remaining blockers without theater.
 
 ## Validation
 
@@ -223,7 +223,7 @@ Stop and report if any of these is true:
 
 ## Immediate next execution order
 
-1. Extend the capability probe from seam-detection into a more explicit readiness report (`legacy_only` vs transport-isolated legacy vs bounded target readiness) without overstating operational readiness.
-2. Keep `docs/runbooks/2026-04-28-clob-cutover-checklist.md` current so the dated migration window is handled operationally, not only architecturally.
-3. Add the next bounded target-adapter implementation slice only after the legacy transport boundary stays stable under tests.
-4. After target transport work exists, move on to lifecycle substrate (cancel/cancel-all/heartbeat/user-channel/order ledger) instead of treating submit/reconcile alone as live readiness.
+1. Keep `docs/runbooks/2026-04-28-clob-cutover-checklist.md` current so the dated migration window is handled operationally, not only architecturally.
+2. Add the next bounded target-adapter implementation slice so readiness blockers can shrink from `target_adapter_*_unsupported` to concrete supported operations without loosening fail-closed behavior.
+3. After target transport work exists, move on to lifecycle substrate (cancel/cancel-all/heartbeat/user-channel/order ledger) instead of treating submit/reconcile alone as live readiness.
+4. Only treat the probe as operationally ready once compatibility mode, target capabilities, and lifecycle substrate all converge together.

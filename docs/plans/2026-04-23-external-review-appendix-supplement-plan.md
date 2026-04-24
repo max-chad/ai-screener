@@ -36,16 +36,17 @@ That means the next frontier is no longer “tell the truth about current batch/
 
 ## Phase A1 checkpoint on PR #15
 
-Two bounded substrate seam increments are now landed on the branch:
+Three bounded substrate seam increments are now landed on the branch:
 
 - executor defaults through an explicit adapter factory,
 - `legacy` remains the only default operational mode,
 - `target` exists as a protocol-valid spike that fails closed,
 - adapter selection is now a real runtime concept instead of a docs-only future idea,
 - legacy submitter/reconciler override paths are wrapped through a legacy adapter instead of bypassing the seam inside `execute_live_order()`,
-- and the legacy manual REST/auth/signing contract now lives in `src/live/polymarket_legacy_transport.py` instead of being owned inline by `polymarket_submitter.py`.
+- the legacy manual REST/auth/signing contract now lives in `src/live/polymarket_legacy_transport.py` instead of being owned inline by `polymarket_submitter.py`,
+- and the capability probe now separates compatibility mode from substrate readiness, so it can report `mode=legacy_only` while also showing `readiness.stage=bounded_target`, active legacy transport, unsupported target operations, and missing lifecycle substrate.
 
-That is still **not** post-cutover readiness. It means future migration/lifecycle work can target the adapter seam directly, while the capability probe still truthfully reports the repo as `legacy_only` because the dedicated legacy transport module remains in place.
+That is still **not** post-cutover readiness. It means future migration/lifecycle work can target the adapter seam directly, while the probe now explains the remaining blockers without pretending the migration is further along than it is.
 
 ## Source material
 

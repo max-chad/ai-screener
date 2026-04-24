@@ -27,6 +27,11 @@ def _write_repo_fixture(
     dependency_spec: str,
     submitter_source: str,
     legacy_transport_source: str | None = None,
+    adapter_protocol_source: str | None = None,
+    adapter_factory_source: str | None = None,
+    legacy_adapter_source: str | None = None,
+    target_adapter_source: str | None = None,
+    order_manager_source: str | None = None,
 ) -> None:
     (repo_root / "src/live").mkdir(parents=True)
     (repo_root / "pyproject.toml").write_text(
@@ -47,6 +52,31 @@ def _write_repo_fixture(
     if legacy_transport_source is not None:
         (repo_root / "src/live/polymarket_legacy_transport.py").write_text(
             legacy_transport_source,
+            encoding="utf-8",
+        )
+    if adapter_protocol_source is not None:
+        (repo_root / "src/live/polymarket_adapter_protocol.py").write_text(
+            adapter_protocol_source,
+            encoding="utf-8",
+        )
+    if adapter_factory_source is not None:
+        (repo_root / "src/live/polymarket_adapter_factory.py").write_text(
+            adapter_factory_source,
+            encoding="utf-8",
+        )
+    if legacy_adapter_source is not None:
+        (repo_root / "src/live/polymarket_legacy_adapter.py").write_text(
+            legacy_adapter_source,
+            encoding="utf-8",
+        )
+    if target_adapter_source is not None:
+        (repo_root / "src/live/polymarket_target_adapter.py").write_text(
+            target_adapter_source,
+            encoding="utf-8",
+        )
+    if order_manager_source is not None:
+        (repo_root / "src/live/order_manager.py").write_text(
+            order_manager_source,
             encoding="utf-8",
         )
 
@@ -87,6 +117,60 @@ def build_polymarket_submitter(config):
 """
 
 
+def _adapter_protocol_source() -> str:
+    return """
+class PolymarketAdapterProtocol:
+    pass
+"""
+
+
+def _adapter_factory_source() -> str:
+    return """
+def build_polymarket_adapter(config, *, adapter_kind="legacy"):
+    return {"adapter_kind": adapter_kind}
+"""
+
+
+def _legacy_adapter_source() -> str:
+    return """
+LEGACY_POLYMARKET_ADAPTER_CAPABILITIES = PolymarketAdapterCapabilities(
+    submit=True,
+    reconcile=True,
+    cancel=False,
+    cancel_all=False,
+    heartbeat=False,
+)
+
+
+class LegacyPolymarketAdapter:
+    pass
+"""
+
+
+def _target_adapter_source(
+    *,
+    submit: bool = False,
+    reconcile: bool = False,
+    cancel: bool = False,
+    cancel_all: bool = False,
+    heartbeat: bool = False,
+) -> str:
+    return f"""
+TARGET_POLYMARKET_ADAPTER_CAPABILITIES = PolymarketAdapterCapabilities(
+    submit={submit},
+    reconcile={reconcile},
+    cancel={cancel},
+    cancel_all={cancel_all},
+    heartbeat={heartbeat},
+)
+
+
+class TargetPolymarketAdapter:
+    pass
+"""
+
+
+
 def test_probe_reports_current_repo_legacy_touchpoints_when_sdk_imports_are_available() -> None:
     report = probe_polymarket_capabilities(REPO_ROOT, importer=_importer_for(set(_SDK_MODULES)))
 
@@ -97,6 +181,26 @@ def test_probe_reports_current_repo_legacy_touchpoints_when_sdk_imports_are_avai
     assert report.manual_rest_signing_in_legacy_transport is True
     assert report.legacy_dependency_pin_present is True
     assert report.mode == "legacy_only"
+    assert report.readiness.stage == "bounded_target"
+    assert report.readiness.adapter_seam_present is True
+    assert report.readiness.legacy_transport_active is True
+    assert report.readiness.legacy_transport_isolated is True
+    assert report.readiness.target_adapter_present is True
+    assert report.readiness.target_submit_supported is False
+    assert report.readiness.target_reconcile_supported is False
+    assert report.readiness.target_cancel_supported is False
+    assert report.readiness.target_cancel_all_supported is False
+    assert report.readiness.target_heartbeat_supported is False
+    assert report.readiness.order_manager_present is False
+    assert report.readiness.lifecycle_substrate_ready is False
+    assert report.readiness.operationally_ready is False
+    assert {
+        "compatibility_mode_legacy_only",
+        "legacy_transport_active",
+        "target_adapter_submit_unsupported",
+        "target_adapter_reconcile_unsupported",
+        "lifecycle_substrate_missing",
+    }.issubset(set(report.readiness.blockers))
 
 
 def test_probe_reports_missing_sdk_imports_without_requiring_real_sdk_install() -> None:
@@ -143,3 +247,83 @@ def test_probe_reports_dual_ready_for_mixed_transition_state(tmp_path: Path) -> 
     assert report.manual_rest_signing_in_legacy_transport is True
     assert report.legacy_dependency_pin_present is False
     assert report.mode == "dual_ready"
+
+
+
+def test_probe_reports_transport_isolated_legacy_when_target_adapter_is_absent(tmp_path: Path) -> None:
+    _write_repo_fixture(
+        tmp_path,
+        dependency_spec="py-clob-client>=0.34.6,<0.35",
+        submitter_source=_target_submitter_source(),
+        legacy_transport_source=_legacy_transport_source(),
+        adapter_protocol_source=_adapter_protocol_source(),
+        adapter_factory_source=_adapter_factory_source(),
+        legacy_adapter_source=_legacy_adapter_source(),
+    )
+
+    report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
+
+    assert report.mode == "legacy_only"
+    assert report.readiness.stage == "transport_isolated_legacy"
+    assert report.readiness.adapter_seam_present is True
+    assert report.readiness.legacy_transport_active is True
+    assert report.readiness.legacy_transport_isolated is True
+    assert report.readiness.target_adapter_present is False
+    assert report.readiness.operationally_ready is False
+    assert {
+        "compatibility_mode_legacy_only",
+        "legacy_transport_active",
+        "target_adapter_missing",
+    }.issubset(set(report.readiness.blockers))
+
+
+
+def test_probe_reports_legacy_only_when_adapter_seam_is_absent(tmp_path: Path) -> None:
+    _write_repo_fixture(
+        tmp_path,
+        dependency_spec="py-clob-client>=0.34.6,<0.35",
+        submitter_source=_target_submitter_source(),
+        legacy_transport_source=_legacy_transport_source(),
+    )
+
+    report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
+
+    assert report.mode == "legacy_only"
+    assert report.readiness.stage == "legacy_only"
+    assert report.readiness.adapter_seam_present is False
+    assert report.readiness.target_adapter_present is False
+    assert report.readiness.operationally_ready is False
+
+
+
+def test_probe_reports_target_compatibility_without_operational_readiness_when_lifecycle_is_missing(tmp_path: Path) -> None:
+    _write_repo_fixture(
+        tmp_path,
+        dependency_spec="py-clob-client>=0.35",
+        submitter_source=_target_submitter_source(),
+        adapter_protocol_source=_adapter_protocol_source(),
+        adapter_factory_source=_adapter_factory_source(),
+        legacy_adapter_source=_legacy_adapter_source(),
+        target_adapter_source=_target_adapter_source(submit=True, reconcile=True),
+    )
+
+    report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
+
+    assert report.mode == "target_ready"
+    assert report.readiness.stage == "bounded_target"
+    assert report.readiness.target_adapter_present is True
+    assert report.readiness.target_submit_supported is True
+    assert report.readiness.target_reconcile_supported is True
+    assert report.readiness.target_cancel_supported is False
+    assert report.readiness.target_cancel_all_supported is False
+    assert report.readiness.target_heartbeat_supported is False
+    assert report.readiness.order_manager_present is False
+    assert report.readiness.lifecycle_substrate_ready is False
+    assert report.readiness.operationally_ready is False
+    assert {
+        "target_adapter_cancel_unsupported",
+        "target_adapter_cancel_all_unsupported",
+        "target_adapter_heartbeat_unsupported",
+        "order_manager_missing",
+        "lifecycle_substrate_missing",
+    }.issubset(set(report.readiness.blockers))

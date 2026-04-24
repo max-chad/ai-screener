@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Callable, Literal
 
 CapabilityMode = Literal["legacy_only", "dual_ready", "target_ready"]
+ReadinessStage = Literal["legacy_only", "transport_isolated_legacy", "bounded_target"]
 ModuleImporter = Callable[[str], object]
+_ADAPTER_CAPABILITY_KEYS = ("submit", "reconcile", "cancel", "cancel_all", "heartbeat")
 
 _LEGACY_PY_CLOB_CLIENT_UPPER_BOUND = "<0.35"
 _MANUAL_SIGNING_MARKERS = (
@@ -21,6 +23,24 @@ _LEGACY_TRANSPORT_MARKERS = _MANUAL_SIGNING_MARKERS + ('"/orders/',)
 
 
 @dataclass(slots=True, frozen=True)
+class PolymarketReadinessReport:
+    stage: ReadinessStage
+    adapter_seam_present: bool
+    legacy_transport_active: bool
+    legacy_transport_isolated: bool
+    target_adapter_present: bool
+    target_submit_supported: bool
+    target_reconcile_supported: bool
+    target_cancel_supported: bool
+    target_cancel_all_supported: bool
+    target_heartbeat_supported: bool
+    order_manager_present: bool
+    lifecycle_substrate_ready: bool
+    operationally_ready: bool
+    blockers: tuple[str, ...]
+
+
+@dataclass(slots=True, frozen=True)
 class PolymarketCapabilityReport:
     client_import_available: bool
     signer_import_available: bool
@@ -29,6 +49,7 @@ class PolymarketCapabilityReport:
     manual_rest_signing_in_legacy_transport: bool
     legacy_dependency_pin_present: bool
     mode: CapabilityMode
+    readiness: PolymarketReadinessReport
 
 
 def probe_polymarket_capabilities(
@@ -40,6 +61,11 @@ def probe_polymarket_capabilities(
     import_module = importer or importlib.import_module
     submitter_source = _read_text(resolved_root / "src/live/polymarket_submitter.py")
     legacy_transport_source = _read_text(resolved_root / "src/live/polymarket_legacy_transport.py")
+    adapter_protocol_source = _read_text(resolved_root / "src/live/polymarket_adapter_protocol.py")
+    adapter_factory_source = _read_text(resolved_root / "src/live/polymarket_adapter_factory.py")
+    legacy_adapter_source = _read_text(resolved_root / "src/live/polymarket_legacy_adapter.py")
+    target_adapter_source = _read_text(resolved_root / "src/live/polymarket_target_adapter.py")
+    order_manager_present = (resolved_root / "src/live/order_manager.py").exists()
     pyproject_text = _read_text(resolved_root / "pyproject.toml")
 
     client_import_available = _import_available("py_clob_client.client", import_module)
@@ -48,6 +74,24 @@ def probe_polymarket_capabilities(
     manual_rest_signing_in_submitter = _has_manual_rest_signing_in_submitter(submitter_source)
     manual_rest_signing_in_legacy_transport = _has_manual_rest_signing_in_legacy_transport(legacy_transport_source)
     legacy_dependency_pin_present = _has_legacy_py_clob_client_pin(pyproject_text)
+    mode = _classify_mode(
+        client_import_available=client_import_available,
+        signer_import_available=signer_import_available,
+        clob_types_import_available=clob_types_import_available,
+        manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
+        manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
+        legacy_dependency_pin_present=legacy_dependency_pin_present,
+    )
+    readiness = _build_readiness_report(
+        mode=mode,
+        adapter_protocol_source=adapter_protocol_source,
+        adapter_factory_source=adapter_factory_source,
+        legacy_adapter_source=legacy_adapter_source,
+        target_adapter_source=target_adapter_source,
+        manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
+        manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
+        order_manager_present=order_manager_present,
+    )
 
     return PolymarketCapabilityReport(
         client_import_available=client_import_available,
@@ -56,14 +100,8 @@ def probe_polymarket_capabilities(
         manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
         manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
         legacy_dependency_pin_present=legacy_dependency_pin_present,
-        mode=_classify_mode(
-            client_import_available=client_import_available,
-            signer_import_available=signer_import_available,
-            clob_types_import_available=clob_types_import_available,
-            manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
-            manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
-            legacy_dependency_pin_present=legacy_dependency_pin_present,
-        ),
+        mode=mode,
+        readiness=readiness,
     )
 
 
@@ -86,6 +124,158 @@ def _import_available(module_name: str, importer: ModuleImporter) -> bool:
     except Exception:
         return False
     return True
+
+
+def _build_readiness_report(
+    *,
+    mode: CapabilityMode,
+    adapter_protocol_source: str,
+    adapter_factory_source: str,
+    legacy_adapter_source: str,
+    target_adapter_source: str,
+    manual_rest_signing_in_submitter: bool,
+    manual_rest_signing_in_legacy_transport: bool,
+    order_manager_present: bool,
+) -> PolymarketReadinessReport:
+    adapter_protocol_present = _class_exists(adapter_protocol_source, class_name="PolymarketAdapterProtocol")
+    adapter_factory_present = _function_exists(adapter_factory_source, function_name="build_polymarket_adapter")
+    legacy_adapter_present = _class_exists(legacy_adapter_source, class_name="LegacyPolymarketAdapter")
+    target_adapter_present = _class_exists(target_adapter_source, class_name="TargetPolymarketAdapter")
+    adapter_seam_present = adapter_protocol_present and adapter_factory_present and legacy_adapter_present
+    legacy_transport_active = manual_rest_signing_in_submitter or manual_rest_signing_in_legacy_transport
+    legacy_transport_isolated = manual_rest_signing_in_legacy_transport and not manual_rest_signing_in_submitter
+    target_capabilities = _extract_adapter_capabilities(
+        target_adapter_source,
+        constant_name="TARGET_POLYMARKET_ADAPTER_CAPABILITIES",
+    )
+    lifecycle_substrate_ready = (
+        order_manager_present
+        and target_capabilities["cancel"]
+        and target_capabilities["cancel_all"]
+        and target_capabilities["heartbeat"]
+    )
+    operationally_ready = (
+        mode == "target_ready"
+        and adapter_seam_present
+        and not legacy_transport_active
+        and target_adapter_present
+        and target_capabilities["submit"]
+        and target_capabilities["reconcile"]
+        and lifecycle_substrate_ready
+    )
+    blockers = _build_readiness_blockers(
+        mode=mode,
+        legacy_transport_active=legacy_transport_active,
+        target_adapter_present=target_adapter_present,
+        target_capabilities=target_capabilities,
+        order_manager_present=order_manager_present,
+        lifecycle_substrate_ready=lifecycle_substrate_ready,
+    )
+    return PolymarketReadinessReport(
+        stage=_classify_readiness_stage(
+            adapter_seam_present=adapter_seam_present,
+            legacy_transport_isolated=legacy_transport_isolated,
+            target_adapter_present=target_adapter_present,
+        ),
+        adapter_seam_present=adapter_seam_present,
+        legacy_transport_active=legacy_transport_active,
+        legacy_transport_isolated=legacy_transport_isolated,
+        target_adapter_present=target_adapter_present,
+        target_submit_supported=target_capabilities["submit"],
+        target_reconcile_supported=target_capabilities["reconcile"],
+        target_cancel_supported=target_capabilities["cancel"],
+        target_cancel_all_supported=target_capabilities["cancel_all"],
+        target_heartbeat_supported=target_capabilities["heartbeat"],
+        order_manager_present=order_manager_present,
+        lifecycle_substrate_ready=lifecycle_substrate_ready,
+        operationally_ready=operationally_ready,
+        blockers=blockers,
+    )
+
+
+def _build_readiness_blockers(
+    *,
+    mode: CapabilityMode,
+    legacy_transport_active: bool,
+    target_adapter_present: bool,
+    target_capabilities: dict[str, bool],
+    order_manager_present: bool,
+    lifecycle_substrate_ready: bool,
+) -> tuple[str, ...]:
+    blockers: list[str] = []
+    if mode != "target_ready":
+        blockers.append(f"compatibility_mode_{mode}")
+    if legacy_transport_active:
+        blockers.append("legacy_transport_active")
+    if not target_adapter_present:
+        blockers.append("target_adapter_missing")
+    else:
+        for capability_name in _ADAPTER_CAPABILITY_KEYS:
+            if target_capabilities[capability_name]:
+                continue
+            blockers.append(f"target_adapter_{capability_name}_unsupported")
+    if not order_manager_present:
+        blockers.append("order_manager_missing")
+    if not lifecycle_substrate_ready:
+        blockers.append("lifecycle_substrate_missing")
+    return tuple(blockers)
+
+
+def _classify_readiness_stage(
+    *,
+    adapter_seam_present: bool,
+    legacy_transport_isolated: bool,
+    target_adapter_present: bool,
+) -> ReadinessStage:
+    if not adapter_seam_present:
+        return "legacy_only"
+    if target_adapter_present:
+        return "bounded_target"
+    if legacy_transport_isolated:
+        return "transport_isolated_legacy"
+    return "legacy_only"
+
+
+def _class_exists(source: str, *, class_name: str) -> bool:
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        return False
+    return any(isinstance(node, ast.ClassDef) and node.name == class_name for node in module.body)
+
+
+def _function_exists(source: str, *, function_name: str) -> bool:
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        return False
+    return any(isinstance(node, ast.FunctionDef) and node.name == function_name for node in module.body)
+
+
+def _extract_adapter_capabilities(source: str, *, constant_name: str) -> dict[str, bool]:
+    default_capabilities = {key: False for key in _ADAPTER_CAPABILITY_KEYS}
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        return default_capabilities
+
+    for node in module.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(isinstance(target, ast.Name) and target.id == constant_name for target in node.targets):
+            continue
+        if not isinstance(node.value, ast.Call):
+            return default_capabilities
+        if not isinstance(node.value.func, ast.Name) or node.value.func.id != "PolymarketAdapterCapabilities":
+            return default_capabilities
+        capabilities = dict(default_capabilities)
+        for keyword in node.value.keywords:
+            if keyword.arg not in capabilities:
+                continue
+            if isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, bool):
+                capabilities[keyword.arg] = keyword.value.value
+        return capabilities
+    return default_capabilities
 
 
 def _has_manual_rest_signing_in_submitter(source: str) -> bool:
@@ -168,4 +358,4 @@ def _classify_mode(
     return "dual_ready"
 
 
-__all__ = ["PolymarketCapabilityReport", "probe_polymarket_capabilities"]
+__all__ = ["PolymarketCapabilityReport", "PolymarketReadinessReport", "probe_polymarket_capabilities"]
