@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from src.reporting.shadow_pnl_artifacts import build_shadow_pnl_rollup, load_shadow_trade_observations
+from src.validation.shadow_pnl import ShadowTradeObservation, shadow_trade_observation_to_dict
+
+
+def _observation(
+    *,
+    cycle_id: int,
+    candidate_key: str,
+    family: str,
+    market_id: str,
+    status: str = "observed",
+    blocked_reasons: tuple[str, ...] = (),
+    requested_notional: float = 2.0,
+    executable_notional: float = 2.0,
+    net_entry_edge_bps: float = 50.0,
+) -> ShadowTradeObservation:
+    return ShadowTradeObservation(
+        cycle_id=cycle_id,
+        candidate_key=candidate_key,
+        market_id=market_id,
+        token_id=f"tok-{market_id}",
+        family=family,
+        trade_side="buy",
+        observation_status=status,
+        entry_price=0.5 if status == "observed" else None,
+        simulated_fill_price=0.5 if status == "observed" else None,
+        requested_notional=requested_notional,
+        executable_notional=executable_notional,
+        fee_notional=0.0,
+        spread_slippage_bps=0.0,
+        executable_edge_bps=net_entry_edge_bps,
+        net_entry_edge_bps=net_entry_edge_bps,
+        blocked_reasons=blocked_reasons,
+    )
+
+
+def _write_shadow_jsonl(path: Path, rows: list[ShadowTradeObservation]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(shadow_trade_observation_to_dict(row), ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def test_shadow_pnl_rollup_latest_n_family_market_capacity_and_edge_distribution(tmp_path: Path) -> None:
+    rows = [
+        _observation(cycle_id=1, candidate_key="k-1", family="fam-a", market_id="m-1", net_entry_edge_bps=10.0),
+        _observation(cycle_id=2, candidate_key="k-2", family="fam-a", market_id="m-1", net_entry_edge_bps=30.0),
+        _observation(
+            cycle_id=3,
+            candidate_key="k-3",
+            family="fam-b",
+            market_id="m-2",
+            status="blocked",
+            blocked_reasons=("missing_token_id",),
+            executable_notional=0.0,
+            net_entry_edge_bps=0.0,
+        ),
+        _observation(cycle_id=3, candidate_key="k-4", family="fam-b", market_id="m-3", net_entry_edge_bps=50.0),
+    ]
+    jsonl_path = tmp_path / "shadow_trade_observations.jsonl"
+    _write_shadow_jsonl(jsonl_path, rows)
+
+    selected = load_shadow_trade_observations(tmp_path, latest_n=2)
+    rollup = build_shadow_pnl_rollup(selected, min_family_observations=2).to_dict()
+
+    assert rollup["selected_cycle_ids"] == [2, 3]
+    assert rollup["shadow_observation_count"] == 3
+    assert rollup["trade_candidate_count"] == 2
+    assert rollup["blocked_count"] == 1
+    assert rollup["blocked_reason_counts"] == {"missing_token_id": 1}
+    assert rollup["capacity_summary"] == {
+        "requested_notional": 6.0,
+        "executable_notional": 4.0,
+        "executable_notional_share": 0.666667,
+    }
+    assert rollup["entry_edge_distribution"] == {
+        "count": 2,
+        "min": 30.0,
+        "p25": 30.0,
+        "median": 40.0,
+        "p75": 50.0,
+        "max": 50.0,
+        "mean": 40.0,
+    }
+    assert rollup["family_rollups"] == [
+        {
+            "family": "fam-a",
+            "observation_count": 1,
+            "trade_candidate_count": 1,
+            "blocked_count": 0,
+            "requested_notional": 2.0,
+            "executable_notional": 2.0,
+            "mean_net_entry_edge_bps": 30.0,
+        },
+        {
+            "family": "fam-b",
+            "observation_count": 2,
+            "trade_candidate_count": 1,
+            "blocked_count": 1,
+            "requested_notional": 4.0,
+            "executable_notional": 2.0,
+            "mean_net_entry_edge_bps": 50.0,
+        },
+    ]
+    assert rollup["market_rollups"][0]["market_id"] == "m-1"
+    assert rollup["thin_evidence_families"] == ["fam-a"]
+
+
+def test_shadow_pnl_loader_accepts_minimal_rows_and_direct_jsonl_path(tmp_path: Path) -> None:
+    jsonl_path = tmp_path / "shadow_trade_observations.jsonl"
+    jsonl_path.write_text(
+        json.dumps(
+            {
+                "cycle_id": 42,
+                "candidate_key": "minimal-key",
+                "family": "fam-minimal",
+                "market_id": "m-minimal",
+                "token_id": "tok-minimal",
+                "trade_side": "buy",
+                "observation_status": "blocked",
+                "blocked_reasons": ["missing_reference_price"],
+            },
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    loaded = load_shadow_trade_observations(jsonl_path)
+    rollup = build_shadow_pnl_rollup(loaded).to_dict()
+
+    assert len(loaded) == 1
+    assert loaded[0].candidate_key == "minimal-key"
+    assert loaded[0].requested_notional == 0.0
+    assert rollup["selected_cycle_ids"] == [42]
+    assert rollup["blocked_reason_counts"] == {"missing_reference_price": 1}
+
+
+def test_shadow_pnl_artifact_cli_is_read_only_and_deterministic(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    jsonl_path = tmp_path / "shadow_trade_observations.jsonl"
+    _write_shadow_jsonl(
+        jsonl_path,
+        [
+            _observation(cycle_id=10, candidate_key="k-10", family="fam-a", market_id="m-1"),
+            _observation(cycle_id=11, candidate_key="k-11", family="fam-a", market_id="m-2", net_entry_edge_bps=60.0),
+        ],
+    )
+    before = jsonl_path.read_text(encoding="utf-8")
+
+    first = subprocess.run(
+        [sys.executable, str(repo_root / "src/reporting/shadow_pnl_artifacts.py"), str(tmp_path), "--latest-n", "1"],
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    second = subprocess.run(
+        [sys.executable, str(repo_root / "src/reporting/shadow_pnl_artifacts.py"), str(tmp_path), "--latest-n", "1"],
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+    assert first.stderr == ""
+    assert first.stdout == second.stdout
+    assert jsonl_path.read_text(encoding="utf-8") == before
+    payload = json.loads(first.stdout)
+    assert payload["selected_cycle_ids"] == [11]
+    assert payload["shadow_observation_count"] == 1

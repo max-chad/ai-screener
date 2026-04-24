@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
 from typing import AbstractSet
@@ -213,6 +213,55 @@ def shadow_trade_observation_to_dict(row: ShadowTradeObservation) -> dict[str, o
         "net_entry_edge_bps": _json_float(row.net_entry_edge_bps),
         "blocked_reasons": list(row.blocked_reasons),
     }
+
+
+def _tuple_texts(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, (str, bytes, bytearray)):
+        values = (value,)
+    elif isinstance(value, Sequence):
+        values = tuple(value)
+    else:
+        values = (value,)
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in values:
+        text = _text(item)
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+    return tuple(out)
+
+
+def _optional_finite_float(value: object) -> float | None:
+    if value is None:
+        return None
+    number = _finite_float(value, default=math.nan)
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def shadow_trade_observation_from_dict(row: Mapping[str, object]) -> ShadowTradeObservation:
+    return ShadowTradeObservation(
+        cycle_id=_safe_int(row.get("cycle_id", 0)),
+        candidate_key=_text(row.get("candidate_key", "")),
+        market_id=_identifier(row.get("market_id", "")),
+        token_id=_identifier(row.get("token_id", "")),
+        family=_text(row.get("family", "")),
+        trade_side=_normalized_trade_side(row.get("trade_side", "")),
+        observation_status=_text(row.get("observation_status", "")) or "blocked",
+        entry_price=_optional_finite_float(row.get("entry_price")),
+        simulated_fill_price=_optional_finite_float(row.get("simulated_fill_price")),
+        requested_notional=_non_negative_float(row.get("requested_notional", 0.0)),
+        executable_notional=_non_negative_float(row.get("executable_notional", 0.0)),
+        fee_notional=_non_negative_float(row.get("fee_notional", 0.0)),
+        spread_slippage_bps=_finite_float(row.get("spread_slippage_bps", 0.0)),
+        executable_edge_bps=_finite_float(row.get("executable_edge_bps", 0.0)),
+        net_entry_edge_bps=_finite_float(row.get("net_entry_edge_bps", 0.0)),
+        blocked_reasons=_tuple_texts(row.get("blocked_reasons", ())),
+    )
 
 
 def shadow_trade_input_from_journal_entry(

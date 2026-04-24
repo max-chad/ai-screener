@@ -48,6 +48,7 @@ from src.semantics.dspy_pipeline import DSPySemanticPipeline
 from src.signals.scanner import InefficiencyScanner
 from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
+from src.validation.shadow_pnl import ShadowTradeObservation, build_shadow_trade_observations
 from src.validation.calibration import CalibrationConfig
 from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
 from src.validation.forecast_eval import evaluate_forecast_model
@@ -384,6 +385,56 @@ def _coerce_count_mapping(raw: Any) -> dict[str, int]:
         if normalized_value > 0:
             counts[normalized_key] = normalized_value
     return {key: counts[key] for key in sorted(counts)}
+
+
+
+def _mean_rounded(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    return round(sum(values) / len(values), 6)
+
+
+def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dict[str, Any]:
+    observed_rows = [row for row in observations if row.observation_status == "observed"]
+    blocked_rows = [row for row in observations if row.observation_status != "observed"]
+
+    blocked_reason_counts: dict[str, int] = {}
+    for row in blocked_rows:
+        for reason in row.blocked_reasons:
+            normalized = str(reason).strip()
+            if normalized:
+                blocked_reason_counts[normalized] = blocked_reason_counts.get(normalized, 0) + 1
+
+    by_family_rows: dict[str, list[ShadowTradeObservation]] = {}
+    for row in observations:
+        family = str(row.family).strip() or "unknown"
+        by_family_rows.setdefault(family, []).append(row)
+
+    by_family: dict[str, dict[str, object]] = {}
+    for family in sorted(by_family_rows):
+        rows = by_family_rows[family]
+        family_observed = [row for row in rows if row.observation_status == "observed"]
+        family_blocked = [row for row in rows if row.observation_status != "observed"]
+        by_family[family] = {
+            "observation_count": len(rows),
+            "trade_candidate_count": len(family_observed),
+            "blocked_count": len(family_blocked),
+            "requested_notional": round(sum(row.requested_notional for row in rows), 6),
+            "executable_notional": round(sum(row.executable_notional for row in rows), 6),
+            "mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in family_observed]),
+        }
+
+    return {
+        "shadow_pnl_observation_count": len(observations),
+        "shadow_pnl_trade_candidate_count": len(observed_rows),
+        "shadow_pnl_blocked_count": len(blocked_rows),
+        "shadow_pnl_blocked_reason_counts": {key: blocked_reason_counts[key] for key in sorted(blocked_reason_counts)},
+        "shadow_pnl_total_requested_notional": round(sum(row.requested_notional for row in observations), 6),
+        "shadow_pnl_total_executable_notional": round(sum(row.executable_notional for row in observations), 6),
+        "shadow_pnl_mean_executable_edge_bps": _mean_rounded([row.executable_edge_bps for row in observed_rows]),
+        "shadow_pnl_mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in observed_rows]),
+        "shadow_pnl_by_family": by_family,
+    }
 
 
 def _candidate_evidence_text(raw: Any) -> str:
@@ -1604,6 +1655,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         ),
     )
     candidate_evidence = _build_candidate_evidence(record)
+    current_cycle_journal_entries = storage.list_decision_journal(cycle_id=record.cycle_id)
+    shadow_trade_observations = build_shadow_trade_observations(
+        current_cycle_journal_entries,
+        default_requested_notional=config.max_order_notional,
+    )
+    storage.save_shadow_trade_observations(shadow_trade_observations)
+    shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -1619,6 +1677,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "candidate_evidence_count": len(candidate_evidence),
         "candidate_evidence_truncated": False,
         "candidate_evidence": candidate_evidence,
+        **shadow_pnl_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
@@ -2790,7 +2849,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         },
         "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
         "decision_traces": len(record.decision_traces),
-        "journal_entries": len(storage.list_decision_journal(cycle_id=record.cycle_id)),
+        "journal_entries": len(current_cycle_journal_entries),
         "degradation_triggers": list(report.degradation_triggers),
     }
 

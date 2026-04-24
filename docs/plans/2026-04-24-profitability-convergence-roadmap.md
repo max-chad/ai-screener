@@ -363,6 +363,8 @@ thin_evidence_families[]
 PATH=/opt/repos/ai-screener/.venv/bin:$PATH python -m pytest tests/reporting/test_shadow_pnl_artifacts.py -q
 ```
 
+**Implementation checkpoint — 2026-04-24:** Tasks 1.3, 1.4, and 1.5 are implemented as a monitor-only artifact/storage/reporting slice. `JsonlStorage` now appends full rows to `shadow_trade_observations.jsonl`; `run_cycle` persists per-cycle observations and emits bounded `shadow_pnl_*` summary fields; `src/reporting/shadow_pnl_artifacts.py` rolls up shadow entry-edge observations by cycle/family/market. This checkpoint still changes no scanner thresholds, promotion policy, default adapter, submit/cancel behavior, or readiness state.
+
 **Exit criteria for Phase 1:** We can run N dry-run cycles and produce deterministic family-level shadow entry-edge statistics, with no live behavior changes. These statistics are not profitability proof until Phase 2 markout/outcome fields are populated.
 
 ---

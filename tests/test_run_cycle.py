@@ -4196,3 +4196,82 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             ],
         }
     ]
+
+
+def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "shadow-observed:m-shadow-1",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-shadow-1",
+                "token_id": "tok-shadow-1",
+                "trade_side": "buy",
+                "reference_price": 0.42,
+                "signal_strength": 1.0,
+                "liquidity_score": 0.8,
+                "structural_pair_executable_edge_bps": 125.0,
+                "structural_pair_recommended_notional": 1.25,
+                "rule": [],
+            },
+            {
+                "id": "shadow-blocked:m-shadow-2",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-shadow-2",
+                "token_id": "",
+                "trade_side": "",
+                "reference_price": 0.51,
+                "signal_strength": 1.0,
+                "liquidity_score": 0.8,
+                "monitor_only": True,
+                "structural_pair_recommended_notional": 0.75,
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=77,
+        enable_live=False,
+        kill_switch=True,
+        allowed_markets=("m-shadow-1", "m-shadow-2"),
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["executions_submitted"] == 0
+    assert summary["shadow_pnl_observation_count"] == 2
+    assert summary["shadow_pnl_trade_candidate_count"] == 1
+    assert summary["shadow_pnl_blocked_count"] == 1
+    assert summary["shadow_pnl_blocked_reason_counts"] == {"missing_token_id": 1, "missing_trade_side": 1}
+    assert summary["shadow_pnl_total_requested_notional"] == 2.0
+    assert summary["shadow_pnl_total_executable_notional"] == 1.25
+    assert summary["shadow_pnl_mean_executable_edge_bps"] == 125.0
+    assert summary["shadow_pnl_mean_net_entry_edge_bps"] == 125.0
+    assert summary["shadow_pnl_by_family"] == {
+        "spread_dislocation_mean_reversion": {
+            "observation_count": 2,
+            "trade_candidate_count": 1,
+            "blocked_count": 1,
+            "requested_notional": 2.0,
+            "executable_notional": 1.25,
+            "mean_net_entry_edge_bps": 125.0,
+        }
+    }
+
+    storage = JsonlStorage(root_dir=config.storage_dir)
+    observations = storage.list_shadow_trade_observations(cycle_id=77)
+    assert len(observations) == 2
+    assert observations[0].observation_status == "observed"
+    assert observations[0].executable_edge_bps == 125.0
+    assert observations[1].observation_status == "blocked"
+    assert observations[1].blocked_reasons == ("missing_token_id", "missing_trade_side")
+
+    artifact_payload = json.loads((config.artifacts_dir / "cycle-77.json").read_text(encoding="utf-8"))
+    assert artifact_payload["shadow_pnl_observation_count"] == summary["shadow_pnl_observation_count"]
+    assert artifact_payload["shadow_pnl_blocked_reason_counts"] == summary["shadow_pnl_blocked_reason_counts"]
+    assert artifact_payload["shadow_pnl_by_family"] == summary["shadow_pnl_by_family"]

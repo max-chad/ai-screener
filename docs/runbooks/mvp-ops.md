@@ -39,6 +39,8 @@ Expected:
 - Canonical roadmap: `docs/plans/2026-04-24-profitability-convergence-roadmap.md`.
 - Treat current scan-volume/shadow work as observability substrate, not profitability proof.
 - The next economic proof layer is monitor-only shadow PnL / family profitability scorecards / EV diagnostics. Do not enable real submit/cancel/replace from promoted counts alone.
+- Shadow entry-edge observations are written to `/var/lib/ai-screener/shadow_trade_observations.jsonl`; roll them up without side effects via `PATH=/opt/ai-screener/.venv/bin:$PATH python /opt/ai-screener/src/reporting/shadow_pnl_artifacts.py /var/lib/ai-screener --latest-n 20 --indent 2`.
+- Treat the `shadow_pnl_*` cycle fields and shadow ledger rollup as entry-edge/capacity evidence only; they are not realized or markout PnL until Phase 2 outcome feedback is added.
 - A tiny live canary is only justified after the roadmap gates are satisfied: repeated positive net shadow evidence after costs, capacity at intended order size, forecast/EV diagnostics aligned, and runtime readiness no longer blocked by legacy transport / compatibility mode.
 
 ## Restart guidance

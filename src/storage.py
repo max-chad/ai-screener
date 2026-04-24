@@ -3,8 +3,12 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from src.models import Opportunity
+
+if TYPE_CHECKING:
+    from src.validation.shadow_pnl import ShadowTradeObservation
 
 
 @dataclass(slots=True, frozen=True)
@@ -124,6 +128,7 @@ class DecisionJournalEntry:
 class InMemoryStorage:
     _opportunities: list[Opportunity] = field(default_factory=list)
     _decision_journal: list[DecisionJournalEntry] = field(default_factory=list)
+    _shadow_trade_observations: list[ShadowTradeObservation] = field(default_factory=list)
 
     def save_opportunity(self, opportunity: Opportunity) -> None:
         self._opportunities.append(opportunity)
@@ -139,12 +144,21 @@ class InMemoryStorage:
             return list(self._decision_journal)
         return [entry for entry in self._decision_journal if entry.cycle_id == cycle_id]
 
+    def save_shadow_trade_observations(self, entries: list[ShadowTradeObservation]) -> None:
+        self._shadow_trade_observations.extend(entries)
+
+    def list_shadow_trade_observations(self, cycle_id: int | None = None) -> list[ShadowTradeObservation]:
+        if cycle_id is None:
+            return list(self._shadow_trade_observations)
+        return [entry for entry in self._shadow_trade_observations if entry.cycle_id == cycle_id]
+
 
 @dataclass(slots=True)
 class JsonlStorage:
     root_dir: Path | str
     opportunities_file: str = "opportunities.jsonl"
     decision_journal_file: str = "decision_journal.jsonl"
+    shadow_trade_observations_file: str = "shadow_trade_observations.jsonl"
 
     def __post_init__(self) -> None:
         root = Path(self.root_dir)
@@ -158,6 +172,10 @@ class JsonlStorage:
     @property
     def _decision_journal_path(self) -> Path:
         return Path(self.root_dir) / self.decision_journal_file
+
+    @property
+    def _shadow_trade_observations_path(self) -> Path:
+        return Path(self.root_dir) / self.shadow_trade_observations_file
 
     def _append_jsonl(self, path: Path, rows: list[dict[str, object]]) -> None:
         if not rows:
@@ -336,3 +354,16 @@ class JsonlStorage:
                 continue
             out.append(entry)
         return out
+
+    def save_shadow_trade_observations(self, entries: list[ShadowTradeObservation]) -> None:
+        from src.validation.shadow_pnl import shadow_trade_observation_to_dict
+
+        self._append_jsonl(self._shadow_trade_observations_path, [shadow_trade_observation_to_dict(entry) for entry in entries])
+
+    def list_shadow_trade_observations(self, cycle_id: int | None = None) -> list[ShadowTradeObservation]:
+        from src.validation.shadow_pnl import shadow_trade_observation_from_dict
+
+        out = [shadow_trade_observation_from_dict(row) for row in self._read_jsonl(self._shadow_trade_observations_path)]
+        if cycle_id is None:
+            return out
+        return [entry for entry in out if entry.cycle_id == cycle_id]
