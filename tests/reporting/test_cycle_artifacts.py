@@ -80,7 +80,12 @@ def _complete_artifact(cycle_id: int, **overrides: object) -> dict[str, object]:
     return payload
 
 
-def _run_cycle_artifact_cli(repo_root: Path, artifacts_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _run_cycle_artifact_cli(
+    repo_root: Path,
+    artifacts_dir: Path,
+    *args: str,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
@@ -91,7 +96,7 @@ def _run_cycle_artifact_cli(repo_root: Path, artifacts_dir: Path, *args: str) ->
         cwd=repo_root,
         capture_output=True,
         text=True,
-        check=True,
+        check=check,
     )
 
 
@@ -124,6 +129,31 @@ def test_cycle_artifact_cli_reads_artifacts_without_modifying_them(tmp_path: Pat
     after = {path.name: path.read_text(encoding="utf-8") for path in sorted(tmp_path.glob("cycle-*.json"))}
     assert json.loads(result.stdout)["cycle_ids"] == [7]
     assert after == before
+
+
+def test_cycle_artifact_cli_supports_configurable_indent(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    _write_artifact(tmp_path / "cycle-3.json", _complete_artifact(3, scanned_hypotheses=4))
+
+    result = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "1", "--indent", "4")
+
+    payload = json.loads(result.stdout)
+    assert result.stderr == ""
+    assert payload["cycle_ids"] == [3]
+    assert result.stdout == json.dumps(payload, indent=4, sort_keys=True) + "\n"
+
+
+def test_cycle_artifact_cli_strict_evidence_returns_nonzero_for_incomplete_evidence(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    _write_artifact(tmp_path / "cycle-4.json", {"cycle_id": 4, "scanned_hypotheses": 1})
+
+    result = _run_cycle_artifact_cli(repo_root, tmp_path, "--strict-evidence", check=False)
+
+    payload = json.loads(result.stdout)
+    assert result.returncode == 2
+    assert payload["cycle_ids"] == [4]
+    assert payload["evidence_complete"] is False
+    assert "incomplete cycle artifact evidence" in result.stderr
 
 
 def test_load_cycle_artifacts_returns_latest_n_sorted_by_filename_cycle_id(tmp_path: Path) -> None:

@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import re
+import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -442,13 +443,22 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Roll up existing cycle artifact JSON files.")
     parser.add_argument("artifacts_dir", type=Path)
     parser.add_argument("--latest-n", type=int, default=None, dest="latest_n")
+    parser.add_argument("--indent", type=int, default=2, help="JSON indentation level for stdout output.")
+    parser.add_argument(
+        "--strict-evidence",
+        action="store_true",
+        help="Return a non-zero exit code when selected artifact evidence is incomplete.",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     rollup = rollup_cycle_artifacts(args.artifacts_dir, latest_n=args.latest_n)
-    print(json.dumps(rollup.to_dict(), indent=2, sort_keys=True))
+    print(json.dumps(rollup.to_dict(), indent=args.indent, sort_keys=True))
+    if args.strict_evidence and not rollup.evidence_complete:
+        print("incomplete cycle artifact evidence", file=sys.stderr)
+        return 2
     return 0
 
 

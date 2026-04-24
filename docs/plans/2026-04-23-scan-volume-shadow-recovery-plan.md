@@ -223,9 +223,10 @@ Landed behavior:
 **Status:** implemented as a read-only operator convenience wrapper around the Slice 3.5 rollup library. This does not change runtime policy, discovery, adapters, readiness, environment defaults, artifact writing, or live submit behavior.
 
 Landed behavior:
-- `python src/reporting/cycle_artifacts.py /var/lib/ai-screener/artifacts --latest-n 20` emits the same deterministic `to_dict()` JSON payload as `rollup_cycle_artifacts(...).to_dict()`.
-- The CLI requires an explicit artifact directory, reads only existing `cycle-*.json` inputs, writes only stdout, and does not import live/runtime adapter paths or read runtime env defaults.
-- Tests prove deterministic script-path JSON output and that source artifact files are not modified by the CLI.
+- `python src/reporting/cycle_artifacts.py /var/lib/ai-screener/artifacts --latest-n 20 --indent 2` emits the same deterministic `to_dict()` JSON payload as `rollup_cycle_artifacts(...).to_dict()`.
+- `--indent` controls JSON formatting; `--strict-evidence` preserves stdout JSON but returns non-zero when the selected window has incomplete evidence.
+- The CLI requires an explicit artifact directory, reads only existing `cycle-*.json` inputs, emits JSON on stdout, writes no files, and does not import live/runtime adapter paths or read runtime env defaults. With `--strict-evidence`, incomplete evidence may also emit a diagnostic on stderr.
+- Tests prove deterministic script-path JSON output, configurable indentation, strict-evidence exit signaling, and that source artifact files are not modified by the CLI.
 
 ### Slice 4 — only if compare-only evidence is compelling, prepare a separate runtime-policy follow-up
 
