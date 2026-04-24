@@ -11,8 +11,35 @@ from src.agents.discovery_agent import Hypothesis
 from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
-from src.run_cycle import _FAMILY_CONFIDENCE, CycleRunnerConfig, _build_hypotheses, _safe_float, apply_cli_overrides, load_config_from_env, run_single_cycle
+from src.run_cycle import (
+    _FAMILY_CONFIDENCE,
+    CycleRunnerConfig,
+    _build_hypotheses,
+    _candidate_evidence_key,
+    _candidate_evidence_strings,
+    _safe_float,
+    apply_cli_overrides,
+    load_config_from_env,
+    run_single_cycle,
+)
 from src.signals.scanner import ScanReport
+
+
+def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() -> None:
+    assert _candidate_evidence_strings({"zeta", "alpha", "alpha"}) == ["alpha", "zeta"]
+
+    key = _candidate_evidence_key(
+        family="spread|family",
+        market_id="m=unsafe|id",
+        token_id="tok/yes",
+        trade_side="buy",
+        hypothesis_id="h?1",
+    )
+
+    assert key == (
+        "v1|family=spread%7Cfamily|market_id=m%3Dunsafe%7Cid|"
+        "token_id=tok%2Fyes|trade_side=buy|hypothesis_id=h%3F1"
+    )
 
 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
@@ -347,6 +374,23 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert payload["shadow_counterfactual_recovered_promotions"] == 0
     assert payload["shadow_counterfactual_recovered_family_counts"] == {}
     assert payload["shadow_counterfactual_still_blocked_reason_counts"] == {}
+    assert payload["candidate_evidence_version"] == 1
+    assert payload["candidate_evidence_available"] is True
+    assert payload["candidate_evidence_count"] == payload["decision_traces"] == 1
+    assert payload["candidate_evidence_truncated"] is False
+    assert len(payload["candidate_evidence"]) == 1
+    candidate = payload["candidate_evidence"][0]
+    assert candidate["hypothesis_id"] == "spread-mr:m-safe"
+    assert candidate["candidate_key_stable"] is True
+    assert candidate["market_id"] == "m-safe"
+    assert candidate["family"] == "spread_dislocation_mean_reversion"
+    assert candidate["source_type"] == "official"
+    assert candidate["decision"] == candidate["governance_decision"]
+    assert candidate["validation_reason"]
+    assert isinstance(candidate["candidate_key"], str) and "market_id=m-safe" in candidate["candidate_key"]
+    assert isinstance(candidate["promotion_block_reasons"], list)
+    assert isinstance(candidate["validation_overlay_reasons"], list)
+    assert isinstance(candidate["degradation_reasons"], list)
 
     journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=42)
     assert len(journal_rows) == 1

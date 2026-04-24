@@ -77,6 +77,13 @@ def _complete_artifact(cycle_id: int, **overrides: object) -> dict[str, object]:
         "shadow_counterfactual_still_blocked_reason_counts": {},
     }
     payload.update(overrides)
+    if "candidate_evidence" in payload:
+        candidate_evidence = payload.get("candidate_evidence")
+        candidate_evidence_count = len(candidate_evidence) if isinstance(candidate_evidence, list) else 0
+        payload.setdefault("candidate_evidence_version", 1)
+        payload.setdefault("candidate_evidence_available", bool(candidate_evidence))
+        payload.setdefault("candidate_evidence_count", candidate_evidence_count)
+        payload.setdefault("candidate_evidence_truncated", False)
     return payload
 
 
@@ -772,6 +779,353 @@ def test_cycle_artifact_cli_emits_candidate_degradation_drilldown_deterministica
     assert payload["candidate_degradation_drilldown"]["degradation_trigger_drilldown"]["drift_throttle_counts"] == {
         "0.35": 5
     }
+
+
+def test_rollup_candidate_degradation_drilldown_uses_candidate_evidence(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            discovery_candidate_rows_seen=2,
+            discovery_usable_bundle_total=2,
+            scanned_hypotheses=2,
+            proposed=2,
+            decisions=2,
+            decision_traces=2,
+            journal_entries=2,
+            monitored=1,
+            rejected=1,
+            candidate_evidence=[
+                {
+                    "candidate_key": "family=spread|market_id=m-2|token_id=tok-2|trade_side=buy|hypothesis_id=h-b",
+                    "candidate_key_stable": True,
+                    "hypothesis_id": "h-b",
+                    "market_id": "m-2",
+                    "token_id": "tok-2",
+                    "family": "spread",
+                    "trade_side": "buy",
+                    "source_type": "markets",
+                    "decision": "monitor",
+                    "validation_decision": "promote",
+                    "governance_decision": "monitor",
+                    "degradation_reasons": [
+                        "score met promote threshold; drift_throttle=0.70",
+                        "monitor_only capped to monitor; drift_throttle=0.70",
+                    ],
+                    "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+                    "validation_overlay_reasons": ["forecast_shadow_blocked"],
+                    "shadow_promotion_eligible": False,
+                },
+                {
+                    "candidate_key": "family=momentum|market_id=m-1|token_id=tok-1|trade_side=sell|hypothesis_id=h-a",
+                    "candidate_key_stable": True,
+                    "hypothesis_id": "h-a",
+                    "market_id": "m-1",
+                    "token_id": "tok-1",
+                    "family": "momentum",
+                    "trade_side": "sell",
+                    "source_type": "events",
+                    "decision": "reject",
+                    "validation_decision": "reject",
+                    "governance_decision": "reject",
+                    "degradation_reasons": [
+                        "score below monitor threshold; drift_throttle=0.35",
+                    ],
+                    "promotion_block_reasons": [],
+                    "validation_overlay_reasons": [],
+                    "shadow_promotion_eligible": True,
+                },
+            ],
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(
+            2,
+            discovery_candidate_rows_seen=1,
+            discovery_usable_bundle_total=1,
+            scanned_hypotheses=1,
+            proposed=1,
+            decisions=1,
+            decision_traces=1,
+            journal_entries=1,
+            promoted=1,
+            candidate_evidence=[
+                {
+                    "candidate_key": "family=spread|market_id=m-3|token_id=tok-3|trade_side=buy|hypothesis_id=h-c",
+                    "candidate_key_stable": True,
+                    "hypothesis_id": "h-c",
+                    "market_id": "m-3",
+                    "token_id": "tok-3",
+                    "family": "spread",
+                    "trade_side": "buy",
+                    "source_type": "markets",
+                    "decision": "promote",
+                    "validation_decision": "promote",
+                    "governance_decision": "promote",
+                    "degradation_reasons": [],
+                    "promotion_block_reasons": [],
+                    "validation_overlay_reasons": [],
+                    "shadow_promotion_eligible": True,
+                },
+            ],
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+    drilldown = payload["candidate_degradation_drilldown"]
+
+    assert payload["evidence_complete"] is True
+    assert drilldown["granularity"] == "per_candidate"
+    assert drilldown["candidate_identity_available"] is True
+    assert drilldown["candidate_identity_coverage"] == "complete"
+
+    per_candidate = drilldown["per_candidate_evidence"]
+    assert per_candidate["artifact_field"] == "candidate_evidence"
+    assert per_candidate["field_present_cycle_ids"] == [1, 2]
+    assert per_candidate["field_absent_cycle_ids"] == []
+    assert per_candidate["invalid_candidate_evidence_by_cycle"] == {}
+    assert per_candidate["candidate_count"] == 3
+    assert per_candidate["degraded_candidate_count"] == 2
+    assert per_candidate["degradation_reason_count"] == 3
+    assert per_candidate["candidate_counts_by_cycle"] == {"1": 2, "2": 1}
+    assert per_candidate["decision_counts"] == {"monitor": 1, "promote": 1, "reject": 1}
+    assert per_candidate["family_counts"] == {"momentum": 1, "spread": 2}
+    assert per_candidate["source_type_counts"] == {"events": 1, "markets": 2}
+    assert per_candidate["decision_family_counts"] == {
+        "monitor": {"spread": 1},
+        "promote": {"spread": 1},
+        "reject": {"momentum": 1},
+    }
+    assert per_candidate["promotion_block_reason_counts"] == {
+        "forecast_global_shadow_not_accepted": 1,
+    }
+    assert per_candidate["validation_overlay_reason_counts"] == {
+        "forecast_shadow_blocked": 1,
+    }
+    assert per_candidate["degradation_trigger_drilldown"] == {
+        "total_count": 3,
+        "trigger_kind_counts": {
+            "monitor_only_capped_to_monitor": 1,
+            "score_below_monitor_threshold": 1,
+            "score_met_promote_threshold": 1,
+        },
+        "drift_throttle_counts": {"0.35": 1, "0.70": 2},
+        "trigger_kind_drift_throttle_counts": {
+            "monitor_only_capped_to_monitor": {"0.70": 1},
+            "score_below_monitor_threshold": {"0.35": 1},
+            "score_met_promote_threshold": {"0.70": 1},
+        },
+        "malformed_trigger_counts": {},
+    }
+    assert per_candidate["trigger_kind_candidate_counts"] == {
+        "monitor_only_capped_to_monitor": 1,
+        "score_below_monitor_threshold": 1,
+        "score_met_promote_threshold": 1,
+    }
+    assert per_candidate["drift_throttle_candidate_counts"] == {"0.35": 1, "0.70": 1}
+    assert [row["hypothesis_id"] for row in per_candidate["candidates"]] == ["h-a", "h-b", "h-c"]
+
+
+def test_rollup_candidate_degradation_drilldown_handles_mixed_candidate_evidence_windows(
+    tmp_path: Path,
+) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            discovery_candidate_rows_seen=4,
+            discovery_usable_bundle_total=4,
+            scanned_hypotheses=4,
+            proposed=4,
+            decisions=4,
+            decision_traces=4,
+            journal_entries=4,
+            monitored=4,
+            degradation_triggers=[["score met promote threshold; drift_throttle=0.90", 4]],
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(
+            2,
+            discovery_candidate_rows_seen=1,
+            discovery_usable_bundle_total=1,
+            scanned_hypotheses=1,
+            proposed=1,
+            decisions=1,
+            decision_traces=1,
+            journal_entries=1,
+            rejected=1,
+            candidate_evidence=[
+                {
+                    "candidate_key": "family=spread|market_id=m-2|token_id=tok-2|trade_side=buy|hypothesis_id=h-2",
+                    "candidate_key_stable": True,
+                    "hypothesis_id": "h-2",
+                    "market_id": "m-2",
+                    "family": "spread",
+                    "source_type": "markets",
+                    "decision": "reject",
+                    "degradation_reasons": ["score below monitor threshold; drift_throttle=0.35"],
+                },
+            ],
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+    drilldown = payload["candidate_degradation_drilldown"]
+
+    assert payload["evidence_complete"] is True
+    assert drilldown["granularity"] == "mixed_candidate_counts_and_per_candidate"
+    assert drilldown["candidate_identity_available"] is False
+    assert drilldown["candidate_identity_coverage"] == "partial"
+    assert drilldown["candidate_count_totals"]["decision_traces"] == 5
+    per_candidate = drilldown["per_candidate_evidence"]
+    assert per_candidate["field_present_cycle_ids"] == [2]
+    assert per_candidate["field_absent_cycle_ids"] == [1]
+    assert per_candidate["candidate_count"] == 1
+    assert per_candidate["candidate_counts_by_cycle"] == {"2": 1}
+    assert per_candidate["degradation_trigger_drilldown"]["drift_throttle_counts"] == {"0.35": 1}
+    assert drilldown["degradation_trigger_drilldown"]["drift_throttle_counts"] == {"0.90": 4}
+
+
+def test_rollup_candidate_degradation_drilldown_rejects_invalid_candidate_evidence(
+    tmp_path: Path,
+) -> None:
+    _write_artifact(
+        tmp_path / "cycle-3.json",
+        _complete_artifact(
+            3,
+            discovery_candidate_rows_seen=1,
+            discovery_usable_bundle_total=1,
+            scanned_hypotheses=1,
+            proposed=1,
+            decisions=1,
+            decision_traces=1,
+            journal_entries=1,
+            rejected=1,
+            candidate_evidence=[
+                {
+                    "candidate_key": "family=spread|market_id=m-3|token_id=tok-3|trade_side=buy|hypothesis_id=h-3",
+                    "candidate_key_stable": False,
+                    "hypothesis_id": "h-3",
+                    "market_id": "m-3",
+                    "family": "spread",
+                    "source_type": "markets",
+                    "decision": "reject",
+                    "degradation_reasons": ["score below monitor threshold; drift_throttle=0.35"],
+                },
+            ],
+            candidate_evidence_count=2,
+            candidate_evidence_truncated=True,
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+    drilldown = payload["candidate_degradation_drilldown"]
+    per_candidate = drilldown["per_candidate_evidence"]
+
+    assert payload["evidence_complete"] is False
+    assert drilldown["candidate_identity_available"] is False
+    assert drilldown["candidate_identity_coverage"] == "invalid"
+    assert per_candidate["candidate_count"] == 0
+    assert per_candidate["invalid_candidate_evidence_by_cycle"] == {
+        "3": [
+            "candidate_evidence_count_mismatch",
+            "candidate_evidence_truncated",
+            "row_0_unstable_candidate_key",
+        ]
+    }
+    assert payload["invalid_fields_by_cycle"] == {
+        "3": [
+            "candidate_evidence:candidate_evidence_count_mismatch",
+            "candidate_evidence:candidate_evidence_truncated",
+            "candidate_evidence:row_0_unstable_candidate_key",
+        ]
+    }
+
+
+def test_cycle_artifact_cli_strict_evidence_fails_for_invalid_present_candidate_evidence(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    _write_artifact(
+        tmp_path / "cycle-4.json",
+        _complete_artifact(
+            4,
+            discovery_candidate_rows_seen=1,
+            discovery_usable_bundle_total=1,
+            scanned_hypotheses=1,
+            proposed=1,
+            decisions=1,
+            decision_traces=1,
+            journal_entries=1,
+            rejected=1,
+            candidate_evidence=[
+                {
+                    "candidate_key": "family=spread|market_id=m-4|token_id=tok-4|trade_side=buy|hypothesis_id=h-4",
+                    "candidate_key_stable": True,
+                    "hypothesis_id": "h-4",
+                    "market_id": "m-4",
+                    "family": "spread",
+                    "source_type": "markets",
+                    "decision": "reject",
+                    "degradation_reasons": [],
+                },
+            ],
+            candidate_evidence_count=2,
+        ),
+    )
+
+    result = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "1", "--strict-evidence", check=False)
+    payload = json.loads(result.stdout)
+
+    assert result.returncode == 2
+    assert "incomplete cycle artifact evidence" in result.stderr
+    assert payload["evidence_complete"] is False
+    assert payload["invalid_fields_by_cycle"] == {
+        "4": ["candidate_evidence:candidate_evidence_count_mismatch"]
+    }
+
+
+def test_cycle_artifact_cli_emits_candidate_evidence_rollup_deterministically(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    _write_artifact(
+        tmp_path / "cycle-5.json",
+        _complete_artifact(
+            5,
+            discovery_candidate_rows_seen=1,
+            discovery_usable_bundle_total=1,
+            scanned_hypotheses=1,
+            proposed=1,
+            decisions=1,
+            decision_traces=1,
+            journal_entries=1,
+            rejected=1,
+            candidate_evidence=[
+                {
+                    "candidate_key": "family=spread|market_id=m-5|token_id=tok-5|trade_side=buy|hypothesis_id=h-5",
+                    "candidate_key_stable": True,
+                    "hypothesis_id": "h-5",
+                    "market_id": "m-5",
+                    "family": "spread",
+                    "source_type": "markets",
+                    "decision": "reject",
+                    "degradation_reasons": ["score below monitor threshold; drift_throttle=0.35"],
+                },
+            ],
+        ),
+    )
+
+    first = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "1")
+    second = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "1")
+
+    assert first.stderr == ""
+    assert second.stderr == ""
+    assert first.stdout == second.stdout
+    payload = json.loads(first.stdout)
+    assert payload == rollup_cycle_artifacts(tmp_path, latest_n=1).to_dict()
+    assert first.stdout == json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    assert payload["candidate_degradation_drilldown"]["granularity"] == "per_candidate"
+    assert payload["candidate_degradation_drilldown"]["per_candidate_evidence"]["candidate_count"] == 1
 
 
 def test_build_cycle_artifact_rollup_accepts_loaded_artifacts(tmp_path: Path) -> None:

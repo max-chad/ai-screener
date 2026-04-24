@@ -247,6 +247,16 @@ Landed behavior:
 - It parses degradation trigger reasons into deterministic trigger-kind and `drift_throttle` buckets, including per-cycle trigger counts and malformed optional-trigger diagnostics, while leaving required Slice 1-3 evidence completeness unchanged.
 - This remains offline/read-only: it reads existing artifact JSON, emits deterministic CLI JSON, writes no artifacts, reads no env/secrets/storage journals, changes no runtime decisions, and does not alter readiness semantics.
 
+### Slice 3.9 — runtime artifact candidate evidence
+
+**Status:** implemented as a runtime-artifact/reporting-only extension. Cycle artifacts now include stable per-candidate evidence objects so offline rollups can explain degradation by candidate/family/market key without reading journals or changing decisions.
+
+Landed behavior:
+- `cycle-*.json` includes `candidate_evidence_version=1`, `candidate_evidence_available`, `candidate_evidence_count`, `candidate_evidence_truncated=false`, and a deterministic `candidate_evidence` list derived from existing `DecisionTrace` + hypothesis metadata after decisions are already made.
+- Each candidate row includes an escaped `v1` stable `candidate_key`, candidate identity fields (`hypothesis_id`, `market_id`, `token_id`, `family`, `trade_side`, `source_type`), final/validation/governance decisions, validation/degradation reason strings, overlay/promotion block reasons, score diagnostics, drift/regime diagnostics, and live-safety reasons.
+- `candidate_degradation_drilldown` now reports `granularity=per_candidate` when every selected artifact exposes valid candidate evidence, `mixed_candidate_counts_and_per_candidate` for mixed historical windows, and the prior `candidate_counts_only` mode for older artifacts. If present candidate evidence has unsupported schema sentinels, count/truncation mismatches, or unstable/missing candidate keys, the rollup reports that invalidity and `--strict-evidence` returns non-zero while preserving JSON stdout.
+- The rollup/CLI remains read-only/offline: it reads selected `cycle-*.json`, emits deterministic JSON, writes no artifacts, reads no env/secrets/storage journals, changes no scanner/runtime policy, and does not alter readiness semantics.
+
 ### Slice 4 — only if compare-only evidence is compelling, prepare a separate runtime-policy follow-up
 
 This slice is explicitly conditional.
@@ -274,7 +284,7 @@ Repo policy:
 Targeted RED/GREEN loops:
 - `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/clients/test_polymarket_client.py tests/ingest/test_polymarket_ingestor.py`
 - `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/signals/test_scanner.py`
-- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/agents/test_validation_agent.py tests/test_run_cycle.py`
+- `PATH=/opt/repos/ai-screener/.venv/bin:$PATH pytest -q tests/agents/test_validation_agent.py tests/test_run_cycle.py tests/reporting/test_cycle_artifacts.py`
 
 Operational verification after implementation:
 - run one dry-run canary cycle with the normal server config,

@@ -9,6 +9,7 @@ import statistics
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import quote
 
 from src.agents.coordinator import Coordinator
 from src.agents.discovery_agent import DiscoveryAgent, Hypothesis
@@ -383,6 +384,115 @@ def _coerce_count_mapping(raw: Any) -> dict[str, int]:
         if normalized_value > 0:
             counts[normalized_key] = normalized_value
     return {key: counts[key] for key in sorted(counts)}
+
+
+def _candidate_evidence_text(raw: Any) -> str:
+    return str(raw).strip() if raw is not None else ""
+
+
+def _candidate_evidence_strings(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    sort_values = False
+    if isinstance(raw, (str, bytes, bytearray)):
+        values = (raw,)
+    elif isinstance(raw, (set, frozenset)):
+        values = tuple(raw)
+        sort_values = True
+    elif isinstance(raw, (list, tuple)):
+        values = tuple(raw)
+    else:
+        values = (raw,)
+
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = _candidate_evidence_text(value)
+        if text and text not in seen:
+            seen.add(text)
+            result.append(text)
+    return sorted(result) if sort_values else result
+
+
+def _candidate_evidence_key(*, family: str, market_id: str, token_id: str, trade_side: str, hypothesis_id: str) -> str:
+    parts = (
+        ("family", family),
+        ("market_id", market_id),
+        ("token_id", token_id),
+        ("trade_side", trade_side),
+        ("hypothesis_id", hypothesis_id),
+    )
+    return "v1|" + "|".join(f"{name}={quote(value, safe='')}" for name, value in parts)
+
+
+def _build_candidate_evidence(record: Any) -> list[dict[str, Any]]:
+    proposed_by_id = {
+        _candidate_evidence_text(getattr(hypothesis, "hypothesis_id", "")): hypothesis
+        for hypothesis in tuple(getattr(record, "proposed", ()) or ())
+    }
+    evidence: list[dict[str, Any]] = []
+    for trace in tuple(getattr(record, "decision_traces", ()) or ()):
+        hypothesis_id = _candidate_evidence_text(getattr(trace, "hypothesis_id", ""))
+        source_hypothesis = proposed_by_id.get(hypothesis_id)
+        metadata = getattr(source_hypothesis, "metadata", {}) if source_hypothesis is not None else {}
+        if not isinstance(metadata, Mapping):
+            metadata = {}
+
+        market_id = _candidate_evidence_text(getattr(trace, "market_id", "")) or _candidate_evidence_text(
+            metadata.get("market_id", "")
+        )
+        family = _candidate_evidence_text(metadata.get("family", ""))
+        token_id = _normalize_token_id(metadata.get("token_id", ""))
+        trade_side = _candidate_evidence_text(metadata.get("trade_side", "")).lower()
+        source_type = _candidate_evidence_text(metadata.get("source_type", "missing")) or "missing"
+        validation_reason = _candidate_evidence_text(getattr(trace, "validation_reason", ""))
+        candidate_key = _candidate_evidence_key(
+            family=family,
+            market_id=market_id,
+            token_id=token_id,
+            trade_side=trade_side,
+            hypothesis_id=hypothesis_id,
+        )
+        evidence.append(
+            {
+                "candidate_key": candidate_key,
+                "candidate_key_stable": bool(hypothesis_id and market_id and family),
+                "hypothesis_id": hypothesis_id,
+                "market_id": market_id,
+                "token_id": token_id,
+                "family": family,
+                "trade_side": trade_side,
+                "source_type": source_type,
+                "decision": _candidate_evidence_text(getattr(trace, "governance_decision", "")),
+                "validation_decision": _candidate_evidence_text(getattr(trace, "validation_decision", "")),
+                "governance_decision": _candidate_evidence_text(getattr(trace, "governance_decision", "")),
+                "validation_reason": validation_reason,
+                "governance_reasons": _candidate_evidence_strings(getattr(trace, "governance_reasons", ())),
+                "degradation_reasons": [validation_reason] if validation_reason else [],
+                "promotion_block_reasons": _candidate_evidence_strings(getattr(trace, "promotion_block_reasons", ())),
+                "validation_overlay_reasons": _candidate_evidence_strings(
+                    getattr(trace, "validation_overlay_reasons", ())
+                ),
+                "shadow_promotion_eligible": _safe_bool(getattr(trace, "shadow_promotion_eligible", True), True),
+                "shadow_evidence_required": _safe_bool(getattr(trace, "shadow_evidence_required", False), False),
+                "forecast_shadow_tier": _candidate_evidence_text(getattr(trace, "forecast_shadow_tier", "")),
+                "base_validation_score": round(_safe_float(getattr(trace, "base_validation_score", 0.0), 0.0), 6),
+                "validation_score": round(_safe_float(getattr(trace, "validation_score", 0.0), 0.0), 6),
+                "adjusted_validation_score": round(
+                    _safe_float(getattr(trace, "adjusted_validation_score", 0.0), 0.0), 6
+                ),
+                "semantic_penalty": round(_safe_float(getattr(trace, "semantic_penalty", 0.0), 0.0), 6),
+                "forecast_penalty": round(_safe_float(getattr(trace, "forecast_penalty", 0.0), 0.0), 6),
+                "confidence_multiplier": round(_safe_float(getattr(trace, "confidence_multiplier", 0.0), 0.0), 6),
+                "drift_score": round(_safe_float(getattr(trace, "drift_score", 0.0), 0.0), 6),
+                "drift_reasons": _candidate_evidence_strings(getattr(trace, "drift_reasons", ())),
+                "regime_state": _candidate_evidence_text(getattr(trace, "regime_state", "")),
+                "live_allowed": _safe_bool(getattr(trace, "live_allowed", False), False),
+                "live_reasons": _candidate_evidence_strings(getattr(trace, "live_reasons", ())),
+            }
+        )
+    evidence.sort(key=lambda row: (str(row.get("candidate_key", "")), str(row.get("hypothesis_id", ""))))
+    return evidence
 
 
 def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) -> dict[str, Any]:
@@ -1493,6 +1603,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             active_promote_threshold,
         ),
     )
+    candidate_evidence = _build_candidate_evidence(record)
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -1503,6 +1614,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "promoted": len(record.promoted),
         "monitored": len(record.monitored),
         "rejected": len(record.rejected),
+        "candidate_evidence_version": 1,
+        "candidate_evidence_available": bool(candidate_evidence),
+        "candidate_evidence_count": len(candidate_evidence),
+        "candidate_evidence_truncated": False,
+        "candidate_evidence": candidate_evidence,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,

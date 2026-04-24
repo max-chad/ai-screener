@@ -221,6 +221,25 @@ def build_cycle_artifact_rollup(
         )
 
     merged_maps = {field: _sorted_positive_counts(counter) for field, counter in count_maps.items()}
+    candidate_drilldown = _build_candidate_degradation_drilldown(artifacts)
+    candidate_invalid = (
+        candidate_drilldown.get("per_candidate_evidence", {}).get("invalid_candidate_evidence_by_cycle", {})
+        if isinstance(candidate_drilldown.get("per_candidate_evidence"), Mapping)
+        else {}
+    )
+    if isinstance(candidate_invalid, Mapping):
+        for cycle_id_text, errors in candidate_invalid.items():
+            try:
+                cycle_id = int(cycle_id_text)
+            except (TypeError, ValueError):
+                continue
+            existing = list(invalid_fields_by_cycle.get(cycle_id, ()))
+            if isinstance(errors, Sequence) and not isinstance(errors, (str, bytes, bytearray)):
+                existing.extend(f"candidate_evidence:{str(error)}" for error in errors)
+            else:
+                existing.append(f"candidate_evidence:{str(errors)}")
+            invalid_fields_by_cycle[cycle_id] = tuple(sorted(set(existing)))
+
     evidence_complete = bool(artifacts) and not (
         missing_fields_by_cycle or invalid_fields_by_cycle or duplicate_cycle_ids or skipped_files
     )
@@ -264,7 +283,7 @@ def build_cycle_artifact_rollup(
         ],
         degradation_trigger_counts=_sorted_positive_counts(degradation_trigger_counts),
         quiet_cycle_driver_counts=_sorted_positive_counts(quiet_cycle_driver_counts),
-        candidate_degradation_drilldown=_build_candidate_degradation_drilldown(artifacts),
+        candidate_degradation_drilldown=candidate_drilldown,
     )
 
 
@@ -461,6 +480,10 @@ def _build_candidate_degradation_drilldown(artifacts: Sequence[CycleArtifact]) -
     missing_fields_by_cycle: dict[str, list[str]] = {}
     invalid_fields_by_cycle: dict[str, list[str]] = {}
     cycles: list[dict[str, object]] = []
+    field_present_cycle_ids: list[int] = []
+    field_absent_cycle_ids: list[int] = []
+    invalid_candidate_evidence_by_cycle: dict[str, list[str]] = {}
+    candidate_rows: list[dict[str, object]] = []
 
     for artifact in artifacts:
         payload = artifact.payload
@@ -475,6 +498,18 @@ def _build_candidate_degradation_drilldown(artifacts: Sequence[CycleArtifact]) -
         if invalid_fields:
             invalid_fields_by_cycle[cycle_id_text] = list(invalid_fields)
 
+        if "candidate_evidence" in payload:
+            field_present_cycle_ids.append(artifact.cycle_id)
+            rows, row_errors = _coerce_candidate_evidence_rows(
+                payload,
+                cycle_id=artifact.cycle_id,
+            )
+            if row_errors:
+                invalid_candidate_evidence_by_cycle[cycle_id_text] = row_errors
+            candidate_rows.extend(rows)
+        else:
+            field_absent_cycle_ids.append(artifact.cycle_id)
+
         raw_degradation_triggers = payload.get("degradation_triggers", ())
         cycles.append(
             {
@@ -487,18 +522,233 @@ def _build_candidate_degradation_drilldown(artifacts: Sequence[CycleArtifact]) -
             }
         )
 
+    per_candidate = _build_per_candidate_evidence_rollup(
+        candidate_rows,
+        field_present_cycle_ids=field_present_cycle_ids,
+        field_absent_cycle_ids=field_absent_cycle_ids,
+        invalid_candidate_evidence_by_cycle=invalid_candidate_evidence_by_cycle,
+    )
+    candidate_identity_available = bool(field_present_cycle_ids) and not field_absent_cycle_ids and not invalid_candidate_evidence_by_cycle
+    if candidate_identity_available:
+        granularity = "per_candidate"
+        candidate_identity_reason = "cycle artifacts expose stable candidate_evidence objects"
+        candidate_identity_coverage = "complete"
+    elif field_present_cycle_ids and invalid_candidate_evidence_by_cycle:
+        granularity = "mixed_candidate_counts_and_per_candidate"
+        if field_absent_cycle_ids:
+            candidate_identity_reason = "some selected cycle artifacts are missing candidate_evidence and some expose invalid candidate_evidence"
+            candidate_identity_coverage = "partial_invalid"
+        else:
+            candidate_identity_reason = "selected cycle artifacts expose candidate_evidence but some rows or schema sentinels are invalid"
+            candidate_identity_coverage = "invalid"
+    elif field_present_cycle_ids:
+        granularity = "mixed_candidate_counts_and_per_candidate"
+        candidate_identity_reason = "only some selected cycle artifacts expose stable candidate_evidence objects"
+        candidate_identity_coverage = "partial"
+    else:
+        granularity = "candidate_counts_only"
+        candidate_identity_reason = _CANDIDATE_IDENTITY_REASON
+        candidate_identity_coverage = "absent"
+
     return {
         "source": "cycle_artifacts",
-        "granularity": "candidate_counts_only",
-        "candidate_identity_available": False,
-        "candidate_identity_reason": _CANDIDATE_IDENTITY_REASON,
+        "granularity": granularity,
+        "candidate_identity_available": candidate_identity_available,
+        "candidate_identity_coverage": candidate_identity_coverage,
+        "candidate_identity_reason": candidate_identity_reason,
         "missing_candidate_count_fields_by_cycle": missing_fields_by_cycle,
         "invalid_candidate_count_fields_by_cycle": invalid_fields_by_cycle,
         "candidate_count_totals": candidate_count_totals,
         "degradation_trigger_drilldown": _build_degradation_trigger_drilldown(
             artifact.payload.get("degradation_triggers", ()) for artifact in artifacts
         ),
+        "per_candidate_evidence": per_candidate,
         "cycles": cycles,
+    }
+
+
+def _candidate_evidence_text(raw: Any) -> str:
+    return str(raw).strip() if raw is not None else ""
+
+
+def _candidate_evidence_texts(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    sort_values = False
+    if isinstance(raw, (str, bytes, bytearray)):
+        values = (raw,)
+    elif isinstance(raw, (set, frozenset)):
+        values = tuple(raw)
+        sort_values = True
+    elif isinstance(raw, Sequence):
+        values = tuple(raw)
+    else:
+        values = (raw,)
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = _candidate_evidence_text(value)
+        if text and text not in seen:
+            seen.add(text)
+            normalized.append(text)
+    if sort_values:
+        normalized.sort()
+    return tuple(normalized)
+
+
+def _coerce_candidate_evidence_rows(payload: Mapping[str, Any], *, cycle_id: int) -> tuple[list[dict[str, object]], list[str]]:
+    raw = payload.get("candidate_evidence")
+    errors: list[str] = []
+
+    if _coerce_count(payload.get("candidate_evidence_version", 0)) != 1:
+        errors.append("unsupported_candidate_evidence_version")
+    if not _is_bool_value(payload.get("candidate_evidence_available")):
+        errors.append("candidate_evidence_available_invalid")
+    if not _is_bool_value(payload.get("candidate_evidence_truncated")):
+        errors.append("candidate_evidence_truncated_invalid")
+    elif _coerce_bool(payload.get("candidate_evidence_truncated")):
+        errors.append("candidate_evidence_truncated")
+
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return [], sorted(set((*errors, "candidate_evidence_not_list")))
+
+    if not _is_count_value(payload.get("candidate_evidence_count")):
+        errors.append("candidate_evidence_count_invalid")
+    elif _coerce_count(payload.get("candidate_evidence_count")) != len(raw):
+        errors.append("candidate_evidence_count_mismatch")
+    if _is_bool_value(payload.get("candidate_evidence_available")) and _coerce_bool(
+        payload.get("candidate_evidence_available")
+    ) != bool(raw):
+        errors.append("candidate_evidence_available_mismatch")
+
+    rows: list[dict[str, object]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, Mapping):
+            errors.append(f"row_{index}_not_object")
+            continue
+        candidate_key = _candidate_evidence_text(item.get("candidate_key"))
+        hypothesis_id = _candidate_evidence_text(item.get("hypothesis_id"))
+        market_id = _candidate_evidence_text(item.get("market_id"))
+        family = _candidate_evidence_text(item.get("family"))
+        row_errors: list[str] = []
+        if not candidate_key:
+            row_errors.append(f"row_{index}_missing_candidate_key")
+        if not _coerce_bool(item.get("candidate_key_stable", False)):
+            row_errors.append(f"row_{index}_unstable_candidate_key")
+        if not hypothesis_id:
+            row_errors.append(f"row_{index}_missing_hypothesis_id")
+        if not market_id:
+            row_errors.append(f"row_{index}_missing_market_id")
+        if not family:
+            row_errors.append(f"row_{index}_missing_family")
+        if row_errors:
+            errors.extend(row_errors)
+            continue
+        rows.append(
+            {
+                "cycle_id": cycle_id,
+                "candidate_key": candidate_key,
+                "candidate_key_stable": True,
+                "hypothesis_id": hypothesis_id,
+                "market_id": market_id,
+                "token_id": _candidate_evidence_text(item.get("token_id")),
+                "family": family,
+                "trade_side": _candidate_evidence_text(item.get("trade_side")),
+                "source_type": _candidate_evidence_text(item.get("source_type")) or "missing",
+                "decision": _candidate_evidence_text(
+                    item.get("decision") or item.get("governance_decision") or item.get("validation_decision")
+                ),
+                "validation_decision": _candidate_evidence_text(item.get("validation_decision")),
+                "governance_decision": _candidate_evidence_text(item.get("governance_decision")),
+                "degradation_reasons": list(_candidate_evidence_texts(item.get("degradation_reasons"))),
+                "promotion_block_reasons": list(_candidate_evidence_texts(item.get("promotion_block_reasons"))),
+                "validation_overlay_reasons": list(_candidate_evidence_texts(item.get("validation_overlay_reasons"))),
+                "shadow_promotion_eligible": _coerce_bool(item.get("shadow_promotion_eligible", False)),
+            }
+        )
+    return rows, sorted(set(errors))
+
+
+def _build_per_candidate_evidence_rollup(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    field_present_cycle_ids: Sequence[int],
+    field_absent_cycle_ids: Sequence[int],
+    invalid_candidate_evidence_by_cycle: Mapping[str, Sequence[str]],
+) -> dict[str, object]:
+    decision_counts: Counter[str] = Counter()
+    family_counts: Counter[str] = Counter()
+    source_type_counts: Counter[str] = Counter()
+    candidate_counts_by_cycle: Counter[str] = Counter()
+    decision_family_counts: dict[str, Counter[str]] = {}
+    promotion_block_reason_counts: Counter[str] = Counter()
+    validation_overlay_reason_counts: Counter[str] = Counter()
+    trigger_kind_candidate_counts: Counter[str] = Counter()
+    drift_throttle_candidate_counts: Counter[str] = Counter()
+    degradation_entries: list[dict[str, object]] = []
+    degraded_candidate_count = 0
+
+    normalized_candidates = sorted(
+        (dict(row) for row in rows),
+        key=lambda row: (
+            str(row.get("hypothesis_id", "")),
+            str(row.get("candidate_key", "")),
+            int(row.get("cycle_id", 0) or 0),
+        ),
+    )
+    for row in normalized_candidates:
+        cycle_id_text = str(row.get("cycle_id", ""))
+        candidate_counts_by_cycle[cycle_id_text] += 1
+        decision = _candidate_evidence_text(row.get("decision")) or "missing"
+        family = _candidate_evidence_text(row.get("family")) or "missing"
+        source_type = _candidate_evidence_text(row.get("source_type")) or "missing"
+        decision_counts[decision] += 1
+        family_counts[family] += 1
+        source_type_counts[source_type] += 1
+        decision_family_counts.setdefault(decision, Counter())[family] += 1
+
+        for reason in _candidate_evidence_texts(row.get("promotion_block_reasons")):
+            promotion_block_reason_counts[reason] += 1
+        for reason in _candidate_evidence_texts(row.get("validation_overlay_reasons")):
+            validation_overlay_reason_counts[reason] += 1
+
+        degradation_reasons = _candidate_evidence_texts(row.get("degradation_reasons"))
+        if degradation_reasons:
+            degraded_candidate_count += 1
+        candidate_trigger_kinds: set[str] = set()
+        candidate_drift_throttles: set[str] = set()
+        for reason in degradation_reasons:
+            degradation_entries.append({"reason": reason, "count": 1})
+            candidate_trigger_kinds.add(_classify_degradation_trigger_kind(reason))
+            drift_throttle = _drift_throttle_bucket(reason)
+            if drift_throttle:
+                candidate_drift_throttles.add(drift_throttle)
+        trigger_kind_candidate_counts.update(candidate_trigger_kinds)
+        drift_throttle_candidate_counts.update(candidate_drift_throttles)
+
+    return {
+        "artifact_field": "candidate_evidence",
+        "field_present_cycle_ids": list(sorted(field_present_cycle_ids)),
+        "field_absent_cycle_ids": list(sorted(field_absent_cycle_ids)),
+        "invalid_candidate_evidence_by_cycle": {
+            str(cycle_id): list(errors)
+            for cycle_id, errors in sorted(invalid_candidate_evidence_by_cycle.items())
+        },
+        "candidate_count": len(normalized_candidates),
+        "degraded_candidate_count": degraded_candidate_count,
+        "degradation_reason_count": len(degradation_entries),
+        "candidate_counts_by_cycle": _sorted_positive_counts(candidate_counts_by_cycle),
+        "decision_counts": _sorted_positive_counts(decision_counts),
+        "family_counts": _sorted_positive_counts(family_counts),
+        "source_type_counts": _sorted_positive_counts(source_type_counts),
+        "decision_family_counts": _sorted_nested_positive_counts(decision_family_counts),
+        "promotion_block_reason_counts": _sorted_positive_counts(promotion_block_reason_counts),
+        "validation_overlay_reason_counts": _sorted_positive_counts(validation_overlay_reason_counts),
+        "degradation_trigger_drilldown": _build_degradation_trigger_drilldown((degradation_entries,)),
+        "trigger_kind_candidate_counts": _sorted_positive_counts(trigger_kind_candidate_counts),
+        "drift_throttle_candidate_counts": _sorted_positive_counts(drift_throttle_candidate_counts),
+        "candidates": normalized_candidates,
     }
 
 
