@@ -87,6 +87,91 @@ def _complete_artifact(cycle_id: int, **overrides: object) -> dict[str, object]:
     return payload
 
 
+def _stable_candidate_key(
+    *,
+    family: str,
+    market_id: str,
+    token_id: str,
+    trade_side: str,
+    hypothesis_id: str,
+) -> str:
+    return (
+        f"v1|family={family}"
+        f"|market_id={market_id}"
+        f"|token_id={token_id}"
+        f"|trade_side={trade_side}"
+        f"|hypothesis_id={hypothesis_id}"
+    )
+
+
+def _candidate_evidence_row(
+    *,
+    family: str,
+    market_id: str,
+    hypothesis_id: str,
+    token_id: str = "tok",
+    trade_side: str = "buy",
+    source_type: str = "markets",
+    decision: str = "reject",
+    validation_decision: str | None = None,
+    governance_decision: str | None = None,
+    degradation_reasons: list[str] | None = None,
+    promotion_block_reasons: list[str] | None = None,
+    validation_overlay_reasons: list[str] | None = None,
+    shadow_promotion_eligible: bool = True,
+    candidate_key_stable: bool = True,
+) -> dict[str, object]:
+    return {
+        "candidate_key": _stable_candidate_key(
+            family=family,
+            market_id=market_id,
+            token_id=token_id,
+            trade_side=trade_side,
+            hypothesis_id=hypothesis_id,
+        ),
+        "candidate_key_stable": candidate_key_stable,
+        "hypothesis_id": hypothesis_id,
+        "market_id": market_id,
+        "token_id": token_id,
+        "family": family,
+        "trade_side": trade_side,
+        "source_type": source_type,
+        "decision": decision,
+        "validation_decision": validation_decision or decision,
+        "governance_decision": governance_decision or decision,
+        "degradation_reasons": degradation_reasons or [],
+        "promotion_block_reasons": promotion_block_reasons or [],
+        "validation_overlay_reasons": validation_overlay_reasons or [],
+        "shadow_promotion_eligible": shadow_promotion_eligible,
+    }
+
+
+def _candidate_evidence_artifact(
+    cycle_id: int,
+    rows: list[dict[str, object]],
+    **overrides: object,
+) -> dict[str, object]:
+    promoted = sum(1 for row in rows if row.get("decision") == "promote")
+    monitored = sum(1 for row in rows if row.get("decision") == "monitor")
+    rejected = sum(1 for row in rows if row.get("decision") == "reject")
+    count = len(rows)
+    return _complete_artifact(
+        cycle_id,
+        discovery_candidate_rows_seen=count,
+        discovery_usable_bundle_total=count,
+        scanned_hypotheses=count,
+        proposed=count,
+        decisions=count,
+        decision_traces=count,
+        journal_entries=count,
+        promoted=promoted,
+        monitored=monitored,
+        rejected=rejected,
+        candidate_evidence=rows,
+        **overrides,
+    )
+
+
 def _run_cycle_artifact_cli(
     repo_root: Path,
     artifacts_dir: Path,
@@ -1126,6 +1211,428 @@ def test_cycle_artifact_cli_emits_candidate_evidence_rollup_deterministically(tm
     assert first.stdout == json.dumps(payload, indent=2, sort_keys=True) + "\n"
     assert payload["candidate_degradation_drilldown"]["granularity"] == "per_candidate"
     assert payload["candidate_degradation_drilldown"]["per_candidate_evidence"]["candidate_count"] == 1
+
+
+def test_rollup_candidate_degradation_analysis_reports_recurring_candidates_families_and_markets(
+    tmp_path: Path,
+) -> None:
+    promote_reason = "score met promote threshold; drift_throttle=0.70"
+    monitor_cap_reason = "monitor_only capped to monitor; drift_throttle=0.70"
+    reject_reason = "score below monitor threshold; drift_throttle=0.35"
+    stable_key = _stable_candidate_key(
+        family="spread",
+        market_id="m-alpha",
+        token_id="tok-alpha",
+        trade_side="buy",
+        hypothesis_id="h-stable",
+    )
+
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _candidate_evidence_artifact(
+            1,
+            [
+                _candidate_evidence_row(
+                    family="spread",
+                    market_id="m-alpha",
+                    token_id="tok-alpha",
+                    hypothesis_id="h-stable",
+                    decision="monitor",
+                    degradation_reasons=[promote_reason, monitor_cap_reason],
+                    promotion_block_reasons=["forecast_global_shadow_not_accepted"],
+                    validation_overlay_reasons=["forecast_shadow_blocked"],
+                    shadow_promotion_eligible=False,
+                ),
+                _candidate_evidence_row(
+                    family="spread",
+                    market_id="m-beta",
+                    token_id="tok-beta-1",
+                    hypothesis_id="h-beta-1",
+                    decision="reject",
+                    degradation_reasons=[reject_reason],
+                ),
+            ],
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _candidate_evidence_artifact(
+            2,
+            [
+                _candidate_evidence_row(
+                    family="spread",
+                    market_id="m-alpha",
+                    token_id="tok-alpha",
+                    hypothesis_id="h-stable",
+                    decision="reject",
+                    degradation_reasons=[promote_reason],
+                ),
+            ],
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-3.json",
+        _candidate_evidence_artifact(
+            3,
+            [
+                _candidate_evidence_row(
+                    family="spread",
+                    market_id="m-beta",
+                    token_id="tok-beta-3",
+                    hypothesis_id="h-beta-3",
+                    decision="reject",
+                    degradation_reasons=[reject_reason],
+                ),
+                _candidate_evidence_row(
+                    family="momentum",
+                    market_id="m-gamma",
+                    token_id="tok-gamma",
+                    hypothesis_id="h-gamma",
+                    decision="promote",
+                    degradation_reasons=[],
+                ),
+            ],
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+    analysis = payload["candidate_degradation_drilldown"]["per_candidate_evidence"][
+        "multi_cycle_degradation_analysis"
+    ]
+
+    assert payload["evidence_complete"] is True
+    assert analysis["source"] == "candidate_evidence"
+    assert analysis["coverage"] == "complete"
+    assert analysis["comparison_available"] is True
+    assert analysis["selected_cycle_ids"] == [1, 2, 3]
+    assert analysis["analyzed_cycle_ids"] == [1, 2, 3]
+    assert analysis["candidate_recurrence_counts"] == {
+        "distinct_candidate_count": 4,
+        "recurring_candidate_count": 1,
+        "single_cycle_candidate_count": 3,
+        "candidate_observation_count": 5,
+        "degraded_candidate_observation_count": 4,
+    }
+    assert analysis["candidate_key_recurrence"] == [
+        {
+            "candidate_key": stable_key,
+            "cycle_ids": [1, 2],
+            "cycle_count": 2,
+            "occurrence_count": 2,
+            "degraded_cycle_ids": [1, 2],
+            "degraded_cycle_count": 2,
+            "family": "spread",
+            "market_id": "m-alpha",
+            "hypothesis_id": "h-stable",
+            "decision_counts": {"monitor": 1, "reject": 1},
+            "degradation_reason_counts": {
+                monitor_cap_reason: 1,
+                promote_reason: 2,
+            },
+            "trigger_kind_counts": {
+                "monitor_only_capped_to_monitor": 1,
+                "score_met_promote_threshold": 2,
+            },
+            "drift_throttle_counts": {"0.70": 3},
+            "promotion_block_reason_counts": {"forecast_global_shadow_not_accepted": 1},
+            "validation_overlay_reason_counts": {"forecast_shadow_blocked": 1},
+            "shadow_promotion_eligible_counts": {"false": 1, "true": 1},
+        }
+    ]
+    assert analysis["family_degradation_reason_recurrence"] == [
+        {
+            "family": "spread",
+            "reason": reject_reason,
+            "cycle_ids": [1, 3],
+            "cycle_count": 2,
+            "candidate_count": 2,
+            "occurrence_count": 2,
+            "trigger_kind": "score_below_monitor_threshold",
+            "drift_throttle": "0.35",
+        },
+        {
+            "family": "spread",
+            "reason": promote_reason,
+            "cycle_ids": [1, 2],
+            "cycle_count": 2,
+            "candidate_count": 1,
+            "occurrence_count": 2,
+            "trigger_kind": "score_met_promote_threshold",
+            "drift_throttle": "0.70",
+        },
+    ]
+    assert analysis["market_degradation_reason_recurrence"] == [
+        {
+            "family": "spread",
+            "market_id": "m-alpha",
+            "reason": promote_reason,
+            "cycle_ids": [1, 2],
+            "cycle_count": 2,
+            "candidate_count": 1,
+            "occurrence_count": 2,
+            "trigger_kind": "score_met_promote_threshold",
+            "drift_throttle": "0.70",
+        },
+        {
+            "family": "spread",
+            "market_id": "m-beta",
+            "reason": reject_reason,
+            "cycle_ids": [1, 3],
+            "cycle_count": 2,
+            "candidate_count": 2,
+            "occurrence_count": 2,
+            "trigger_kind": "score_below_monitor_threshold",
+            "drift_throttle": "0.35",
+        },
+    ]
+
+
+def test_rollup_candidate_degradation_analysis_respects_latest_n(tmp_path: Path) -> None:
+    old_reason = "score met promote threshold; drift_throttle=0.90"
+    new_reason = "score below monitor threshold; drift_throttle=0.35"
+    old_key = _stable_candidate_key(
+        family="old_family",
+        market_id="m-old",
+        token_id="tok-old",
+        trade_side="buy",
+        hypothesis_id="h-old",
+    )
+    new_key = _stable_candidate_key(
+        family="spread",
+        market_id="m-new",
+        token_id="tok-new",
+        trade_side="buy",
+        hypothesis_id="h-new",
+    )
+
+    for cycle_id in (1, 2):
+        _write_artifact(
+            tmp_path / f"cycle-{cycle_id}.json",
+            _candidate_evidence_artifact(
+                cycle_id,
+                [
+                    _candidate_evidence_row(
+                        family="old_family",
+                        market_id="m-old",
+                        token_id="tok-old",
+                        hypothesis_id="h-old",
+                        degradation_reasons=[old_reason],
+                    )
+                ],
+            ),
+        )
+    for cycle_id in (3, 4):
+        _write_artifact(
+            tmp_path / f"cycle-{cycle_id}.json",
+            _candidate_evidence_artifact(
+                cycle_id,
+                [
+                    _candidate_evidence_row(
+                        family="spread",
+                        market_id="m-new",
+                        token_id="tok-new",
+                        hypothesis_id="h-new",
+                        degradation_reasons=[new_reason],
+                    )
+                ],
+            ),
+        )
+
+    payload = rollup_cycle_artifacts(tmp_path, latest_n=2).to_dict()
+    analysis = payload["candidate_degradation_drilldown"]["per_candidate_evidence"][
+        "multi_cycle_degradation_analysis"
+    ]
+
+    assert payload["cycle_ids"] == [3, 4]
+    assert analysis["selected_cycle_ids"] == [3, 4]
+    assert analysis["analyzed_cycle_ids"] == [3, 4]
+    assert [row["candidate_key"] for row in analysis["candidate_key_recurrence"]] == [new_key]
+    assert old_key not in [row["candidate_key"] for row in analysis["candidate_key_recurrence"]]
+    assert analysis["family_degradation_reason_recurrence"] == [
+        {
+            "family": "spread",
+            "reason": new_reason,
+            "cycle_ids": [3, 4],
+            "cycle_count": 2,
+            "candidate_count": 1,
+            "occurrence_count": 2,
+            "trigger_kind": "score_below_monitor_threshold",
+            "drift_throttle": "0.35",
+        }
+    ]
+
+
+def test_rollup_candidate_degradation_analysis_handles_mixed_legacy_windows(
+    tmp_path: Path,
+) -> None:
+    reason = "score met promote threshold; drift_throttle=0.70"
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            discovery_candidate_rows_seen=5,
+            discovery_usable_bundle_total=5,
+            scanned_hypotheses=5,
+            proposed=5,
+            decisions=5,
+            decision_traces=5,
+            journal_entries=5,
+            monitored=5,
+            degradation_triggers=[[reason, 5]],
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _candidate_evidence_artifact(
+            2,
+            [
+                _candidate_evidence_row(
+                    family="spread",
+                    market_id="m-alpha",
+                    token_id="tok-alpha",
+                    hypothesis_id="h-alpha",
+                    degradation_reasons=[reason],
+                )
+            ],
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+    drilldown = payload["candidate_degradation_drilldown"]
+    analysis = drilldown["per_candidate_evidence"]["multi_cycle_degradation_analysis"]
+
+    assert payload["evidence_complete"] is True
+    assert drilldown["granularity"] == "mixed_candidate_counts_and_per_candidate"
+    assert analysis["coverage"] == "partial"
+    assert analysis["comparison_available"] is False
+    assert analysis["selected_cycle_ids"] == [1, 2]
+    assert analysis["field_present_cycle_ids"] == [2]
+    assert analysis["field_absent_cycle_ids"] == [1]
+    assert analysis["analyzed_cycle_ids"] == [2]
+    assert analysis["candidate_key_recurrence"] == []
+    assert analysis["family_degradation_reason_recurrence"] == []
+    assert analysis["market_degradation_reason_recurrence"] == []
+
+
+def test_rollup_candidate_degradation_analysis_excludes_invalid_candidate_evidence(
+    tmp_path: Path,
+) -> None:
+    reason = "score met promote threshold; drift_throttle=0.70"
+    row = _candidate_evidence_row(
+        family="spread",
+        market_id="m-alpha",
+        token_id="tok-alpha",
+        hypothesis_id="h-alpha",
+        degradation_reasons=[reason],
+    )
+    _write_artifact(tmp_path / "cycle-1.json", _candidate_evidence_artifact(1, [row]))
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _candidate_evidence_artifact(2, [row], candidate_evidence_count=2),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+    analysis = payload["candidate_degradation_drilldown"]["per_candidate_evidence"][
+        "multi_cycle_degradation_analysis"
+    ]
+
+    assert payload["evidence_complete"] is False
+    assert analysis["coverage"] == "partial_invalid"
+    assert analysis["comparison_available"] is False
+    assert analysis["selected_cycle_ids"] == [1, 2]
+    assert analysis["analyzed_cycle_ids"] == [1]
+    assert analysis["invalid_candidate_evidence_by_cycle"] == {
+        "2": ["candidate_evidence_count_mismatch"]
+    }
+    assert analysis["candidate_key_recurrence"] == []
+    assert analysis["family_degradation_reason_recurrence"] == []
+    assert analysis["market_degradation_reason_recurrence"] == []
+
+
+def test_rollup_candidate_degradation_analysis_rejects_duplicate_candidate_keys_by_cycle(
+    tmp_path: Path,
+) -> None:
+    reason = "score below monitor threshold; drift_throttle=0.35"
+    duplicated = _candidate_evidence_row(
+        family="spread",
+        market_id="m-dupe",
+        token_id="tok-dupe",
+        hypothesis_id="h-dupe",
+        degradation_reasons=[reason],
+    )
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _candidate_evidence_artifact(
+            1,
+            [
+                duplicated,
+                {**duplicated, "decision": "monitor"},
+            ],
+        ),
+    )
+    _write_artifact(tmp_path / "cycle-2.json", _candidate_evidence_artifact(2, [duplicated]))
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+    analysis = payload["candidate_degradation_drilldown"]["per_candidate_evidence"][
+        "multi_cycle_degradation_analysis"
+    ]
+
+    assert payload["evidence_complete"] is False
+    assert analysis["coverage"] == "partial_invalid"
+    assert analysis["duplicate_candidate_keys_by_cycle"] == {
+        "1": [duplicated["candidate_key"]],
+    }
+    assert analysis["invalid_candidate_evidence_by_cycle"] == {
+        "1": ["duplicate_candidate_key"]
+    }
+    assert analysis["analyzed_cycle_ids"] == [2]
+    assert analysis["candidate_key_recurrence"] == []
+
+
+def test_cycle_artifact_cli_emits_candidate_degradation_analysis_deterministically_and_read_only(
+    tmp_path: Path,
+) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    reason = "score below monitor threshold; drift_throttle=0.35"
+    stable_key = _stable_candidate_key(
+        family="spread",
+        market_id="m-cli",
+        token_id="tok-cli",
+        trade_side="buy",
+        hypothesis_id="h-cli",
+    )
+    for cycle_id in (5, 6):
+        _write_artifact(
+            tmp_path / f"cycle-{cycle_id}.json",
+            _candidate_evidence_artifact(
+                cycle_id,
+                [
+                    _candidate_evidence_row(
+                        family="spread",
+                        market_id="m-cli",
+                        token_id="tok-cli",
+                        hypothesis_id="h-cli",
+                        degradation_reasons=[reason],
+                    )
+                ],
+            ),
+        )
+    before = {path.name: path.read_text(encoding="utf-8") for path in sorted(tmp_path.glob("cycle-*.json"))}
+
+    first = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "2")
+    second = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "2")
+
+    after = {path.name: path.read_text(encoding="utf-8") for path in sorted(tmp_path.glob("cycle-*.json"))}
+    assert first.stderr == ""
+    assert second.stderr == ""
+    assert first.stdout == second.stdout
+    assert after == before
+    payload = json.loads(first.stdout)
+    assert payload == rollup_cycle_artifacts(tmp_path, latest_n=2).to_dict()
+    analysis = payload["candidate_degradation_drilldown"]["per_candidate_evidence"][
+        "multi_cycle_degradation_analysis"
+    ]
+    assert [row["candidate_key"] for row in analysis["candidate_key_recurrence"]] == [stable_key]
 
 
 def test_build_cycle_artifact_rollup_accepts_loaded_artifacts(tmp_path: Path) -> None:

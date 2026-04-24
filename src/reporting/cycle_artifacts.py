@@ -483,6 +483,7 @@ def _build_candidate_degradation_drilldown(artifacts: Sequence[CycleArtifact]) -
     field_present_cycle_ids: list[int] = []
     field_absent_cycle_ids: list[int] = []
     invalid_candidate_evidence_by_cycle: dict[str, list[str]] = {}
+    duplicate_candidate_keys_by_cycle: dict[str, list[str]] = {}
     candidate_rows: list[dict[str, object]] = []
 
     for artifact in artifacts:
@@ -504,8 +505,13 @@ def _build_candidate_degradation_drilldown(artifacts: Sequence[CycleArtifact]) -
                 payload,
                 cycle_id=artifact.cycle_id,
             )
-            if row_errors:
-                invalid_candidate_evidence_by_cycle[cycle_id_text] = row_errors
+            duplicate_candidate_keys = _duplicate_candidate_keys(rows)
+            cycle_errors = list(row_errors)
+            if duplicate_candidate_keys:
+                duplicate_candidate_keys_by_cycle[cycle_id_text] = duplicate_candidate_keys
+                cycle_errors.append("duplicate_candidate_key")
+            if cycle_errors:
+                invalid_candidate_evidence_by_cycle[cycle_id_text] = sorted(set(cycle_errors))
             candidate_rows.extend(rows)
         else:
             field_absent_cycle_ids.append(artifact.cycle_id)
@@ -527,6 +533,7 @@ def _build_candidate_degradation_drilldown(artifacts: Sequence[CycleArtifact]) -
         field_present_cycle_ids=field_present_cycle_ids,
         field_absent_cycle_ids=field_absent_cycle_ids,
         invalid_candidate_evidence_by_cycle=invalid_candidate_evidence_by_cycle,
+        duplicate_candidate_keys_by_cycle=duplicate_candidate_keys_by_cycle,
     )
     candidate_identity_available = bool(field_present_cycle_ids) and not field_absent_cycle_ids and not invalid_candidate_evidence_by_cycle
     if candidate_identity_available:
@@ -670,12 +677,27 @@ def _coerce_candidate_evidence_rows(payload: Mapping[str, Any], *, cycle_id: int
     return rows, sorted(set(errors))
 
 
+def _duplicate_candidate_keys(rows: Sequence[Mapping[str, object]]) -> list[str]:
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    for row in rows:
+        candidate_key = _candidate_evidence_text(row.get("candidate_key"))
+        if not candidate_key:
+            continue
+        if candidate_key in seen:
+            duplicates.add(candidate_key)
+        else:
+            seen.add(candidate_key)
+    return sorted(duplicates)
+
+
 def _build_per_candidate_evidence_rollup(
     rows: Sequence[Mapping[str, object]],
     *,
     field_present_cycle_ids: Sequence[int],
     field_absent_cycle_ids: Sequence[int],
     invalid_candidate_evidence_by_cycle: Mapping[str, Sequence[str]],
+    duplicate_candidate_keys_by_cycle: Mapping[str, Sequence[str]],
 ) -> dict[str, object]:
     decision_counts: Counter[str] = Counter()
     family_counts: Counter[str] = Counter()
@@ -735,6 +757,13 @@ def _build_per_candidate_evidence_rollup(
             str(cycle_id): list(errors)
             for cycle_id, errors in sorted(invalid_candidate_evidence_by_cycle.items())
         },
+        "multi_cycle_degradation_analysis": _build_multi_cycle_degradation_analysis(
+            normalized_candidates,
+            field_present_cycle_ids=field_present_cycle_ids,
+            field_absent_cycle_ids=field_absent_cycle_ids,
+            invalid_candidate_evidence_by_cycle=invalid_candidate_evidence_by_cycle,
+            duplicate_candidate_keys_by_cycle=duplicate_candidate_keys_by_cycle,
+        ),
         "candidate_count": len(normalized_candidates),
         "degraded_candidate_count": degraded_candidate_count,
         "degradation_reason_count": len(degradation_entries),
@@ -750,6 +779,267 @@ def _build_per_candidate_evidence_rollup(
         "drift_throttle_candidate_counts": _sorted_positive_counts(drift_throttle_candidate_counts),
         "candidates": normalized_candidates,
     }
+
+
+def _build_multi_cycle_degradation_analysis(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    field_present_cycle_ids: Sequence[int],
+    field_absent_cycle_ids: Sequence[int],
+    invalid_candidate_evidence_by_cycle: Mapping[str, Sequence[str]],
+    duplicate_candidate_keys_by_cycle: Mapping[str, Sequence[str]],
+) -> dict[str, object]:
+    selected_cycle_ids = sorted({*field_present_cycle_ids, *field_absent_cycle_ids})
+    invalid_cycle_ids = _cycle_id_map_keys(invalid_candidate_evidence_by_cycle)
+    analyzed_cycle_ids = sorted(cycle_id for cycle_id in set(field_present_cycle_ids) if cycle_id not in invalid_cycle_ids)
+    analyzed_cycle_id_set = set(analyzed_cycle_ids)
+    analyzed_rows = [
+        row
+        for row in rows
+        if (_coerce_optional_int(row.get("cycle_id")) or 0) in analyzed_cycle_id_set
+    ]
+
+    return {
+        "source": "candidate_evidence",
+        "coverage": _candidate_evidence_analysis_coverage(
+            selected_cycle_ids=selected_cycle_ids,
+            field_present_cycle_ids=field_present_cycle_ids,
+            analyzed_cycle_ids=analyzed_cycle_ids,
+            invalid_candidate_evidence_by_cycle=invalid_candidate_evidence_by_cycle,
+        ),
+        "comparison_available": len(analyzed_cycle_ids) >= 2,
+        "selected_cycle_ids": selected_cycle_ids,
+        "field_present_cycle_ids": list(sorted(field_present_cycle_ids)),
+        "field_absent_cycle_ids": list(sorted(field_absent_cycle_ids)),
+        "analyzed_cycle_ids": analyzed_cycle_ids,
+        "invalid_candidate_evidence_by_cycle": _sorted_cycle_sequence_map(
+            invalid_candidate_evidence_by_cycle
+        ),
+        "duplicate_candidate_keys_by_cycle": _sorted_cycle_sequence_map(
+            duplicate_candidate_keys_by_cycle
+        ),
+        "candidate_recurrence_counts": _candidate_recurrence_counts(analyzed_rows),
+        "candidate_key_recurrence": _candidate_key_recurrence(analyzed_rows),
+        "family_degradation_reason_recurrence": _degradation_reason_recurrence(
+            analyzed_rows,
+            include_market=False,
+        ),
+        "market_degradation_reason_recurrence": _degradation_reason_recurrence(
+            analyzed_rows,
+            include_market=True,
+        ),
+    }
+
+
+def _cycle_id_map_keys(raw: Mapping[str, Sequence[str]]) -> set[int]:
+    cycle_ids: set[int] = set()
+    for cycle_id_text in raw:
+        cycle_id = _coerce_optional_int(cycle_id_text)
+        if cycle_id is not None:
+            cycle_ids.add(cycle_id)
+    return cycle_ids
+
+
+def _sorted_cycle_sequence_map(raw: Mapping[str, Sequence[str]]) -> dict[str, list[str]]:
+    return {
+        str(cycle_id): sorted(str(value) for value in values)
+        for cycle_id, values in sorted(raw.items(), key=lambda item: _coerce_optional_int(item[0]) or 0)
+    }
+
+
+def _candidate_evidence_analysis_coverage(
+    *,
+    selected_cycle_ids: Sequence[int],
+    field_present_cycle_ids: Sequence[int],
+    analyzed_cycle_ids: Sequence[int],
+    invalid_candidate_evidence_by_cycle: Mapping[str, Sequence[str]],
+) -> str:
+    if not selected_cycle_ids or not field_present_cycle_ids:
+        return "absent"
+    if invalid_candidate_evidence_by_cycle:
+        if analyzed_cycle_ids or len(field_present_cycle_ids) < len(selected_cycle_ids):
+            return "partial_invalid"
+        return "invalid"
+    if len(field_present_cycle_ids) < len(selected_cycle_ids):
+        return "partial"
+    return "complete"
+
+
+def _candidate_recurrence_counts(rows: Sequence[Mapping[str, object]]) -> dict[str, int]:
+    candidate_cycle_ids: dict[str, set[int]] = {}
+    degraded_candidate_observation_count = 0
+    for row in rows:
+        candidate_key = _candidate_evidence_text(row.get("candidate_key"))
+        cycle_id = _coerce_optional_int(row.get("cycle_id"))
+        if not candidate_key or cycle_id is None:
+            continue
+        candidate_cycle_ids.setdefault(candidate_key, set()).add(cycle_id)
+        if _candidate_evidence_texts(row.get("degradation_reasons")):
+            degraded_candidate_observation_count += 1
+
+    recurring_candidate_count = sum(1 for cycle_ids in candidate_cycle_ids.values() if len(cycle_ids) >= 2)
+    distinct_candidate_count = len(candidate_cycle_ids)
+    return {
+        "distinct_candidate_count": distinct_candidate_count,
+        "recurring_candidate_count": recurring_candidate_count,
+        "single_cycle_candidate_count": distinct_candidate_count - recurring_candidate_count,
+        "candidate_observation_count": len(rows),
+        "degraded_candidate_observation_count": degraded_candidate_observation_count,
+    }
+
+
+def _candidate_key_recurrence(rows: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+    rows_by_candidate_key: dict[str, list[Mapping[str, object]]] = {}
+    for row in rows:
+        candidate_key = _candidate_evidence_text(row.get("candidate_key"))
+        if candidate_key:
+            rows_by_candidate_key.setdefault(candidate_key, []).append(row)
+
+    recurrence_rows: list[dict[str, object]] = []
+    for candidate_key in sorted(rows_by_candidate_key):
+        candidate_rows = sorted(rows_by_candidate_key[candidate_key], key=_candidate_row_sort_key)
+        cycle_ids = sorted(
+            cycle_id
+            for cycle_id in {
+                _coerce_optional_int(row.get("cycle_id")) for row in candidate_rows
+            }
+            if cycle_id is not None
+        )
+        if len(cycle_ids) < 2:
+            continue
+
+        representative = candidate_rows[0]
+        decision_counts: Counter[str] = Counter()
+        degradation_reason_counts: Counter[str] = Counter()
+        trigger_kind_counts: Counter[str] = Counter()
+        drift_throttle_counts: Counter[str] = Counter()
+        promotion_block_reason_counts: Counter[str] = Counter()
+        validation_overlay_reason_counts: Counter[str] = Counter()
+        shadow_promotion_eligible_counts: Counter[str] = Counter()
+        degraded_cycle_ids: set[int] = set()
+
+        for row in candidate_rows:
+            cycle_id = _coerce_optional_int(row.get("cycle_id"))
+            decision_counts[_candidate_evidence_text(row.get("decision")) or "missing"] += 1
+            shadow_promotion_eligible_counts[
+                "true" if _coerce_bool(row.get("shadow_promotion_eligible", False)) else "false"
+            ] += 1
+            for reason in _candidate_evidence_texts(row.get("promotion_block_reasons")):
+                promotion_block_reason_counts[reason] += 1
+            for reason in _candidate_evidence_texts(row.get("validation_overlay_reasons")):
+                validation_overlay_reason_counts[reason] += 1
+
+            degradation_reasons = _candidate_evidence_texts(row.get("degradation_reasons"))
+            if degradation_reasons and cycle_id is not None:
+                degraded_cycle_ids.add(cycle_id)
+            for reason in degradation_reasons:
+                degradation_reason_counts[reason] += 1
+                trigger_kind_counts[_classify_degradation_trigger_kind(reason)] += 1
+                drift_throttle = _drift_throttle_bucket(reason)
+                if drift_throttle:
+                    drift_throttle_counts[drift_throttle] += 1
+
+        recurrence_rows.append(
+            {
+                "candidate_key": candidate_key,
+                "cycle_ids": cycle_ids,
+                "cycle_count": len(cycle_ids),
+                "occurrence_count": len(candidate_rows),
+                "degraded_cycle_ids": sorted(degraded_cycle_ids),
+                "degraded_cycle_count": len(degraded_cycle_ids),
+                "family": _candidate_evidence_text(representative.get("family")) or "missing",
+                "market_id": _candidate_evidence_text(representative.get("market_id")) or "missing",
+                "hypothesis_id": _candidate_evidence_text(representative.get("hypothesis_id")) or "missing",
+                "decision_counts": _sorted_positive_counts(decision_counts),
+                "degradation_reason_counts": _sorted_positive_counts(degradation_reason_counts),
+                "trigger_kind_counts": _sorted_positive_counts(trigger_kind_counts),
+                "drift_throttle_counts": _sorted_positive_counts(drift_throttle_counts),
+                "promotion_block_reason_counts": _sorted_positive_counts(promotion_block_reason_counts),
+                "validation_overlay_reason_counts": _sorted_positive_counts(validation_overlay_reason_counts),
+                "shadow_promotion_eligible_counts": _sorted_positive_counts(shadow_promotion_eligible_counts),
+            }
+        )
+    return recurrence_rows
+
+
+def _degradation_reason_recurrence(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    include_market: bool,
+) -> list[dict[str, object]]:
+    groups: dict[tuple[str, ...], dict[str, object]] = {}
+    for row in rows:
+        cycle_id = _coerce_optional_int(row.get("cycle_id"))
+        candidate_key = _candidate_evidence_text(row.get("candidate_key"))
+        family = _candidate_evidence_text(row.get("family")) or "missing"
+        market_id = _candidate_evidence_text(row.get("market_id")) or "missing"
+        if cycle_id is None or not candidate_key:
+            continue
+        for reason in _candidate_evidence_texts(row.get("degradation_reasons")):
+            group_key = (family, market_id, reason) if include_market else (family, reason)
+            group = groups.setdefault(
+                group_key,
+                {
+                    "cycle_ids": set(),
+                    "candidate_keys": set(),
+                    "occurrence_count": 0,
+                },
+            )
+            group["cycle_ids"].add(cycle_id)  # type: ignore[union-attr]
+            group["candidate_keys"].add(candidate_key)  # type: ignore[union-attr]
+            group["occurrence_count"] = int(group["occurrence_count"]) + 1
+
+    recurrence_rows: list[dict[str, object]] = []
+    for group_key in sorted(groups):
+        group = groups[group_key]
+        cycle_ids = sorted(group["cycle_ids"])  # type: ignore[arg-type]
+        if len(cycle_ids) < 2:
+            continue
+
+        if include_market:
+            family, market_id, reason = group_key
+            row: dict[str, object] = {
+                "family": family,
+                "market_id": market_id,
+                "reason": reason,
+            }
+        else:
+            family, reason = group_key
+            row = {
+                "family": family,
+                "reason": reason,
+            }
+
+        row.update(
+            {
+                "cycle_ids": cycle_ids,
+                "cycle_count": len(cycle_ids),
+                "candidate_count": len(group["candidate_keys"]),  # type: ignore[arg-type]
+                "occurrence_count": group["occurrence_count"],
+                "trigger_kind": _classify_degradation_trigger_kind(reason),
+                "drift_throttle": _degradation_reason_drift_throttle(reason),
+            }
+        )
+        recurrence_rows.append(row)
+    return recurrence_rows
+
+
+def _candidate_row_sort_key(row: Mapping[str, object]) -> tuple[int, str, str, str]:
+    return (
+        _coerce_optional_int(row.get("cycle_id")) or 0,
+        _candidate_evidence_text(row.get("candidate_key")),
+        _candidate_evidence_text(row.get("hypothesis_id")),
+        _candidate_evidence_text(row.get("market_id")),
+    )
+
+
+def _degradation_reason_drift_throttle(reason: str) -> str:
+    drift_throttle = _drift_throttle_bucket(reason)
+    if drift_throttle is None:
+        return "missing"
+    if drift_throttle == "":
+        return "invalid"
+    return drift_throttle
 
 
 def _candidate_counts(payload: Mapping[str, Any]) -> dict[str, int]:

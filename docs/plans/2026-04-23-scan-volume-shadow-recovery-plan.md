@@ -257,6 +257,17 @@ Landed behavior:
 - `candidate_degradation_drilldown` now reports `granularity=per_candidate` when every selected artifact exposes valid candidate evidence, `mixed_candidate_counts_and_per_candidate` for mixed historical windows, and the prior `candidate_counts_only` mode for older artifacts. If present candidate evidence has unsupported schema sentinels, count/truncation mismatches, or unstable/missing candidate keys, the rollup reports that invalidity and `--strict-evidence` returns non-zero while preserving JSON stdout.
 - The rollup/CLI remains read-only/offline: it reads selected `cycle-*.json`, emits deterministic JSON, writes no artifacts, reads no env/secrets/storage journals, changes no scanner/runtime policy, and does not alter readiness semantics.
 
+### Slice 3.10 — offline candidate degradation stability rollup
+
+**Status:** implemented as an offline/reporting-only extension to the existing artifact rollup/CLI. The rollup now compares stable `candidate_evidence` rows across the selected latest-N artifact window without reading any source other than selected `cycle-*.json` payloads.
+
+Landed behavior:
+- `candidate_degradation_drilldown.per_candidate_evidence.multi_cycle_degradation_analysis` reports coverage, selected/present/absent/analyzed cycle IDs, invalid candidate-evidence cycles, duplicate candidate keys, recurrence counts, recurring exact candidate keys, and recurring family/market degradation reasons.
+- Duplicate `candidate_key` values within a single cycle make that cycle invalid for candidate-evidence analysis, appear under `duplicate_candidate_keys_by_cycle`, propagate through `invalid_candidate_evidence_by_cycle`, and keep `--strict-evidence` non-zero via the existing invalid-field path.
+- Mixed old/new artifact windows do not infer recurrence from legacy count-only artifacts, and invalid candidate-evidence cycles are excluded from the multi-cycle comparison even when individual rows are parseable.
+- This remains offline/read-only/reporting-only: it reads selected `cycle-*.json`, emits deterministic JSON, writes no artifacts, reads no env/secrets/storage journals, changes no scanner decisions, runtime policy, live adapter behavior, submit/cancel/reconcile paths, environment defaults, or readiness semantics.
+- Readiness remains `legacy_only` / `runtime_control_plane_seeded` / `operationally_ready=false`; blockers remain `compatibility_mode_legacy_only` and `legacy_transport_active`.
+
 ### Slice 4 — only if compare-only evidence is compelling, prepare a separate runtime-policy follow-up
 
 This slice is explicitly conditional.
