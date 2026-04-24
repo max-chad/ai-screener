@@ -1,5 +1,5 @@
 from src.clients.polymarket_client import PolymarketClient
-from src.ingest.polymarket_ingestor import PolymarketIngestor
+from src.ingest.polymarket_ingestor import IngestReport, MarketDiscoveryReport, PolymarketIngestor
 
 
 def test_collect_market_bundle_skips_tokens_with_transport_errors() -> None:
@@ -133,3 +133,79 @@ def test_ingestor_uses_markets_and_events_with_dedup() -> None:
     discovered = ingestor.discover_markets(limit=10)
     ids = {m["id"] for m in discovered}
     assert ids == {"m1", "m2"}
+
+
+def test_discover_markets_with_report_preserves_sources_without_changing_public_api() -> None:
+    def requester(url: str, _timeout: float):
+        if "/markets" in url:
+            return [{"id": "m-primary", "clobTokenIds": '["tok-primary"]', "conditionId": "c-primary"}]
+        if "/events" in url:
+            return [
+                {
+                    "markets": [
+                        {"id": "m-event", "clobTokenIds": '["tok-event"]', "conditionId": "c-event"},
+                        {"id": "m-primary", "clobTokenIds": '["tok-primary"]', "conditionId": "c-primary"},
+                    ]
+                }
+            ]
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    public_markets = ingestor.discover_markets(limit=10)
+    report = ingestor.discover_markets_with_report(limit=10)
+
+    assert [market["id"] for market in public_markets] == ["m-primary", "m-event"]
+    assert [market["id"] for market in report.markets] == ["m-primary", "m-event"]
+    assert report.discovery_markets_primary_count == 1
+    assert report.discovery_markets_event_count == 1
+    assert report.discovery_discovered_total == 2
+    assert report.source_by_market_id == {"m-primary": "primary", "m-event": "event"}
+
+
+def test_ingest_with_report_counts_drop_reasons_and_preserves_ingest_api() -> None:
+    class _FakeIngestor(PolymarketIngestor):
+        def discover_markets_with_report(self, limit: int = 50) -> MarketDiscoveryReport:
+            return MarketDiscoveryReport(
+                markets=[
+                    {"id": "m-no-token", "clob_token_ids": [], "condition_id": "c-no-token"},
+                    {"id": "m-no-book", "clob_token_ids": ["tok-empty"], "condition_id": "c-no-book"},
+                    {"id": "m-error", "clob_token_ids": ["tok-error"], "condition_id": "c-error"},
+                    {"id": "m-good", "clob_token_ids": ["tok-good"], "condition_id": "c-good"},
+                ],
+                discovery_markets_primary_count=2,
+                discovery_markets_event_count=2,
+                discovery_discovered_total=4,
+                source_by_market_id={
+                    "m-no-token": "event",
+                    "m-no-book": "event",
+                    "m-error": "primary",
+                    "m-good": "primary",
+                },
+            )
+
+        def collect_market_bundle(self, market: dict) -> dict:
+            if market["id"] == "m-error":
+                raise RuntimeError("collection failed")
+            if market["id"] == "m-no-book":
+                return {"market": market, "token_data": {}}
+            return {"market": market, "token_data": {"tok-good": {"book": {"bids": []}}}}
+
+    ingestor = _FakeIngestor(client=PolymarketClient(requester=lambda _url, _timeout: {}))
+
+    public_bundles = ingestor.ingest(limit=10)
+    report = ingestor.ingest_with_report(limit=10)
+
+    assert [bundle["market"]["id"] for bundle in public_bundles] == ["m-good"]
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-good"]
+    assert isinstance(report, IngestReport)
+    assert report.discovery_markets_primary_count == 2
+    assert report.discovery_markets_event_count == 2
+    assert report.discovery_discovered_total == 4
+    assert report.discovery_usable_bundle_total == 1
+    assert report.discovery_drop_reason_counts == {
+        "bundle_collection_error": 1,
+        "no_clob_token_ids": 1,
+        "no_usable_book": 1,
+    }
+    assert report.source_by_market_id["m-good"] == "primary"

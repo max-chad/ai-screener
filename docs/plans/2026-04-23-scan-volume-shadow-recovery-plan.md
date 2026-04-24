@@ -123,6 +123,8 @@ Docs:
 
 ### Slice 1 — add stage-by-stage discovery and scan observability
 
+**Status:** landed as the first next-wave artifact-only observability slice after the Phase A1 substrate checkpoint. This does not change live submit behavior, adapter defaults, websocket/network loops, forecast-shadow policy, or runtime readiness.
+
 Add failing tests that prove `run_single_cycle()` artifacts can explain:
 - how many rows came from `/markets` versus `/events`,
 - how many discovered rows were dropped for `no_clob_token_ids`,
@@ -142,6 +144,13 @@ Target artifact fields for this slice:
 - `discovery_drop_reason_counts`
 - `scan_family_counts`
 - `scan_source_counts`
+
+Landed behavior:
+- `PolymarketIngestor.discover_markets()` and `PolymarketIngestor.ingest()` still return their legacy lists, while `discover_markets_with_report()` and `ingest_with_report()` expose report sidecars.
+- Discovery reports preserve `/markets` versus `/events` source counts and `source_by_market_id`.
+- Ingest reports count usable bundles and explicit drop reasons: `no_clob_token_ids`, `no_usable_book`, and `bundle_collection_error`.
+- `InefficiencyScanner.scan()` still returns `list[dict]`, while `last_scan_report` exposes discovery counters plus pre-validation `scan_family_counts` and source counts.
+- `run_single_cycle()` now emits the target fields into cycle summaries/artifacts, with safe defaults when scanner output is monkeypatched or no report is available.
 
 ### Slice 2 — make coverage target usable bundles, not raw discovered rows
 

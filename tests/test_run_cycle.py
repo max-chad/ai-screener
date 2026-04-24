@@ -11,6 +11,7 @@ from src.agents.discovery_agent import Hypothesis
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
 from src.run_cycle import _FAMILY_CONFIDENCE, CycleRunnerConfig, _build_hypotheses, _safe_float, apply_cli_overrides, load_config_from_env, run_single_cycle
+from src.signals.scanner import ScanReport
 
 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
@@ -312,12 +313,21 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert summary["guard_reconcile_error_streak"] == 0
     assert "execution_reason_counts" in summary
     assert "live_block_reason_counts" in summary
+    assert summary["discovery_markets_primary_count"] == 0
+    assert summary["discovery_markets_event_count"] == 0
+    assert summary["discovery_discovered_total"] == 0
+    assert summary["discovery_usable_bundle_total"] == 0
+    assert summary["discovery_drop_reason_counts"] == {}
+    assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
+    assert summary["scan_source_counts"] == {}
 
     artifact_path = config.artifacts_dir / "cycle-42.json"
     assert artifact_path.exists()
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["cycle_id"] == 42
     assert "regime_state" in payload
+    assert payload["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
+    assert payload["scan_source_counts"] == {}
 
     journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=42)
     assert len(journal_rows) == 1
@@ -327,6 +337,61 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert journal_rows[0].clarification_seen is True
     assert journal_rows[0].revised_data_sensitive is False
     assert journal_rows[0].late_resolution_source_exposure is True
+
+
+def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_scan_report = ScanReport(
+            discovery_markets_primary_count=1,
+            discovery_markets_event_count=2,
+            discovery_discovered_total=3,
+            discovery_usable_bundle_total=2,
+            discovery_drop_reason_counts={"no_usable_book": 1},
+            scan_family_counts={"spread_dislocation_mean_reversion": 2},
+            scan_source_counts={"primary": 1, "event": 1},
+        )
+        return [
+            {
+                "id": "spread-mr:m-primary",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-primary",
+                "token_id": "tok-primary",
+                "rule": [],
+            },
+            {
+                "id": "spread-mr:m-event",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-event",
+                "token_id": "tok-event",
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=43,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["discovery_markets_primary_count"] == 1
+    assert summary["discovery_markets_event_count"] == 2
+    assert summary["discovery_discovered_total"] == 3
+    assert summary["discovery_usable_bundle_total"] == 2
+    assert summary["discovery_drop_reason_counts"] == {"no_usable_book": 1}
+    assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
+    assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
+
+    artifact_path = config.artifacts_dir / "cycle-43.json"
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["discovery_markets_primary_count"] == 1
+    assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 
 def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypatch) -> None:

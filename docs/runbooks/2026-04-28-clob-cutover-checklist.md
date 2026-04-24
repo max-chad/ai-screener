@@ -25,6 +25,7 @@ As of PR `#15`:
 - bounded target submit/reconcile/cancel/cancel_all/heartbeat exists through the SDK client path, but `AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true` is required before the runtime can use it.
 - `src/live/order_manager.py`, `src/live/ws_user_channel.py`, `src/live/heartbeat_watchdog.py`, `src/live/ws_market_data.py`, `src/live/order_state_machine.py`, and `src/live/runtime_control_plane.py` now seed a bounded control-plane substrate plus an explicit runtime seam: open-order ledger / terminal-state / cancel-request tracking, typed user-event parsing with sequence/activity tracking, heartbeat sent/ack/activity classification, top-of-book market-data state, guarded lifecycle transitions, equivalent-order dedupe, heartbeat gating, cancel/replace pending state, cancel-all marking, and reconnect reconciliation blocking.
 - the readiness probe now reports runtime control-plane presence/wiring plus cancel/replace and reconnect reconciliation evidence, but the branch still blocks on `compatibility_mode_legacy_only` and `legacy_transport_active`.
+- Phase A1 is closed only as a substrate checkpoint at `08701de` plus the follow-up scan-volume observability checkpoint; `operationally_ready=false` remains binding.
 - legacy submitter path still exists and still uses manual auth/signing under the hood.
 - real `live_canary` submit is intentionally blocked with `resting_order_mode_unsupported` until legacy transport is retired and the seeded runtime control-plane seam is promoted through a target-runtime cutover path.
 

@@ -181,6 +181,8 @@ Create a non-default target adapter that is allowed to be feature-incomplete at 
 
 ## Checkpoint after PR #15 order-manager substrate first slice
 
+**Phase A1 closeout checkpoint:** The substrate lane is closed for planning at `08701de` plus this follow-up checkpoint. The active capability-probe contract remains `mode=legacy_only`, `stage=runtime_control_plane_seeded`, `operationally_ready=false`, and blockers `compatibility_mode_legacy_only` / `legacy_transport_active`; do not reinterpret this checkpoint as cutover readiness.
+
 The branch now has a concrete sixth Phase A1 substrate increment:
 
 - `src/live/polymarket_adapter_factory.py` selects `legacy` vs `target` adapters explicitly.
@@ -196,7 +198,7 @@ The branch now has a concrete sixth Phase A1 substrate increment:
 - `src/live/polymarket_capability_probe.py` now distinguishes `bounded_target`, `control_plane_seeded`, and `runtime_control_plane_seeded`, so the repo can honestly say the runtime seam exists while still blocking readiness on `legacy_only` and `legacy_transport_active`.
 - Default runtime behavior remains on `legacy`; real live submit still fails closed on `resting_order_mode_unsupported` until legacy transport is retired and the seeded seam is promoted through a target-runtime cutover path.
 
-This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, the order-manager / user-channel / heartbeat-watchdog / market-data / order-state-machine substrate is seeded, and the runtime control-plane seam is present behind explicit injection. The remaining readiness blockers are still legacy compatibility mode plus active legacy transport.
+This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, the order-manager / user-channel / heartbeat-watchdog / market-data / order-state-machine substrate is seeded, and the runtime control-plane seam is present behind explicit injection. The remaining readiness blockers are still legacy compatibility mode plus active legacy transport, so the next wave should stay artifact-only until a separate cutover plan retires those blockers.
 
 ## Validation
 

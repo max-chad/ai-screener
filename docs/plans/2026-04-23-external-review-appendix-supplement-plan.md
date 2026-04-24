@@ -36,6 +36,8 @@ That means the next frontier is no longer “tell the truth about current batch/
 
 ## Phase A1 checkpoint on PR #15
 
+**Checkpoint status:** Phase A1 substrate work is closed for planning purposes at `08701de` plus this follow-up checkpoint. The current probe state remains `mode=legacy_only`, `stage=runtime_control_plane_seeded`, `operationally_ready=false`, with blockers `compatibility_mode_legacy_only` and `legacy_transport_active`. This is an auditable substrate checkpoint only, not cutover readiness and not permission to enable real submit.
+
 Six bounded substrate seam increments are now landed on the branch:
 
 - executor defaults through an explicit adapter factory,
@@ -48,7 +50,7 @@ Six bounded substrate seam increments are now landed on the branch:
 - bounded target cancel/cancel_all/heartbeat exists through the SDK client path as well,
 - and `src/live/order_manager.py`, `src/live/ws_user_channel.py`, `src/live/heartbeat_watchdog.py`, `src/live/ws_market_data.py`, and `src/live/order_state_machine.py` now seed an actual bounded control-plane substrate: open-order ledger / terminal-state / cancel-request tracking, typed user-event parsing with sequence/activity tracking, heartbeat sent/ack/activity classification, top-of-book market-data state, and guarded lifecycle transitions.
 
-That is still **not** post-cutover readiness. It means future migration/lifecycle work can target the adapter seam directly, while the probe now narrows the remaining explicit blockers to legacy compatibility mode plus active legacy transport, with runtime cancel/replace wiring and reconnect discipline still downstream of that fuller control-plane work rather than pretending the migration is further along than it is.
+That is still **not** post-cutover readiness. It means future migration/lifecycle work can target the adapter seam directly, while the probe now narrows the remaining explicit blockers to legacy compatibility mode plus active legacy transport. The next plan wave moves to artifact-only scan-volume observability before any runtime-policy relaxation.
 
 ## Source material
 

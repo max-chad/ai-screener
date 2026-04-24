@@ -340,6 +340,62 @@ def _safe_float(raw: Any, default: float = 0.0) -> float:
     return value
 
 
+def _safe_count(raw: Any, default: int = 0) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(0, value)
+
+
+def _count_scan_families(scanned: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in scanned:
+        family = str(row.get("family", "")).strip()
+        if family:
+            counts[family] = counts.get(family, 0) + 1
+    return {family: counts[family] for family in sorted(counts)}
+
+
+def _coerce_count_mapping(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    counts: dict[str, int] = {}
+    for key, value in raw.items():
+        normalized_key = str(key).strip()
+        if not normalized_key:
+            continue
+        normalized_value = _safe_count(value, 0)
+        if normalized_value > 0:
+            counts[normalized_key] = normalized_value
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) -> dict[str, Any]:
+    scan_family_counts = _coerce_count_mapping(getattr(scan_report, "scan_family_counts", {}))
+    if not scan_family_counts:
+        scan_family_counts = _count_scan_families(scanned)
+    return {
+        "discovery_markets_primary_count": _safe_count(
+            getattr(scan_report, "discovery_markets_primary_count", 0)
+        ),
+        "discovery_markets_event_count": _safe_count(
+            getattr(scan_report, "discovery_markets_event_count", 0)
+        ),
+        "discovery_discovered_total": _safe_count(
+            getattr(scan_report, "discovery_discovered_total", 0)
+        ),
+        "discovery_usable_bundle_total": _safe_count(
+            getattr(scan_report, "discovery_usable_bundle_total", 0)
+        ),
+        "discovery_drop_reason_counts": _coerce_count_mapping(
+            getattr(scan_report, "discovery_drop_reason_counts", {})
+        ),
+        "scan_family_counts": scan_family_counts,
+        "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
+    }
+
+
 def _clamp_unit(raw: Any, default: float) -> float:
     return max(0.0, min(1.0, _safe_float(raw, default)))
 
@@ -869,6 +925,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         semantic_pipeline=semantic_pipeline,
     )
     scanned = scanner.scan(limit=config.market_limit)
+    scan_volume_summary = _build_scan_volume_summary(scanned, getattr(scanner, "last_scan_report", None))
     journal_entries_before_cycle = storage.list_decision_journal()
     feedback_summary = summarize_feedback(
         journal_entries_before_cycle,
@@ -1301,6 +1358,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     summary = {
         "cycle_id": record.cycle_id,
         "scanned_hypotheses": len(scanned),
+        **scan_volume_summary,
         "proposed": len(record.proposed),
         "decisions": len(record.decisions),
         "promoted": len(record.promoted),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from src.semantics.claim_graph import annotate_claim_graph
@@ -16,13 +17,88 @@ class IngestorProtocol(Protocol):
         ...
 
 
+@dataclass(slots=True, frozen=True)
+class ScanReport:
+    discovery_markets_primary_count: int = 0
+    discovery_markets_event_count: int = 0
+    discovery_discovered_total: int = 0
+    discovery_usable_bundle_total: int = 0
+    discovery_drop_reason_counts: dict[str, int] = field(default_factory=dict)
+    scan_family_counts: dict[str, int] = field(default_factory=dict)
+    scan_source_counts: dict[str, int] = field(default_factory=dict)
+
+
+def _count_by_field(rows: list[dict], field_name: str) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for row in rows:
+        value = str(row.get(field_name, "")).strip()
+        if value:
+            counts[value] += 1
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _coerce_count_mapping(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    counts: dict[str, int] = {}
+    for key, value in raw.items():
+        normalized_key = str(key).strip()
+        if not normalized_key:
+            continue
+        try:
+            normalized_value = int(value)
+        except (TypeError, ValueError):
+            continue
+        if normalized_value > 0:
+            counts[normalized_key] = normalized_value
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _coerce_int(raw: Any, default: int = 0) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(0, value)
+
+
+def _source_counts(rows: list[dict], source_by_market_id: dict[str, str]) -> dict[str, int]:
+    if not source_by_market_id:
+        return {}
+    counts: Counter[str] = Counter()
+    for row in rows:
+        market_id = str(row.get("market_id", "")).strip()
+        source = str(source_by_market_id.get(market_id, "unknown")).strip() or "unknown"
+        counts[source] += 1
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _should_use_ingest_with_report(ingestor: IngestorProtocol, ingest_with_report: Any) -> bool:
+    if not callable(ingest_with_report):
+        return False
+    instance_dict = getattr(ingestor, "__dict__", {})
+    if isinstance(instance_dict, dict) and "ingest_with_report" in instance_dict:
+        return True
+    ingestor_type = type(ingestor)
+    if "ingest_with_report" in vars(ingestor_type):
+        return True
+    return "ingest" not in vars(ingestor_type)
+
+
 @dataclass(slots=True)
 class InefficiencyScanner:
     ingestor: IngestorProtocol
     semantic_pipeline: Any | None = None
+    last_scan_report: ScanReport | None = None
 
     def scan(self, limit: int = 50) -> list[dict]:
-        bundles = self.ingestor.ingest(limit=limit)
+        ingest_report = None
+        ingest_with_report = getattr(self.ingestor, "ingest_with_report", None)
+        if _should_use_ingest_with_report(self.ingestor, ingest_with_report):
+            ingest_report = ingest_with_report(limit=limit)
+            bundles = list(getattr(ingest_report, "bundles", []) or [])
+        else:
+            bundles = self.ingestor.ingest(limit=limit)
         features = parse_market_features(bundles)
         features = annotate_feature_semantics(features, self.semantic_pipeline)
         features = annotate_claim_graph(features)
@@ -30,4 +106,28 @@ class InefficiencyScanner:
         hypotheses = generate_hypotheses(features)
         structural_rows = generate_structural_monitor_rows(features)
         semantic_risk_rows = generate_semantic_risk_monitor_rows(features)
-        return [*hypotheses, *structural_rows, *semantic_risk_rows]
+        rows = [*hypotheses, *structural_rows, *semantic_risk_rows]
+        source_by_market_id = getattr(ingest_report, "source_by_market_id", {}) if ingest_report is not None else {}
+        if not isinstance(source_by_market_id, dict):
+            source_by_market_id = {}
+        self.last_scan_report = ScanReport(
+            discovery_markets_primary_count=_coerce_int(
+                getattr(ingest_report, "discovery_markets_primary_count", 0)
+            ),
+            discovery_markets_event_count=_coerce_int(
+                getattr(ingest_report, "discovery_markets_event_count", 0)
+            ),
+            discovery_discovered_total=_coerce_int(
+                getattr(ingest_report, "discovery_discovered_total", 0)
+            ),
+            discovery_usable_bundle_total=_coerce_int(
+                getattr(ingest_report, "discovery_usable_bundle_total", len(bundles)),
+                default=len(bundles),
+            ),
+            discovery_drop_reason_counts=_coerce_count_mapping(
+                getattr(ingest_report, "discovery_drop_reason_counts", {})
+            ),
+            scan_family_counts=_count_by_field(rows, "family"),
+            scan_source_counts=_source_counts(rows, {str(k): str(v) for k, v in source_by_market_id.items()}),
+        )
+        return rows
