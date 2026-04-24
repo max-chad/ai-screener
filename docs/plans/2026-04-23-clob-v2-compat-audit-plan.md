@@ -191,10 +191,12 @@ The branch now has a concrete sixth Phase A1 substrate increment:
 - `src/live/polymarket_submitter.py` contains bounded target SDK surfaces for `submit` / `reconcile` plus lifecycle-control helpers that call `client.cancel(...)`, `client.cancel_all()`, and `client.post_heartbeat(...)` without re-entangling legacy transport.
 - `src/live/order_manager.py` now seeds the lifecycle substrate with an explicit open-order ledger, terminal-state tracking, and cancel-request tracking for submitted orders.
 - `src/live/ws_user_channel.py`, `src/live/heartbeat_watchdog.py`, `src/live/ws_market_data.py`, and `src/live/order_state_machine.py` now extend that into a bounded control-plane substrate with typed user events, heartbeat classification, top-of-book market-data state, and guarded lifecycle transitions.
-- `src/live/polymarket_capability_probe.py` now distinguishes `bounded_target` from `order_manager_seeded`, so the repo can honestly say the seeded control-plane substrate exists while still blocking readiness on `legacy_only`, `legacy_transport_active`, and the downstream runtime cancel/replace wiring that still depends on that fuller control plane.
-- Default runtime behavior remains on `legacy`; real live submit still fails closed on `resting_order_mode_unsupported` until broader lifecycle substrate exists.
+- `src/live/runtime_control_plane.py` now seeds a pure state runtime seam over the order manager, order state machine, and optional heartbeat watchdog for equivalent-order dedupe, heartbeat gating, cancel/replace pending state, cancel-all marking, and reconnect reconciliation blocking.
+- `src/live/polymarket_executor.py` can consult and record through an injected `RuntimeControlPlane` behind explicit opt-in without changing default runtime behavior.
+- `src/live/polymarket_capability_probe.py` now distinguishes `bounded_target`, `control_plane_seeded`, and `runtime_control_plane_seeded`, so the repo can honestly say the runtime seam exists while still blocking readiness on `legacy_only` and `legacy_transport_active`.
+- Default runtime behavior remains on `legacy`; real live submit still fails closed on `resting_order_mode_unsupported` until legacy transport is retired and the seeded seam is promoted through a target-runtime cutover path.
 
-This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, the order-manager / user-channel / heartbeat-watchdog / market-data / order-state-machine substrate is seeded, and the remaining blockers are now legacy compatibility mode plus active legacy transport, with cancel/replace wiring still downstream of that unfinished control plane rather than a total absence of lifecycle state tracking.
+This does **not** make the repo target-ready yet. It means the runtime now crosses the migration seam by default, the legacy transport contract is isolated, the order-manager / user-channel / heartbeat-watchdog / market-data / order-state-machine substrate is seeded, and the runtime control-plane seam is present behind explicit injection. The remaining readiness blockers are still legacy compatibility mode plus active legacy transport.
 
 ## Validation
 
@@ -227,5 +229,5 @@ Stop and report if any of these is true:
 
 1. Keep `docs/runbooks/2026-04-28-clob-cutover-checklist.md` current so the dated migration window is handled operationally, not only architecturally.
 2. The bounded target-adapter control surface and seeded order manager now exist behind explicit fail-closed runtime boundaries, so the remaining blockers are no longer generic adapter-method gaps.
-3. With websocket/user-channel + heartbeat-watchdog + market-data + order-state-machine substrate now present as repo evidence, move next to runtime reconnect/cancel/replace discipline instead of treating the seeded control plane alone as live readiness.
+3. With websocket/user-channel + heartbeat-watchdog + market-data + order-state-machine + runtime-control-plane seam evidence now present, move next to legacy transport retirement and target-runtime promotion instead of treating the seeded seam alone as live readiness.
 4. Only treat the probe as operationally ready once compatibility mode, target capabilities, order-manager substrate, and the remaining lifecycle substrate all converge together.

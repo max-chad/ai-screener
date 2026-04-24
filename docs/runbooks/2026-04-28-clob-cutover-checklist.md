@@ -23,10 +23,10 @@ As of PR `#15`:
   - `src/live/polymarket_adapter_protocol.py`
   - `src/live/polymarket_legacy_adapter.py`
 - bounded target submit/reconcile/cancel/cancel_all/heartbeat exists through the SDK client path, but `AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true` is required before the runtime can use it.
-- `src/live/order_manager.py`, `src/live/ws_user_channel.py`, `src/live/heartbeat_watchdog.py`, `src/live/ws_market_data.py`, and `src/live/order_state_machine.py` now seed a bounded control-plane substrate: open-order ledger / terminal-state / cancel-request tracking, typed user-event parsing with sequence/activity tracking, heartbeat sent/ack/activity classification, top-of-book market-data state, and guarded lifecycle transitions.
-- the readiness probe now reports `ws_market_data_present=true` and `order_state_machine_present=true`, but the branch still blocks on `compatibility_mode_legacy_only` and `legacy_transport_active`.
+- `src/live/order_manager.py`, `src/live/ws_user_channel.py`, `src/live/heartbeat_watchdog.py`, `src/live/ws_market_data.py`, `src/live/order_state_machine.py`, and `src/live/runtime_control_plane.py` now seed a bounded control-plane substrate plus an explicit runtime seam: open-order ledger / terminal-state / cancel-request tracking, typed user-event parsing with sequence/activity tracking, heartbeat sent/ack/activity classification, top-of-book market-data state, guarded lifecycle transitions, equivalent-order dedupe, heartbeat gating, cancel/replace pending state, cancel-all marking, and reconnect reconciliation blocking.
+- the readiness probe now reports runtime control-plane presence/wiring plus cancel/replace and reconnect reconciliation evidence, but the branch still blocks on `compatibility_mode_legacy_only` and `legacy_transport_active`.
 - legacy submitter path still exists and still uses manual auth/signing under the hood.
-- real `live_canary` submit is intentionally blocked with `resting_order_mode_unsupported` until legacy transport is retired and the seeded control-plane substrate is wired into runtime with explicit cancel/replace discipline and reconnect handling.
+- real `live_canary` submit is intentionally blocked with `resting_order_mode_unsupported` until legacy transport is retired and the seeded runtime control-plane seam is promoted through a target-runtime cutover path.
 
 This means the repo is in a **safe but not cutover-ready** state.
 
@@ -42,7 +42,7 @@ Run:
 Must confirm:
 - whether runtime still reports `legacy_only`, `dual_ready`, or `target_ready`
 - whether manual REST signing is still present in the live submit path
-- whether readiness now reflects the seeded order-manager + user-state + heartbeat-watchdog + market-data + order-state-machine substrate while still honestly blocking on `legacy_only` and `legacy_transport_active`
+- whether readiness now reflects the seeded order-manager + user-state + heartbeat-watchdog + market-data + order-state-machine + runtime-control-plane seam while still honestly blocking on `legacy_only` and `legacy_transport_active`
 
 ### 2) Treat `legacy_only` as a blocker for post-cutover real trading
 If the probe still says `legacy_only`:
@@ -68,9 +68,9 @@ Do **not** remove the current `resting_order_mode_unsupported` block until:
 - capability mode is no longer `legacy_only`,
 - legacy transport is retired,
 - venue auth/collateral flow is verified against current docs,
-- the seeded order-manager / user-channel / heartbeat-watchdog / market-data / order-state-machine substrate is wired into runtime operation,
-- cancel/replace and cancel-all discipline are explicit and tested,
-- reconnect reconciliation is explicit and tested.
+- the seeded runtime control-plane seam is promoted into the target runtime path,
+- cancel/replace and cancel-all discipline remain explicit and tested,
+- reconnect reconciliation remains explicit and tested.
 
 ## Day-of-cutover checklist
 
@@ -127,7 +127,7 @@ Stop and keep dry-run if any of these is true:
 
 ## Bottom line
 
-Until legacy transport is retired and the seeded control-plane substrate is completed into a real runtime control plane, the correct post-cutover stance is:
+Until legacy transport is retired and the seeded runtime control-plane seam is promoted into a verified target runtime path, the correct post-cutover stance is:
 
 - **research/dry-run may continue**,
 - **real submit stays blocked**,

@@ -36,6 +36,9 @@ def _write_repo_fixture(
     heartbeat_watchdog_source: str | None = None,
     ws_market_data_source: str | None = None,
     order_state_machine_source: str | None = None,
+    runtime_control_plane_source: str | None = None,
+    polymarket_executor_source: str | None = None,
+    run_cycle_source: str | None = None,
 ) -> None:
     (repo_root / "src/live").mkdir(parents=True)
     (repo_root / "pyproject.toml").write_text(
@@ -103,6 +106,18 @@ def _write_repo_fixture(
             order_state_machine_source,
             encoding="utf-8",
         )
+    if runtime_control_plane_source is not None:
+        (repo_root / "src/live/runtime_control_plane.py").write_text(
+            runtime_control_plane_source,
+            encoding="utf-8",
+        )
+    if polymarket_executor_source is not None:
+        (repo_root / "src/live/polymarket_executor.py").write_text(
+            polymarket_executor_source,
+            encoding="utf-8",
+        )
+    if run_cycle_source is not None:
+        (repo_root / "src/run_cycle.py").write_text(run_cycle_source, encoding="utf-8")
 
 
 def _legacy_submitter_source() -> str:
@@ -246,6 +261,85 @@ class OrderStateMachine:
 """
 
 
+def _runtime_control_plane_source(
+    *,
+    open_order_dedupe: bool = True,
+    heartbeat_gate: bool = True,
+    cancel_replace_guard: bool = True,
+    cancel_all_guard: bool = True,
+    reconnect_reconciliation_guard: bool = True,
+) -> str:
+    return f"""
+from dataclasses import dataclass
+
+
+@dataclass(slots=True, frozen=True)
+class RuntimeControlPlaneCapabilities:
+    open_order_dedupe: bool = {open_order_dedupe}
+    heartbeat_gate: bool = {heartbeat_gate}
+    cancel_replace_guard: bool = {cancel_replace_guard}
+    cancel_all_guard: bool = {cancel_all_guard}
+    reconnect_reconciliation_guard: bool = {reconnect_reconciliation_guard}
+
+
+RUNTIME_CONTROL_PLANE_CAPABILITIES = RuntimeControlPlaneCapabilities(
+    open_order_dedupe={open_order_dedupe},
+    heartbeat_gate={heartbeat_gate},
+    cancel_replace_guard={cancel_replace_guard},
+    cancel_all_guard={cancel_all_guard},
+    reconnect_reconciliation_guard={reconnect_reconciliation_guard},
+)
+
+
+class RuntimeControlPlane:
+    def readiness_blockers(self):
+        return ()
+
+    def request_cancel_replace(self):
+        pass
+
+    def mark_reconnect_required(self):
+        pass
+
+    def complete_reconnect_sync(self):
+        pass
+"""
+
+
+def _executor_source(*, wired: bool = True) -> str:
+    if not wired:
+        return """
+def execute_live_order(request, *, config):
+    return None
+"""
+    return """
+def execute_live_order(request, *, config, runtime_control_plane=None):
+    if runtime_control_plane is not None and getattr(config, "require_runtime_control_plane_readiness", False):
+        runtime_control_plane.readiness_blockers()
+    if runtime_control_plane is not None:
+        decision = runtime_control_plane.evaluate_submit(request)
+        runtime_control_plane.record_submitted("order-id", intent=request, notional=1.0, adapter_kind="target")
+        runtime_control_plane.apply_reconcile("order-id", {"status": "open"})
+    return decision
+"""
+
+
+def _run_cycle_source(*, injected: bool = True) -> str:
+    if not injected:
+        return """
+def run_single_cycle(config):
+    execute_live_order(request, config=config)
+"""
+    return """
+from src.live.runtime_control_plane import RuntimeControlPlane
+
+
+def run_single_cycle(config):
+    runtime_control_plane = RuntimeControlPlane() if config.enable_live else None
+    execute_live_order(request, config=config, runtime_control_plane=runtime_control_plane)
+"""
+
+
 
 def test_probe_reports_current_repo_with_seeded_ws_watchdog_substrate_but_non_operational_runtime() -> None:
     report = probe_polymarket_capabilities(REPO_ROOT, importer=_importer_for(set(_SDK_MODULES)))
@@ -257,7 +351,7 @@ def test_probe_reports_current_repo_with_seeded_ws_watchdog_substrate_but_non_op
     assert report.manual_rest_signing_in_legacy_transport is True
     assert report.legacy_dependency_pin_present is True
     assert report.mode == "legacy_only"
-    assert report.readiness.stage == "order_manager_seeded"
+    assert report.readiness.stage == "runtime_control_plane_seeded"
     assert report.readiness.adapter_seam_present is True
     assert report.readiness.legacy_transport_active is True
     assert report.readiness.legacy_transport_isolated is True
@@ -273,6 +367,10 @@ def test_probe_reports_current_repo_with_seeded_ws_watchdog_substrate_but_non_op
     assert report.readiness.heartbeat_watchdog_present is True
     assert report.readiness.ws_market_data_present is True
     assert report.readiness.order_state_machine_present is True
+    assert report.readiness.runtime_control_plane_present is True
+    assert report.readiness.runtime_control_plane_wired is True
+    assert report.readiness.runtime_cancel_replace_present is True
+    assert report.readiness.runtime_reconnect_reconciliation_present is True
     assert report.readiness.lifecycle_substrate_ready is True
     assert report.readiness.operationally_ready is False
     assert report.readiness.blockers == (
@@ -418,6 +516,10 @@ def test_probe_reports_target_compatibility_with_seeded_order_manager_but_missin
         "heartbeat_watchdog_missing",
         "ws_market_data_missing",
         "order_state_machine_missing",
+        "runtime_control_plane_missing",
+        "runtime_control_plane_not_wired",
+        "runtime_cancel_replace_missing",
+        "runtime_reconnect_reconciliation_missing",
         "lifecycle_substrate_missing",
     }.issubset(set(report.readiness.blockers))
 
@@ -446,7 +548,7 @@ def test_probe_keeps_seeded_target_substrate_non_operational_without_ws_market_d
     report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
 
     assert report.mode == "target_ready"
-    assert report.readiness.stage == "order_manager_seeded"
+    assert report.readiness.stage == "control_plane_seeded"
     assert report.readiness.order_manager_present is True
     assert report.readiness.order_manager_seeded is True
     assert report.readiness.user_channel_present is True
@@ -458,11 +560,15 @@ def test_probe_keeps_seeded_target_substrate_non_operational_without_ws_market_d
     assert {
         "ws_market_data_missing",
         "order_state_machine_missing",
+        "runtime_control_plane_missing",
+        "runtime_control_plane_not_wired",
+        "runtime_cancel_replace_missing",
+        "runtime_reconnect_reconciliation_missing",
     }.issubset(set(report.readiness.blockers))
     assert "lifecycle_substrate_missing" not in report.readiness.blockers
 
 
-def test_probe_reports_operationally_ready_only_when_all_lifecycle_markers_exist(tmp_path: Path) -> None:
+def test_probe_keeps_target_ready_substrate_non_operational_without_runtime_control_plane(tmp_path: Path) -> None:
     _write_repo_fixture(
         tmp_path,
         dependency_spec="py-clob-client>=0.35",
@@ -487,13 +593,50 @@ def test_probe_reports_operationally_ready_only_when_all_lifecycle_markers_exist
     report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
 
     assert report.mode == "target_ready"
-    assert report.readiness.stage == "order_manager_seeded"
-    assert report.readiness.order_manager_present is True
-    assert report.readiness.order_manager_seeded is True
-    assert report.readiness.user_channel_present is True
-    assert report.readiness.heartbeat_watchdog_present is True
-    assert report.readiness.ws_market_data_present is True
-    assert report.readiness.order_state_machine_present is True
-    assert report.readiness.lifecycle_substrate_ready is True
+    assert report.readiness.stage == "control_plane_seeded"
+    assert report.readiness.runtime_control_plane_present is False
+    assert report.readiness.runtime_control_plane_wired is False
+    assert report.readiness.operationally_ready is False
+    assert {
+        "runtime_control_plane_missing",
+        "runtime_control_plane_not_wired",
+        "runtime_cancel_replace_missing",
+        "runtime_reconnect_reconciliation_missing",
+    }.issubset(set(report.readiness.blockers))
+
+
+def test_probe_reports_operationally_ready_only_when_runtime_control_plane_evidence_exists(tmp_path: Path) -> None:
+    _write_repo_fixture(
+        tmp_path,
+        dependency_spec="py-clob-client>=0.35",
+        submitter_source=_target_submitter_source(),
+        adapter_protocol_source=_adapter_protocol_source(),
+        adapter_factory_source=_adapter_factory_source(),
+        legacy_adapter_source=_legacy_adapter_source(),
+        target_adapter_source=_target_adapter_source(
+            submit=True,
+            reconcile=True,
+            cancel=True,
+            cancel_all=True,
+            heartbeat=True,
+        ),
+        order_manager_source=_order_manager_source(),
+        ws_user_channel_source=_ws_user_channel_source(),
+        heartbeat_watchdog_source=_heartbeat_watchdog_source(),
+        ws_market_data_source=_ws_market_data_source(),
+        order_state_machine_source=_order_state_machine_source(),
+        runtime_control_plane_source=_runtime_control_plane_source(),
+        polymarket_executor_source=_executor_source(),
+        run_cycle_source=_run_cycle_source(),
+    )
+
+    report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
+
+    assert report.mode == "target_ready"
+    assert report.readiness.stage == "runtime_control_plane_seeded"
+    assert report.readiness.runtime_control_plane_present is True
+    assert report.readiness.runtime_control_plane_wired is True
+    assert report.readiness.runtime_cancel_replace_present is True
+    assert report.readiness.runtime_reconnect_reconciliation_present is True
     assert report.readiness.operationally_ready is True
     assert report.readiness.blockers == ()

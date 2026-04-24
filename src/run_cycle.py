@@ -22,12 +22,14 @@ from src.live.execution_guard import (
     load_guard_state,
     save_guard_state,
 )
+from src.live.heartbeat_watchdog import HeartbeatWatchdog
 from src.live.polymarket_executor import (
     ExecutionRequest,
     ExecutionResult,
     PolymarketExecutionConfig,
     execute_live_order,
 )
+from src.live.runtime_control_plane import RuntimeControlPlane
 from src.live.safe_adapter import (
     LiveOrderDecision,
     LiveOrderRequest,
@@ -939,6 +941,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         monitor_threshold = promote_threshold
     execution_mode = config.execution_mode if config.execution_mode in {"paper", "live_canary"} else "paper"
     real_submit_mode = config.enable_live and execution_mode == "live_canary" and not config.executor_dry_run
+    runtime_control_plane_required = real_submit_mode and config.enable_target_adapter_runtime
     batch_live_blocked_families = _BATCH_LIVE_INELIGIBLE_FAMILIES if execution_mode == "live_canary" else ()
 
     calibration_config = _build_calibration_config(config)
@@ -977,6 +980,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         dry_run=config.executor_dry_run,
         require_resting_order_lifecycle_readiness=real_submit_mode,
         resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
+        require_runtime_control_plane_readiness=runtime_control_plane_required,
         adapter_kind=config.polymarket_adapter_kind if config.polymarket_adapter_kind in {"legacy", "target"} else "legacy",
         enable_target_adapter_runtime=config.enable_target_adapter_runtime,
         api_key=config.polymarket_api_key,
@@ -1079,6 +1083,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     live_submit_attempts_in_cycle = 0
     live_submit_notional_attempted = 0.0
     live_safety_reference_time = _utc_now()
+    runtime_control_plane = (
+        RuntimeControlPlane(heartbeat_watchdog=HeartbeatWatchdog()) if runtime_control_plane_required else None
+    )
     seen_real_submit_order_keys: set[str] = set()
     attempted_market_exposure: dict[str, float] = {}
     attempted_family_exposure: dict[str, float] = {}
@@ -1202,6 +1209,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         result = execute_live_order(
             request,
             config=execution_config,
+            runtime_control_plane=runtime_control_plane,
             guard_state=guard_state,
             force_block=config.executor_force_block,
         )

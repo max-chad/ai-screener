@@ -5,6 +5,14 @@ from src.live.order_manager import (
     OrderManagerSubstrateCapabilities,
     ORDER_MANAGER_SUBSTRATE_CAPABILITIES,
 )
+from src.live.runtime_control_plane import (
+    RUNTIME_CONTROL_PLANE_CAPABILITIES,
+    RuntimeControlDecision,
+    RuntimeControlPlane,
+    RuntimeControlPlaneCapabilities,
+    RuntimeOrderIntent,
+    RuntimeOrderRecord,
+)
 from src.live.execution_guard import (
     ExecutionGuardControl,
     apply_guard_control,
@@ -81,6 +89,12 @@ __all__ = [
     "OrderManager",
     "OrderManagerSubstrateCapabilities",
     "ORDER_MANAGER_SUBSTRATE_CAPABILITIES",
+    "RUNTIME_CONTROL_PLANE_CAPABILITIES",
+    "RuntimeControlDecision",
+    "RuntimeControlPlane",
+    "RuntimeControlPlaneCapabilities",
+    "RuntimeOrderIntent",
+    "RuntimeOrderRecord",
     "ExecutionGuardControl",
     "load_guard_state",
     "save_guard_state",

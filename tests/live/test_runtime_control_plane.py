@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import pytest
+
+from src.live.heartbeat_watchdog import HeartbeatWatchdog, HeartbeatWatchdogConfig
+from src.live.runtime_control_plane import (
+    RUNTIME_CONTROL_PLANE_CAPABILITIES,
+    RuntimeControlPlane,
+    RuntimeOrderIntent,
+)
+
+
+def _intent(
+    *,
+    market_id: str = "m-safe",
+    token_id: str = "tok-1",
+    side: str = "buy",
+    limit_price: float | None = 0.42,
+    client_order_id: str = "cid-1",
+) -> RuntimeOrderIntent:
+    return RuntimeOrderIntent(
+        market_id=market_id,
+        token_id=token_id,
+        side=side,
+        limit_price=limit_price,
+        client_order_id=client_order_id,
+    )
+
+
+def test_runtime_control_plane_capabilities_are_seeded() -> None:
+    assert RUNTIME_CONTROL_PLANE_CAPABILITIES.open_order_dedupe is True
+    assert RUNTIME_CONTROL_PLANE_CAPABILITIES.heartbeat_gate is True
+    assert RUNTIME_CONTROL_PLANE_CAPABILITIES.cancel_replace_guard is True
+    assert RUNTIME_CONTROL_PLANE_CAPABILITIES.cancel_all_guard is True
+    assert RUNTIME_CONTROL_PLANE_CAPABILITIES.reconnect_reconciliation_guard is True
+
+
+def test_runtime_control_plane_blocks_equivalent_active_order_with_price_tolerance() -> None:
+    control_plane = RuntimeControlPlane(limit_price_tolerance=0.001)
+    control_plane.record_submitted(
+        "ord-1",
+        intent=_intent(limit_price=0.4204),
+        notional=2.0,
+        adapter_kind="target",
+        observed_at=100.0,
+    )
+
+    decision = control_plane.evaluate_submit(_intent(limit_price=0.4208), now_ts=101.0)
+
+    assert decision.allowed is False
+    assert decision.reasons == ("equivalent_open_order_active",)
+
+
+def test_runtime_control_plane_heartbeat_stale_blocks_submit() -> None:
+    watchdog = HeartbeatWatchdog(
+        config=HeartbeatWatchdogConfig(
+            heartbeat_interval_seconds=5.0,
+            heartbeat_ack_timeout_seconds=3.0,
+            activity_degraded_after_seconds=2.0,
+            activity_stale_after_seconds=10.0,
+        )
+    )
+    watchdog.record_heartbeat_sent(sent_at=100.0, heartbeat_id="hb-1")
+    control_plane = RuntimeControlPlane(heartbeat_watchdog=watchdog)
+
+    decision = control_plane.evaluate_submit(_intent(), now_ts=104.5)
+
+    assert decision.allowed is False
+    assert decision.reasons == ("runtime_heartbeat_stale",)
+
+
+def test_runtime_control_plane_readiness_blocks_without_heartbeat_watchdog() -> None:
+    control_plane = RuntimeControlPlane()
+
+    assert control_plane.readiness_blockers(now_ts=100.0) == ("runtime_heartbeat_missing",)
+
+
+def test_runtime_control_plane_readiness_blocks_unknown_or_degraded_heartbeat() -> None:
+    watchdog = HeartbeatWatchdog(
+        config=HeartbeatWatchdogConfig(
+            activity_degraded_after_seconds=2.0,
+            activity_stale_after_seconds=10.0,
+        )
+    )
+    control_plane = RuntimeControlPlane(heartbeat_watchdog=watchdog)
+
+    assert control_plane.readiness_blockers(now_ts=100.0) == ("runtime_heartbeat_unknown",)
+    watchdog.observe_channel_activity(observed_at=100.0, sequence=1)
+    assert control_plane.readiness_blockers(now_ts=103.0) == ("runtime_heartbeat_degraded",)
+    assert control_plane.readiness_blockers(now_ts=101.0) == ()
+
+
+def test_runtime_control_plane_cancel_replace_blocks_until_cancel_terminal() -> None:
+    control_plane = RuntimeControlPlane()
+    control_plane.record_submitted(
+        "ord-replace",
+        intent=_intent(limit_price=0.47),
+        notional=3.0,
+        adapter_kind="target",
+        observed_at=10.0,
+    )
+
+    control_plane.request_cancel_replace("ord-replace", observed_at=11.0)
+    pending = control_plane.evaluate_submit(_intent(limit_price=0.47, client_order_id="cid-replace"), now_ts=12.0)
+    control_plane.apply_reconcile("ord-replace", {"status": "canceled"}, observed_at=13.0)
+    cleared = control_plane.evaluate_submit(_intent(limit_price=0.47, client_order_id="cid-replace"), now_ts=14.0)
+
+    assert pending.allowed is False
+    assert pending.reasons == ("cancel_replace_pending",)
+    assert cleared.allowed is True
+    assert cleared.reasons == ()
+
+
+def test_runtime_control_plane_cancel_replace_blocks_changed_price_until_cancel_terminal() -> None:
+    control_plane = RuntimeControlPlane()
+    control_plane.record_submitted(
+        "ord-reprice",
+        intent=_intent(limit_price=0.47),
+        notional=3.0,
+        adapter_kind="target",
+        observed_at=10.0,
+    )
+
+    control_plane.request_cancel_replace("ord-reprice", observed_at=11.0)
+    pending = control_plane.evaluate_submit(_intent(limit_price=0.49, client_order_id="cid-reprice"), now_ts=12.0)
+    control_plane.apply_reconcile("ord-reprice", {"status": "canceled"}, observed_at=13.0)
+    cleared = control_plane.evaluate_submit(_intent(limit_price=0.49, client_order_id="cid-reprice"), now_ts=14.0)
+
+    assert pending.allowed is False
+    assert pending.reasons == ("cancel_replace_pending",)
+    assert cleared.allowed is True
+    assert cleared.reasons == ()
+
+
+def test_runtime_control_plane_cancel_all_marks_every_active_order_cancel_requested() -> None:
+    control_plane = RuntimeControlPlane()
+    control_plane.record_submitted("ord-a", intent=_intent(token_id="tok-a"), notional=1.0, adapter_kind="target")
+    control_plane.record_submitted("ord-b", intent=_intent(token_id="tok-b"), notional=1.0, adapter_kind="target")
+
+    marked = control_plane.cancel_all(reason="shutdown", observed_at=50.0)
+
+    assert marked == ("ord-a", "ord-b")
+    assert control_plane.order_manager.get("ord-a").cancel_requested is True
+    assert control_plane.order_manager.get("ord-b").cancel_requested is True
+    assert control_plane.order_state_machine.get("ord-a").cancel_requested is True
+    assert control_plane.order_state_machine.get("ord-b").cancel_requested is True
+
+
+def test_runtime_control_plane_cancel_all_blocks_submits_until_all_orders_terminal() -> None:
+    control_plane = RuntimeControlPlane()
+    control_plane.record_submitted("ord-a", intent=_intent(token_id="tok-a", limit_price=0.42), notional=1.0, adapter_kind="target")
+    control_plane.record_submitted("ord-b", intent=_intent(token_id="tok-b", limit_price=0.44), notional=1.0, adapter_kind="target")
+
+    control_plane.cancel_all(reason="shutdown", observed_at=50.0)
+    blocked = control_plane.evaluate_submit(_intent(token_id="tok-a", limit_price=0.49), now_ts=51.0)
+    control_plane.apply_reconcile("ord-a", {"status": "canceled"}, observed_at=52.0)
+    still_blocked = control_plane.evaluate_submit(_intent(token_id="tok-c", limit_price=0.49), now_ts=53.0)
+    control_plane.apply_reconcile("ord-b", {"status": "filled"}, observed_at=54.0)
+    cleared = control_plane.evaluate_submit(_intent(token_id="tok-c", limit_price=0.49), now_ts=55.0)
+
+    assert blocked.allowed is False
+    assert blocked.reasons == ("cancel_all_pending",)
+    assert still_blocked.allowed is False
+    assert still_blocked.reasons == ("cancel_all_pending",)
+    assert cleared.allowed is True
+    assert cleared.reasons == ()
+
+
+def test_runtime_control_plane_reconnect_sync_blocks_and_clears_after_reconcile() -> None:
+    control_plane = RuntimeControlPlane()
+    control_plane.record_submitted("ord-sync", intent=_intent(), notional=1.0, adapter_kind="target")
+
+    control_plane.mark_reconnect_required()
+    blocked = control_plane.evaluate_submit(_intent(token_id="tok-2"), now_ts=20.0)
+    control_plane.complete_reconnect_sync({"ord-sync": {"status": "filled"}}, observed_at=21.0)
+    cleared = control_plane.evaluate_submit(_intent(token_id="tok-2"), now_ts=22.0)
+
+    assert blocked.allowed is False
+    assert blocked.reasons == ("runtime_reconnect_sync_required",)
+    assert control_plane.order_manager.get("ord-sync").terminal is True
+    assert control_plane.order_state_machine.get("ord-sync").terminal is True
+    assert cleared.allowed is True
+    assert cleared.reasons == ()
+
+
+def test_runtime_control_plane_reconnect_sync_stays_blocked_until_all_active_orders_reconciled() -> None:
+    control_plane = RuntimeControlPlane()
+    control_plane.record_submitted("ord-sync-a", intent=_intent(token_id="tok-a"), notional=1.0, adapter_kind="target")
+    control_plane.record_submitted("ord-sync-b", intent=_intent(token_id="tok-b"), notional=1.0, adapter_kind="target")
+
+    control_plane.mark_reconnect_required()
+    control_plane.complete_reconnect_sync({"ord-sync-a": {"status": "filled"}}, observed_at=21.0)
+    still_blocked = control_plane.evaluate_submit(_intent(token_id="tok-c"), now_ts=22.0)
+    control_plane.complete_reconnect_sync({"ord-sync-b": {"status": "canceled"}}, observed_at=23.0)
+    cleared = control_plane.evaluate_submit(_intent(token_id="tok-c"), now_ts=24.0)
+
+    assert control_plane.order_manager.get("ord-sync-a").terminal is True
+    assert control_plane.order_manager.get("ord-sync-b").terminal is True
+    assert still_blocked.allowed is False
+    assert still_blocked.reasons == ("runtime_reconnect_sync_required",)
+    assert cleared.allowed is True
+    assert cleared.reasons == ()
+
+
+def test_runtime_control_plane_reconnect_sync_clears_after_incremental_open_snapshot() -> None:
+    control_plane = RuntimeControlPlane()
+    control_plane.record_submitted("ord-sync-open", intent=_intent(token_id="tok-a"), notional=1.0, adapter_kind="target")
+    control_plane.record_submitted("ord-sync-done", intent=_intent(token_id="tok-b"), notional=1.0, adapter_kind="target")
+
+    control_plane.mark_reconnect_required()
+    control_plane.complete_reconnect_sync({"ord-sync-open": {"status": "open"}}, observed_at=21.0)
+    still_blocked = control_plane.evaluate_submit(_intent(token_id="tok-c"), now_ts=22.0)
+    control_plane.complete_reconnect_sync({"ord-sync-done": {"status": "filled"}}, observed_at=23.0)
+    cleared = control_plane.evaluate_submit(_intent(token_id="tok-c"), now_ts=24.0)
+
+    assert control_plane.order_manager.get("ord-sync-open").terminal is False
+    assert control_plane.order_manager.get("ord-sync-done").terminal is True
+    assert still_blocked.allowed is False
+    assert still_blocked.reasons == ("runtime_reconnect_sync_required",)
+    assert cleared.allowed is True
+    assert cleared.reasons == ()
+
+
+def test_runtime_control_plane_record_and_reconcile_keep_manager_and_state_machine_consistent() -> None:
+    control_plane = RuntimeControlPlane()
+
+    control_plane.record_submitted(
+        "ord-consistent",
+        intent=_intent(side="sell", limit_price=0.61),
+        notional=4.0,
+        adapter_kind="target",
+        observed_at=200.0,
+    )
+    reconciled = control_plane.apply_reconcile("ord-consistent", {"status": "open"}, observed_at=201.0)
+
+    managed = control_plane.order_manager.get("ord-consistent")
+    snapshot = control_plane.order_state_machine.get("ord-consistent")
+
+    assert reconciled.order.order_id == "ord-consistent"
+    assert reconciled.state.order_id == "ord-consistent"
+    assert managed.lifecycle_state == "open"
+    assert snapshot.state == "open"
+    assert snapshot.updated_at == pytest.approx(201.0)

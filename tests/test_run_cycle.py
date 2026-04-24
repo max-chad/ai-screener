@@ -1333,7 +1333,7 @@ def test_run_single_cycle_real_submit_blocks_resting_order_mode_until_lifecycle_
             ),
         )
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         executed_requests.append(request)
         return ExecutionResult(submitted=True, status="submitted", reasons=())
 
@@ -1393,7 +1393,7 @@ def test_run_single_cycle_real_submit_fails_closed_when_freshness_timestamp_is_m
             ),
         )
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=True, status="submitted", reasons=())
 
@@ -1424,6 +1424,8 @@ def test_run_single_cycle_real_submit_fails_closed_when_freshness_timestamp_is_m
 
 def test_run_single_cycle_real_submit_uses_market_snapshot_timestamp_for_freshness_gate(tmp_path, monkeypatch) -> None:
     captured_requests = []
+    captured_configs = []
+    captured_runtime_control_planes = []
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
@@ -1449,8 +1451,10 @@ def test_run_single_cycle_real_submit_uses_market_snapshot_timestamp_for_freshne
             ),
         )
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
+        captured_configs.append(config)
+        captured_runtime_control_planes.append(runtime_control_plane)
         return ExecutionResult(submitted=True, status="submitted", reasons=())
 
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
@@ -1473,6 +1477,8 @@ def test_run_single_cycle_real_submit_uses_market_snapshot_timestamp_for_freshne
     summary = run_single_cycle(config)
 
     assert [request.client_order_id for request in captured_requests] == ["45:h1:0"]
+    assert [config.require_runtime_control_plane_readiness for config in captured_configs] == [False]
+    assert captured_runtime_control_planes == [None]
     assert summary["executions_submitted"] == 1
     assert summary["execution_reason_counts"].get("freshness_timestamp_missing", 0) == 0
     assert summary["execution_reason_counts"].get("freshness_timestamp_stale", 0) == 0
@@ -1578,7 +1584,7 @@ def test_run_single_cycle_real_submit_blocks_duplicate_requests_within_cycle(tmp
     def _fake_allocate(*args, **kwargs):
         return {"h1": 1.0, "h2": 1.0}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=True, status="submitted", reasons=())
 
@@ -1658,7 +1664,7 @@ def test_run_single_cycle_real_submit_blocks_market_and_family_exposure_breaches
     def _fake_allocate(*args, **kwargs):
         return {"h1": 1.0, "h2": 1.0}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=True, status="submitted", reasons=())
 
@@ -1890,7 +1896,7 @@ def test_run_single_cycle_preserves_live_eligibility_when_non_promoted_rows_prec
             ),
         )
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -2045,7 +2051,7 @@ def test_run_single_cycle_uses_allocator_notional_and_trade_side(tmp_path, monke
             {"id": "h-sell", "family": "oracle_lag_update_lag", "market_id": "m-sell", "token_id": "tok-sell", "trade_side": "sell", "reference_price": 0.62, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 20000, "rule": []}
         ]
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -2086,7 +2092,7 @@ def test_run_single_cycle_blocks_execution_when_allocator_approves_no_budget(tmp
             {"id": "h-low-budget", "family": "oracle_lag_update_lag", "market_id": "m-low-budget", "token_id": "tok-low-budget", "trade_side": "buy", "reference_price": 0.51, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 15000, "rule": []}
         ]
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -2149,7 +2155,7 @@ def test_run_single_cycle_runtime_live_gate_uses_effective_safety_config(tmp_pat
         )
         return SimpleNamespace(allowed=True, reasons=())
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
@@ -2229,7 +2235,7 @@ def test_run_single_cycle_blocks_invalid_trade_side_instead_of_defaulting_to_buy
     def _fake_allocate(*args, **kwargs):
         return {"h1": 1.0}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -2306,7 +2312,7 @@ def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, mon
     def _fake_allocate(*args, **kwargs):
         return {"h1": 1.0, "h2": 1.0}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=True, status="submitted", reasons=())
 
@@ -2393,7 +2399,7 @@ def test_run_single_cycle_enforces_notional_cap(tmp_path, monkeypatch) -> None:
     def _fake_allocate(*args, **kwargs):
         return {"h1": 1.0, "h2": 1.0}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=True, status="submitted", reasons=())
 
@@ -2455,7 +2461,7 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
     def _fake_runtime_gate(request, config):
         return SimpleNamespace(allowed=True, reasons=())
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_configs.append(config)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -2526,7 +2532,7 @@ def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monke
     def _fake_runtime_gate(request, config):
         return SimpleNamespace(allowed=True, reasons=())
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_configs.append(config)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -2745,7 +2751,7 @@ def test_run_single_cycle_blocks_execution_when_allocator_notional_exceeds_live_
     def _fake_allocate(*args, **kwargs):
         return {"h-over": 9.0}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -3015,7 +3021,7 @@ def test_run_single_cycle_allocator_excludes_score_blocked_candidates(tmp_path, 
         captured_metric_ids.extend(metric.hypothesis_id for metric in metrics)
         return {metric.hypothesis_id: 1.0 for metric in metrics}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 

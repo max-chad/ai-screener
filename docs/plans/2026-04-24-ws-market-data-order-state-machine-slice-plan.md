@@ -1,6 +1,6 @@
 # WS market-data + order-state-machine slice plan
 
-> **For Hermes:** continue on `bot/276792-scan-volume-recovery-plan` / `PR #15`. This is the next bounded Phase A1 substrate slice after the seeded user-channel + heartbeat-watchdog work. Remove only the explicit `ws_market_data_missing` and `order_state_machine_missing` blockers with real pure-data modules; do not change runtime wiring or imply operational readiness.
+> **For Hermes:** this slice landed the bounded market-data and order-state-machine substrate. The follow-on runtime control-plane seam is now seeded separately; neither slice implies operational or cutover readiness while legacy mode and legacy transport remain active.
 
 ## Goal
 
@@ -12,6 +12,7 @@ The current repo must still report:
 - `mode=legacy_only`
 - `legacy_transport_active=true`
 - `operationally_ready=false`
+- after the follow-on seam, readiness stage may advance to `runtime_control_plane_seeded` while blockers remain `compatibility_mode_legacy_only` and `legacy_transport_active`
 
 ## Non-goals
 

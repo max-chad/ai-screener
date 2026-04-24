@@ -9,6 +9,7 @@ from src.live.order_manager import OrderManager
 from src.live.polymarket_adapter_factory import PolymarketAdapterKind, build_polymarket_adapter
 from src.live.polymarket_legacy_adapter import build_legacy_polymarket_adapter
 from src.live.polymarket_submitter import PolymarketSubmitterConfig, SubmitterRequestError
+from src.live.runtime_control_plane import RuntimeControlPlane, RuntimeOrderIntent
 
 ExecutionMode = Literal["paper", "live_canary"]
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
@@ -41,6 +42,7 @@ class PolymarketExecutionConfig:
     dry_run: bool = True
     require_resting_order_lifecycle_readiness: bool = False
     resting_order_lifecycle_ready: bool = False
+    require_runtime_control_plane_readiness: bool = False
     adapter_kind: PolymarketAdapterKind = "legacy"
     enable_target_adapter_runtime: bool = False
     api_key: str = ""
@@ -178,6 +180,7 @@ def execute_live_order(
     reconciler: Reconciler | None = None,
     balance_checker: BalanceChecker | None = None,
     order_manager: OrderManager | None = None,
+    runtime_control_plane: RuntimeControlPlane | None = None,
     guard_state: ExecutionBurstGuardState | None = None,
     now_ts: float | None = None,
     force_block: bool = False,
@@ -229,6 +232,13 @@ def execute_live_order(
     if not side:
         return ExecutionResult(submitted=False, status="blocked", reasons=("trade_side_invalid",))
 
+    if config.require_runtime_control_plane_readiness:
+        if runtime_control_plane is None:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
+        runtime_readiness_reasons = runtime_control_plane.readiness_blockers(now_ts=ts)
+        if runtime_readiness_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=runtime_readiness_reasons)
+
     if (
         not config.api_key
         or not config.private_key
@@ -246,6 +256,19 @@ def execute_live_order(
             return ExecutionResult(submitted=False, status="blocked", reasons=("funder_address_missing",))
         if normalized_funder == normalized_signer:
             return ExecutionResult(submitted=False, status="blocked", reasons=("funder_matches_signer",))
+
+    runtime_intent: RuntimeOrderIntent | None = None
+    if runtime_control_plane is not None:
+        runtime_intent = RuntimeOrderIntent(
+            market_id=request.market_id,
+            token_id=token_id,
+            side=side,
+            limit_price=request.limit_price,
+            client_order_id=request.client_order_id,
+        )
+        runtime_decision = runtime_control_plane.evaluate_submit(runtime_intent, now_ts=ts)
+        if not runtime_decision.allowed:
+            return ExecutionResult(submitted=False, status="blocked", reasons=runtime_decision.reasons)
 
     submitter_config = _build_submitter_config(config)
 
@@ -317,7 +340,34 @@ def execute_live_order(
         )
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
-    if order_manager is not None:
+    if runtime_control_plane is not None and runtime_intent is not None:
+        try:
+            runtime_control_plane.record_submitted(
+                order_id,
+                intent=runtime_intent,
+                notional=request.notional,
+                adapter_kind=config.adapter_kind,
+                observed_at=ts,
+            )
+        except Exception:
+            _guard_register(
+                guard_state,
+                outcome="reconcile_error",
+                limit=config.error_burst_limit,
+                now_ts=ts,
+                cooldown_seconds=config.error_cooldown_seconds,
+            )
+            return ExecutionResult(
+                submitted=True,
+                status="submitted",
+                reasons=("runtime_control_plane_record_error",),
+                order_id=order_id,
+                reconciliation_status=None,
+            )
+
+    if order_manager is not None and (
+        runtime_control_plane is None or order_manager is not runtime_control_plane.order_manager
+    ):
         order_manager.register_submitted(
             order_id,
             market_id=request.market_id,
@@ -367,7 +417,30 @@ def execute_live_order(
             reconciliation_status=None,
         )
 
-    if order_manager is not None and isinstance(reconcile_payload, dict):
+    if runtime_control_plane is not None and isinstance(reconcile_payload, dict):
+        try:
+            runtime_control_plane.apply_reconcile(order_id, reconcile_payload, observed_at=ts)
+        except Exception:
+            _guard_register(
+                guard_state,
+                outcome="reconcile_error",
+                limit=config.error_burst_limit,
+                now_ts=ts,
+                cooldown_seconds=config.error_cooldown_seconds,
+            )
+            return ExecutionResult(
+                submitted=True,
+                status="submitted",
+                reasons=("runtime_control_plane_reconcile_error",),
+                order_id=order_id,
+                reconciliation_status=reconciliation_status,
+            )
+
+    if (
+        order_manager is not None
+        and isinstance(reconcile_payload, dict)
+        and (runtime_control_plane is None or order_manager is not runtime_control_plane.order_manager)
+    ):
         order_manager.apply_reconcile(order_id, reconcile_payload)
 
     _guard_register(
