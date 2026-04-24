@@ -218,6 +218,15 @@ Landed behavior:
 - Missing Slice 1-3 fields populate `missing_fields_by_cycle`; invalid numeric/bool/count-map values populate `invalid_fields_by_cycle`; duplicate IDs and skipped files are also exposed. Any of these mark `evidence_complete=false`; aggregation defaults bad/missing values to safe empty totals without crashing.
 - `shadow_counterfactual_*` remains compare-only diagnostic evidence and is not a readiness signal or permission to relax the global shadow gate.
 
+### Slice 3.6 — offline rollup operator CLI
+
+**Status:** implemented as a read-only operator convenience wrapper around the Slice 3.5 rollup library. This does not change runtime policy, discovery, adapters, readiness, environment defaults, artifact writing, or live submit behavior.
+
+Landed behavior:
+- `python src/reporting/cycle_artifacts.py /var/lib/ai-screener/artifacts --latest-n 20` emits the same deterministic `to_dict()` JSON payload as `rollup_cycle_artifacts(...).to_dict()`.
+- The CLI requires an explicit artifact directory, reads only existing `cycle-*.json` inputs, writes only stdout, and does not import live/runtime adapter paths or read runtime env defaults.
+- Tests prove deterministic script-path JSON output and that source artifact files are not modified by the CLI.
+
 ### Slice 4 — only if compare-only evidence is compelling, prepare a separate runtime-policy follow-up
 
 This slice is explicitly conditional.

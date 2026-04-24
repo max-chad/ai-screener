@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -76,6 +78,52 @@ def _complete_artifact(cycle_id: int, **overrides: object) -> dict[str, object]:
     }
     payload.update(overrides)
     return payload
+
+
+def _run_cycle_artifact_cli(repo_root: Path, artifacts_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            str(repo_root / "src/reporting/cycle_artifacts.py"),
+            str(artifacts_dir),
+            *args,
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def test_cycle_artifact_cli_emits_deterministic_json_from_script_path(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    _write_artifact(tmp_path / "cycle-1.json", _complete_artifact(1, scanned_hypotheses=2))
+    _write_artifact(tmp_path / "cycle-2.json", _complete_artifact(2, scanned_hypotheses=3, promoted=1))
+
+    first = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "1")
+    second = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "1")
+
+    assert first.stderr == ""
+    assert second.stderr == ""
+    assert first.stdout == second.stdout
+    payload = json.loads(first.stdout)
+    assert payload == rollup_cycle_artifacts(tmp_path, latest_n=1).to_dict()
+    assert payload["cycle_ids"] == [2]
+    assert payload["cycle_count"] == 1
+    assert payload["evidence_complete"] is True
+    assert first.stdout == json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+
+def test_cycle_artifact_cli_reads_artifacts_without_modifying_them(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    _write_artifact(tmp_path / "cycle-7.json", _complete_artifact(7, scanned_hypotheses=5))
+    before = {path.name: path.read_text(encoding="utf-8") for path in sorted(tmp_path.glob("cycle-*.json"))}
+
+    result = _run_cycle_artifact_cli(repo_root, tmp_path, "--latest-n", "20")
+
+    after = {path.name: path.read_text(encoding="utf-8") for path in sorted(tmp_path.glob("cycle-*.json"))}
+    assert json.loads(result.stdout)["cycle_ids"] == [7]
+    assert after == before
 
 
 def test_load_cycle_artifacts_returns_latest_n_sorted_by_filename_cycle_id(tmp_path: Path) -> None:

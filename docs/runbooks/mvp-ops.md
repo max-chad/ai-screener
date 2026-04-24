@@ -127,15 +127,9 @@ Systemd unit names and log paths are deployment-specific examples.
    - verify compare-only shadow counterfactual fields: `shadow_counterfactual_current_promotes`, `shadow_counterfactual_no_global_gate_promotes`, `shadow_counterfactual_recovered_promotions`, `shadow_counterfactual_recovered_family_counts`, `shadow_counterfactual_still_blocked_reason_counts`
    - optional offline rollup for the latest artifact window:
      ```bash
-     python - <<'PY'
-     import json
-     from src.reporting.cycle_artifacts import rollup_cycle_artifacts
-
-     rollup = rollup_cycle_artifacts("/var/lib/ai-screener/artifacts", latest_n=20)
-     print(json.dumps(rollup.to_dict(), indent=2, sort_keys=True))
-     PY
+     PATH=/opt/repos/ai-screener/.venv/bin:$PATH python src/reporting/cycle_artifacts.py /var/lib/ai-screener/artifacts --latest-n 20
      ```
-   - in the rollup, inspect `evidence_complete`, `missing_fields_by_cycle`, `invalid_fields_by_cycle`, `duplicate_cycle_ids`, `skipped_artifact_files`, `budget_exhausted_cycle_count`, `usable_shortfall_cycle_count`, merged blocker/count maps, and `quiet_cycle_driver_counts` before deciding whether a quiet cycle was caused by coverage shortfall, budget exhaustion, compare-only global-shadow recovery candidates, family-level shadow blockers, missing/invalid artifact evidence, duplicate/skipped artifacts, or no promotions observed. This command reads existing JSON artifacts only; it does not call the network, read runtime env, write artifacts, submit/cancel orders, or relax policy.
+   - in the rollup, inspect `evidence_complete`, `missing_fields_by_cycle`, `invalid_fields_by_cycle`, `duplicate_cycle_ids`, `skipped_artifact_files`, `budget_exhausted_cycle_count`, `usable_shortfall_cycle_count`, merged blocker/count maps, and `quiet_cycle_driver_counts` before deciding whether a quiet cycle was caused by coverage shortfall, budget exhaustion, compare-only global-shadow recovery candidates, family-level shadow blockers, missing/invalid artifact evidence, duplicate/skipped artifacts, or no promotions observed. This command reads existing JSON artifacts only; it does not call the network, read env/runtime state, write artifacts, submit/cancel orders, change policy, or change/claim readiness.
 
 6. Preflight + one-shot canary smoke (before enabling timer in new env):
    - `bash deploy/scripts/live-canary-preflight.sh`

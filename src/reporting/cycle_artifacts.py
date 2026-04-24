@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -435,3 +436,21 @@ def _classify_quiet_cycle(
         drivers.add("no_promotions_observed")
 
     quiet_cycle_driver_counts.update(drivers)
+
+
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Roll up existing cycle artifact JSON files.")
+    parser.add_argument("artifacts_dir", type=Path)
+    parser.add_argument("--latest-n", type=int, default=None, dest="latest_n")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parse_args(argv)
+    rollup = rollup_cycle_artifacts(args.artifacts_dir, latest_n=args.latest_n)
+    print(json.dumps(rollup.to_dict(), indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
