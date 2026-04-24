@@ -34,6 +34,8 @@ def _write_repo_fixture(
     order_manager_source: str | None = None,
     ws_user_channel_source: str | None = None,
     heartbeat_watchdog_source: str | None = None,
+    ws_market_data_source: str | None = None,
+    order_state_machine_source: str | None = None,
 ) -> None:
     (repo_root / "src/live").mkdir(parents=True)
     (repo_root / "pyproject.toml").write_text(
@@ -89,6 +91,16 @@ def _write_repo_fixture(
     if heartbeat_watchdog_source is not None:
         (repo_root / "src/live/heartbeat_watchdog.py").write_text(
             heartbeat_watchdog_source,
+            encoding="utf-8",
+        )
+    if ws_market_data_source is not None:
+        (repo_root / "src/live/ws_market_data.py").write_text(
+            ws_market_data_source,
+            encoding="utf-8",
+        )
+    if order_state_machine_source is not None:
+        (repo_root / "src/live/order_state_machine.py").write_text(
+            order_state_machine_source,
             encoding="utf-8",
         )
 
@@ -220,6 +232,20 @@ class HeartbeatWatchdog:
 """
 
 
+def _ws_market_data_source() -> str:
+    return """
+class PolymarketMarketDataChannel:
+    pass
+"""
+
+
+def _order_state_machine_source() -> str:
+    return """
+class OrderStateMachine:
+    pass
+"""
+
+
 
 def test_probe_reports_current_repo_with_seeded_ws_watchdog_substrate_but_non_operational_runtime() -> None:
     report = probe_polymarket_capabilities(REPO_ROOT, importer=_importer_for(set(_SDK_MODULES)))
@@ -245,11 +271,15 @@ def test_probe_reports_current_repo_with_seeded_ws_watchdog_substrate_but_non_op
     assert report.readiness.order_manager_seeded is True
     assert report.readiness.user_channel_present is True
     assert report.readiness.heartbeat_watchdog_present is True
+    assert report.readiness.ws_market_data_present is False
+    assert report.readiness.order_state_machine_present is False
     assert report.readiness.lifecycle_substrate_ready is True
     assert report.readiness.operationally_ready is False
     assert {
         "compatibility_mode_legacy_only",
         "legacy_transport_active",
+        "ws_market_data_missing",
+        "order_state_machine_missing",
     }.issubset(set(report.readiness.blockers))
     assert "user_channel_missing" not in report.readiness.blockers
     assert "heartbeat_watchdog_missing" not in report.readiness.blockers
@@ -384,17 +414,21 @@ def test_probe_reports_target_compatibility_with_seeded_order_manager_but_missin
     assert report.readiness.order_manager_seeded is True
     assert report.readiness.user_channel_present is False
     assert report.readiness.heartbeat_watchdog_present is False
+    assert report.readiness.ws_market_data_present is False
+    assert report.readiness.order_state_machine_present is False
     assert report.readiness.lifecycle_substrate_ready is False
     assert report.readiness.operationally_ready is False
     assert {
         "user_channel_missing",
         "heartbeat_watchdog_missing",
+        "ws_market_data_missing",
+        "order_state_machine_missing",
         "lifecycle_substrate_missing",
     }.issubset(set(report.readiness.blockers))
 
 
 
-def test_probe_reports_operationally_ready_only_when_all_lifecycle_markers_exist(tmp_path: Path) -> None:
+def test_probe_keeps_seeded_target_substrate_non_operational_without_ws_market_data_and_state_machine(tmp_path: Path) -> None:
     _write_repo_fixture(
         tmp_path,
         dependency_spec="py-clob-client>=0.35",
@@ -422,6 +456,49 @@ def test_probe_reports_operationally_ready_only_when_all_lifecycle_markers_exist
     assert report.readiness.order_manager_seeded is True
     assert report.readiness.user_channel_present is True
     assert report.readiness.heartbeat_watchdog_present is True
+    assert report.readiness.ws_market_data_present is False
+    assert report.readiness.order_state_machine_present is False
+    assert report.readiness.lifecycle_substrate_ready is True
+    assert report.readiness.operationally_ready is False
+    assert {
+        "ws_market_data_missing",
+        "order_state_machine_missing",
+    }.issubset(set(report.readiness.blockers))
+    assert "lifecycle_substrate_missing" not in report.readiness.blockers
+
+
+def test_probe_reports_operationally_ready_only_when_all_lifecycle_markers_exist(tmp_path: Path) -> None:
+    _write_repo_fixture(
+        tmp_path,
+        dependency_spec="py-clob-client>=0.35",
+        submitter_source=_target_submitter_source(),
+        adapter_protocol_source=_adapter_protocol_source(),
+        adapter_factory_source=_adapter_factory_source(),
+        legacy_adapter_source=_legacy_adapter_source(),
+        target_adapter_source=_target_adapter_source(
+            submit=True,
+            reconcile=True,
+            cancel=True,
+            cancel_all=True,
+            heartbeat=True,
+        ),
+        order_manager_source=_order_manager_source(),
+        ws_user_channel_source=_ws_user_channel_source(),
+        heartbeat_watchdog_source=_heartbeat_watchdog_source(),
+        ws_market_data_source=_ws_market_data_source(),
+        order_state_machine_source=_order_state_machine_source(),
+    )
+
+    report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
+
+    assert report.mode == "target_ready"
+    assert report.readiness.stage == "order_manager_seeded"
+    assert report.readiness.order_manager_present is True
+    assert report.readiness.order_manager_seeded is True
+    assert report.readiness.user_channel_present is True
+    assert report.readiness.heartbeat_watchdog_present is True
+    assert report.readiness.ws_market_data_present is True
+    assert report.readiness.order_state_machine_present is True
     assert report.readiness.lifecycle_substrate_ready is True
     assert report.readiness.operationally_ready is True
     assert report.readiness.blockers == ()

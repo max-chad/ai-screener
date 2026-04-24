@@ -39,6 +39,8 @@ class PolymarketReadinessReport:
     order_manager_seeded: bool
     user_channel_present: bool
     heartbeat_watchdog_present: bool
+    ws_market_data_present: bool
+    order_state_machine_present: bool
     lifecycle_substrate_ready: bool
     operationally_ready: bool
     blockers: tuple[str, ...]
@@ -72,6 +74,8 @@ def probe_polymarket_capabilities(
     order_manager_source = _read_text(resolved_root / "src/live/order_manager.py")
     ws_user_channel_source = _read_text(resolved_root / "src/live/ws_user_channel.py")
     heartbeat_watchdog_source = _read_text(resolved_root / "src/live/heartbeat_watchdog.py")
+    ws_market_data_source = _read_text(resolved_root / "src/live/ws_market_data.py")
+    order_state_machine_source = _read_text(resolved_root / "src/live/order_state_machine.py")
     pyproject_text = _read_text(resolved_root / "pyproject.toml")
 
     client_import_available = _import_available("py_clob_client.client", import_module)
@@ -97,6 +101,8 @@ def probe_polymarket_capabilities(
         order_manager_source=order_manager_source,
         ws_user_channel_source=ws_user_channel_source,
         heartbeat_watchdog_source=heartbeat_watchdog_source,
+        ws_market_data_source=ws_market_data_source,
+        order_state_machine_source=order_state_machine_source,
         manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
         manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
     )
@@ -144,6 +150,8 @@ def _build_readiness_report(
     order_manager_source: str,
     ws_user_channel_source: str,
     heartbeat_watchdog_source: str,
+    ws_market_data_source: str,
+    order_state_machine_source: str,
     manual_rest_signing_in_submitter: bool,
     manual_rest_signing_in_legacy_transport: bool,
 ) -> PolymarketReadinessReport:
@@ -154,6 +162,8 @@ def _build_readiness_report(
     order_manager_present = _class_exists(order_manager_source, class_name="OrderManager")
     user_channel_present = _class_exists(ws_user_channel_source, class_name="PolymarketUserChannel")
     heartbeat_watchdog_present = _class_exists(heartbeat_watchdog_source, class_name="HeartbeatWatchdog")
+    ws_market_data_present = _class_exists(ws_market_data_source, class_name="PolymarketMarketDataChannel")
+    order_state_machine_present = _class_exists(order_state_machine_source, class_name="OrderStateMachine")
     adapter_seam_present = adapter_protocol_present and adapter_factory_present and legacy_adapter_present
     legacy_transport_active = manual_rest_signing_in_submitter or manual_rest_signing_in_legacy_transport
     legacy_transport_isolated = manual_rest_signing_in_legacy_transport and not manual_rest_signing_in_submitter
@@ -186,6 +196,8 @@ def _build_readiness_report(
         and target_capabilities["submit"]
         and target_capabilities["reconcile"]
         and lifecycle_substrate_ready
+        and ws_market_data_present
+        and order_state_machine_present
     )
     blockers = _build_readiness_blockers(
         mode=mode,
@@ -196,6 +208,8 @@ def _build_readiness_report(
         order_manager_seeded=order_manager_seeded,
         user_channel_present=user_channel_present,
         heartbeat_watchdog_present=heartbeat_watchdog_present,
+        ws_market_data_present=ws_market_data_present,
+        order_state_machine_present=order_state_machine_present,
         lifecycle_substrate_ready=lifecycle_substrate_ready,
     )
     return PolymarketReadinessReport(
@@ -218,6 +232,8 @@ def _build_readiness_report(
         order_manager_seeded=order_manager_seeded,
         user_channel_present=user_channel_present,
         heartbeat_watchdog_present=heartbeat_watchdog_present,
+        ws_market_data_present=ws_market_data_present,
+        order_state_machine_present=order_state_machine_present,
         lifecycle_substrate_ready=lifecycle_substrate_ready,
         operationally_ready=operationally_ready,
         blockers=blockers,
@@ -234,6 +250,8 @@ def _build_readiness_blockers(
     order_manager_seeded: bool,
     user_channel_present: bool,
     heartbeat_watchdog_present: bool,
+    ws_market_data_present: bool,
+    order_state_machine_present: bool,
     lifecycle_substrate_ready: bool,
 ) -> tuple[str, ...]:
     blockers: list[str] = []
@@ -257,6 +275,10 @@ def _build_readiness_blockers(
             blockers.append("user_channel_missing")
         if not heartbeat_watchdog_present:
             blockers.append("heartbeat_watchdog_missing")
+    if not ws_market_data_present:
+        blockers.append("ws_market_data_missing")
+    if not order_state_machine_present:
+        blockers.append("order_state_machine_missing")
     if not lifecycle_substrate_ready:
         blockers.append("lifecycle_substrate_missing")
     return tuple(blockers)

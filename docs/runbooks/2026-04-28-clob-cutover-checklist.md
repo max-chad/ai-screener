@@ -24,8 +24,9 @@ As of PR `#15`:
   - `src/live/polymarket_legacy_adapter.py`
 - bounded target submit/reconcile/cancel/cancel_all/heartbeat exists through the SDK client path, but `AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true` is required before the runtime can use it.
 - `src/live/order_manager.py`, `src/live/ws_user_channel.py`, and `src/live/heartbeat_watchdog.py` now seed a bounded lifecycle substrate: open-order ledger / terminal-state / cancel-request tracking, typed user-event parsing with sequence/activity tracking, and heartbeat sent/ack/activity classification.
+- the readiness probe still reports `ws_market_data_present=false` and `order_state_machine_present=false`, so explicit blockers `ws_market_data_missing` and `order_state_machine_missing` remain even with that seeded substrate.
 - legacy submitter path still exists and still uses manual auth/signing under the hood.
-- real `live_canary` submit is intentionally blocked with `resting_order_mode_unsupported` until legacy transport is retired and the seeded lifecycle substrate is completed with WS market data, cancel/replace discipline, reconnect handling, and a fuller lifecycle state machine.
+- real `live_canary` submit is intentionally blocked with `resting_order_mode_unsupported` until legacy transport is retired and the seeded lifecycle substrate is complemented by explicit WS market data and order-state-machine evidence, plus cancel/replace discipline and reconnect handling.
 
 This means the repo is in a **safe but not cutover-ready** state.
 
@@ -41,7 +42,7 @@ Run:
 Must confirm:
 - whether runtime still reports `legacy_only`, `dual_ready`, or `target_ready`
 - whether manual REST signing is still present in the live submit path
-- whether readiness now reflects the seeded order-manager + user-state + heartbeat-watchdog substrate while still honestly blocking on `legacy_only`, `legacy_transport_active`, missing WS market data, cancel/replace, and fuller lifecycle-state completion
+- whether readiness now reflects the seeded order-manager + user-state + heartbeat-watchdog substrate while still honestly blocking on `legacy_only`, `legacy_transport_active`, `ws_market_data_missing`, and `order_state_machine_missing`
 
 ### 2) Treat `legacy_only` as a blocker for post-cutover real trading
 If the probe still says `legacy_only`:
@@ -67,10 +68,11 @@ Do **not** remove the current `resting_order_mode_unsupported` block until:
 - capability mode is no longer `legacy_only`,
 - legacy transport is retired,
 - venue auth/collateral flow is verified against current docs,
-- WS market data exists,
+- the probe reports `ws_market_data_present=true`,
+- the probe reports `order_state_machine_present=true`,
 - the seeded order-manager / user-channel / heartbeat-watchdog substrate is wired into runtime operation,
 - cancel/replace and cancel-all discipline are explicit and tested,
-- reconnect reconciliation and the fuller lifecycle state machine are explicit and tested.
+- reconnect reconciliation is explicit and tested.
 
 ## Day-of-cutover checklist
 

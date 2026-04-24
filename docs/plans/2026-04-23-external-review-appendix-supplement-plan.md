@@ -48,7 +48,7 @@ Six bounded substrate seam increments are now landed on the branch:
 - bounded target cancel/cancel_all/heartbeat exists through the SDK client path as well,
 - and `src/live/order_manager.py`, `src/live/ws_user_channel.py`, and `src/live/heartbeat_watchdog.py` now seed an actual bounded lifecycle substrate: open-order ledger / terminal-state / cancel-request tracking, typed user-event parsing with sequence/activity tracking, and heartbeat sent/ack/activity classification.
 
-That is still **not** post-cutover readiness. It means future migration/lifecycle work can target the adapter seam directly, while the probe now explains the remaining blockers as legacy transport retirement plus missing WS market data, cancel/replace wiring, and fuller lifecycle-state completion rather than pretending the migration is further along than it is.
+That is still **not** post-cutover readiness. It means future migration/lifecycle work can target the adapter seam directly, while the probe now explains the remaining blockers as legacy transport retirement plus explicit `ws_market_data_missing` and `order_state_machine_missing`, with cancel/replace wiring still downstream of that fuller control-plane work rather than pretending the migration is further along than it is.
 
 ## Source material
 
