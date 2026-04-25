@@ -50,6 +50,7 @@ from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
 from src.validation.shadow_pnl import ShadowTradeObservation, build_shadow_trade_observations
 from src.validation.calibration import CalibrationConfig
+from src.validation.expected_value import build_ev_counterfactual_summary, build_expected_value_diagnostic
 from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
 from src.validation.forecast_eval import evaluate_forecast_model
 
@@ -540,6 +541,7 @@ def _build_candidate_evidence(record: Any) -> list[dict[str, Any]]:
                 "regime_state": _candidate_evidence_text(getattr(trace, "regime_state", "")),
                 "live_allowed": _safe_bool(getattr(trace, "live_allowed", False), False),
                 "live_reasons": _candidate_evidence_strings(getattr(trace, "live_reasons", ())),
+                "expected_value_diagnostics": build_expected_value_diagnostic(metadata),
             }
         )
     evidence.sort(key=lambda row: (str(row.get("candidate_key", "")), str(row.get("hypothesis_id", ""))))
@@ -717,6 +719,11 @@ def _build_hypotheses(
                     "family": family,
                     "trade_side": trade_side,
                     "reference_price": str(row.get("reference_price", reference_price)),
+                    "model_probability": str(row.get("model_probability", "")),
+                    "predicted_probability": str(row.get("predicted_probability", "")),
+                    "forecast_probability": str(row.get("forecast_probability", "")),
+                    "hybrid_probability": str(row.get("hybrid_probability", "")),
+                    "market_prior": str(row.get("market_prior", "")),
                     "spread_bps": str(row.get("spread_bps", 18.0)),
                     "taker_base_fee": str(row.get("taker_base_fee", "")),
                     "signal_strength": str(row.get("signal_strength", signal_strength)),
@@ -879,7 +886,7 @@ def _build_hypotheses(
                     ),
                     "structural_pair_depth_capacity_notional": str(_safe_float(row.get("structural_pair_depth_capacity_notional", 0.0), 0.0)),
                     "structural_pair_depth_utilization": str(_safe_float(row.get("structural_pair_depth_utilization", 0.0), 0.0)),
-                    "structural_pair_executable_edge_bps": str(_safe_float(row.get("structural_pair_executable_edge_bps", 0.0), 0.0)),
+                    "structural_pair_executable_edge_bps": str(row.get("structural_pair_executable_edge_bps", "")),
                     "structural_pair_recommended_edge_bps": str(_safe_float(row.get("structural_pair_recommended_edge_bps", 0.0), 0.0)),
                     "structural_pair_viability_status": str(row.get("structural_pair_viability_status", "")),
                     "structural_pair_viability_reasons": ",".join(
@@ -1677,6 +1684,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "candidate_evidence_count": len(candidate_evidence),
         "candidate_evidence_truncated": False,
         "candidate_evidence": candidate_evidence,
+        **build_ev_counterfactual_summary(candidate_evidence),
         **shadow_pnl_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),

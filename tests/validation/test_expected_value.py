@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+
+def test_buy_side_probability_ev_subtracts_fee_and_half_spread() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "buy",
+            "reference_price": "0.40",
+            "model_probability": "0.55",
+            "taker_base_fee": "20",
+            "spread_bps": "10",
+        },
+        fallback_fee_bps=4.0,
+    )
+
+    assert diagnostic["version"] == 1
+    assert diagnostic["advisory_only"] is True
+    assert diagnostic["probability_ev_available"] is True
+    assert diagnostic["status"] == "available"
+    assert diagnostic["side"] == "buy"
+    assert diagnostic["price"] == 0.4
+    assert diagnostic["price_source"] == "reference_price"
+    assert diagnostic["probability"] == 0.55
+    assert diagnostic["probability_source"] == "model_probability"
+    assert diagnostic["fee_bps"] == 12.0
+    assert diagnostic["fee_cost_bps"] == 4.8
+    assert diagnostic["spread_cost_bps"] == 5.0
+    assert diagnostic["spread_cost_probability_bps"] == 2.0
+    assert diagnostic["execution_cost_bps"] == 6.8
+    assert diagnostic["gross_edge_bps"] == 1500.0
+    assert diagnostic["net_ev_bps"] == 1493.2
+    assert diagnostic["net_ev_per_share"] == 0.14932
+    assert diagnostic["positive_after_cost"] is True
+
+
+def test_sell_side_probability_ev_uses_price_minus_probability() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "sell",
+            "reference_price": "0.70",
+            "predicted_probability": "0.55",
+            "taker_base_fee": "10",
+            "spread_bps": "20",
+        },
+        fallback_fee_bps=0.0,
+    )
+
+    assert diagnostic["probability_ev_available"] is True
+    assert diagnostic["side"] == "sell"
+    assert diagnostic["probability_source"] == "predicted_probability"
+    assert diagnostic["gross_edge_bps"] == 1500.0
+    assert diagnostic["fee_bps"] == 3.0
+    assert diagnostic["fee_cost_bps"] == 2.1
+    assert diagnostic["spread_cost_bps"] == 10.0
+    assert diagnostic["spread_cost_probability_bps"] == 7.0
+    assert diagnostic["execution_cost_bps"] == 9.1
+    assert diagnostic["net_ev_bps"] == 1490.9
+    assert diagnostic["positive_after_cost"] is True
+
+
+def test_missing_probability_is_unavailable_without_using_confidence_or_signal_strength() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "buy",
+            "reference_price": "0.40",
+            "confidence": "0.99",
+            "signal_strength": "0.99",
+            "probability": "0.99",
+            "taker_base_fee": "0",
+        },
+        fallback_fee_bps=4.0,
+    )
+
+    assert diagnostic["probability_ev_available"] is False
+    assert diagnostic["status"] == "unavailable"
+    assert diagnostic["unavailable_reasons"] == ["missing_probability"]
+    assert diagnostic["probability"] is None
+    assert diagnostic["probability_source"] == "missing"
+    assert diagnostic["net_ev_bps"] is None
+    assert diagnostic["positive_after_cost"] is None
+
+
+def test_structural_edge_is_labeled_separately_from_probability_ev() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "buy",
+            "reference_price": "0.44",
+            "structural_pair_executable_edge_bps": "23.5",
+            "structural_pair_viability_status": "viable",
+        },
+        fallback_fee_bps=4.0,
+    )
+
+    assert diagnostic["probability_ev_available"] is False
+    assert diagnostic["unavailable_reasons"] == ["missing_probability"]
+    assert diagnostic["structural_edge_available"] is True
+    assert diagnostic["structural_executable_edge_bps"] == 23.5
+    assert diagnostic["structural_edge_source"] == "structural_pair_executable_edge_bps"
+    assert diagnostic["structural_edge_label"] == "structural_executable_edge_not_probability_ev"
+
+
+def test_candidate_summary_counts_available_unavailable_and_structural_rows() -> None:
+    from src.validation.expected_value import summarize_expected_value_diagnostics
+
+    rows = [
+        {
+            "candidate_key": "a",
+            "hypothesis_id": "h-a",
+            "family": "spread",
+            "market_id": "m-a",
+            "expected_value_diagnostics": {
+                "status": "available",
+                "probability_ev_available": True,
+                "probability_source": "model_probability",
+                "net_ev_bps": 12.5,
+                "positive_after_cost": True,
+                "structural_edge_available": False,
+            },
+        },
+        {
+            "candidate_key": "b",
+            "hypothesis_id": "h-b",
+            "family": "structural",
+            "market_id": "m-b",
+            "expected_value_diagnostics": {
+                "status": "unavailable",
+                "probability_ev_available": False,
+                "unavailable_reasons": ["missing_probability"],
+                "probability_source": "missing",
+                "net_ev_bps": None,
+                "positive_after_cost": None,
+                "structural_edge_available": True,
+                "structural_executable_edge_bps": 42.0,
+            },
+        },
+    ]
+
+    summary = summarize_expected_value_diagnostics(rows)
+
+    assert summary["expected_value_diagnostics_version"] == 1
+    assert summary["expected_value_diagnostics_advisory_only"] is True
+    assert summary["expected_value_candidates_total"] == 2
+    assert summary["expected_value_probability_ev_available"] == 1
+    assert summary["expected_value_probability_ev_unavailable"] == 1
+    assert summary["expected_value_unavailable_reason_counts"] == {"missing_probability": 1}
+    assert summary["expected_value_probability_source_counts"] == {"model_probability": 1}
+    assert summary["expected_value_positive_after_cost_candidates"] == 1
+    assert summary["expected_value_negative_after_cost_candidates"] == 0
+    assert summary["expected_value_zero_after_cost_candidates"] == 0
+    assert summary["expected_value_structural_edge_candidates"] == 1
+    assert summary["expected_value_top_positive_candidates"] == [
+        {
+            "candidate_key": "a",
+            "hypothesis_id": "h-a",
+            "family": "spread",
+            "market_id": "m-a",
+            "net_ev_bps": 12.5,
+        }
+    ]
+
+
+def test_ev_counterfactual_does_not_count_zero_ev_as_negative_promote() -> None:
+    from src.validation.expected_value import build_ev_counterfactual_summary
+
+    summary = build_ev_counterfactual_summary(
+        [
+            {
+                "decision": "promote",
+                "family": "spread",
+                "expected_value_diagnostics": {
+                    "probability_ev_available": True,
+                    "net_ev_bps": 0.0,
+                },
+            }
+        ]
+    )
+
+    assert summary["ev_counterfactual_current_promotes"] == 1
+    assert summary["ev_counterfactual_ev_positive_candidates"] == 0
+    assert summary["ev_counterfactual_overlap_count"] == 0
+    assert summary["ev_counterfactual_current_promoted_ev_negative_count"] == 0
+    assert summary["ev_counterfactual_ev_positive_not_promoted_count"] == 0

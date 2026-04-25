@@ -11,6 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from src.validation.expected_value import summarize_expected_value_diagnostics
+
 
 _CYCLE_FILE_RE = re.compile(r"^cycle-(\d+)\.json$")
 
@@ -33,6 +38,13 @@ _NUMERIC_TOTAL_FIELDS = (
     "shadow_counterfactual_no_global_gate_promotes",
     "shadow_counterfactual_recovered_promotions",
 )
+_OPTIONAL_NUMERIC_TOTAL_FIELDS = (
+    "ev_counterfactual_current_promotes",
+    "ev_counterfactual_ev_positive_candidates",
+    "ev_counterfactual_overlap_count",
+    "ev_counterfactual_current_promoted_ev_negative_count",
+    "ev_counterfactual_ev_positive_not_promoted_count",
+)
 
 _COUNT_MAP_FIELDS = (
     "discovery_drop_reason_counts",
@@ -43,10 +55,13 @@ _COUNT_MAP_FIELDS = (
     "shadow_counterfactual_recovered_family_counts",
     "shadow_counterfactual_still_blocked_reason_counts",
 )
+_OPTIONAL_COUNT_MAP_FIELDS = ("ev_counterfactual_family_counts",)
+_ALL_NUMERIC_TOTAL_FIELDS = (*_NUMERIC_TOTAL_FIELDS, *_OPTIONAL_NUMERIC_TOTAL_FIELDS)
+_ALL_COUNT_MAP_FIELDS = (*_COUNT_MAP_FIELDS, *_OPTIONAL_COUNT_MAP_FIELDS)
 
 _BOOL_FIELDS = ("discovery_budget_exhausted",)
-
 _REQUIRED_SLICE_FIELDS = tuple(sorted({*_NUMERIC_TOTAL_FIELDS, *_BOOL_FIELDS, *_COUNT_MAP_FIELDS}))
+
 
 _CANDIDATE_COUNT_FIELDS = (
     "discovery_candidate_rows_seen",
@@ -103,6 +118,11 @@ class CycleArtifactRollup:
     shadow_counterfactual_current_promotes: int
     shadow_counterfactual_no_global_gate_promotes: int
     shadow_counterfactual_recovered_promotions: int
+    ev_counterfactual_current_promotes: int
+    ev_counterfactual_ev_positive_candidates: int
+    ev_counterfactual_overlap_count: int
+    ev_counterfactual_current_promoted_ev_negative_count: int
+    ev_counterfactual_ev_positive_not_promoted_count: int
     discovery_drop_reason_counts: Mapping[str, int]
     discovery_exhaustion_reason_counts: Mapping[str, int]
     scan_family_counts: Mapping[str, int]
@@ -110,6 +130,7 @@ class CycleArtifactRollup:
     runtime_shadow_promotion_block_reason_counts: Mapping[str, int]
     shadow_counterfactual_recovered_family_counts: Mapping[str, int]
     shadow_counterfactual_still_blocked_reason_counts: Mapping[str, int]
+    ev_counterfactual_family_counts: Mapping[str, int]
     degradation_trigger_counts: Mapping[str, int]
     quiet_cycle_driver_counts: Mapping[str, int]
     candidate_degradation_drilldown: Mapping[str, object]
@@ -146,6 +167,15 @@ class CycleArtifactRollup:
             "shadow_counterfactual_current_promotes": self.shadow_counterfactual_current_promotes,
             "shadow_counterfactual_no_global_gate_promotes": self.shadow_counterfactual_no_global_gate_promotes,
             "shadow_counterfactual_recovered_promotions": self.shadow_counterfactual_recovered_promotions,
+            "ev_counterfactual_current_promotes": self.ev_counterfactual_current_promotes,
+            "ev_counterfactual_ev_positive_candidates": self.ev_counterfactual_ev_positive_candidates,
+            "ev_counterfactual_overlap_count": self.ev_counterfactual_overlap_count,
+            "ev_counterfactual_current_promoted_ev_negative_count": (
+                self.ev_counterfactual_current_promoted_ev_negative_count
+            ),
+            "ev_counterfactual_ev_positive_not_promoted_count": (
+                self.ev_counterfactual_ev_positive_not_promoted_count
+            ),
             "discovery_drop_reason_counts": dict(self.discovery_drop_reason_counts),
             "discovery_exhaustion_reason_counts": dict(self.discovery_exhaustion_reason_counts),
             "scan_family_counts": dict(self.scan_family_counts),
@@ -157,6 +187,7 @@ class CycleArtifactRollup:
             "shadow_counterfactual_still_blocked_reason_counts": dict(
                 self.shadow_counterfactual_still_blocked_reason_counts
             ),
+            "ev_counterfactual_family_counts": dict(self.ev_counterfactual_family_counts),
             "degradation_trigger_counts": dict(self.degradation_trigger_counts),
             "quiet_cycle_driver_counts": dict(self.quiet_cycle_driver_counts),
             "candidate_degradation_drilldown": dict(self.candidate_degradation_drilldown),
@@ -184,8 +215,8 @@ def build_cycle_artifact_rollup(
 
     missing_fields_by_cycle: dict[int, tuple[str, ...]] = {}
     invalid_fields_by_cycle: dict[int, tuple[str, ...]] = {}
-    totals = {field: 0 for field in _NUMERIC_TOTAL_FIELDS}
-    count_maps: dict[str, Counter[str]] = {field: Counter() for field in _COUNT_MAP_FIELDS}
+    totals = {field: 0 for field in _ALL_NUMERIC_TOTAL_FIELDS}
+    count_maps: dict[str, Counter[str]] = {field: Counter() for field in _ALL_COUNT_MAP_FIELDS}
     degradation_trigger_counts: Counter[str] = Counter()
     budget_exhausted_cycle_count = 0
     usable_shortfall_cycle_count = 0
@@ -199,7 +230,7 @@ def build_cycle_artifact_rollup(
         if invalid_fields:
             invalid_fields_by_cycle[artifact.cycle_id] = invalid_fields
 
-        for field in _NUMERIC_TOTAL_FIELDS:
+        for field in _ALL_NUMERIC_TOTAL_FIELDS:
             totals[field] += _coerce_count(payload.get(field, 0))
 
         usable_shortfall = _coerce_count(payload.get("discovery_usable_bundle_shortfall", 0))
@@ -210,7 +241,7 @@ def build_cycle_artifact_rollup(
         if budget_exhausted:
             budget_exhausted_cycle_count += 1
 
-        for field in _COUNT_MAP_FIELDS:
+        for field in _ALL_COUNT_MAP_FIELDS:
             count_maps[field].update(_coerce_count_mapping(payload.get(field, {})))
         degradation_trigger_counts.update(_coerce_degradation_trigger_counts(payload.get("degradation_triggers", ())))
 
@@ -270,6 +301,15 @@ def build_cycle_artifact_rollup(
         shadow_counterfactual_current_promotes=totals["shadow_counterfactual_current_promotes"],
         shadow_counterfactual_no_global_gate_promotes=totals["shadow_counterfactual_no_global_gate_promotes"],
         shadow_counterfactual_recovered_promotions=totals["shadow_counterfactual_recovered_promotions"],
+        ev_counterfactual_current_promotes=totals["ev_counterfactual_current_promotes"],
+        ev_counterfactual_ev_positive_candidates=totals["ev_counterfactual_ev_positive_candidates"],
+        ev_counterfactual_overlap_count=totals["ev_counterfactual_overlap_count"],
+        ev_counterfactual_current_promoted_ev_negative_count=totals[
+            "ev_counterfactual_current_promoted_ev_negative_count"
+        ],
+        ev_counterfactual_ev_positive_not_promoted_count=totals[
+            "ev_counterfactual_ev_positive_not_promoted_count"
+        ],
         discovery_drop_reason_counts=merged_maps["discovery_drop_reason_counts"],
         discovery_exhaustion_reason_counts=merged_maps["discovery_exhaustion_reason_counts"],
         scan_family_counts=merged_maps["scan_family_counts"],
@@ -281,6 +321,7 @@ def build_cycle_artifact_rollup(
         shadow_counterfactual_still_blocked_reason_counts=merged_maps[
             "shadow_counterfactual_still_blocked_reason_counts"
         ],
+        ev_counterfactual_family_counts=merged_maps["ev_counterfactual_family_counts"],
         degradation_trigger_counts=_sorted_positive_counts(degradation_trigger_counts),
         quiet_cycle_driver_counts=_sorted_positive_counts(quiet_cycle_driver_counts),
         candidate_degradation_drilldown=candidate_drilldown,
@@ -369,13 +410,13 @@ def _field_evidence_gaps(payload: Mapping[str, Any]) -> tuple[tuple[str, ...], t
     missing_fields = tuple(field for field in _REQUIRED_SLICE_FIELDS if field not in payload)
     invalid_fields: list[str] = []
 
-    for field in _NUMERIC_TOTAL_FIELDS:
+    for field in _ALL_NUMERIC_TOTAL_FIELDS:
         if field in payload and not _is_count_value(payload[field]):
             invalid_fields.append(field)
     for field in _BOOL_FIELDS:
         if field in payload and not _is_bool_value(payload[field]):
             invalid_fields.append(field)
-    for field in _COUNT_MAP_FIELDS:
+    for field in _ALL_COUNT_MAP_FIELDS:
         if field in payload and not _is_count_mapping(payload[field]):
             invalid_fields.append(field)
 
@@ -604,6 +645,12 @@ def _candidate_evidence_texts(raw: Any) -> tuple[str, ...]:
     return tuple(normalized)
 
 
+def _candidate_evidence_diagnostic(raw: Any) -> object:
+    if not isinstance(raw, Mapping):
+        return None
+    return dict(raw)
+
+
 def _coerce_candidate_evidence_rows(payload: Mapping[str, Any], *, cycle_id: int) -> tuple[list[dict[str, object]], list[str]]:
     raw = payload.get("candidate_evidence")
     errors: list[str] = []
@@ -672,6 +719,9 @@ def _coerce_candidate_evidence_rows(payload: Mapping[str, Any], *, cycle_id: int
                 "promotion_block_reasons": list(_candidate_evidence_texts(item.get("promotion_block_reasons"))),
                 "validation_overlay_reasons": list(_candidate_evidence_texts(item.get("validation_overlay_reasons"))),
                 "shadow_promotion_eligible": _coerce_bool(item.get("shadow_promotion_eligible", False)),
+                "expected_value_diagnostics": _candidate_evidence_diagnostic(
+                    item.get("expected_value_diagnostics")
+                ),
             }
         )
     return rows, sorted(set(errors))
@@ -764,6 +814,7 @@ def _build_per_candidate_evidence_rollup(
             invalid_candidate_evidence_by_cycle=invalid_candidate_evidence_by_cycle,
             duplicate_candidate_keys_by_cycle=duplicate_candidate_keys_by_cycle,
         ),
+        "expected_value_diagnostics": summarize_expected_value_diagnostics(normalized_candidates),
         "candidate_count": len(normalized_candidates),
         "degraded_candidate_count": degraded_candidate_count,
         "degradation_reason_count": len(degradation_entries),

@@ -75,6 +75,12 @@ def _complete_artifact(cycle_id: int, **overrides: object) -> dict[str, object]:
         "shadow_counterfactual_recovered_promotions": 0,
         "shadow_counterfactual_recovered_family_counts": {},
         "shadow_counterfactual_still_blocked_reason_counts": {},
+        "ev_counterfactual_current_promotes": 0,
+        "ev_counterfactual_ev_positive_candidates": 0,
+        "ev_counterfactual_overlap_count": 0,
+        "ev_counterfactual_current_promoted_ev_negative_count": 0,
+        "ev_counterfactual_ev_positive_not_promoted_count": 0,
+        "ev_counterfactual_family_counts": {},
     }
     payload.update(overrides)
     if "candidate_evidence" in payload:
@@ -1642,3 +1648,92 @@ def test_build_cycle_artifact_rollup_accepts_loaded_artifacts(tmp_path: Path) ->
 
     assert rollup.to_dict()["cycle_ids"] == [21]
     assert rollup.to_dict()["scanned_hypotheses"] == 2
+
+
+def test_rollup_treats_expected_value_counterfactual_fields_as_optional_for_old_artifacts(
+    tmp_path: Path,
+) -> None:
+    artifact = _complete_artifact(22, scanned_hypotheses=3)
+    for field in (
+        "ev_counterfactual_current_promotes",
+        "ev_counterfactual_ev_positive_candidates",
+        "ev_counterfactual_overlap_count",
+        "ev_counterfactual_current_promoted_ev_negative_count",
+        "ev_counterfactual_ev_positive_not_promoted_count",
+        "ev_counterfactual_family_counts",
+    ):
+        artifact.pop(field)
+    _write_artifact(tmp_path / "cycle-22.json", artifact)
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["evidence_complete"] is True
+    assert payload["missing_fields_by_cycle"] == {}
+    assert payload["ev_counterfactual_current_promotes"] == 0
+    assert payload["ev_counterfactual_family_counts"] == {}
+
+
+def test_per_candidate_evidence_rollup_summarizes_expected_value_diagnostics(tmp_path: Path) -> None:
+    positive = _candidate_evidence_row(
+        family="spread",
+        market_id="m-pos",
+        token_id="tok-pos",
+        hypothesis_id="h-pos",
+        decision="promote",
+    )
+    positive["expected_value_diagnostics"] = {
+        "version": 1,
+        "advisory_only": True,
+        "status": "available",
+        "probability_ev_available": True,
+        "probability_source": "model_probability",
+        "net_ev_bps": 24.0,
+        "positive_after_cost": True,
+        "structural_edge_available": False,
+    }
+    unavailable_structural = _candidate_evidence_row(
+        family="structural_exact_equivalent_monitor",
+        market_id="m-struct",
+        token_id="tok-struct",
+        hypothesis_id="h-struct",
+        decision="monitor",
+    )
+    unavailable_structural["expected_value_diagnostics"] = {
+        "version": 1,
+        "advisory_only": True,
+        "status": "unavailable",
+        "probability_ev_available": False,
+        "probability_source": "missing",
+        "unavailable_reasons": ["missing_probability"],
+        "net_ev_bps": None,
+        "positive_after_cost": None,
+        "structural_edge_available": True,
+        "structural_executable_edge_bps": 31.0,
+    }
+    _write_artifact(tmp_path / "cycle-1.json", _candidate_evidence_artifact(1, [positive, unavailable_structural]))
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    ev = payload["candidate_degradation_drilldown"]["per_candidate_evidence"][
+        "expected_value_diagnostics"
+    ]
+    assert ev["expected_value_diagnostics_version"] == 1
+    assert ev["expected_value_diagnostics_advisory_only"] is True
+    assert ev["expected_value_candidates_total"] == 2
+    assert ev["expected_value_probability_ev_available"] == 1
+    assert ev["expected_value_probability_ev_unavailable"] == 1
+    assert ev["expected_value_unavailable_reason_counts"] == {"missing_probability": 1}
+    assert ev["expected_value_probability_source_counts"] == {"model_probability": 1}
+    assert ev["expected_value_positive_after_cost_candidates"] == 1
+    assert ev["expected_value_negative_after_cost_candidates"] == 0
+    assert ev["expected_value_zero_after_cost_candidates"] == 0
+    assert ev["expected_value_structural_edge_candidates"] == 1
+    assert ev["expected_value_top_positive_candidates"] == [
+        {
+            "candidate_key": positive["candidate_key"],
+            "hypothesis_id": "h-pos",
+            "family": "spread",
+            "market_id": "m-pos",
+            "net_ev_bps": 24.0,
+        }
+    ]

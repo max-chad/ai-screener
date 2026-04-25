@@ -1,0 +1,363 @@
+from __future__ import annotations
+
+import math
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+
+DIAGNOSTIC_VERSION = 1
+DEFAULT_FALLBACK_FEE_BPS = 4.0
+
+_PRICE_FIELDS = ("reference_price", "price")
+_PROBABILITY_FIELDS = (
+    "model_probability",
+    "predicted_probability",
+    "forecast_probability",
+    "hybrid_probability",
+)
+_SIDE_FIELDS = ("trade_side", "side", "action")
+_STRUCTURAL_EDGE_FIELD = "structural_pair_executable_edge_bps"
+
+
+def build_expected_value_diagnostic(
+    candidate: Mapping[str, Any],
+    *,
+    fallback_fee_bps: float = DEFAULT_FALLBACK_FEE_BPS,
+) -> dict[str, object]:
+    side, side_source, side_invalid = _side(candidate)
+    price, price_source, price_invalid = _unit_value(candidate, _PRICE_FIELDS, allow_zero=False)
+    probability, probability_source, probability_invalid = _unit_value(
+        candidate,
+        _PROBABILITY_FIELDS,
+        allow_zero=True,
+    )
+    structural_edge = _finite_float(candidate.get(_STRUCTURAL_EDGE_FIELD))
+    structural_edge_available = structural_edge is not None and structural_edge > 0.0
+
+    unavailable_reasons: list[str] = []
+    if side is None:
+        unavailable_reasons.append("invalid_side" if side_invalid else "missing_side")
+    if price is None:
+        unavailable_reasons.append("invalid_price" if price_invalid else "missing_price")
+    if probability is None:
+        unavailable_reasons.append("invalid_probability" if probability_invalid else "missing_probability")
+
+    probability_ev_available = not unavailable_reasons
+    fee_bps, fee_source = _fee_bps(
+        candidate,
+        price=price,
+        fallback_fee_bps=fallback_fee_bps,
+    )
+    spread_cost_bps, spread_cost_source = _spread_cost_bps(candidate)
+    fee_cost_bps = _absolute_probability_cost_bps(price, fee_bps)
+    spread_cost_probability_bps = _absolute_probability_cost_bps(price, spread_cost_bps)
+    execution_cost_bps = (
+        _round_bps(fee_cost_bps + spread_cost_probability_bps)
+        if fee_cost_bps is not None and spread_cost_probability_bps is not None
+        else None
+    )
+
+    gross_edge_bps: float | None = None
+    net_ev_bps: float | None = None
+    net_ev_per_share: float | None = None
+    positive_after_cost: bool | None = None
+    if probability_ev_available and side is not None and price is not None and probability is not None:
+        gross_edge = probability - price if side == "buy" else price - probability
+        gross_edge_bps = _round_bps(gross_edge * 10_000.0)
+        net_ev_bps = _round_bps(gross_edge_bps - (execution_cost_bps or 0.0))
+        net_ev_per_share = round(net_ev_bps / 10_000.0, 8)
+        positive_after_cost = net_ev_bps > 0.0
+
+    return {
+        "version": DIAGNOSTIC_VERSION,
+        "advisory_only": True,
+        "compare_only": True,
+        "status": "available" if probability_ev_available else "unavailable",
+        "probability_ev_available": probability_ev_available,
+        "unavailable_reasons": unavailable_reasons,
+        "side": side or "missing",
+        "side_source": side_source,
+        "price": _round_probability(price),
+        "price_source": price_source,
+        "probability": _round_probability(probability),
+        "probability_source": probability_source,
+        "fee_bps": fee_bps,
+        "fee_source": fee_source,
+        "fee_cost_bps": fee_cost_bps,
+        "spread_cost_bps": spread_cost_bps,
+        "spread_cost_source": spread_cost_source,
+        "spread_cost_probability_bps": spread_cost_probability_bps,
+        "execution_cost_bps": execution_cost_bps,
+        "gross_edge_bps": gross_edge_bps,
+        "net_ev_bps": net_ev_bps,
+        "net_ev_per_share": net_ev_per_share,
+        "positive_after_cost": positive_after_cost,
+        "structural_edge_available": structural_edge_available,
+        "structural_executable_edge_bps": _round_bps(structural_edge) if structural_edge_available else None,
+        "structural_edge_source": _STRUCTURAL_EDGE_FIELD if structural_edge_available else "missing",
+        "structural_edge_label": (
+            "structural_executable_edge_not_probability_ev" if structural_edge_available else "missing"
+        ),
+    }
+
+
+def summarize_expected_value_diagnostics(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    top_n: int = 10,
+) -> dict[str, object]:
+    unavailable_reason_counts: Counter[str] = Counter()
+    probability_source_counts: Counter[str] = Counter()
+    top_positive_candidates: list[dict[str, object]] = []
+    available_count = 0
+    positive_count = 0
+    negative_count = 0
+    zero_count = 0
+    structural_edge_count = 0
+
+    for row in rows:
+        diagnostic = row.get("expected_value_diagnostics")
+        if not isinstance(diagnostic, Mapping):
+            unavailable_reason_counts["missing_expected_value_diagnostics"] += 1
+            continue
+
+        if _coerce_bool(diagnostic.get("structural_edge_available")):
+            structural_edge_count += 1
+
+        if _coerce_bool(diagnostic.get("probability_ev_available")):
+            available_count += 1
+            probability_source = _text(diagnostic.get("probability_source"))
+            if probability_source and probability_source != "missing":
+                probability_source_counts[probability_source] += 1
+
+            net_ev_bps = _finite_float(diagnostic.get("net_ev_bps"))
+            if net_ev_bps is None:
+                continue
+            if net_ev_bps > 0.0:
+                positive_count += 1
+                top_positive_candidates.append(
+                    {
+                        "candidate_key": _text(row.get("candidate_key")),
+                        "hypothesis_id": _text(row.get("hypothesis_id")),
+                        "family": _text(row.get("family")) or "missing",
+                        "market_id": _text(row.get("market_id")) or "missing",
+                        "net_ev_bps": _round_bps(net_ev_bps),
+                    }
+                )
+            elif net_ev_bps < 0.0:
+                negative_count += 1
+            else:
+                zero_count += 1
+            continue
+
+        reasons = _texts(diagnostic.get("unavailable_reasons"))
+        unavailable_reason_counts.update(reasons or ("unknown",))
+
+    unavailable_count = max(0, len(rows) - available_count)
+    top_positive_candidates.sort(
+        key=lambda candidate: (
+            -float(candidate["net_ev_bps"]),
+            str(candidate["hypothesis_id"]),
+            str(candidate["candidate_key"]),
+        )
+    )
+    if top_n < 0:
+        top_n = 0
+
+    return {
+        "expected_value_diagnostics_version": DIAGNOSTIC_VERSION,
+        "expected_value_diagnostics_advisory_only": True,
+        "expected_value_candidates_total": len(rows),
+        "expected_value_probability_ev_available": available_count,
+        "expected_value_probability_ev_unavailable": unavailable_count,
+        "expected_value_unavailable_reason_counts": _sorted_positive_counts(unavailable_reason_counts),
+        "expected_value_probability_source_counts": _sorted_positive_counts(probability_source_counts),
+        "expected_value_positive_after_cost_candidates": positive_count,
+        "expected_value_negative_after_cost_candidates": negative_count,
+        "expected_value_zero_after_cost_candidates": zero_count,
+        "expected_value_structural_edge_candidates": structural_edge_count,
+        "expected_value_top_positive_candidates": top_positive_candidates[:top_n],
+    }
+
+
+def build_ev_counterfactual_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+    """Compare current promote decisions with an EV-positive candidate set.
+
+    This is intentionally diagnostic-only. It reads already materialized
+    candidate evidence rows and returns artifact fields; callers must not feed
+    these values back into validation, governance, or execution policy.
+    """
+
+    current_promotes = 0
+    ev_positive_candidates = 0
+    overlap_count = 0
+    current_promoted_ev_negative_count = 0
+    ev_positive_not_promoted_count = 0
+    ev_positive_family_counts: Counter[str] = Counter()
+
+    for row in rows:
+        decision = _text(row.get("decision") or row.get("governance_decision"))
+        is_current_promote = decision == "promote"
+        if is_current_promote:
+            current_promotes += 1
+
+        diagnostic = row.get("expected_value_diagnostics")
+        if not isinstance(diagnostic, Mapping) or not _coerce_bool(
+            diagnostic.get("probability_ev_available")
+        ):
+            continue
+        net_ev_bps = _finite_float(diagnostic.get("net_ev_bps"))
+        if net_ev_bps is None:
+            continue
+
+        is_ev_positive = net_ev_bps > 0.0
+        if is_ev_positive:
+            ev_positive_candidates += 1
+            ev_positive_family_counts[_text(row.get("family")) or "missing"] += 1
+            if is_current_promote:
+                overlap_count += 1
+            else:
+                ev_positive_not_promoted_count += 1
+        elif net_ev_bps < 0.0 and is_current_promote:
+            current_promoted_ev_negative_count += 1
+
+    return {
+        "ev_counterfactual_current_promotes": current_promotes,
+        "ev_counterfactual_ev_positive_candidates": ev_positive_candidates,
+        "ev_counterfactual_overlap_count": overlap_count,
+        "ev_counterfactual_current_promoted_ev_negative_count": current_promoted_ev_negative_count,
+        "ev_counterfactual_ev_positive_not_promoted_count": ev_positive_not_promoted_count,
+        "ev_counterfactual_family_counts": _sorted_positive_counts(ev_positive_family_counts),
+    }
+
+
+def _unit_value(
+    candidate: Mapping[str, Any],
+    fields: Sequence[str],
+    *,
+    allow_zero: bool,
+) -> tuple[float | None, str, bool]:
+    for field in fields:
+        if field not in candidate:
+            continue
+        raw = candidate.get(field)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        value = _finite_float(raw)
+        if value is None:
+            return None, field, True
+        if allow_zero:
+            if 0.0 <= value <= 1.0:
+                return value, field, False
+        elif 0.0 < value < 1.0:
+            return value, field, False
+        return None, field, True
+    return None, "missing", False
+
+
+def _side(candidate: Mapping[str, Any]) -> tuple[str | None, str, bool]:
+    for field in _SIDE_FIELDS:
+        if field not in candidate:
+            continue
+        side = _text(candidate.get(field)).lower()
+        if side in {"buy", "sell"}:
+            return side, field, False
+        return None, field, True
+    return None, "missing", False
+
+
+def _fee_bps(
+    candidate: Mapping[str, Any],
+    *,
+    price: float | None,
+    fallback_fee_bps: float,
+) -> tuple[float, str]:
+    fallback = max(0.0, _finite_float(fallback_fee_bps) or 0.0)
+    taker_base_fee = _finite_float(candidate.get("taker_base_fee"))
+    if taker_base_fee is None:
+        return _round_bps(fallback), "fallback_fee_bps" if fallback > 0.0 else "missing"
+    if taker_base_fee <= 0.0:
+        return 0.0, "taker_base_fee"
+    if price is None:
+        return _round_bps(max(0.0, taker_base_fee)), "taker_base_fee"
+    fee_bps = taker_base_fee * max(0.0, 1.0 - price)
+    if fallback > 0.0:
+        fee_bps = max(fee_bps, fallback)
+    return _round_bps(fee_bps), "taker_base_fee"
+
+
+def _spread_cost_bps(candidate: Mapping[str, Any]) -> tuple[float, str]:
+    spread_bps = _finite_float(candidate.get("spread_bps"))
+    if spread_bps is None or spread_bps <= 0.0:
+        return 0.0, "missing"
+    return _round_bps(spread_bps / 2.0), "spread_bps"
+
+
+def _absolute_probability_cost_bps(price: float | None, cost_bps: float | None) -> float | None:
+    """Convert price-relative/notional cost bps into absolute probability bps."""
+
+    if price is None or cost_bps is None:
+        return None
+    return _round_bps(max(0.0, price) * max(0.0, cost_bps))
+
+
+def _finite_float(raw: Any) -> float | None:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
+
+
+def _round_probability(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return round(value, 8)
+
+
+def _round_bps(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return round(value, 3)
+
+
+def _text(raw: Any) -> str:
+    return str(raw).strip() if raw is not None else ""
+
+
+def _texts(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    values: Sequence[Any]
+    if isinstance(raw, (str, bytes, bytearray)):
+        values = (raw,)
+    elif isinstance(raw, Sequence):
+        values = raw
+    else:
+        values = (raw,)
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = _text(value)
+        if text and text not in seen:
+            seen.add(text)
+            normalized.append(text)
+    return tuple(normalized)
+
+
+def _coerce_bool(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return math.isfinite(float(raw)) and float(raw) != 0.0
+    if isinstance(raw, str):
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+def _sorted_positive_counts(counter: Counter[str]) -> dict[str, int]:
+    return {key: int(counter[key]) for key in sorted(counter) if counter[key] > 0}

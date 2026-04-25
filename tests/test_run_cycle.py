@@ -14,6 +14,7 @@ from src.storage import DecisionJournalEntry, JsonlStorage
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
+    _build_candidate_evidence,
     _build_hypotheses,
     _candidate_evidence_key,
     _candidate_evidence_strings,
@@ -102,6 +103,68 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["clarification_seen"] == "true"
     assert built[0].metadata["revised_data_sensitive"] == "false"
     assert built[0].metadata["late_resolution_source_exposure"] == "true"
+
+
+def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnostics() -> None:
+    hypothesis = Hypothesis(
+        hypothesis_id="h-ev",
+        title="EV candidate",
+        rationale="exercise EV diagnostics",
+        confidence=0.91,
+        metadata={
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-ev",
+            "token_id": "tok-ev",
+            "trade_side": "buy",
+            "reference_price": "0.45",
+            "model_probability": "0.52",
+            "taker_base_fee": "8",
+            "spread_bps": "4",
+            "source_type": "markets",
+        },
+    )
+    trace = SimpleNamespace(
+        hypothesis_id="h-ev",
+        market_id="m-ev",
+        governance_decision="promote",
+        validation_decision="accept",
+        validation_reason="score_met_promote_threshold",
+        governance_reasons=("score_met_promote_threshold",),
+        promotion_block_reasons=(),
+        validation_overlay_reasons=(),
+        shadow_promotion_eligible=True,
+        shadow_evidence_required=False,
+        forecast_shadow_tier="accepted",
+        base_validation_score=0.9,
+        validation_score=0.9,
+        adjusted_validation_score=0.9,
+        semantic_penalty=0.0,
+        forecast_penalty=0.0,
+        confidence_multiplier=1.0,
+        drift_score=0.0,
+        drift_reasons=(),
+        regime_state="normal",
+        live_allowed=False,
+        live_reasons=(),
+    )
+    record = SimpleNamespace(proposed=[hypothesis], decision_traces=[trace])
+
+    evidence = _build_candidate_evidence(record)
+
+    assert len(evidence) == 1
+    row = evidence[0]
+    assert row["decision"] == "promote"
+    assert row["expected_value_diagnostics"]["advisory_only"] is True
+    assert row["expected_value_diagnostics"]["probability_ev_available"] is True
+    assert row["expected_value_diagnostics"]["price_source"] == "reference_price"
+    assert row["expected_value_diagnostics"]["probability_source"] == "model_probability"
+    assert row["expected_value_diagnostics"]["fee_bps"] == 4.4
+    assert row["expected_value_diagnostics"]["fee_cost_bps"] == 1.98
+    assert row["expected_value_diagnostics"]["spread_cost_bps"] == 2.0
+    assert row["expected_value_diagnostics"]["spread_cost_probability_bps"] == 0.9
+    assert row["expected_value_diagnostics"]["execution_cost_bps"] == 2.88
+    assert row["expected_value_diagnostics"]["net_ev_bps"] == 697.12
+    assert row["expected_value_diagnostics"]["positive_after_cost"] is True
 
 
 def test_build_hypotheses_propagates_claim_graph_metadata_from_scan_rows() -> None:
