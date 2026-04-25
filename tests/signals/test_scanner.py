@@ -25,6 +25,31 @@ class ReportIngestor:
         raise AssertionError("scanner should prefer ingest_with_report when available")
 
 
+class WideReportIngestor:
+    def __init__(self, report: IngestReport) -> None:
+        self.report = report
+        self.calls: list[dict[str, int | None]] = []
+
+    def ingest_with_report(
+        self,
+        limit: int = 50,
+        *,
+        discovery_limit: int | None = None,
+        book_probe_limit: int | None = None,
+    ) -> IngestReport:
+        self.calls.append(
+            {
+                "limit": limit,
+                "discovery_limit": discovery_limit,
+                "book_probe_limit": book_probe_limit,
+            }
+        )
+        return self.report
+
+    def ingest(self, limit: int = 50) -> list[dict]:
+        raise AssertionError("scanner should prefer ingest_with_report when available")
+
+
 class BaseReportIngestor:
     def ingest_with_report(self, limit: int = 50) -> IngestReport:
         raise AssertionError("inherited report path should not bypass an ingest override")
@@ -109,6 +134,57 @@ def test_scanner_records_scan_report_from_ingestor_report() -> None:
         "event": sum(1 for row in rows if row["market_id"] == "m-event"),
         "primary": sum(1 for row in rows if row["market_id"] == "m-primary"),
     }
+
+
+def test_scanner_passes_wide_discovery_controls_and_reports_budget_telemetry() -> None:
+    bundles = [
+        {
+            "market": {"id": "m-wide", "outcome_prices": ["0.53", "0.49"], "clob_token_ids": ["tok-wide"]},
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        }
+    ]
+    ingest_report = IngestReport(
+        bundles=bundles,
+        discovery_markets_primary_count=8,
+        discovery_markets_event_count=2,
+        discovery_discovered_total=10,
+        discovery_usable_bundle_total=1,
+        discovery_drop_reason_counts={"no_clob_token_ids": 3},
+        source_by_market_id={"m-wide": "primary"},
+        discovery_usable_bundle_target=4,
+        discovery_candidate_budget=1000,
+        discovery_candidate_rows_seen=10,
+        discovery_book_probe_attempts=1,
+        discovery_wide_mode_enabled=True,
+        discovery_prefilter_passed_count=7,
+        discovery_book_probe_budget=1,
+        discovery_book_probe_budget_exhausted=True,
+        discovery_gamma_pagination_enabled=True,
+        discovery_gamma_page_size=500,
+        discovery_gamma_markets_pages_fetched=2,
+        discovery_gamma_events_pages_fetched=1,
+        discovery_gamma_market_offsets=(0, 500),
+        discovery_gamma_event_offsets=(0,),
+    )
+    ingestor = WideReportIngestor(report=ingest_report)
+
+    scanner = InefficiencyScanner(ingestor=ingestor)
+    rows = scanner.scan(limit=4, discovery_limit=1000, book_probe_limit=1)
+
+    assert rows
+    assert ingestor.calls == [{"limit": 4, "discovery_limit": 1000, "book_probe_limit": 1}]
+    assert scanner.last_scan_report is not None
+    assert scanner.last_scan_report.discovery_wide_mode_enabled is True
+    assert scanner.last_scan_report.discovery_prefilter_passed_count == 7
+    assert scanner.last_scan_report.discovery_book_probe_budget == 1
+    assert scanner.last_scan_report.discovery_book_probe_budget_exhausted is True
+    assert scanner.last_scan_report.discovery_gamma_pagination_enabled is True
+    assert scanner.last_scan_report.discovery_gamma_market_offsets == (0, 500)
+    assert scanner.last_scan_report.discovery_gamma_event_offsets == (0,)
 
 
 def test_scanner_uses_ingest_override_instead_of_inherited_report_path() -> None:

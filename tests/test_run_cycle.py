@@ -634,6 +634,96 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 
+def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, monkeypatch) -> None:
+    received: dict[str, int | None] = {}
+
+    def _fake_scan(
+        self,
+        limit: int = 50,
+        *,
+        discovery_limit: int | None = None,
+        book_probe_limit: int | None = None,
+    ) -> list[dict]:
+        received.update(
+            {
+                "limit": limit,
+                "discovery_limit": discovery_limit,
+                "book_probe_limit": book_probe_limit,
+            }
+        )
+        self.last_scan_report = ScanReport(
+            discovery_markets_primary_count=800,
+            discovery_markets_event_count=200,
+            discovery_discovered_total=1000,
+            discovery_usable_bundle_total=1,
+            discovery_usable_bundle_target=50,
+            discovery_candidate_budget=1000,
+            discovery_candidate_rows_seen=1000,
+            discovery_book_probe_attempts=25,
+            discovery_wide_mode_enabled=True,
+            discovery_prefilter_passed_count=320,
+            discovery_book_probe_budget=25,
+            discovery_book_probe_budget_exhausted=True,
+            discovery_gamma_pagination_enabled=True,
+            discovery_gamma_page_size=500,
+            discovery_gamma_markets_pages_fetched=2,
+            discovery_gamma_events_pages_fetched=1,
+            discovery_gamma_market_offsets=(0, 500),
+            discovery_gamma_event_offsets=(0,),
+        )
+        return []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=50,
+        discovery_limit=1000,
+        book_probe_limit=25,
+        cycle_id=44,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert received == {"limit": 50, "discovery_limit": 1000, "book_probe_limit": 25}
+    assert summary["discovery_wide_mode_enabled"] is True
+    assert summary["discovery_prefilter_passed_count"] == 320
+    assert summary["discovery_book_probe_budget"] == 25
+    assert summary["discovery_book_probe_budget_exhausted"] is True
+    assert summary["discovery_gamma_market_offsets"] == [0, 500]
+    artifact_path = config.artifacts_dir / "cycle-44.json"
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["discovery_wide_mode_enabled"] is True
+    assert payload["discovery_book_probe_budget"] == 25
+
+
+def test_run_single_cycle_keeps_legacy_scanner_signature_when_wide_controls_disabled(tmp_path, monkeypatch) -> None:
+    received: dict[str, int] = {}
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        received["limit"] = limit
+        self.last_scan_report = ScanReport(discovery_usable_bundle_total=0)
+        return []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=45,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    run_single_cycle(config)
+
+    assert received == {"limit": 5}
+
+
 def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypatch) -> None:
     storage = JsonlStorage(root_dir=tmp_path / "storage")
     storage.save_decision_journal(
@@ -3462,6 +3552,60 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
     assert overridden.max_order_notional == 2.5
 
 
+def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=50,
+        discovery_limit=None,
+        book_probe_limit=None,
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        discovery_limit=1000,
+        book_probe_limit=300,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    overridden = apply_cli_overrides(base, args)
+
+    assert overridden.market_limit == 50
+    assert overridden.discovery_limit == 1000
+    assert overridden.book_probe_limit == 300
+
+
+def test_apply_cli_overrides_rejects_non_positive_wide_discovery_controls(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        discovery_limit=0,
+        book_probe_limit=300,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    with pytest.raises(ValueError, match="--discovery-limit must be > 0"):
+        apply_cli_overrides(base, args)
+
+
 def test_run_single_cycle_blocks_execution_when_allocator_notional_exceeds_live_limit(tmp_path, monkeypatch) -> None:
     captured_requests = []
 
@@ -3867,6 +4011,20 @@ def test_load_config_from_env_parses_semantic_shadow_enabled(monkeypatch, tmp_pa
     config = load_config_from_env()
 
     assert config.semantic_shadow_enabled is True
+
+
+def test_load_config_from_env_parses_wide_discovery_controls(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("AI_SCREENER_MARKET_LIMIT", "300")
+    monkeypatch.setenv("AI_SCREENER_DISCOVERY_LIMIT", "5000")
+    monkeypatch.setenv("AI_SCREENER_BOOK_PROBE_LIMIT", "400")
+
+    config = load_config_from_env()
+
+    assert config.market_limit == 300
+    assert config.discovery_limit == 5000
+    assert config.book_probe_limit == 400
 
 
 def test_load_config_from_env_parses_live_executor_credentials_and_caps(monkeypatch, tmp_path) -> None:

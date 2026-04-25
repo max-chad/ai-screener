@@ -29,9 +29,19 @@ class ScanReport:
     discovery_candidate_rows_seen: int = 0
     discovery_duplicate_market_count: int = 0
     discovery_book_probe_attempts: int = 0
+    discovery_wide_mode_enabled: bool = False
+    discovery_prefilter_passed_count: int = 0
+    discovery_book_probe_budget: int = 0
+    discovery_book_probe_budget_exhausted: bool = False
     discovery_usable_bundle_shortfall: int = 0
     discovery_budget_exhausted: bool = False
     discovery_exhaustion_reason_counts: dict[str, int] = field(default_factory=dict)
+    discovery_gamma_pagination_enabled: bool = False
+    discovery_gamma_page_size: int = 0
+    discovery_gamma_markets_pages_fetched: int = 0
+    discovery_gamma_events_pages_fetched: int = 0
+    discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
+    discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
     scan_family_counts: dict[str, int] = field(default_factory=dict)
     scan_source_counts: dict[str, int] = field(default_factory=dict)
 
@@ -84,6 +94,22 @@ def _coerce_bool(raw: Any, default: bool = False) -> bool:
     return default
 
 
+def _coerce_offsets(raw: Any) -> tuple[int, ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    offsets: list[int] = []
+    for item in raw:
+        if isinstance(item, bool):
+            continue
+        try:
+            offset = int(item)
+        except (TypeError, ValueError):
+            continue
+        if offset >= 0:
+            offsets.append(offset)
+    return tuple(offsets)
+
+
 def _source_counts(rows: list[dict], source_by_market_id: dict[str, str]) -> dict[str, int]:
     if not source_by_market_id:
         return {}
@@ -113,11 +139,24 @@ class InefficiencyScanner:
     semantic_pipeline: Any | None = None
     last_scan_report: ScanReport | None = None
 
-    def scan(self, limit: int = 50) -> list[dict]:
+    def scan(
+        self,
+        limit: int = 50,
+        *,
+        discovery_limit: int | None = None,
+        book_probe_limit: int | None = None,
+    ) -> list[dict]:
         ingest_report = None
         ingest_with_report = getattr(self.ingestor, "ingest_with_report", None)
         if _should_use_ingest_with_report(self.ingestor, ingest_with_report):
-            ingest_report = ingest_with_report(limit=limit)
+            if discovery_limit is not None or book_probe_limit is not None:
+                ingest_report = ingest_with_report(
+                    limit=limit,
+                    discovery_limit=discovery_limit,
+                    book_probe_limit=book_probe_limit,
+                )
+            else:
+                ingest_report = ingest_with_report(limit=limit)
             bundles = list(getattr(ingest_report, "bundles", []) or [])
         else:
             bundles = self.ingestor.ingest(limit=limit)
@@ -164,6 +203,18 @@ class InefficiencyScanner:
             discovery_book_probe_attempts=_coerce_int(
                 getattr(ingest_report, "discovery_book_probe_attempts", 0)
             ),
+            discovery_wide_mode_enabled=_coerce_bool(
+                getattr(ingest_report, "discovery_wide_mode_enabled", False)
+            ),
+            discovery_prefilter_passed_count=_coerce_int(
+                getattr(ingest_report, "discovery_prefilter_passed_count", 0)
+            ),
+            discovery_book_probe_budget=_coerce_int(
+                getattr(ingest_report, "discovery_book_probe_budget", 0)
+            ),
+            discovery_book_probe_budget_exhausted=_coerce_bool(
+                getattr(ingest_report, "discovery_book_probe_budget_exhausted", False)
+            ),
             discovery_usable_bundle_shortfall=_coerce_int(
                 getattr(ingest_report, "discovery_usable_bundle_shortfall", 0)
             ),
@@ -172,6 +223,24 @@ class InefficiencyScanner:
             ),
             discovery_exhaustion_reason_counts=_coerce_count_mapping(
                 getattr(ingest_report, "discovery_exhaustion_reason_counts", {})
+            ),
+            discovery_gamma_pagination_enabled=_coerce_bool(
+                getattr(ingest_report, "discovery_gamma_pagination_enabled", False)
+            ),
+            discovery_gamma_page_size=_coerce_int(
+                getattr(ingest_report, "discovery_gamma_page_size", 0)
+            ),
+            discovery_gamma_markets_pages_fetched=_coerce_int(
+                getattr(ingest_report, "discovery_gamma_markets_pages_fetched", 0)
+            ),
+            discovery_gamma_events_pages_fetched=_coerce_int(
+                getattr(ingest_report, "discovery_gamma_events_pages_fetched", 0)
+            ),
+            discovery_gamma_market_offsets=_coerce_offsets(
+                getattr(ingest_report, "discovery_gamma_market_offsets", ())
+            ),
+            discovery_gamma_event_offsets=_coerce_offsets(
+                getattr(ingest_report, "discovery_gamma_event_offsets", ())
             ),
             scan_family_counts=_count_by_field(rows, "family"),
             scan_source_counts=_source_counts(rows, {str(k): str(v) for k, v in source_by_market_id.items()}),

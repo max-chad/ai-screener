@@ -186,6 +186,63 @@ def test_client_endpoints_and_retry() -> None:
     assert client.get_trades("c1") == []
 
 
+def test_get_markets_and_events_include_optional_offset() -> None:
+    requested_urls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_urls.append(url)
+        if "/markets" in url:
+            return [{"id": "m-offset"}]
+        if "/events" in url:
+            return [{"id": "e-offset", "markets": []}]
+        return {}
+
+    client = PolymarketClient(requester=requester)
+
+    assert client.get_markets(limit=25, offset=50)[0]["id"] == "m-offset"
+    assert client.get_events(limit=30, offset=60)[0]["id"] == "e-offset"
+
+    assert "limit=25" in requested_urls[0]
+    assert "offset=50" in requested_urls[0]
+    assert "limit=30" in requested_urls[1]
+    assert "offset=60" in requested_urls[1]
+
+
+def test_gamma_pagination_fetches_bounded_offsets_and_stops_on_short_page() -> None:
+    market_offsets: list[tuple[int, int]] = []
+    event_offsets: list[tuple[int, int]] = []
+
+    def requester(url: str, _timeout: float):
+        from urllib.parse import parse_qs, urlparse
+
+        query = parse_qs(urlparse(url).query)
+        limit = int(query["limit"][0])
+        offset = int(query.get("offset", [0])[0])
+        if "/markets" in url:
+            market_offsets.append((limit, offset))
+            if offset == 0:
+                return [{"id": "m0"}, {"id": "m1"}]
+            if offset == 2:
+                return [{"id": "m2"}, {"id": "m3"}]
+            return [{"id": "m4"}]
+        if "/events" in url:
+            event_offsets.append((limit, offset))
+            if offset == 0:
+                return [{"id": "e0", "markets": []}, {"id": "e1", "markets": []}]
+            return []
+        return {}
+
+    client = PolymarketClient(requester=requester)
+
+    markets = client.get_markets_paginated(limit=5, page_size=2)
+    events = client.get_events_paginated(limit=5, page_size=2)
+
+    assert [market["id"] for market in markets] == ["m0", "m1", "m2", "m3", "m4"]
+    assert [event["id"] for event in events] == ["e0", "e1"]
+    assert market_offsets == [(2, 0), (2, 2), (1, 4)]
+    assert event_offsets == [(2, 0), (2, 2)]
+
+
 def test_non_transient_http_error_no_retry() -> None:
     class E(Exception):
         pass

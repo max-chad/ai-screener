@@ -6,15 +6,15 @@ class _DiscoveryClient:
     def __init__(self, markets: list[dict], events: list[dict] | None = None) -> None:
         self.markets = markets
         self.events = events or []
-        self.calls: list[tuple[str, int]] = []
+        self.calls: list[tuple] = []
 
-    def get_markets(self, limit: int = 50) -> list[dict]:
-        self.calls.append(("markets", limit))
-        return self.markets[:limit]
+    def get_markets(self, limit: int = 50, offset: int = 0) -> list[dict]:
+        self.calls.append(("markets", limit) if offset == 0 else ("markets", limit, offset))
+        return self.markets[offset : offset + limit]
 
-    def get_events(self, limit: int = 50) -> list[dict]:
-        self.calls.append(("events", limit))
-        return self.events[:limit]
+    def get_events(self, limit: int = 50, offset: int = 0) -> list[dict]:
+        self.calls.append(("events", limit) if offset == 0 else ("events", limit, offset))
+        return self.events[offset : offset + limit]
 
     def parse_market(self, market: dict) -> dict:
         return dict(market)
@@ -39,11 +39,12 @@ class _BundleCollectingIngestor(PolymarketIngestor):
         }
 
 
-def _market(market_id: str, token_id: str | None = None) -> dict:
+def _market(market_id: str, token_id: str | None = None, *, volume: float = 0.0) -> dict:
     return {
         "id": market_id,
         "condition_id": f"condition-{market_id}",
         "clob_token_ids": [] if token_id is None else [token_id],
+        "volume": volume,
     }
 
 
@@ -338,6 +339,35 @@ def test_ingest_targets_usable_primary_bundles_before_events() -> None:
     assert report.discovery_budget_exhausted is False
 
 
+def test_ingest_paginates_gamma_primary_rows_before_event_fallback(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 2, raising=False)
+    client = _DiscoveryClient(
+        markets=[
+            _market("m-primary-no-token-1"),
+            _market("m-primary-no-token-2"),
+            _market("m-primary-good", "tok-primary-good"),
+        ],
+        events=[{"markets": [_market("m-event-unneeded", "tok-event-unneeded")]}],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-primary-good"]
+    assert client.calls == [("markets", 2), ("markets", 1, 2)]
+    assert report.discovery_markets_primary_count == 3
+    assert report.discovery_markets_event_count == 0
+    assert report.discovery_candidate_budget == 6
+    assert report.discovery_candidate_rows_seen == 3
+    assert report.discovery_drop_reason_counts == {"no_clob_token_ids": 2}
+    assert report.discovery_gamma_pagination_enabled is True
+    assert report.discovery_gamma_page_size == 2
+    assert report.discovery_gamma_markets_pages_fetched == 2
+    assert report.discovery_gamma_events_pages_fetched == 0
+    assert report.discovery_gamma_market_offsets == (0, 2)
+    assert report.discovery_gamma_event_offsets == ()
+
+
 def test_ingest_supplements_with_events_until_usable_target_when_primary_is_insufficient() -> None:
     client = _DiscoveryClient(
         markets=[_market("m-primary", "tok-primary")],
@@ -448,3 +478,39 @@ def test_target_unmet_emits_shortfall_and_bounded_exhaustion_telemetry() -> None
     assert report.discovery_usable_bundle_shortfall == 2
     assert report.discovery_budget_exhausted is True
     assert report.discovery_exhaustion_reason_counts == {"candidate_budget_exhausted": 1}
+
+
+def test_wide_discovery_prefilters_and_caps_expensive_book_probes(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 2, raising=False)
+    client = _DiscoveryClient(
+        markets=[
+            _market("m-low", "tok-low", volume=1.0),
+            _market("m-high", "tok-high", volume=100.0),
+            _market("m-no-token", volume=200.0),
+            _market("m-mid", "tok-mid", volume=50.0),
+            _market("m-extra", "tok-extra", volume=10.0),
+        ],
+        events=[{"markets": [_market("m-event-unneeded", "tok-event", volume=500.0)]}],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=2, discovery_limit=5, book_probe_limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-high"]
+    assert ingestor.collected_market_ids == ["m-high"]
+    assert client.calls == [("markets", 2), ("markets", 2, 2), ("markets", 1, 4)]
+    assert report.discovery_wide_mode_enabled is True
+    assert report.discovery_usable_bundle_target == 2
+    assert report.discovery_candidate_budget == 5
+    assert report.discovery_candidate_rows_seen == 5
+    assert report.discovery_discovered_total == 5
+    assert report.discovery_prefilter_passed_count == 4
+    assert report.discovery_drop_reason_counts == {"no_clob_token_ids": 1}
+    assert report.discovery_book_probe_budget == 1
+    assert report.discovery_book_probe_attempts == 1
+    assert report.discovery_book_probe_budget_exhausted is True
+    assert report.discovery_usable_bundle_shortfall == 1
+    assert report.discovery_exhaustion_reason_counts == {"book_probe_budget_exhausted": 1}
+    assert report.discovery_gamma_pagination_enabled is True
+    assert report.discovery_gamma_market_offsets == (0, 2, 4)
+    assert report.discovery_gamma_event_offsets == ()

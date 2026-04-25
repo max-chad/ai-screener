@@ -8,6 +8,7 @@ from typing import Any
 from src.clients.polymarket_client import PolymarketClient
 
 _DISCOVERY_SOURCE_BUDGET_MULTIPLIER = 3
+_DISCOVERY_PAGE_SIZE = 500
 
 
 @dataclass(slots=True, frozen=True)
@@ -22,9 +23,19 @@ class MarketDiscoveryReport:
     discovery_candidate_rows_seen: int = 0
     discovery_duplicate_market_count: int = 0
     discovery_book_probe_attempts: int = 0
+    discovery_wide_mode_enabled: bool = False
+    discovery_prefilter_passed_count: int = 0
+    discovery_book_probe_budget: int = 0
+    discovery_book_probe_budget_exhausted: bool = False
     discovery_usable_bundle_shortfall: int = 0
     discovery_budget_exhausted: bool = False
     discovery_exhaustion_reason_counts: dict[str, int] = field(default_factory=dict)
+    discovery_gamma_pagination_enabled: bool = False
+    discovery_gamma_page_size: int = 0
+    discovery_gamma_markets_pages_fetched: int = 0
+    discovery_gamma_events_pages_fetched: int = 0
+    discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
+    discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
 
 
 @dataclass(slots=True, frozen=True)
@@ -41,9 +52,27 @@ class IngestReport:
     discovery_candidate_rows_seen: int = 0
     discovery_duplicate_market_count: int = 0
     discovery_book_probe_attempts: int = 0
+    discovery_wide_mode_enabled: bool = False
+    discovery_prefilter_passed_count: int = 0
+    discovery_book_probe_budget: int = 0
+    discovery_book_probe_budget_exhausted: bool = False
     discovery_usable_bundle_shortfall: int = 0
     discovery_budget_exhausted: bool = False
     discovery_exhaustion_reason_counts: dict[str, int] = field(default_factory=dict)
+    discovery_gamma_pagination_enabled: bool = False
+    discovery_gamma_page_size: int = 0
+    discovery_gamma_markets_pages_fetched: int = 0
+    discovery_gamma_events_pages_fetched: int = 0
+    discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
+    discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
+
+
+@dataclass(slots=True)
+class _GammaPaginationState:
+    enabled: bool
+    page_size: int
+    market_offsets: list[int] = field(default_factory=list)
+    event_offsets: list[int] = field(default_factory=list)
 
 
 def _market_key(market: dict[str, Any]) -> str:
@@ -68,10 +97,104 @@ def _usable_target(limit: int) -> int:
     return max(0, value)
 
 
+def _positive_int(raw: Any, default: int) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+def _coerce_bool(raw: Any, default: bool = False) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off", ""}:
+            return False
+    return default
+
+
+def _coerce_offsets(raw: Any) -> tuple[int, ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    offsets: list[int] = []
+    for item in raw:
+        if isinstance(item, bool):
+            continue
+        try:
+            offset = int(item)
+        except (TypeError, ValueError):
+            continue
+        if offset >= 0:
+            offsets.append(offset)
+    return tuple(offsets)
+
+
+def _discovery_page_size() -> int:
+    return _positive_int(_DISCOVERY_PAGE_SIZE, 500)
+
+
+def _new_gamma_pagination_state(limit: int) -> _GammaPaginationState:
+    page_size = _discovery_page_size()
+    return _GammaPaginationState(enabled=_usable_target(limit) > page_size, page_size=page_size)
+
+
+def _gamma_telemetry_from_state(state: _GammaPaginationState) -> dict[str, Any]:
+    market_offsets = _coerce_offsets(state.market_offsets)
+    event_offsets = _coerce_offsets(state.event_offsets)
+    return {
+        "discovery_gamma_pagination_enabled": state.enabled,
+        "discovery_gamma_page_size": state.page_size,
+        "discovery_gamma_markets_pages_fetched": len(market_offsets),
+        "discovery_gamma_events_pages_fetched": len(event_offsets),
+        "discovery_gamma_market_offsets": market_offsets,
+        "discovery_gamma_event_offsets": event_offsets,
+    }
+
+
+def _gamma_telemetry_from_report(report: Any) -> dict[str, Any]:
+    market_offsets = _coerce_offsets(getattr(report, "discovery_gamma_market_offsets", ()))
+    event_offsets = _coerce_offsets(getattr(report, "discovery_gamma_event_offsets", ()))
+    return {
+        "discovery_gamma_pagination_enabled": _coerce_bool(
+            getattr(report, "discovery_gamma_pagination_enabled", False)
+        ),
+        "discovery_gamma_page_size": _usable_target(
+            getattr(report, "discovery_gamma_page_size", 0)
+        ),
+        "discovery_gamma_markets_pages_fetched": _usable_target(
+            getattr(report, "discovery_gamma_markets_pages_fetched", len(market_offsets))
+        ),
+        "discovery_gamma_events_pages_fetched": _usable_target(
+            getattr(report, "discovery_gamma_events_pages_fetched", len(event_offsets))
+        ),
+        "discovery_gamma_market_offsets": market_offsets,
+        "discovery_gamma_event_offsets": event_offsets,
+    }
+
+
 def _source_candidate_budget(target: int) -> int:
     if target <= 0:
         return 0
     return target * _DISCOVERY_SOURCE_BUDGET_MULTIPLIER
+
+
+def _safe_float(raw: Any, default: float = 0.0) -> float:
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def _cheap_probe_rank_key(market: dict[str, Any]) -> tuple[float, str]:
+    # Cheap Gamma-side ordering only: no CLOB/book calls and no runtime policy changes.
+    # Higher volume candidates are probed first; market key keeps ties deterministic.
+    return (-_safe_float(market.get("volume"), 0.0), _market_key(market))
 
 
 @dataclass(slots=True)
@@ -84,11 +207,54 @@ class PolymarketIngestor:
         except Exception:
             return default
 
+    def _call_gamma_page(self, getter: Any, *, limit: int, offset: int) -> list[dict[str, Any]]:
+        try:
+            if offset > 0:
+                rows = getter(limit=limit, offset=offset)
+            else:
+                rows = getter(limit=limit)
+        except TypeError:
+            if offset > 0:
+                return []
+            raise
+        return rows if isinstance(rows, list) else []
+
+    def _iter_gamma_pages(
+        self,
+        *,
+        source: str,
+        limit: int,
+        state: _GammaPaginationState,
+    ):
+        source_limit = _usable_target(limit)
+        if source_limit <= 0:
+            return
+
+        fetched_budget = 0
+        getter = self.client.get_markets if source == "markets" else self.client.get_events
+        offsets = state.market_offsets if source == "markets" else state.event_offsets
+        while fetched_budget < source_limit:
+            page_limit = min(state.page_size, source_limit - fetched_budget)
+            offset = fetched_budget
+            offsets.append(offset)
+            page = self._safe_call(
+                lambda: self._call_gamma_page(getter, limit=page_limit, offset=offset),
+                [],
+            )
+            if not isinstance(page, list):
+                page = []
+            bounded_page = page[:page_limit]
+            yield bounded_page
+            if len(page) < page_limit:
+                break
+            fetched_budget += page_limit
+
     def discover_markets(self, limit: int = 50) -> list[dict[str, Any]]:
         return self.discover_markets_with_report(limit=limit).markets
 
     def discover_markets_with_report(self, limit: int = 50) -> MarketDiscoveryReport:
         source_limit = _usable_target(limit)
+        gamma_pagination = _new_gamma_pagination_state(source_limit)
         discovered: dict[str, dict[str, Any]] = {}
         source_by_market_id: dict[str, str] = {}
         primary_count = 0
@@ -96,31 +262,41 @@ class PolymarketIngestor:
         duplicate_count = 0
         candidate_rows_seen = 0
 
-        for market in self.client.get_markets(limit=source_limit):
-            candidate_rows_seen += 1
-            key = _market_key(market)
-            if not key:
-                continue
-            if key not in discovered:
-                primary_count += 1
-                discovered[key] = market
-                source_by_market_id[key] = "primary"
-            else:
-                duplicate_count += 1
-
-        for event in self.client.get_events(limit=source_limit):
-            for raw in event.get("markets", []) if isinstance(event.get("markets"), list) else []:
-                if not isinstance(raw, dict):
-                    continue
+        for market_page in self._iter_gamma_pages(
+            source="markets",
+            limit=source_limit,
+            state=gamma_pagination,
+        ):
+            for market in market_page:
                 candidate_rows_seen += 1
-                market = self.client.parse_market(raw)
                 key = _market_key(market)
-                if key and key not in discovered:
+                if not key:
+                    continue
+                if key not in discovered:
+                    primary_count += 1
                     discovered[key] = market
-                    source_by_market_id[key] = "event"
-                    event_count += 1
-                elif key:
+                    source_by_market_id[key] = "primary"
+                else:
                     duplicate_count += 1
+
+        for event_page in self._iter_gamma_pages(
+            source="events",
+            limit=source_limit,
+            state=gamma_pagination,
+        ):
+            for event in event_page:
+                for raw in event.get("markets", []) if isinstance(event.get("markets"), list) else []:
+                    if not isinstance(raw, dict):
+                        continue
+                    candidate_rows_seen += 1
+                    market = self.client.parse_market(raw)
+                    key = _market_key(market)
+                    if key and key not in discovered:
+                        discovered[key] = market
+                        source_by_market_id[key] = "event"
+                        event_count += 1
+                    elif key:
+                        duplicate_count += 1
 
         markets = list(discovered.values())
         return MarketDiscoveryReport(
@@ -131,6 +307,7 @@ class PolymarketIngestor:
             source_by_market_id=source_by_market_id,
             discovery_candidate_rows_seen=candidate_rows_seen,
             discovery_duplicate_market_count=duplicate_count,
+            **_gamma_telemetry_from_state(gamma_pagination),
         )
 
     def collect_market_bundle(self, market: dict[str, Any]) -> dict[str, Any]:
@@ -201,7 +378,19 @@ class PolymarketIngestor:
     def ingest(self, limit: int = 50) -> list[dict[str, Any]]:
         return self.ingest_with_report(limit=limit).bundles
 
-    def ingest_with_report(self, limit: int = 50) -> IngestReport:
+    def ingest_with_report(
+        self,
+        limit: int = 50,
+        *,
+        discovery_limit: int | None = None,
+        book_probe_limit: int | None = None,
+    ) -> IngestReport:
+        if discovery_limit is not None or book_probe_limit is not None:
+            return self._ingest_wide_target(
+                limit=limit,
+                discovery_limit=discovery_limit,
+                book_probe_limit=book_probe_limit,
+            )
         if self._should_use_legacy_discovery_for_ingest():
             discovery = self._discovery_report_for_ingest(limit=limit)
             return self._collect_ingest_report_from_discovery(discovery=discovery, limit=limit)
@@ -211,6 +400,7 @@ class PolymarketIngestor:
         target = _usable_target(limit)
         source_budget = _source_candidate_budget(target)
         candidate_budget = source_budget * 2
+        gamma_pagination = _new_gamma_pagination_state(source_budget)
         if target <= 0:
             return IngestReport(
                 bundles=[],
@@ -222,6 +412,7 @@ class PolymarketIngestor:
                 source_by_market_id={},
                 discovery_usable_bundle_target=target,
                 discovery_candidate_budget=0,
+                **_gamma_telemetry_from_state(gamma_pagination),
             )
 
         discovered: dict[str, dict[str, Any]] = {}
@@ -274,21 +465,38 @@ class PolymarketIngestor:
             bundles.append(bundle)
             return len(bundles) < target
 
-        for market in self._safe_call(lambda: self.client.get_markets(limit=source_budget), []):
-            if not consider_market(market, "primary"):
+        stop_primary = False
+        for market_page in self._iter_gamma_pages(
+            source="markets",
+            limit=source_budget,
+            state=gamma_pagination,
+        ):
+            for market in market_page:
+                if not consider_market(market, "primary"):
+                    stop_primary = True
+                    break
+            if stop_primary:
                 break
 
         events_called = False
         if len(bundles) < target and candidate_rows_seen < candidate_budget:
             events_called = True
             stop_events = False
-            for event in self._safe_call(lambda: self.client.get_events(limit=source_budget), []):
-                event_markets = event.get("markets", []) if isinstance(event.get("markets"), list) else []
-                for raw in event_markets:
-                    if not isinstance(raw, dict):
-                        continue
-                    market = self.client.parse_market(raw)
-                    if not consider_market(market, "event"):
+            for event_page in self._iter_gamma_pages(
+                source="events",
+                limit=source_budget,
+                state=gamma_pagination,
+            ):
+                for event in event_page:
+                    event_markets = event.get("markets", []) if isinstance(event.get("markets"), list) else []
+                    for raw in event_markets:
+                        if not isinstance(raw, dict):
+                            continue
+                        market = self.client.parse_market(raw)
+                        if not consider_market(market, "event"):
+                            stop_events = True
+                            break
+                    if stop_events or len(bundles) >= target or candidate_rows_seen >= candidate_budget:
                         stop_events = True
                         break
                 if stop_events or len(bundles) >= target or candidate_rows_seen >= candidate_budget:
@@ -307,6 +515,152 @@ class PolymarketIngestor:
             drop_reason_counts=drop_reason_counts,
             source_by_market_id=source_by_market_id,
             events_called=events_called,
+            gamma_telemetry=_gamma_telemetry_from_state(gamma_pagination),
+        )
+
+    def _ingest_wide_target(
+        self,
+        *,
+        limit: int,
+        discovery_limit: int | None,
+        book_probe_limit: int | None,
+    ) -> IngestReport:
+        target = _usable_target(limit)
+        discovery_budget = _usable_target(discovery_limit if discovery_limit is not None else _source_candidate_budget(target))
+        if target > 0 and discovery_budget <= 0:
+            discovery_budget = _source_candidate_budget(target)
+        book_probe_budget = _usable_target(book_probe_limit if book_probe_limit is not None else target)
+        gamma_pagination = _new_gamma_pagination_state(discovery_budget)
+        if target <= 0:
+            return IngestReport(
+                bundles=[],
+                discovery_markets_primary_count=0,
+                discovery_markets_event_count=0,
+                discovery_discovered_total=0,
+                discovery_usable_bundle_total=0,
+                discovery_drop_reason_counts={},
+                source_by_market_id={},
+                discovery_usable_bundle_target=target,
+                discovery_candidate_budget=discovery_budget,
+                discovery_wide_mode_enabled=True,
+                discovery_book_probe_budget=book_probe_budget,
+                **_gamma_telemetry_from_state(gamma_pagination),
+            )
+
+        discovered: dict[str, dict[str, Any]] = {}
+        source_by_market_id: dict[str, str] = {}
+        drop_reason_counts: Counter[str] = Counter()
+        primary_count = 0
+        event_count = 0
+        duplicate_count = 0
+        candidate_rows_seen = 0
+
+        def record_market(market: dict[str, Any], source: str) -> bool:
+            nonlocal primary_count
+            nonlocal event_count
+            nonlocal duplicate_count
+            nonlocal candidate_rows_seen
+            if candidate_rows_seen >= discovery_budget:
+                return False
+            candidate_rows_seen += 1
+            key = _market_key(market)
+            if not key:
+                return True
+            if key in discovered:
+                duplicate_count += 1
+                return True
+            discovered[key] = market
+            source_by_market_id[key] = source
+            if source == "primary":
+                primary_count += 1
+            else:
+                event_count += 1
+            return candidate_rows_seen < discovery_budget
+
+        stop_primary = False
+        for market_page in self._iter_gamma_pages(
+            source="markets",
+            limit=discovery_budget,
+            state=gamma_pagination,
+        ):
+            for market in market_page:
+                if not record_market(market, "primary"):
+                    stop_primary = True
+                    break
+            if stop_primary or candidate_rows_seen >= discovery_budget:
+                break
+
+        events_called = False
+        if candidate_rows_seen < discovery_budget:
+            events_called = True
+            stop_events = False
+            for event_page in self._iter_gamma_pages(
+                source="events",
+                limit=discovery_budget,
+                state=gamma_pagination,
+            ):
+                for event in event_page:
+                    event_markets = event.get("markets", []) if isinstance(event.get("markets"), list) else []
+                    for raw in event_markets:
+                        if not isinstance(raw, dict):
+                            continue
+                        market = self.client.parse_market(raw)
+                        if not record_market(market, "event"):
+                            stop_events = True
+                            break
+                    if stop_events or candidate_rows_seen >= discovery_budget:
+                        stop_events = True
+                        break
+                if stop_events or candidate_rows_seen >= discovery_budget:
+                    break
+
+        prefiltered: list[dict[str, Any]] = []
+        for market in sorted(discovered.values(), key=_cheap_probe_rank_key):
+            if not _usable_token_ids(market):
+                drop_reason_counts["no_clob_token_ids"] += 1
+                continue
+            prefiltered.append(market)
+
+        bundles: list[dict[str, Any]] = []
+        book_probe_attempts = 0
+        for market in prefiltered:
+            if len(bundles) >= target or book_probe_attempts >= book_probe_budget:
+                break
+            book_probe_attempts += 1
+            try:
+                bundle = self.collect_market_bundle(market)
+            except Exception:
+                drop_reason_counts["bundle_collection_error"] += 1
+                continue
+            if not isinstance(bundle.get("token_data"), dict) or not bundle.get("token_data"):
+                drop_reason_counts["no_usable_book"] += 1
+                continue
+            bundles.append(bundle)
+
+        book_probe_budget_exhausted = bool(
+            len(bundles) < target
+            and book_probe_budget > 0
+            and book_probe_attempts >= book_probe_budget
+            and len(prefiltered) > book_probe_attempts
+        )
+        return self._finalize_ingest_report(
+            bundles=bundles,
+            target=target,
+            candidate_budget=discovery_budget,
+            candidate_rows_seen=candidate_rows_seen,
+            primary_count=primary_count,
+            event_count=event_count,
+            discovered_total=len(source_by_market_id),
+            duplicate_count=duplicate_count,
+            book_probe_attempts=book_probe_attempts,
+            drop_reason_counts=drop_reason_counts,
+            source_by_market_id=source_by_market_id,
+            events_called=events_called,
+            gamma_telemetry=_gamma_telemetry_from_state(gamma_pagination),
+            wide_mode_enabled=True,
+            prefilter_passed_count=len(prefiltered),
+            book_probe_budget=book_probe_budget,
+            book_probe_budget_exhausted=book_probe_budget_exhausted,
         )
 
     def _collect_ingest_report_from_discovery(
@@ -350,6 +704,7 @@ class PolymarketIngestor:
             drop_reason_counts=drop_reason_counts,
             source_by_market_id=dict(discovery.source_by_market_id),
             events_called=discovery.discovery_markets_event_count > 0,
+            gamma_telemetry=_gamma_telemetry_from_report(discovery),
         )
 
     def _finalize_ingest_report(
@@ -367,12 +722,19 @@ class PolymarketIngestor:
         drop_reason_counts: Counter[str],
         source_by_market_id: dict[str, str],
         events_called: bool,
+        gamma_telemetry: dict[str, Any] | None = None,
+        wide_mode_enabled: bool = False,
+        prefilter_passed_count: int = 0,
+        book_probe_budget: int = 0,
+        book_probe_budget_exhausted: bool = False,
     ) -> IngestReport:
         shortfall = max(0, target - len(bundles))
         budget_exhausted = bool(shortfall and candidate_budget > 0 and candidate_rows_seen >= candidate_budget)
         exhaustion_reason_counts: Counter[str] = Counter()
         if shortfall:
-            if budget_exhausted:
+            if book_probe_budget_exhausted:
+                exhaustion_reason_counts["book_probe_budget_exhausted"] += 1
+            elif budget_exhausted:
                 exhaustion_reason_counts["candidate_budget_exhausted"] += 1
             elif events_called:
                 exhaustion_reason_counts["event_candidates_exhausted"] += 1
@@ -393,11 +755,16 @@ class PolymarketIngestor:
             discovery_candidate_rows_seen=candidate_rows_seen,
             discovery_duplicate_market_count=duplicate_count,
             discovery_book_probe_attempts=book_probe_attempts,
+            discovery_wide_mode_enabled=wide_mode_enabled,
+            discovery_prefilter_passed_count=max(0, int(prefilter_passed_count)),
+            discovery_book_probe_budget=max(0, int(book_probe_budget)),
+            discovery_book_probe_budget_exhausted=book_probe_budget_exhausted,
             discovery_usable_bundle_shortfall=shortfall,
             discovery_budget_exhausted=budget_exhausted,
             discovery_exhaustion_reason_counts={
                 reason: exhaustion_reason_counts[reason] for reason in sorted(exhaustion_reason_counts)
             },
+            **(gamma_telemetry or {}),
         )
 
     def _should_use_legacy_discovery_for_ingest(self) -> bool:

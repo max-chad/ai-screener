@@ -69,6 +69,8 @@ class CycleRunnerConfig:
     storage_dir: Path
     artifacts_dir: Path
     market_limit: int = 50
+    discovery_limit: int | None = None
+    book_probe_limit: int | None = None
     cycle_id: int | None = None
     enable_live: bool = False
     kill_switch: bool = True
@@ -254,6 +256,31 @@ def _strict_positive_int_env(name: str, default: int) -> int:
     return value
 
 
+def _optional_positive_int_env(name: str) -> int | None:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
+def _optional_positive_cli_int(raw: Any, name: str) -> int | None:
+    if raw is None:
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
 def _strict_positive_float_env(name: str, default: float) -> float:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
@@ -295,6 +322,8 @@ def load_config_from_env() -> CycleRunnerConfig:
         storage_dir=storage_dir,
         artifacts_dir=artifacts_dir,
         market_limit=_int_env("AI_SCREENER_MARKET_LIMIT", 50),
+        discovery_limit=_optional_positive_int_env("AI_SCREENER_DISCOVERY_LIMIT"),
+        book_probe_limit=_optional_positive_int_env("AI_SCREENER_BOOK_PROBE_LIMIT"),
         cycle_id=cycle_id,
         enable_live=_parse_bool(os.getenv("AI_SCREENER_LIVE_ENABLED"), False),
         kill_switch=_parse_bool(os.getenv("AI_SCREENER_KILL_SWITCH"), True),
@@ -401,6 +430,22 @@ def _coerce_count_mapping(raw: Any) -> dict[str, int]:
         if normalized_value > 0:
             counts[normalized_key] = normalized_value
     return {key: counts[key] for key in sorted(counts)}
+
+
+def _coerce_offset_list(raw: Any) -> list[int]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    offsets: list[int] = []
+    for item in raw:
+        if isinstance(item, bool):
+            continue
+        try:
+            offset = int(item)
+        except (TypeError, ValueError):
+            continue
+        if offset >= 0:
+            offsets.append(offset)
+    return offsets
 
 
 
@@ -774,6 +819,18 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "discovery_book_probe_attempts": _safe_count(
             getattr(scan_report, "discovery_book_probe_attempts", 0)
         ),
+        "discovery_wide_mode_enabled": _safe_bool(
+            getattr(scan_report, "discovery_wide_mode_enabled", False)
+        ),
+        "discovery_prefilter_passed_count": _safe_count(
+            getattr(scan_report, "discovery_prefilter_passed_count", 0)
+        ),
+        "discovery_book_probe_budget": _safe_count(
+            getattr(scan_report, "discovery_book_probe_budget", 0)
+        ),
+        "discovery_book_probe_budget_exhausted": _safe_bool(
+            getattr(scan_report, "discovery_book_probe_budget_exhausted", False)
+        ),
         "discovery_usable_bundle_shortfall": _safe_count(
             getattr(scan_report, "discovery_usable_bundle_shortfall", 0)
         ),
@@ -782,6 +839,24 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         ),
         "discovery_exhaustion_reason_counts": _coerce_count_mapping(
             getattr(scan_report, "discovery_exhaustion_reason_counts", {})
+        ),
+        "discovery_gamma_pagination_enabled": _safe_bool(
+            getattr(scan_report, "discovery_gamma_pagination_enabled", False)
+        ),
+        "discovery_gamma_page_size": _safe_count(
+            getattr(scan_report, "discovery_gamma_page_size", 0)
+        ),
+        "discovery_gamma_markets_pages_fetched": _safe_count(
+            getattr(scan_report, "discovery_gamma_markets_pages_fetched", 0)
+        ),
+        "discovery_gamma_events_pages_fetched": _safe_count(
+            getattr(scan_report, "discovery_gamma_events_pages_fetched", 0)
+        ),
+        "discovery_gamma_market_offsets": _coerce_offset_list(
+            getattr(scan_report, "discovery_gamma_market_offsets", ())
+        ),
+        "discovery_gamma_event_offsets": _coerce_offset_list(
+            getattr(scan_report, "discovery_gamma_event_offsets", ())
         ),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
@@ -1406,7 +1481,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         ingestor=PolymarketIngestor(client=PolymarketClient()),
         semantic_pipeline=semantic_pipeline,
     )
-    scanned = scanner.scan(limit=config.market_limit)
+    scan_kwargs: dict[str, int] = {}
+    if config.discovery_limit is not None:
+        scan_kwargs["discovery_limit"] = config.discovery_limit
+    if config.book_probe_limit is not None:
+        scan_kwargs["book_probe_limit"] = config.book_probe_limit
+    scanned = scanner.scan(limit=config.market_limit, **scan_kwargs)
     scan_volume_summary = _build_scan_volume_summary(scanned, getattr(scanner, "last_scan_report", None))
     journal_entries_before_cycle = storage.list_decision_journal()
     feedback_summary = summarize_feedback(
@@ -3096,6 +3176,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--storage-dir", type=Path, default=None)
     parser.add_argument("--artifacts-dir", type=Path, default=None)
     parser.add_argument("--market-limit", type=int, default=None)
+    parser.add_argument("--discovery-limit", type=int, default=None)
+    parser.add_argument("--book-probe-limit", type=int, default=None)
     parser.add_argument("--cycle-id", type=int, default=None)
     parser.add_argument("--live-enabled", action="store_true")
     parser.add_argument("--disable-kill-switch", action="store_true")
@@ -3113,10 +3195,21 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         if parsed_max_order_notional > 0:
             max_order_notional = parsed_max_order_notional
 
+    discovery_limit = _optional_positive_cli_int(
+        getattr(args, "discovery_limit", None),
+        "--discovery-limit",
+    )
+    book_probe_limit = _optional_positive_cli_int(
+        getattr(args, "book_probe_limit", None),
+        "--book-probe-limit",
+    )
+
     return CycleRunnerConfig(
         storage_dir=args.storage_dir or base.storage_dir,
         artifacts_dir=args.artifacts_dir or base.artifacts_dir,
         market_limit=args.market_limit if args.market_limit is not None else base.market_limit,
+        discovery_limit=discovery_limit if discovery_limit is not None else base.discovery_limit,
+        book_probe_limit=book_probe_limit if book_probe_limit is not None else base.book_probe_limit,
         cycle_id=args.cycle_id if args.cycle_id is not None else base.cycle_id,
         enable_live=True if args.live_enabled else base.enable_live,
         kill_switch=False if args.disable_kill_switch else base.kill_switch,

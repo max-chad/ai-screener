@@ -13,6 +13,8 @@ from src.clients.polymarket_constraints import normalize_market_constraints
 
 Json = dict[str, Any] | list[Any] | str | int | float | bool | None
 
+_DEFAULT_GAMMA_PAGE_SIZE = 500
+
 
 def _to_list(value: Any) -> list[str]:
     if isinstance(value, list):
@@ -51,6 +53,19 @@ def _to_bool(value: Any, default: bool = False) -> bool:
         if normalized in {"false", "0", "no", "n", "off", ""}:
             return False
     return default
+
+
+def _non_negative_int(value: Any, default: int = 0) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(0, parsed)
+
+
+def _positive_int(value: Any, default: int) -> int:
+    parsed = _non_negative_int(value, default=default)
+    return parsed if parsed > 0 else default
 
 
 @dataclass(slots=True)
@@ -210,15 +225,84 @@ class PolymarketClient:
                         return only_dicts
         return []
 
-    def get_markets(self, limit: int = 50) -> list[dict[str, Any]]:
-        url = f"{self.gamma_base}/markets?{urlencode({'limit': limit, 'active': 'true', 'closed': 'false'})}"
+    def get_markets(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"limit": limit, "active": "true", "closed": "false"}
+        normalized_offset = _non_negative_int(offset)
+        if normalized_offset > 0:
+            params["offset"] = normalized_offset
+        url = f"{self.gamma_base}/markets?{urlencode(params)}"
         raw = self._request_json(url)
         return [self.parse_market(m) for m in self._extract_items(raw, ("markets", "data", "items"))]
 
-    def get_events(self, limit: int = 50) -> list[dict[str, Any]]:
-        url = f"{self.gamma_base}/events?{urlencode({'limit': limit, 'active': 'true', 'closed': 'false'})}"
+    def get_events(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"limit": limit, "active": "true", "closed": "false"}
+        normalized_offset = _non_negative_int(offset)
+        if normalized_offset > 0:
+            params["offset"] = normalized_offset
+        url = f"{self.gamma_base}/events?{urlencode(params)}"
         raw = self._request_json(url)
         return self._extract_items(raw, ("events", "data", "items"))
+
+    def _get_gamma_paginated(
+        self,
+        *,
+        limit: int,
+        page_size: int,
+        max_pages: int | None,
+        fetch_page: Callable[[int, int], list[dict[str, Any]]],
+    ) -> list[dict[str, Any]]:
+        target = _non_negative_int(limit)
+        if target <= 0:
+            return []
+
+        size = _positive_int(page_size, _DEFAULT_GAMMA_PAGE_SIZE)
+        page_cap: int | None = None
+        if max_pages is not None:
+            page_cap = _non_negative_int(max_pages)
+            if page_cap <= 0:
+                return []
+
+        rows: list[dict[str, Any]] = []
+        pages_fetched = 0
+        while len(rows) < target:
+            if page_cap is not None and pages_fetched >= page_cap:
+                break
+            offset = pages_fetched * size
+            page_limit = min(size, target - len(rows))
+            page = fetch_page(page_limit, offset)
+            if not page:
+                break
+            rows.extend(page[:page_limit])
+            pages_fetched += 1
+            if len(page) < page_limit:
+                break
+        return rows[:target]
+
+    def get_markets_paginated(
+        self,
+        limit: int,
+        page_size: int = _DEFAULT_GAMMA_PAGE_SIZE,
+        max_pages: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return self._get_gamma_paginated(
+            limit=limit,
+            page_size=page_size,
+            max_pages=max_pages,
+            fetch_page=lambda page_limit, offset: self.get_markets(limit=page_limit, offset=offset),
+        )
+
+    def get_events_paginated(
+        self,
+        limit: int,
+        page_size: int = _DEFAULT_GAMMA_PAGE_SIZE,
+        max_pages: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return self._get_gamma_paginated(
+            limit=limit,
+            page_size=page_size,
+            max_pages=max_pages,
+            fetch_page=lambda page_limit, offset: self.get_events(limit=page_limit, offset=offset),
+        )
 
     def get_book(self, token_id: str) -> dict[str, Any]:
         return dict(self._request_json(f"{self.clob_base}/book?{urlencode({'token_id': token_id})}"))
