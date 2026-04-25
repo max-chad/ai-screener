@@ -1512,8 +1512,6 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 max_cumulative_family_notional=config.allocation_max_notional_per_family if real_submit_mode else None,
             ),
         )
-        if real_submit_mode and duplicate_order_key:
-            seen_real_submit_order_keys.add(duplicate_order_key)
         if not runtime_live_decision.allowed:
             _record_execution_result(
                 ExecutionResult(
@@ -1570,6 +1568,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             force_block=config.executor_force_block,
         )
         _record_execution_result(result, side, family)
+        if real_submit_mode and duplicate_order_key and (result.submitted or result.status == "error"):
+            seen_real_submit_order_keys.add(duplicate_order_key)
         if real_submit_mode and (result.submitted or result.status == "error"):
             live_submit_attempts_in_cycle += 1
             live_submit_notional_attempted += request.notional

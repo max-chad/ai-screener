@@ -2183,6 +2183,89 @@ def test_run_single_cycle_real_submit_blocks_duplicate_requests_within_cycle(tmp
     assert summary["execution_reason_counts"].get("duplicate_order_detected", 0) == 1
 
 
+def test_run_single_cycle_real_submit_does_not_poison_duplicate_key_when_live_check_blocks(
+    tmp_path, monkeypatch
+) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []},
+            {"id": "h2", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t1",
+                rationale="r1",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:00:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:00:00Z",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h2",
+                title="t2",
+                rationale="r2",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h1": 1.0, "h2": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=46,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.client_order_id for request in captured_requests] == ["46:h2:1"]
+    assert summary["executions_submitted"] == 1
+    assert summary["executions_blocked"] == 1
+    assert summary["execution_reason_counts"].get("stale_data", 0) == 1
+    assert "duplicate_order_detected" not in summary["execution_reason_counts"]
+
+
 def test_run_single_cycle_real_submit_blocks_market_and_family_exposure_breaches(tmp_path, monkeypatch) -> None:
     captured_requests = []
 
