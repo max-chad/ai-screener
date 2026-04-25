@@ -3158,6 +3158,7 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
 
 def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monkeypatch) -> None:
     captured_configs = []
+    captured_runtime_control_planes = []
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
@@ -3186,6 +3187,7 @@ def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monke
 
     def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_configs.append(config)
+        captured_runtime_control_planes.append(runtime_control_plane)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
@@ -3210,6 +3212,8 @@ def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monke
         polymarket_passphrase="pass-k",
         polymarket_address="0x1111111111111111111111111111111111111111",
         polymarket_l1_private_key="0xabc123",
+        allocation_max_notional_per_market=2.75,
+        executor_max_live_notional_per_cycle=3.25,
     )
 
     run_single_cycle(config)
@@ -3217,6 +3221,10 @@ def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monke
     assert len(captured_configs) == 1
     assert captured_configs[0].adapter_kind == "target"
     assert captured_configs[0].enable_target_adapter_runtime is True
+    assert len(captured_runtime_control_planes) == 1
+    assert captured_runtime_control_planes[0] is not None
+    assert captured_runtime_control_planes[0].max_active_notional == 3.25
+    assert captured_runtime_control_planes[0].max_active_market_notional == 2.75
 
 
 def test_run_single_cycle_wires_auto_calibration_and_runtime_metrics(tmp_path, monkeypatch) -> None:
@@ -4502,6 +4510,11 @@ def test_run_single_cycle_appends_prior_shadow_markouts_from_later_scan_prices(t
     storage = JsonlStorage(root_dir=config.storage_dir)
     first_cycle_rows = storage.list_shadow_trade_observations(cycle_id=1)
     assert first_summary["shadow_pnl_observation_count"] == 1
+    assert first_summary["shadow_markout_price_observation_count"] == 1
+    assert first_summary["shadow_markout_prior_observation_count"] == 0
+    assert first_summary["shadow_markout_enriched_prior_observation_count"] == 0
+    assert first_summary["shadow_markout_enriched_prior_observed_markout_count"] == 0
+    assert first_summary["shadow_markout_enriched_prior_observed_by_horizon"] == {}
     assert len(first_cycle_rows) == 1
     assert first_cycle_rows[0].entry_ts == pytest.approx(current_ts["value"])
     assert first_cycle_rows[0].entry_price == pytest.approx(0.50)
@@ -4536,6 +4549,20 @@ def test_run_single_cycle_appends_prior_shadow_markouts_from_later_scan_prices(t
     assert enriched.markout_24h_bps is None
     assert second_summary["shadow_pnl_observation_count"] == 1
     assert second_summary["shadow_pnl_trade_candidate_count"] == 1
+    assert second_summary["shadow_markout_price_observation_count"] == 1
+    assert second_summary["shadow_markout_prior_observation_count"] == 1
+    assert second_summary["shadow_markout_enriched_prior_observation_count"] == 1
+    assert second_summary["shadow_markout_enriched_prior_observed_markout_count"] == 1
+    assert second_summary["shadow_markout_enriched_prior_observed_by_horizon"] == {"5m": 1}
+    assert second_summary["shadow_markout_enriched_prior_status_counts_by_horizon"] == {
+        "5m": {"observed": 1},
+        "30m": {"pending": 1},
+        "2h": {"pending": 1},
+        "24h": {"pending": 1},
+    }
+
+    second_artifact_payload = json.loads((config.artifacts_dir / "cycle-2.json").read_text(encoding="utf-8"))
+    assert second_artifact_payload["shadow_markout_enriched_prior_observed_by_horizon"] == {"5m": 1}
 
     current_ts["value"] += 301.0
     current_reference_price["value"] = 0.60

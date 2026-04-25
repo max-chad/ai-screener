@@ -265,6 +265,7 @@ def execute_live_order(
             side=side,
             limit_price=request.limit_price,
             client_order_id=request.client_order_id,
+            notional=request.notional,
         )
         runtime_decision = runtime_control_plane.evaluate_submit(runtime_intent, now_ts=ts)
         if not runtime_decision.allowed:

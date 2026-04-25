@@ -25,6 +25,7 @@ _RUNTIME_CONTROL_PLANE_CAPABILITY_KEYS = (
     "cancel_replace_guard",
     "cancel_all_guard",
     "reconnect_reconciliation_guard",
+    "active_notional_cap_guard",
 )
 
 _LEGACY_PY_CLOB_CLIENT_UPPER_BOUND = "<0.35"
@@ -61,6 +62,7 @@ class PolymarketReadinessReport:
     runtime_control_plane_runtime_injected: bool
     runtime_cancel_replace_present: bool
     runtime_reconnect_reconciliation_present: bool
+    runtime_active_notional_cap_present: bool
     lifecycle_substrate_ready: bool
     operationally_ready: bool
     blockers: tuple[str, ...]
@@ -227,6 +229,15 @@ def _build_readiness_report(
         and _class_method_exists(runtime_control_plane_source, class_name="RuntimeControlPlane", method_name="mark_reconnect_required")
         and _class_method_exists(runtime_control_plane_source, class_name="RuntimeControlPlane", method_name="complete_reconnect_sync")
     )
+    runtime_active_notional_cap_present = (
+        runtime_control_plane_present
+        and runtime_control_plane_capabilities["active_notional_cap_guard"]
+        and _class_method_exists(
+            runtime_control_plane_source,
+            class_name="RuntimeControlPlane",
+            method_name="_active_notional_cap_reasons",
+        )
+    )
     runtime_control_plane_wired = (
         _function_has_parameter(
             polymarket_executor_source,
@@ -268,6 +279,7 @@ def _build_readiness_report(
         and all(runtime_control_plane_capabilities.values())
         and runtime_cancel_replace_present
         and runtime_reconnect_reconciliation_present
+        and runtime_active_notional_cap_present
     )
     lifecycle_substrate_ready = (
         order_manager_seeded
@@ -309,6 +321,7 @@ def _build_readiness_report(
         runtime_control_plane_runtime_injected=runtime_control_plane_runtime_injected,
         runtime_cancel_replace_present=runtime_cancel_replace_present,
         runtime_reconnect_reconciliation_present=runtime_reconnect_reconciliation_present,
+        runtime_active_notional_cap_present=runtime_active_notional_cap_present,
         lifecycle_substrate_ready=lifecycle_substrate_ready,
     )
     return PolymarketReadinessReport(
@@ -342,6 +355,7 @@ def _build_readiness_report(
         runtime_control_plane_runtime_injected=runtime_control_plane_runtime_injected,
         runtime_cancel_replace_present=runtime_cancel_replace_present,
         runtime_reconnect_reconciliation_present=runtime_reconnect_reconciliation_present,
+        runtime_active_notional_cap_present=runtime_active_notional_cap_present,
         lifecycle_substrate_ready=lifecycle_substrate_ready,
         operationally_ready=operationally_ready,
         blockers=blockers,
@@ -366,6 +380,7 @@ def _build_readiness_blockers(
     runtime_control_plane_runtime_injected: bool,
     runtime_cancel_replace_present: bool,
     runtime_reconnect_reconciliation_present: bool,
+    runtime_active_notional_cap_present: bool,
     lifecycle_substrate_ready: bool,
 ) -> tuple[str, ...]:
     blockers: list[str] = []
@@ -405,6 +420,8 @@ def _build_readiness_blockers(
         blockers.append("runtime_cancel_replace_missing")
     if not runtime_reconnect_reconciliation_present:
         blockers.append("runtime_reconnect_reconciliation_missing")
+    if not runtime_active_notional_cap_present:
+        blockers.append("runtime_active_notional_cap_missing")
     if not lifecycle_substrate_ready:
         blockers.append("lifecycle_substrate_missing")
     return tuple(blockers)

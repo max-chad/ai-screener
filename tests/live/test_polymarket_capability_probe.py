@@ -268,6 +268,7 @@ def _runtime_control_plane_source(
     cancel_replace_guard: bool = True,
     cancel_all_guard: bool = True,
     reconnect_reconciliation_guard: bool = True,
+    active_notional_cap_guard: bool = True,
 ) -> str:
     return f"""
 from dataclasses import dataclass
@@ -280,6 +281,7 @@ class RuntimeControlPlaneCapabilities:
     cancel_replace_guard: bool = {cancel_replace_guard}
     cancel_all_guard: bool = {cancel_all_guard}
     reconnect_reconciliation_guard: bool = {reconnect_reconciliation_guard}
+    active_notional_cap_guard: bool = {active_notional_cap_guard}
 
 
 RUNTIME_CONTROL_PLANE_CAPABILITIES = RuntimeControlPlaneCapabilities(
@@ -288,6 +290,7 @@ RUNTIME_CONTROL_PLANE_CAPABILITIES = RuntimeControlPlaneCapabilities(
     cancel_replace_guard={cancel_replace_guard},
     cancel_all_guard={cancel_all_guard},
     reconnect_reconciliation_guard={reconnect_reconciliation_guard},
+    active_notional_cap_guard={active_notional_cap_guard},
 )
 
 
@@ -303,6 +306,9 @@ class RuntimeControlPlane:
 
     def complete_reconnect_sync(self):
         pass
+
+    def _active_notional_cap_reasons(self):
+        return ()
 """
 
 
@@ -603,6 +609,43 @@ def test_probe_keeps_target_ready_substrate_non_operational_without_runtime_cont
         "runtime_cancel_replace_missing",
         "runtime_reconnect_reconciliation_missing",
     }.issubset(set(report.readiness.blockers))
+
+
+def test_probe_keeps_target_ready_substrate_non_operational_without_runtime_active_notional_cap(
+    tmp_path: Path,
+) -> None:
+    _write_repo_fixture(
+        tmp_path,
+        dependency_spec="py-clob-client>=0.35",
+        submitter_source=_target_submitter_source(),
+        adapter_protocol_source=_adapter_protocol_source(),
+        adapter_factory_source=_adapter_factory_source(),
+        legacy_adapter_source=_legacy_adapter_source(),
+        target_adapter_source=_target_adapter_source(
+            submit=True,
+            reconcile=True,
+            cancel=True,
+            cancel_all=True,
+            heartbeat=True,
+        ),
+        order_manager_source=_order_manager_source(),
+        ws_user_channel_source=_ws_user_channel_source(),
+        heartbeat_watchdog_source=_heartbeat_watchdog_source(),
+        ws_market_data_source=_ws_market_data_source(),
+        order_state_machine_source=_order_state_machine_source(),
+        runtime_control_plane_source=_runtime_control_plane_source(active_notional_cap_guard=False),
+        polymarket_executor_source=_executor_source(),
+        run_cycle_source=_run_cycle_source(),
+    )
+
+    report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
+
+    assert report.mode == "target_ready"
+    assert report.readiness.stage == "control_plane_seeded"
+    assert report.readiness.runtime_control_plane_present is True
+    assert report.readiness.runtime_active_notional_cap_present is False
+    assert report.readiness.operationally_ready is False
+    assert "runtime_active_notional_cap_missing" in report.readiness.blockers
 
 
 def test_probe_reports_operationally_ready_only_when_runtime_control_plane_evidence_exists(tmp_path: Path) -> None:

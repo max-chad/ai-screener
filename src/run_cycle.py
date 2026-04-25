@@ -449,6 +449,46 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
     }
 
 
+def _build_shadow_markout_enrichment_summary(
+    *,
+    prior_observations: list[ShadowTradeObservation],
+    price_observations: list[ShadowPriceObservation],
+    enriched_observations: list[ShadowTradeObservation],
+) -> dict[str, Any]:
+    observed_by_horizon: dict[str, int] = {}
+    status_counts_by_horizon: dict[str, dict[str, int]] = {}
+    observed_markout_count = 0
+
+    for row in enriched_observations:
+        statuses = _shadow_markout_status_by_horizon(row)
+        for horizon, field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON:
+            status = str(statuses.get(horizon, "")).strip()
+            if status:
+                horizon_counts = status_counts_by_horizon.setdefault(horizon, {})
+                horizon_counts[status] = horizon_counts.get(status, 0) + 1
+            value = getattr(row, field_name)
+            if status == "observed" and value is not None and math.isfinite(value):
+                observed_by_horizon[horizon] = observed_by_horizon.get(horizon, 0) + 1
+                observed_markout_count += 1
+
+    return {
+        "shadow_markout_enrichment_version": 1,
+        "shadow_markout_price_observation_count": len(price_observations),
+        "shadow_markout_prior_observation_count": len(prior_observations),
+        "shadow_markout_enriched_prior_observation_count": len(enriched_observations),
+        "shadow_markout_enriched_prior_observed_markout_count": observed_markout_count,
+        "shadow_markout_enriched_prior_observed_by_horizon": {
+            horizon: observed_by_horizon[horizon]
+            for horizon, _field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON
+            if horizon in observed_by_horizon
+        },
+        "shadow_markout_enriched_prior_status_counts_by_horizon": {
+            horizon: {status: counts[status] for status in sorted(counts)}
+            for horizon, counts in status_counts_by_horizon.items()
+        },
+    }
+
+
 def _build_shadow_price_observations(scan_rows: list[dict[str, Any]], *, observed_ts: float) -> list[ShadowPriceObservation]:
     observations: list[ShadowPriceObservation] = []
     for row in scan_rows:
@@ -1586,7 +1626,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     live_submit_notional_attempted = 0.0
     live_safety_reference_time = _utc_now()
     runtime_control_plane = (
-        RuntimeControlPlane(heartbeat_watchdog=HeartbeatWatchdog()) if runtime_control_plane_required else None
+        RuntimeControlPlane(
+            heartbeat_watchdog=HeartbeatWatchdog(),
+            max_active_notional=max_live_notional_per_cycle,
+            max_active_market_notional=config.allocation_max_notional_per_market,
+        )
+        if runtime_control_plane_required
+        else None
     )
     seen_real_submit_order_keys: set[str] = set()
     attempted_market_exposure: dict[str, float] = {}
@@ -1814,13 +1860,19 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         default_requested_notional=config.max_order_notional,
     )
     shadow_price_observations = _build_shadow_price_observations(scanned, observed_ts=_utc_now().timestamp())
+    prior_shadow_trade_observations = storage.list_shadow_trade_observations()
     enriched_shadow_trade_observations = _enrich_prior_shadow_trade_observations(
-        storage.list_shadow_trade_observations(),
+        prior_shadow_trade_observations,
         shadow_price_observations,
         current_cycle_id=record.cycle_id,
     )
     storage.save_shadow_trade_observations(enriched_shadow_trade_observations + shadow_trade_observations)
     shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
+    shadow_markout_enrichment_summary = _build_shadow_markout_enrichment_summary(
+        prior_observations=prior_shadow_trade_observations,
+        price_observations=shadow_price_observations,
+        enriched_observations=enriched_shadow_trade_observations,
+    )
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -1838,6 +1890,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "candidate_evidence": candidate_evidence,
         **build_ev_counterfactual_summary(candidate_evidence),
         **shadow_pnl_summary,
+        **shadow_markout_enrichment_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
