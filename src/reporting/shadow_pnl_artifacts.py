@@ -5,6 +5,7 @@ import json
 import math
 import statistics
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -15,6 +16,7 @@ if __package__ in {None, ""}:
 from src.validation.profitability_scorecards import (
     ProfitabilityScorecardConfig,
     build_family_profitability_scorecards,
+    build_forecast_policy_shadow_pnl_counterfactual,
     profitability_scorecard_artifact_fields,
 )
 from src.validation.shadow_pnl import ShadowTradeObservation, shadow_trade_observation_from_dict
@@ -310,6 +312,7 @@ def build_shadow_pnl_rollup(
     *,
     min_family_observations: int = 3,
     profitability_config: ProfitabilityScorecardConfig | None = None,
+    forecast_policy_memberships: Mapping[str, object] | None = None,
 ) -> ShadowPnlRollup:
     rows = sorted(_dedupe_observations(observations), key=lambda row: (row.cycle_id, row.family, row.market_id, row.candidate_key))
     observed = [row for row in rows if row.observation_status == "observed"]
@@ -320,8 +323,16 @@ def build_shadow_pnl_rollup(
     executable_share = _round6(executable_notional / requested_notional) if requested_notional > 0.0 else 0.0
     family_rollups = _rollups_by_key(rows, key_name="family")
     market_rollups = _rollups_by_key(rows, key_name="market_id")
-    scorecards = build_family_profitability_scorecards(rows, config=profitability_config)
+    effective_profitability_config = profitability_config or ProfitabilityScorecardConfig()
+    scorecards = build_family_profitability_scorecards(rows, config=effective_profitability_config)
     profitability_fields = profitability_scorecard_artifact_fields(scorecards)
+    profitability_fields.update(
+        build_forecast_policy_shadow_pnl_counterfactual(
+            rows,
+            policy_memberships=forecast_policy_memberships,
+            min_resolved_or_markout_samples=effective_profitability_config.min_resolved_or_markout_samples,
+        )
+    )
     thin_floor = max(1, int(min_family_observations))
     thin_evidence_families = [
         str(row["family"])

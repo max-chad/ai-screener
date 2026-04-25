@@ -401,3 +401,59 @@ def test_shadow_pnl_rollup_defaults_to_readiness_not_evaluated_for_canary_gate()
     assert rollup["positive_watch_families"] == ["fam-good"]
     assert rollup["family_profitability_scorecards"][0]["profitability_label"] == "positive_watch"
     assert "live_readiness_clear" in rollup["family_profitability_scorecards"][0]["gate_failures"]
+
+
+def test_shadow_pnl_rollup_includes_forecast_policy_shadow_pnl_counterfactual_fields() -> None:
+    rows = [
+        _observation(
+            cycle_id=1,
+            candidate_key="current-win",
+            family="fam-good",
+            market_id="m-good",
+            markout_5m_bps=50.0,
+            markout_status_by_horizon=(("5m", "observed"),),
+            resolution_status="resolved",
+            net_resolution_pnl=2.0,
+            resolved_win_loss="win",
+        ),
+        _observation(
+            cycle_id=2,
+            candidate_key="hybrid-win",
+            family="fam-good",
+            market_id="m-good",
+            markout_5m_bps=100.0,
+            markout_status_by_horizon=(("5m", "observed"),),
+            resolution_status="resolved",
+            net_resolution_pnl=3.0,
+            resolved_win_loss="win",
+        ),
+        _observation(
+            cycle_id=3,
+            candidate_key="market-drag",
+            family="fam-drag",
+            market_id="m-drag",
+            markout_5m_bps=-80.0,
+            markout_status_by_horizon=(("5m", "observed"),),
+            resolution_status="resolved",
+            net_resolution_pnl=-2.0,
+            resolved_win_loss="loss",
+        ),
+    ]
+
+    rollup = build_shadow_pnl_rollup(
+        rows,
+        min_family_observations=1,
+        forecast_policy_memberships={
+            "current-win": ("current_policy", "no_forecast_gate", "market_prior_only", "hybrid_forecast"),
+            "hybrid-win": ("no_forecast_gate", "family_only_forecast_gate", "hybrid_forecast"),
+            "market-drag": ("no_forecast_gate", "market_prior_only"),
+        },
+    ).to_dict()
+
+    assert rollup["forecast_policy_pnl_counterfactual_advisory_only"] is True
+    assert rollup["forecast_policy_pnl_counterfactual_not_for_runtime_policy"] is True
+    assert rollup["current_policy_shadow_pnl"]["total_net_resolution_pnl"] == 2.0
+    assert rollup["no_forecast_gate_shadow_pnl"]["total_net_resolution_pnl"] == 3.0
+    assert rollup["family_only_forecast_gate_shadow_pnl"]["total_net_resolution_pnl"] == 3.0
+    assert rollup["market_prior_only_shadow_pnl"]["total_net_resolution_pnl"] == 0.0
+    assert rollup["hybrid_forecast_shadow_pnl"]["total_net_resolution_pnl"] == 5.0

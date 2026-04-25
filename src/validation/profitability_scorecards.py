@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import math
 import statistics
@@ -8,6 +8,7 @@ import statistics
 from src.validation.shadow_pnl import SHADOW_MARKOUT_HORIZONS_SECONDS, ShadowTradeObservation
 
 SCORECARD_SCHEMA_VERSION = "family_profitability_scorecard_v1"
+FORECAST_POLICY_COUNTERFACTUAL_SCHEMA_VERSION = "forecast_policy_shadow_pnl_counterfactual_v1"
 GATE_VERSION = "phase3_profitability_gates_v1"
 CONFIDENCE_METHOD = "normal_lcb_v1"
 DEFAULT_CONFIDENCE_LEVEL = 0.95
@@ -25,6 +26,17 @@ _ACTION_BY_LABEL = {
     "noisy_monitor": "advisory_monitor_noisy_family",
     "positive_watch": "advisory_positive_watch",
     "insufficient_evidence": "advisory_collect_more_evidence",
+}
+_FORECAST_POLICY_FIELDS = (
+    ("current_policy", "current_policy_shadow_pnl"),
+    ("no_forecast_gate", "no_forecast_gate_shadow_pnl"),
+    ("family_only_forecast_gate", "family_only_forecast_gate_shadow_pnl"),
+    ("market_prior_only", "market_prior_only_shadow_pnl"),
+    ("hybrid_forecast", "hybrid_forecast_shadow_pnl"),
+)
+_FORECAST_POLICY_ALIASES = {
+    **{policy: policy for policy, _field in _FORECAST_POLICY_FIELDS},
+    **{field: policy for policy, field in _FORECAST_POLICY_FIELDS},
 }
 
 
@@ -191,6 +203,149 @@ def _resolved_or_markout_sample_count(rows: Sequence[ShadowTradeObservation]) ->
         if has_resolved or has_markout:
             count += 1
     return count
+
+
+def _normalized_min_samples(value: int) -> int:
+    try:
+        samples = int(value)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, samples)
+
+
+def _normalized_policy_name(value: object) -> str | None:
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    return _FORECAST_POLICY_ALIASES.get(text)
+
+
+def _policy_name_values(value: object) -> tuple[object, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, Mapping):
+        return tuple(key for key, enabled in value.items() if bool(enabled))
+    if isinstance(value, (str, bytes, bytearray)):
+        return (value,)
+    if isinstance(value, Iterable):
+        return tuple(value)
+    return (value,)
+
+
+def _normalize_policy_memberships(policy_memberships: Mapping[str, object] | None) -> dict[str, frozenset[str]]:
+    if policy_memberships is None:
+        return {}
+    normalized: dict[str, frozenset[str]] = {}
+    for raw_key, raw_policies in policy_memberships.items():
+        key = str(raw_key).strip()
+        if not key:
+            continue
+        policies = {
+            policy_name
+            for value in _policy_name_values(raw_policies)
+            for policy_name in [_normalized_policy_name(value)]
+            if policy_name is not None
+        }
+        normalized[key] = frozenset(policies)
+    return normalized
+
+
+def _family_counts(rows: Sequence[ShadowTradeObservation]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        family = str(row.family).strip() or "unknown"
+        counts[family] = counts.get(family, 0) + 1
+    return {family: counts[family] for family in sorted(counts)}
+
+
+def _forecast_policy_shadow_pnl_metrics(
+    rows: Sequence[ShadowTradeObservation],
+    *,
+    status: str,
+    missing_policy_metadata_count: int,
+) -> dict[str, object]:
+    selected = sorted(rows, key=lambda row: (row.cycle_id, row.candidate_key, row.market_id, row.token_id))
+    observed = sorted(_observed_rows(selected), key=lambda row: (row.cycle_id, row.candidate_key, row.market_id, row.token_id))
+    resolved = sorted(_resolved_rows(selected), key=lambda row: (row.cycle_id, row.candidate_key, row.market_id, row.token_id))
+    pnls = [float(row.net_resolution_pnl) for row in resolved if row.net_resolution_pnl is not None]
+    has_resolved_pnl = bool(pnls)
+    metrics: dict[str, object] = {
+        "status": status,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "selected_count": len(selected),
+        "observed_count": len(observed),
+        "resolved_count": len(resolved),
+        "resolved_pnl_sample_count": len(pnls),
+        "resolved_or_markout_sample_count": _resolved_or_markout_sample_count(selected),
+        "missing_policy_metadata_count": missing_policy_metadata_count,
+        "total_net_resolution_pnl": _round6(sum(pnls)) if has_resolved_pnl else None,
+        "mean_net_resolution_pnl": _mean(pnls) if has_resolved_pnl else None,
+        "median_net_resolution_pnl": _median(pnls) if has_resolved_pnl else None,
+        "mean_entry_edge_bps": _mean([row.net_entry_edge_bps for row in observed]),
+    }
+    for horizon in SHADOW_MARKOUT_HORIZONS_SECONDS:
+        markout_values = _observed_markout_values(observed, horizon)
+        metrics[f"mean_markout_{horizon}_bps"] = _mean(markout_values)
+        metrics[f"markout_{horizon}_observed_count"] = len(markout_values)
+    metrics["family_counts"] = _family_counts(observed)
+    return metrics
+
+
+def build_forecast_policy_shadow_pnl_counterfactual(
+    observations: Sequence[ShadowTradeObservation],
+    *,
+    policy_memberships: Mapping[str, object] | None = None,
+    min_resolved_or_markout_samples: int = 1,
+) -> dict[str, object]:
+    rows = list(observations)
+    normalized_memberships = _normalize_policy_memberships(policy_memberships)
+    metadata_missing_count = (
+        len(rows)
+        if policy_memberships is None
+        else sum(1 for row in rows if str(row.candidate_key).strip() not in normalized_memberships)
+    )
+    min_samples = _normalized_min_samples(min_resolved_or_markout_samples)
+    payload: dict[str, object] = {
+        "forecast_policy_pnl_counterfactual_schema_version": FORECAST_POLICY_COUNTERFACTUAL_SCHEMA_VERSION,
+        "forecast_policy_pnl_counterfactual_advisory_only": True,
+        "forecast_policy_pnl_counterfactual_not_for_runtime_policy": True,
+    }
+
+    for policy, field_name in _FORECAST_POLICY_FIELDS:
+        use_current_policy_fallback = policy == "current_policy" and policy_memberships is None
+        if use_current_policy_fallback:
+            selected = rows
+        elif policy_memberships is None:
+            selected = []
+        else:
+            selected = [
+                row
+                for row in rows
+                if policy in normalized_memberships.get(str(row.candidate_key).strip(), frozenset())
+            ]
+
+        evidence_count = _resolved_or_markout_sample_count(selected)
+        resolved_pnl_count = len(_resolved_rows(selected))
+        if (policy_memberships is None or metadata_missing_count > 0) and not use_current_policy_fallback:
+            status = "not_computed"
+        elif not selected:
+            status = "no_selection"
+        elif evidence_count < min_samples:
+            status = "insufficient_evidence"
+        elif resolved_pnl_count <= 0:
+            status = "pending_outcomes"
+        elif resolved_pnl_count < min_samples:
+            status = "insufficient_outcome_evidence"
+        else:
+            status = "available"
+        payload[field_name] = _forecast_policy_shadow_pnl_metrics(
+            selected,
+            status=status,
+            missing_policy_metadata_count=metadata_missing_count,
+        )
+
+    return payload
 
 
 def _max_drawdown_proxy(pnls: Sequence[float]) -> float:

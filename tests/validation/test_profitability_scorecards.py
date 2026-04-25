@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
+
 from src.validation.profitability_scorecards import (
     ProfitabilityScorecardConfig,
     build_family_profitability_scorecards,
+    build_forecast_policy_shadow_pnl_counterfactual,
     profitability_scorecard_artifact_fields,
 )
 from src.validation.shadow_pnl import ShadowTradeObservation
@@ -231,3 +234,117 @@ def test_scorecards_sort_deterministically_and_emit_json_safe_artifact_fields() 
     assert payload["insufficient_evidence_families"] == ["thin"]
     assert payload["family_profitability_scorecards"][0]["family"] == "strong"
     assert payload["family_profitability_scorecards"][0]["not_for_runtime_policy"] is True
+
+
+def test_forecast_policy_shadow_pnl_counterfactual_compares_selection_policies_without_zero_filling() -> None:
+    observations = [
+        _observation(cycle_id=1, family="alpha", candidate_key="current-win", pnl=2.0, markout_5m_bps=40.0),
+        _observation(cycle_id=2, family="alpha", candidate_key="current-loss", pnl=-1.0, markout_5m_bps=-30.0),
+        _observation(cycle_id=3, family="alpha", candidate_key="hybrid-win", pnl=4.0, markout_5m_bps=120.0),
+        _observation(cycle_id=4, family="drag", candidate_key="market-drag", pnl=-3.0, markout_5m_bps=-90.0),
+        _observation(cycle_id=5, family="alpha", candidate_key="pending-hybrid", pnl=None, markout_5m_bps=80.0),
+    ]
+    memberships = {
+        "current-win": ("current_policy", "no_forecast_gate", "family_only_forecast_gate", "market_prior_only", "hybrid_forecast"),
+        "current-loss": ("current_policy", "no_forecast_gate", "market_prior_only"),
+        "hybrid-win": ("no_forecast_gate", "family_only_forecast_gate", "hybrid_forecast"),
+        "market-drag": ("no_forecast_gate", "market_prior_only"),
+        "pending-hybrid": ("hybrid_forecast",),
+    }
+
+    payload = build_forecast_policy_shadow_pnl_counterfactual(
+        observations,
+        policy_memberships=memberships,
+        min_resolved_or_markout_samples=1,
+    )
+
+    assert payload["forecast_policy_pnl_counterfactual_advisory_only"] is True
+    assert payload["forecast_policy_pnl_counterfactual_not_for_runtime_policy"] is True
+    assert json.loads(json.dumps(payload)) == payload
+    current = payload["current_policy_shadow_pnl"]
+    assert current["status"] == "available"
+    assert current["advisory_only"] is True
+    assert current["not_for_runtime_policy"] is True
+    assert current["selected_count"] == 2
+    assert current["observed_count"] == 2
+    assert current["resolved_count"] == 2
+    assert current["resolved_or_markout_sample_count"] == 2
+    assert current["total_net_resolution_pnl"] == 1.0
+    assert current["mean_net_resolution_pnl"] == 0.5
+    assert current["median_net_resolution_pnl"] == 0.5
+    assert payload["no_forecast_gate_shadow_pnl"]["total_net_resolution_pnl"] == 2.0
+    assert payload["family_only_forecast_gate_shadow_pnl"]["family_counts"] == {"alpha": 2}
+    assert payload["market_prior_only_shadow_pnl"]["total_net_resolution_pnl"] == -2.0
+    assert payload["hybrid_forecast_shadow_pnl"]["selected_count"] == 3
+    assert payload["hybrid_forecast_shadow_pnl"]["resolved_count"] == 2
+    assert payload["hybrid_forecast_shadow_pnl"]["resolved_or_markout_sample_count"] == 3
+    assert payload["hybrid_forecast_shadow_pnl"]["total_net_resolution_pnl"] == 6.0
+    assert payload["hybrid_forecast_shadow_pnl"]["mean_markout_5m_bps"] == 80.0
+
+
+def test_forecast_policy_shadow_pnl_counterfactual_does_not_zero_fill_pending_outcomes() -> None:
+    observations = [
+        _observation(cycle_id=1, family="alpha", candidate_key="pending-a", pnl=None, markout_5m_bps=60.0),
+        _observation(cycle_id=2, family="alpha", candidate_key="pending-b", pnl=None, markout_5m_bps=40.0),
+    ]
+
+    payload = build_forecast_policy_shadow_pnl_counterfactual(
+        observations,
+        policy_memberships={
+            "pending-a": ("hybrid_forecast",),
+            "pending-b": ("hybrid_forecast",),
+        },
+        min_resolved_or_markout_samples=1,
+    )
+    hybrid = payload["hybrid_forecast_shadow_pnl"]
+
+    assert hybrid["status"] == "pending_outcomes"
+    assert hybrid["resolved_count"] == 0
+    assert hybrid["resolved_pnl_sample_count"] == 0
+    assert hybrid["resolved_or_markout_sample_count"] == 2
+    assert hybrid["total_net_resolution_pnl"] is None
+    assert hybrid["mean_net_resolution_pnl"] is None
+    assert hybrid["median_net_resolution_pnl"] is None
+    assert hybrid["mean_markout_5m_bps"] == 50.0
+
+
+def test_forecast_policy_shadow_pnl_counterfactual_requires_enough_resolved_pnl_samples_for_available() -> None:
+    observations = [
+        _observation(cycle_id=1, family="alpha", candidate_key="resolved", pnl=2.0, markout_5m_bps=60.0),
+        _observation(cycle_id=2, family="alpha", candidate_key="pending", pnl=None, markout_5m_bps=40.0),
+    ]
+
+    payload = build_forecast_policy_shadow_pnl_counterfactual(
+        observations,
+        policy_memberships={
+            "resolved": ("hybrid_forecast",),
+            "pending": ("hybrid_forecast",),
+        },
+        min_resolved_or_markout_samples=2,
+    )
+    hybrid = payload["hybrid_forecast_shadow_pnl"]
+
+    assert hybrid["status"] == "insufficient_outcome_evidence"
+    assert hybrid["resolved_pnl_sample_count"] == 1
+    assert hybrid["resolved_or_markout_sample_count"] == 2
+    assert hybrid["total_net_resolution_pnl"] == 2.0
+
+
+def test_forecast_policy_shadow_pnl_counterfactual_fails_closed_when_policy_metadata_is_missing() -> None:
+    observations = [
+        _observation(cycle_id=1, family="alpha", candidate_key="current-win", pnl=2.0),
+        _observation(cycle_id=2, family="alpha", candidate_key="current-loss", pnl=-1.0),
+    ]
+
+    payload = build_forecast_policy_shadow_pnl_counterfactual(
+        observations,
+        min_resolved_or_markout_samples=1,
+    )
+
+    assert payload["current_policy_shadow_pnl"]["status"] == "available"
+    assert payload["current_policy_shadow_pnl"]["resolved_count"] == 2
+    assert payload["no_forecast_gate_shadow_pnl"]["status"] == "not_computed"
+    assert payload["family_only_forecast_gate_shadow_pnl"]["status"] == "not_computed"
+    assert payload["market_prior_only_shadow_pnl"]["status"] == "not_computed"
+    assert payload["hybrid_forecast_shadow_pnl"]["status"] == "not_computed"
+    assert payload["hybrid_forecast_shadow_pnl"]["missing_policy_metadata_count"] == 2
