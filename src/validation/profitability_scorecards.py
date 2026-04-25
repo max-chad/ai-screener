@@ -9,6 +9,7 @@ from src.validation.shadow_pnl import SHADOW_MARKOUT_HORIZONS_SECONDS, ShadowTra
 
 SCORECARD_SCHEMA_VERSION = "family_profitability_scorecard_v1"
 FORECAST_POLICY_COUNTERFACTUAL_SCHEMA_VERSION = "forecast_policy_shadow_pnl_counterfactual_v1"
+WINDOW_STABILITY_SCHEMA_VERSION = "family_profitability_window_stability_v1"
 GATE_VERSION = "phase3_profitability_gates_v1"
 CONFIDENCE_METHOD = "normal_lcb_v1"
 DEFAULT_CONFIDENCE_LEVEL = 0.95
@@ -26,6 +27,18 @@ _ACTION_BY_LABEL = {
     "noisy_monitor": "advisory_monitor_noisy_family",
     "positive_watch": "advisory_positive_watch",
     "insufficient_evidence": "advisory_collect_more_evidence",
+}
+_WINDOW_STABILITY_LABEL_RANK = {
+    "stable_positive": 0,
+    "unstable_positive": 1,
+    "negative_or_decaying": 2,
+    "insufficient_window_evidence": 3,
+}
+_WINDOW_STABILITY_ACTION_BY_LABEL = {
+    "stable_positive": "advisory_stable_positive_review_only",
+    "unstable_positive": "advisory_review_unstable_positive_windows",
+    "negative_or_decaying": "advisory_review_negative_or_decaying_family",
+    "insufficient_window_evidence": "advisory_collect_more_window_evidence",
 }
 _FORECAST_POLICY_FIELDS = (
     ("current_policy", "current_policy_shadow_pnl"),
@@ -143,6 +156,20 @@ def _median(values: Sequence[float]) -> float:
     return _round6(float(statistics.median(finite)))
 
 
+def _optional_mean(values: Sequence[float]) -> float | None:
+    finite = [value for value in values if math.isfinite(value)]
+    if not finite:
+        return None
+    return _round6(sum(finite) / len(finite))
+
+
+def _optional_median(values: Sequence[float]) -> float | None:
+    finite = [value for value in values if math.isfinite(value)]
+    if not finite:
+        return None
+    return _round6(float(statistics.median(finite)))
+
+
 def _status_by_horizon(row: ShadowTradeObservation) -> dict[str, str]:
     value = row.markout_status_by_horizon
     if isinstance(value, Mapping):
@@ -211,6 +238,14 @@ def _normalized_min_samples(value: int) -> int:
     except (TypeError, ValueError):
         return 1
     return max(1, samples)
+
+
+def _normalized_window_cycle_count(value: int) -> int:
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, count)
 
 
 def _normalized_policy_name(value: object) -> str | None:
@@ -384,6 +419,322 @@ def _normalize_config(config: ProfitabilityScorecardConfig | None) -> Profitabil
 
 def _gate_failures(gate_results: Mapping[str, bool]) -> tuple[str, ...]:
     return tuple(key for key in gate_results if not gate_results[key])
+
+
+def _resolved_pnls(rows: Sequence[ShadowTradeObservation]) -> list[float]:
+    return [float(row.net_resolution_pnl) for row in _resolved_rows(rows) if row.net_resolution_pnl is not None]
+
+
+def _window_cycle_chunks(rows: Sequence[ShadowTradeObservation], *, window_cycle_count: int) -> list[tuple[int, ...]]:
+    cycle_ids = sorted({row.cycle_id for row in rows})
+    chunk_size = _normalized_window_cycle_count(window_cycle_count)
+    return [tuple(cycle_ids[index : index + chunk_size]) for index in range(0, len(cycle_ids), chunk_size)]
+
+
+def _window_stability_config_dict(
+    *,
+    config: ProfitabilityScorecardConfig,
+    window_cycle_count: int,
+    min_windows: int,
+    min_resolved_or_markout_samples_per_window: int,
+    min_resolved_pnl_samples_per_window: int,
+) -> dict[str, object]:
+    confidence_level = _finite_optional(config.confidence_level)
+    return {
+        "window_cycle_count": _normalized_window_cycle_count(window_cycle_count),
+        "min_windows": _normalized_min_samples(min_windows),
+        "min_resolved_or_markout_samples_per_window": _normalized_min_samples(
+            min_resolved_or_markout_samples_per_window
+        ),
+        "min_resolved_pnl_samples_per_window": _normalized_min_samples(min_resolved_pnl_samples_per_window),
+        "min_shadow_trade_candidates": max(1, int(config.min_shadow_trade_candidates)),
+        "min_resolved_or_markout_samples": max(1, int(config.min_resolved_or_markout_samples)),
+        "intended_live_order_size": _non_negative(config.intended_live_order_size),
+        "max_drawdown_risk_cap": _non_negative(config.max_drawdown_risk_cap),
+        "confidence_level": confidence_level if confidence_level is not None else DEFAULT_CONFIDENCE_LEVEL,
+        "confidence_method": CONFIDENCE_METHOD,
+        "live_readiness_blockers": [str(blocker) for blocker in config.live_readiness_blockers],
+    }
+
+
+def _window_rollup(
+    cycle_ids: Sequence[int],
+    rows: Sequence[ShadowTradeObservation],
+) -> dict[str, object]:
+    selected = sorted(rows, key=lambda row: (row.cycle_id, row.candidate_key, row.market_id, row.token_id))
+    observed = sorted(_observed_rows(selected), key=lambda row: (row.cycle_id, row.candidate_key, row.market_id, row.token_id))
+    pnls = _resolved_pnls(selected)
+    capacities = [_non_negative(row.executable_notional) for row in observed]
+    has_pnl = bool(pnls)
+    rollup: dict[str, object] = {
+        "cycle_ids": list(cycle_ids),
+        "start_cycle_id": cycle_ids[0] if cycle_ids else None,
+        "end_cycle_id": cycle_ids[-1] if cycle_ids else None,
+        "observation_count": len(selected),
+        "observed_count": len(observed),
+        "resolved_pnl_sample_count": len(pnls),
+        "resolved_or_markout_sample_count": _resolved_or_markout_sample_count(selected),
+        "mean_net_resolution_pnl": _optional_mean(pnls),
+        "median_net_resolution_pnl": _optional_median(pnls),
+        "total_net_resolution_pnl": _round6(sum(pnls)) if has_pnl else None,
+        "max_drawdown_proxy": _max_drawdown_proxy(pnls) if has_pnl else None,
+        "capacity_mean_notional": _mean(capacities),
+        "capacity_p10_notional": _p10(capacities),
+        "mean_entry_edge_bps": _mean([row.net_entry_edge_bps for row in observed]),
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+    for horizon in SHADOW_MARKOUT_HORIZONS_SECONDS:
+        markout_values = _observed_markout_values(selected, horizon)
+        rollup[f"mean_markout_{horizon}_bps"] = _mean(markout_values)
+        rollup[f"markout_{horizon}_observed_count"] = len(markout_values)
+    return rollup
+
+
+def _pnl_sign_flip_count(window_rollups: Sequence[Mapping[str, object]]) -> int:
+    signs: list[int] = []
+    for row in window_rollups:
+        mean_pnl = _finite_optional(row.get("mean_net_resolution_pnl"))
+        if mean_pnl is None or mean_pnl == 0.0:
+            continue
+        signs.append(1 if mean_pnl > 0.0 else -1)
+    return sum(1 for previous, current in zip(signs, signs[1:]) if previous != current)
+
+
+def _window_mean_sequence(material_rollups: Sequence[Mapping[str, object]]) -> list[float]:
+    return [
+        mean_pnl
+        for row in material_rollups
+        for mean_pnl in [_finite_optional(row.get("mean_net_resolution_pnl"))]
+        if mean_pnl is not None
+    ]
+
+
+def _has_negative_window_mean(material_rollups: Sequence[Mapping[str, object]]) -> bool:
+    return any(mean_pnl < 0.0 for mean_pnl in _window_mean_sequence(material_rollups))
+
+
+def _has_strictly_decaying_positive_window_means(material_rollups: Sequence[Mapping[str, object]]) -> bool:
+    means = _window_mean_sequence(material_rollups)
+    return len(means) >= 2 and all(mean_pnl > 0.0 for mean_pnl in means) and all(
+        current < previous for previous, current in zip(means, means[1:])
+    )
+
+
+def _label_for_window_stability(
+    *,
+    aggregate_mean_pnl: float | None,
+    aggregate_median_pnl: float | None,
+    evidence_failures: Sequence[str],
+    stable_gates_clear: bool,
+    material_rollups: Sequence[Mapping[str, object]],
+) -> str:
+    if evidence_failures or aggregate_mean_pnl is None or aggregate_median_pnl is None:
+        return "insufficient_window_evidence"
+    if aggregate_mean_pnl <= 0.0 or aggregate_median_pnl < 0.0:
+        return "negative_or_decaying"
+    if _has_strictly_decaying_positive_window_means(material_rollups):
+        return "negative_or_decaying"
+    if _has_negative_window_mean(material_rollups):
+        return "negative_or_decaying" if aggregate_mean_pnl <= 0.0 else "unstable_positive"
+    if stable_gates_clear:
+        return "stable_positive"
+    return "unstable_positive"
+
+
+def _build_window_stability_scorecard(
+    family: str,
+    rows: Sequence[ShadowTradeObservation],
+    *,
+    cycle_windows: Sequence[Sequence[int]],
+    config: ProfitabilityScorecardConfig,
+    min_windows: int,
+    min_resolved_or_markout_samples_per_window: int,
+    min_resolved_pnl_samples_per_window: int,
+) -> dict[str, object]:
+    selected = sorted(rows, key=lambda row: (row.cycle_id, row.candidate_key, row.market_id, row.token_id))
+    observed = sorted(_observed_rows(selected), key=lambda row: (row.cycle_id, row.candidate_key, row.market_id, row.token_id))
+    pnls = _resolved_pnls(selected)
+    capacities = [_non_negative(row.executable_notional) for row in observed]
+    aggregate_mean_pnl = _optional_mean(pnls)
+    aggregate_median_pnl = _optional_median(pnls)
+    aggregate_lcb = _normal_lcb(pnls, confidence_level=config.confidence_level)
+    aggregate_drawdown = _max_drawdown_proxy(pnls) if pnls else None
+    aggregate_capacity_p10 = _p10(capacities)
+    aggregate_resolved_or_markout_count = _resolved_or_markout_sample_count(selected)
+    min_window_count = _normalized_min_samples(min_windows)
+    min_window_evidence = _normalized_min_samples(min_resolved_or_markout_samples_per_window)
+    min_window_resolved_pnl = _normalized_min_samples(min_resolved_pnl_samples_per_window)
+    intended_live_order_size = _non_negative(config.intended_live_order_size)
+    max_drawdown_risk_cap = _non_negative(config.max_drawdown_risk_cap)
+
+    window_rollups: list[dict[str, object]] = []
+    for cycle_ids in cycle_windows:
+        cycle_id_set = set(cycle_ids)
+        window_rows = [row for row in selected if row.cycle_id in cycle_id_set]
+        window_rollups.append(_window_rollup(cycle_ids, window_rows))
+
+    material_rollups = [row for row in window_rollups if int(row["resolved_or_markout_sample_count"]) > 0]
+    resolved_means = [
+        mean_pnl
+        for row in material_rollups
+        for mean_pnl in [_finite_optional(row.get("mean_net_resolution_pnl"))]
+        if mean_pnl is not None
+    ]
+    resolved_medians = [
+        median_pnl
+        for row in material_rollups
+        for median_pnl in [_finite_optional(row.get("median_net_resolution_pnl"))]
+        if median_pnl is not None
+    ]
+    drawdowns = [
+        drawdown
+        for row in material_rollups
+        for drawdown in [_finite_optional(row.get("max_drawdown_proxy"))]
+        if drawdown is not None
+    ]
+    capacity_p10s = [_non_negative(row.get("capacity_p10_notional")) for row in material_rollups]
+    worst_window_mean = _round6(min(resolved_means)) if resolved_means else None
+    worst_window_drawdown = _round6(max(drawdowns)) if drawdowns else None
+    min_window_capacity_p10 = _round6(min(capacity_p10s)) if capacity_p10s else 0.0
+    windows_not_decaying = not _has_strictly_decaying_positive_window_means(material_rollups)
+    gate_results = {
+        "min_shadow_trade_candidates": len(observed) >= max(1, int(config.min_shadow_trade_candidates)),
+        "min_resolved_or_markout_samples": aggregate_resolved_or_markout_count
+        >= max(1, int(config.min_resolved_or_markout_samples)),
+        "min_windows": len(material_rollups) >= min_window_count,
+        "min_resolved_or_markout_samples_per_window": bool(material_rollups)
+        and all(int(row["resolved_or_markout_sample_count"]) >= min_window_evidence for row in material_rollups),
+        "min_resolved_pnl_samples_per_window": bool(material_rollups)
+        and all(int(row["resolved_pnl_sample_count"]) >= min_window_resolved_pnl for row in material_rollups),
+        "all_material_windows_positive": bool(material_rollups)
+        and len(resolved_means) == len(material_rollups)
+        and all(mean_pnl > 0.0 for mean_pnl in resolved_means),
+        "all_material_windows_median_nonnegative": bool(material_rollups)
+        and len(resolved_medians) == len(material_rollups)
+        and all(median_pnl >= 0.0 for median_pnl in resolved_medians),
+        "windows_not_decaying": windows_not_decaying,
+        "aggregate_mean_net_resolution_pnl_positive": aggregate_mean_pnl is not None and aggregate_mean_pnl > 0.0,
+        "aggregate_median_net_resolution_pnl_nonnegative": aggregate_median_pnl is not None and aggregate_median_pnl >= 0.0,
+        "aggregate_lower_confidence_bound_net_pnl_nonnegative": aggregate_lcb is not None and aggregate_lcb >= 0.0,
+        "aggregate_max_drawdown_within_risk_cap": aggregate_drawdown is not None
+        and aggregate_drawdown <= max_drawdown_risk_cap,
+        "worst_window_max_drawdown_within_risk_cap": worst_window_drawdown is not None
+        and worst_window_drawdown <= max_drawdown_risk_cap,
+        "aggregate_capacity_p10_notional": intended_live_order_size > 0.0
+        and aggregate_capacity_p10 >= intended_live_order_size,
+        "min_window_capacity_p10_notional": intended_live_order_size > 0.0
+        and min_window_capacity_p10 >= intended_live_order_size,
+    }
+    evidence_gate_names = (
+        "min_shadow_trade_candidates",
+        "min_resolved_or_markout_samples",
+        "min_windows",
+        "min_resolved_or_markout_samples_per_window",
+        "min_resolved_pnl_samples_per_window",
+    )
+    evidence_failures = [name for name in evidence_gate_names if not gate_results[name]]
+    guardrail_failures = _gate_failures(gate_results)
+    stable_gates_clear = all(gate_results.values())
+    label = _label_for_window_stability(
+        aggregate_mean_pnl=aggregate_mean_pnl,
+        aggregate_median_pnl=aggregate_median_pnl,
+        evidence_failures=evidence_failures,
+        stable_gates_clear=stable_gates_clear,
+        material_rollups=material_rollups,
+    )
+    positive_window_count = sum(1 for mean_pnl in resolved_means if mean_pnl > 0.0)
+    negative_window_count = sum(1 for mean_pnl in resolved_means if mean_pnl < 0.0)
+    return {
+        "family": family,
+        "stability_label": label,
+        "recommended_action": _WINDOW_STABILITY_ACTION_BY_LABEL[label],
+        "window_count": len(window_rollups),
+        "material_window_count": len(material_rollups),
+        "positive_window_count": positive_window_count,
+        "negative_window_count": negative_window_count,
+        "pnl_sign_flip_count": _pnl_sign_flip_count(material_rollups),
+        "worst_window_mean_net_resolution_pnl": worst_window_mean,
+        "aggregate_mean_net_resolution_pnl": aggregate_mean_pnl,
+        "aggregate_median_net_resolution_pnl": aggregate_median_pnl,
+        "aggregate_lower_confidence_bound_net_pnl": aggregate_lcb,
+        "aggregate_resolved_pnl_sample_count": len(pnls),
+        "aggregate_resolved_or_markout_sample_count": aggregate_resolved_or_markout_count,
+        "aggregate_observed_sample_count": len(observed),
+        "aggregate_max_drawdown_proxy": aggregate_drawdown,
+        "worst_window_max_drawdown_proxy": worst_window_drawdown,
+        "aggregate_capacity_p10_notional": aggregate_capacity_p10,
+        "min_window_capacity_p10_notional": min_window_capacity_p10,
+        "guardrail_failures": list(guardrail_failures),
+        "gate_results": dict(gate_results),
+        "window_rollups": window_rollups,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+
+
+def build_family_profitability_window_stability(
+    observations: Sequence[ShadowTradeObservation],
+    *,
+    config: ProfitabilityScorecardConfig | None = None,
+    window_cycle_count: int = 5,
+    min_windows: int = 3,
+    min_resolved_or_markout_samples_per_window: int = 1,
+    min_resolved_pnl_samples_per_window: int = 1,
+) -> dict[str, object]:
+    normalized_config = _normalize_config(config)
+    rows = list(observations)
+    cycle_windows = _window_cycle_chunks(rows, window_cycle_count=window_cycle_count)
+    grouped: dict[str, list[ShadowTradeObservation]] = {}
+    for row in rows:
+        family = str(row.family).strip() or "unknown"
+        grouped.setdefault(family, []).append(row)
+
+    scorecards = [
+        _build_window_stability_scorecard(
+            family,
+            grouped[family],
+            cycle_windows=cycle_windows,
+            config=normalized_config,
+            min_windows=min_windows,
+            min_resolved_or_markout_samples_per_window=min_resolved_or_markout_samples_per_window,
+            min_resolved_pnl_samples_per_window=min_resolved_pnl_samples_per_window,
+        )
+        for family in sorted(grouped)
+    ]
+    scorecards.sort(
+        key=lambda row: (
+            _WINDOW_STABILITY_LABEL_RANK.get(str(row["stability_label"]), 99),
+            -int(row["material_window_count"]),
+            -int(row["aggregate_resolved_or_markout_sample_count"]),
+            str(row["family"]),
+        )
+    )
+    return {
+        "window_stability_schema_version": WINDOW_STABILITY_SCHEMA_VERSION,
+        "window_stability_advisory_only": True,
+        "window_stability_not_for_runtime_policy": True,
+        "window_stability_config": _window_stability_config_dict(
+            config=normalized_config,
+            window_cycle_count=window_cycle_count,
+            min_windows=min_windows,
+            min_resolved_or_markout_samples_per_window=min_resolved_or_markout_samples_per_window,
+            min_resolved_pnl_samples_per_window=min_resolved_pnl_samples_per_window,
+        ),
+        "family_window_stability_scorecards": scorecards,
+        "stable_positive_net_pnl_families": [
+            str(row["family"]) for row in scorecards if row["stability_label"] == "stable_positive"
+        ],
+        "unstable_positive_families": [
+            str(row["family"]) for row in scorecards if row["stability_label"] == "unstable_positive"
+        ],
+        "negative_or_decaying_families": [
+            str(row["family"]) for row in scorecards if row["stability_label"] == "negative_or_decaying"
+        ],
+        "insufficient_window_evidence_families": [
+            str(row["family"]) for row in scorecards if row["stability_label"] == "insufficient_window_evidence"
+        ],
+    }
 
 
 def _label_for(*, evidence_ok: bool, mean_pnl: float, median_pnl: float, gate_results: Mapping[str, bool]) -> str:

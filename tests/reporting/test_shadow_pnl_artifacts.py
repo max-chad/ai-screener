@@ -403,6 +403,53 @@ def test_shadow_pnl_rollup_defaults_to_readiness_not_evaluated_for_canary_gate()
     assert "live_readiness_clear" in rollup["family_profitability_scorecards"][0]["gate_failures"]
 
 
+def test_shadow_pnl_rollup_includes_window_stability_advisory_fields() -> None:
+    rows = [
+        _observation(
+            cycle_id=cycle_id,
+            candidate_key=f"stable-{cycle_id}-{idx}",
+            family="fam-stable",
+            market_id="m-stable",
+            markout_5m_bps=60.0,
+            markout_status_by_horizon=(("5m", "observed"),),
+            resolution_status="resolved",
+            net_resolution_pnl=1.0 + 0.1 * cycle_id,
+            resolved_win_loss="win",
+        )
+        for cycle_id in (1, 2, 3)
+        for idx in (1, 2)
+    ]
+
+    rollup = build_shadow_pnl_rollup(
+        rows,
+        min_family_observations=1,
+        profitability_config=ProfitabilityScorecardConfig(
+            min_shadow_trade_candidates=6,
+            min_resolved_or_markout_samples=6,
+            intended_live_order_size=1.0,
+            max_drawdown_risk_cap=10.0,
+            live_readiness_blockers=(),
+        ),
+        stability_window_cycle_count=1,
+        stability_min_windows=3,
+        stability_min_resolved_or_markout_samples_per_window=2,
+        stability_min_resolved_pnl_samples_per_window=2,
+    ).to_dict()
+
+    assert rollup["window_stability_schema_version"] == "family_profitability_window_stability_v1"
+    assert rollup["window_stability_advisory_only"] is True
+    assert rollup["window_stability_not_for_runtime_policy"] is True
+    assert rollup["stable_positive_net_pnl_families"] == ["fam-stable"]
+    [stable] = rollup["family_window_stability_scorecards"]
+    assert stable["family"] == "fam-stable"
+    assert stable["stability_label"] == "stable_positive"
+    assert stable["window_count"] == 3
+    assert stable["material_window_count"] == 3
+    assert stable["advisory_only"] is True
+    assert stable["not_for_runtime_policy"] is True
+    assert json.loads(json.dumps(rollup, allow_nan=False)) == rollup
+
+
 def test_shadow_pnl_rollup_includes_forecast_policy_shadow_pnl_counterfactual_fields() -> None:
     rows = [
         _observation(

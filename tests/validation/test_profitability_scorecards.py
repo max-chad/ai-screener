@@ -5,6 +5,7 @@ import json
 from src.validation.profitability_scorecards import (
     ProfitabilityScorecardConfig,
     build_family_profitability_scorecards,
+    build_family_profitability_window_stability,
     build_forecast_policy_shadow_pnl_counterfactual,
     profitability_scorecard_artifact_fields,
 )
@@ -234,6 +235,133 @@ def test_scorecards_sort_deterministically_and_emit_json_safe_artifact_fields() 
     assert payload["insufficient_evidence_families"] == ["thin"]
     assert payload["family_profitability_scorecards"][0]["family"] == "strong"
     assert payload["family_profitability_scorecards"][0]["not_for_runtime_policy"] is True
+
+
+def test_window_stability_labels_repeated_positive_family_without_runtime_policy_claims() -> None:
+    observations = [
+        _observation(cycle_id=1, family="stable", pnl=1.0),
+        _observation(cycle_id=1, family="stable", pnl=1.1, candidate_key="stable-1b"),
+        _observation(cycle_id=2, family="stable", pnl=1.2),
+        _observation(cycle_id=2, family="stable", pnl=1.0, candidate_key="stable-2b"),
+        _observation(cycle_id=3, family="stable", pnl=1.3),
+        _observation(cycle_id=3, family="stable", pnl=1.2, candidate_key="stable-3b"),
+    ]
+
+    payload = build_family_profitability_window_stability(
+        observations,
+        config=_config(min_shadow_trade_candidates=6, min_resolved_or_markout_samples=6),
+        window_cycle_count=1,
+        min_windows=3,
+        min_resolved_or_markout_samples_per_window=2,
+        min_resolved_pnl_samples_per_window=2,
+    )
+
+    assert payload["window_stability_schema_version"] == "family_profitability_window_stability_v1"
+    assert payload["window_stability_advisory_only"] is True
+    assert payload["window_stability_not_for_runtime_policy"] is True
+    assert payload["stable_positive_net_pnl_families"] == ["stable"]
+    [stable] = payload["family_window_stability_scorecards"]
+    assert stable["family"] == "stable"
+    assert stable["stability_label"] == "stable_positive"
+    assert stable["recommended_action"] == "advisory_stable_positive_review_only"
+    assert stable["window_count"] == 3
+    assert stable["material_window_count"] == 3
+    assert stable["positive_window_count"] == 3
+    assert stable["negative_window_count"] == 0
+    assert stable["pnl_sign_flip_count"] == 0
+    assert stable["worst_window_mean_net_resolution_pnl"] > 0.0
+    assert stable["aggregate_mean_net_resolution_pnl"] > 0.0
+    assert stable["advisory_only"] is True
+    assert stable["not_for_runtime_policy"] is True
+    assert json.loads(json.dumps(payload, allow_nan=False)) == payload
+
+
+def test_window_stability_flags_strictly_decaying_positive_windows() -> None:
+    observations = [
+        _observation(cycle_id=1, family="decay", pnl=3.0),
+        _observation(cycle_id=1, family="decay", pnl=3.0, candidate_key="decay-1b"),
+        _observation(cycle_id=2, family="decay", pnl=2.0),
+        _observation(cycle_id=2, family="decay", pnl=2.0, candidate_key="decay-2b"),
+        _observation(cycle_id=3, family="decay", pnl=1.0),
+        _observation(cycle_id=3, family="decay", pnl=1.0, candidate_key="decay-3b"),
+    ]
+
+    payload = build_family_profitability_window_stability(
+        observations,
+        config=_config(min_shadow_trade_candidates=6, min_resolved_or_markout_samples=6, max_drawdown_risk_cap=10.0),
+        window_cycle_count=1,
+        min_windows=3,
+        min_resolved_or_markout_samples_per_window=2,
+        min_resolved_pnl_samples_per_window=2,
+    )
+
+    assert payload["stable_positive_net_pnl_families"] == []
+    assert payload["negative_or_decaying_families"] == ["decay"]
+    [decay] = payload["family_window_stability_scorecards"]
+    assert decay["aggregate_mean_net_resolution_pnl"] > 0.0
+    assert decay["worst_window_mean_net_resolution_pnl"] > 0.0
+    assert decay["stability_label"] == "negative_or_decaying"
+    assert "windows_not_decaying" in decay["guardrail_failures"]
+
+
+def test_window_stability_downgrades_aggregate_positive_family_with_negative_window() -> None:
+    observations = [
+        _observation(cycle_id=1, family="choppy", pnl=3.0),
+        _observation(cycle_id=1, family="choppy", pnl=3.0, candidate_key="choppy-1b"),
+        _observation(cycle_id=2, family="choppy", pnl=-2.0),
+        _observation(cycle_id=2, family="choppy", pnl=-2.0, candidate_key="choppy-2b"),
+        _observation(cycle_id=3, family="choppy", pnl=4.0),
+        _observation(cycle_id=3, family="choppy", pnl=4.0, candidate_key="choppy-3b"),
+    ]
+
+    payload = build_family_profitability_window_stability(
+        observations,
+        config=_config(min_shadow_trade_candidates=6, min_resolved_or_markout_samples=6, max_drawdown_risk_cap=10.0),
+        window_cycle_count=1,
+        min_windows=3,
+        min_resolved_or_markout_samples_per_window=2,
+        min_resolved_pnl_samples_per_window=2,
+    )
+
+    assert payload["stable_positive_net_pnl_families"] == []
+    assert payload["unstable_positive_families"] == ["choppy"]
+    [choppy] = payload["family_window_stability_scorecards"]
+    assert choppy["aggregate_mean_net_resolution_pnl"] > 0.0
+    assert choppy["stability_label"] == "unstable_positive"
+    assert choppy["negative_window_count"] == 1
+    assert choppy["pnl_sign_flip_count"] == 2
+    assert "all_material_windows_positive" in choppy["guardrail_failures"]
+
+
+def test_window_stability_does_not_zero_fill_pending_only_outcomes() -> None:
+    observations = [
+        _observation(cycle_id=1, family="pending", pnl=None, markout_5m_bps=80.0),
+        _observation(cycle_id=1, family="pending", pnl=None, markout_5m_bps=70.0, candidate_key="pending-1b"),
+        _observation(cycle_id=2, family="pending", pnl=None, markout_5m_bps=75.0),
+        _observation(cycle_id=2, family="pending", pnl=None, markout_5m_bps=85.0, candidate_key="pending-2b"),
+    ]
+
+    payload = build_family_profitability_window_stability(
+        observations,
+        config=_config(min_shadow_trade_candidates=4, min_resolved_or_markout_samples=4),
+        window_cycle_count=1,
+        min_windows=2,
+        min_resolved_or_markout_samples_per_window=2,
+        min_resolved_pnl_samples_per_window=2,
+    )
+
+    assert payload["stable_positive_net_pnl_families"] == []
+    assert payload["insufficient_window_evidence_families"] == ["pending"]
+    [pending] = payload["family_window_stability_scorecards"]
+    assert pending["stability_label"] == "insufficient_window_evidence"
+    assert pending["aggregate_resolved_pnl_sample_count"] == 0
+    assert pending["aggregate_mean_net_resolution_pnl"] is None
+    assert pending["worst_window_mean_net_resolution_pnl"] is None
+    assert pending["positive_window_count"] == 0
+    assert pending["material_window_count"] == 2
+    assert pending["window_rollups"][0]["mean_net_resolution_pnl"] is None
+    assert pending["window_rollups"][0]["mean_markout_5m_bps"] == 75.0
+    assert "min_resolved_pnl_samples_per_window" in pending["guardrail_failures"]
 
 
 def test_forecast_policy_shadow_pnl_counterfactual_compares_selection_policies_without_zero_filling() -> None:

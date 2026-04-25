@@ -16,6 +16,7 @@ if __package__ in {None, ""}:
 from src.validation.profitability_scorecards import (
     ProfitabilityScorecardConfig,
     build_family_profitability_scorecards,
+    build_family_profitability_window_stability,
     build_forecast_policy_shadow_pnl_counterfactual,
     profitability_scorecard_artifact_fields,
 )
@@ -313,6 +314,10 @@ def build_shadow_pnl_rollup(
     min_family_observations: int = 3,
     profitability_config: ProfitabilityScorecardConfig | None = None,
     forecast_policy_memberships: Mapping[str, object] | None = None,
+    stability_window_cycle_count: int = 5,
+    stability_min_windows: int = 3,
+    stability_min_resolved_or_markout_samples_per_window: int = 1,
+    stability_min_resolved_pnl_samples_per_window: int = 1,
 ) -> ShadowPnlRollup:
     rows = sorted(_dedupe_observations(observations), key=lambda row: (row.cycle_id, row.family, row.market_id, row.candidate_key))
     observed = [row for row in rows if row.observation_status == "observed"]
@@ -331,6 +336,16 @@ def build_shadow_pnl_rollup(
             rows,
             policy_memberships=forecast_policy_memberships,
             min_resolved_or_markout_samples=effective_profitability_config.min_resolved_or_markout_samples,
+        )
+    )
+    profitability_fields.update(
+        build_family_profitability_window_stability(
+            rows,
+            config=effective_profitability_config,
+            window_cycle_count=stability_window_cycle_count,
+            min_windows=stability_min_windows,
+            min_resolved_or_markout_samples_per_window=stability_min_resolved_or_markout_samples_per_window,
+            min_resolved_pnl_samples_per_window=stability_min_resolved_pnl_samples_per_window,
         )
     )
     thin_floor = max(1, int(min_family_observations))
@@ -370,6 +385,10 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--profitability-min-evidence-samples", type=int, default=50)
     parser.add_argument("--profitability-intended-live-order-size", type=float, default=1.0)
     parser.add_argument("--profitability-max-drawdown-risk-cap", type=float, default=0.0)
+    parser.add_argument("--stability-window-cycle-count", type=int, default=5)
+    parser.add_argument("--stability-min-windows", type=int, default=3)
+    parser.add_argument("--stability-min-window-evidence-samples", type=int, default=1)
+    parser.add_argument("--stability-min-window-resolved-pnl-samples", type=int, default=1)
     parser.add_argument(
         "--profitability-live-readiness-ok",
         action="store_true",
@@ -393,6 +412,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         observations,
         min_family_observations=args.min_family_observations,
         profitability_config=profitability_config,
+        stability_window_cycle_count=args.stability_window_cycle_count,
+        stability_min_windows=args.stability_min_windows,
+        stability_min_resolved_or_markout_samples_per_window=args.stability_min_window_evidence_samples,
+        stability_min_resolved_pnl_samples_per_window=args.stability_min_window_resolved_pnl_samples,
     )
     print(json.dumps(rollup.to_dict(), indent=args.indent, sort_keys=True))
     return 0
