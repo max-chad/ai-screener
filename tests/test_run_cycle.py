@@ -8,12 +8,15 @@ from types import SimpleNamespace
 import pytest
 
 from src.agents.discovery_agent import Hypothesis
+from src.forecast.features import ForecastFeatureVector
+from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
+    _build_advisory_forecast_probability_map,
     _build_candidate_evidence,
     _build_hypotheses,
     _candidate_evidence_key,
@@ -259,6 +262,213 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
     assert input_diagnostics["side_available"] is True
     assert input_diagnostics["probability_recovery_candidate"] == "none"
     assert input_diagnostics["recovery_candidate_reason"] == "non_probability_fields_not_used"
+
+
+def test_build_candidate_evidence_applies_advisory_forecast_probability_compare_only() -> None:
+    hypothesis = Hypothesis(
+        hypothesis_id="h-advisory",
+        title="Advisory probability candidate",
+        rationale="exercise advisory forecast probability diagnostics",
+        confidence=0.77,
+        metadata={
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-advisory",
+            "token_id": "tok-advisory",
+            "trade_side": "buy",
+            "reference_price": "0.42",
+            "spread_bps": "2",
+            "source_type": "markets",
+        },
+    )
+    trace = SimpleNamespace(
+        hypothesis_id="h-advisory",
+        market_id="m-advisory",
+        governance_decision="monitor",
+        validation_decision="monitor",
+        validation_reason="score_met_monitor_threshold",
+        governance_reasons=("score_met_monitor_threshold",),
+        promotion_block_reasons=(),
+        validation_overlay_reasons=(),
+        shadow_promotion_eligible=True,
+        shadow_evidence_required=False,
+        forecast_shadow_tier="accepted",
+        base_validation_score=0.7,
+        validation_score=0.7,
+        adjusted_validation_score=0.7,
+        semantic_penalty=0.0,
+        forecast_penalty=0.0,
+        confidence_multiplier=1.0,
+        drift_score=0.0,
+        drift_reasons=(),
+        regime_state="normal",
+        live_allowed=False,
+        live_reasons=(),
+    )
+    record = SimpleNamespace(proposed=[hypothesis], decision_traces=[trace])
+
+    evidence = _build_candidate_evidence(
+        record,
+        advisory_forecast_probability_by_id={
+            "h-advisory": {
+                "forecast_probability": "0.55",
+                "advisory_forecast_probability": "0.55",
+                "advisory_forecast_probability_source": "accepted_forecast_scorecard_hybrid_model",
+                "advisory_forecast_probability_horizon": "1",
+                "advisory_forecast_probability_samples": "6",
+                "advisory_forecast_probability_advisory_only": "true",
+                "advisory_forecast_probability_compare_only": "true",
+                "advisory_forecast_probability_not_for_runtime_policy": "true",
+            }
+        },
+    )
+
+    assert hypothesis.metadata.get("forecast_probability", "") == ""
+    assert len(evidence) == 1
+    row = evidence[0]
+    assert row["expected_value_diagnostics"]["probability_ev_available"] is True
+    assert row["expected_value_diagnostics"]["probability_source"] == "forecast_probability"
+    assert row["expected_value_diagnostics"]["positive_after_cost"] is True
+    assert row["expected_value_input_diagnostics"]["probability_available"] is True
+    assert row["expected_value_input_diagnostics"]["probability_fields_present"] == [
+        "forecast_probability"
+    ]
+    assert row["forecast_probability_advisory"] == {
+        "version": 1,
+        "available": True,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "source": "accepted_forecast_scorecard_hybrid_model",
+        "probability": 0.55,
+        "horizon": "1",
+        "samples": 6,
+        "market_prior": None,
+        "residual": None,
+        "family_bias": None,
+        "global_bias": None,
+    }
+
+
+def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence() -> None:
+    family = "spread_dislocation_mean_reversion"
+    hypothesis = Hypothesis(
+        hypothesis_id="h-forecast",
+        title="Forecast candidate",
+        rationale="current candidate with no explicit probability",
+        confidence=0.82,
+        metadata={
+            "family": family,
+            "market_id": "m-forecast",
+            "token_id": "tok-forecast",
+            "trade_side": "buy",
+            "reference_price": "0.45",
+            "signal_strength": "0.80",
+            "liquidity_score": "0.70",
+            "spread_bps": "2",
+        },
+    )
+    samples = tuple(
+        ForecastTrainingSample(
+            timestamp=idx,
+            realized_probability=0.68,
+            horizon=1,
+            label_source="future_journal",
+            feature_vector=ForecastFeatureVector(
+                hypothesis_id=f"hist-{idx}",
+                market_id=f"hist-market-{idx}",
+                family=family,
+                market_prior=0.45,
+                feature_values={
+                    "signal_edge": 0.18,
+                    "confidence_edge": 0.12,
+                    "liquidity_edge": 0.10,
+                    "spread_penalty": 0.01,
+                },
+            ),
+        )
+        for idx in range(6)
+    )
+    accepted_summary = ForecastScorecardSummary(
+        scorecards=(),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=(
+            ForecastFamilyLeaderboardRow(
+                family=family,
+                leaderboard_tier="robust",
+                robust_across_horizons=True,
+                accepted_horizon_share=1.0,
+                recent_support_horizon_share=1.0,
+                future_journal_support_horizon_share=1.0,
+                warning_signal_count=0,
+                warning_reasons=(),
+                mean_brier_improvement=0.01,
+                mean_hybrid_net_pnl_bps=12.0,
+            ),
+        ),
+        accepted_segment_keys=(f"{family}@1",),
+        rejected_segment_keys=(),
+    )
+    rejected_summary = ForecastScorecardSummary(
+        scorecards=(),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=(
+            ForecastFamilyLeaderboardRow(
+                family=family,
+                leaderboard_tier="warning",
+                robust_across_horizons=False,
+                accepted_horizon_share=0.0,
+                recent_support_horizon_share=1.0,
+                future_journal_support_horizon_share=1.0,
+                warning_signal_count=1,
+                warning_reasons=("not_robust",),
+                mean_brier_improvement=0.01,
+                mean_hybrid_net_pnl_bps=12.0,
+            ),
+        ),
+        accepted_segment_keys=(),
+        rejected_segment_keys=(f"{family}@1",),
+    )
+
+    advisory_map = _build_advisory_forecast_probability_map(
+        (hypothesis,),
+        historical_forecast_samples=samples,
+        forecast_scorecard_summary=accepted_summary,
+    )
+    assert set(advisory_map) == {"h-forecast"}
+    payload = advisory_map["h-forecast"]
+    assert payload["advisory_forecast_probability_source"] == "accepted_forecast_scorecard_hybrid_model"
+    assert payload["advisory_forecast_probability_advisory_only"] == "true"
+    assert payload["advisory_forecast_probability_compare_only"] == "true"
+    assert payload["advisory_forecast_probability_not_for_runtime_policy"] == "true"
+    assert payload["advisory_forecast_probability_horizon"] == "1"
+    assert payload["advisory_forecast_probability_samples"] == "6"
+    assert 0.0 <= float(payload["forecast_probability"]) <= 1.0
+
+    assert (
+        _build_advisory_forecast_probability_map(
+            (hypothesis,),
+            historical_forecast_samples=samples,
+            forecast_scorecard_summary=rejected_summary,
+        )
+        == {}
+    )
+    explicit_probability_hypothesis = Hypothesis(
+        hypothesis_id="h-explicit",
+        title="Already explicit",
+        rationale="do not overwrite upstream probability",
+        confidence=0.82,
+        metadata={**hypothesis.metadata, "model_probability": "0.51"},
+    )
+    assert (
+        _build_advisory_forecast_probability_map(
+            (explicit_probability_hypothesis,),
+            historical_forecast_samples=samples,
+            forecast_scorecard_summary=accepted_summary,
+        )
+        == {}
+    )
 
 
 def test_build_hypotheses_propagates_claim_graph_metadata_from_scan_rows() -> None:

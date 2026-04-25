@@ -42,6 +42,8 @@ from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
 from src.forecast.coverage import summarize_forecast_coverage
 from src.forecast.dataset import build_forecast_training_samples
+from src.forecast.features import build_forecast_feature_vector
+from src.forecast.hybrid_model import ForecastTrainingSample, fit_hybrid_model
 from src.forecast.scorecards import ForecastScorecardSummary, build_forecast_scorecards
 from src.semantics.dspy_cache import JsonFileDSPyCache
 from src.semantics.dspy_pipeline import DSPySemanticPipeline
@@ -712,7 +714,199 @@ def _candidate_evidence_key(*, family: str, market_id: str, token_id: str, trade
     return "v1|" + "|".join(f"{name}={quote(value, safe='')}" for name, value in parts)
 
 
-def _build_candidate_evidence(record: Any) -> list[dict[str, Any]]:
+_ADVISORY_FORECAST_PROBABILITY_VERSION = 1
+_PROBABILITY_METADATA_FIELDS = (
+    "model_probability",
+    "predicted_probability",
+    "forecast_probability",
+    "hybrid_probability",
+)
+
+
+def _unit_probability_present(raw: Any) -> bool:
+    if raw is None or str(raw).strip() == "":
+        return False
+    value = _safe_float(raw, math.nan)
+    return math.isfinite(value) and 0.0 <= value <= 1.0
+
+
+def _has_explicit_probability_metadata(metadata: Mapping[str, Any]) -> bool:
+    return any(_unit_probability_present(metadata.get(field)) for field in _PROBABILITY_METADATA_FIELDS)
+
+
+def _parse_forecast_segment_key(raw_key: Any) -> tuple[str, int] | None:
+    text = str(raw_key or "").strip()
+    if "@" not in text:
+        return None
+    family, horizon_raw = text.rsplit("@", 1)
+    family = family.strip()
+    horizon_raw = horizon_raw.strip()
+    if not family or not horizon_raw.isdigit():
+        return None
+    horizon = int(horizon_raw)
+    if horizon <= 0:
+        return None
+    return family, horizon
+
+
+def _accepted_advisory_forecast_segments(
+    forecast_scorecard_summary: ForecastScorecardSummary,
+) -> dict[str, tuple[int, ...]]:
+    robust_families = {
+        str(row.family).strip()
+        for row in tuple(forecast_scorecard_summary.family_leaderboard or ())
+        if str(row.family).strip()
+        and str(row.leaderboard_tier).strip() == "robust"
+        and bool(row.robust_across_horizons)
+        and int(row.warning_signal_count) == 0
+        and _safe_float(row.mean_brier_improvement, 0.0) > 0.0
+        and _safe_float(row.mean_hybrid_net_pnl_bps, 0.0) > 0.0
+    }
+    horizons_by_family: dict[str, set[int]] = {}
+    for raw_key in tuple(forecast_scorecard_summary.accepted_segment_keys or ()):
+        parsed = _parse_forecast_segment_key(raw_key)
+        if parsed is None:
+            continue
+        family, horizon = parsed
+        if family not in robust_families:
+            continue
+        horizons_by_family.setdefault(family, set()).add(horizon)
+    return {family: tuple(sorted(horizons)) for family, horizons in sorted(horizons_by_family.items())}
+
+
+def _format_advisory_probability(value: float) -> str:
+    probability = max(0.0, min(1.0, _safe_float(value, 0.5)))
+    return str(round(probability, 8))
+
+
+def _build_advisory_forecast_probability_map(
+    hypotheses: tuple[Hypothesis, ...],
+    *,
+    historical_forecast_samples: tuple[ForecastTrainingSample, ...],
+    forecast_scorecard_summary: ForecastScorecardSummary,
+    feedback_summary: FeedbackSummary | None = None,
+) -> dict[str, dict[str, str]]:
+    accepted_segments = _accepted_advisory_forecast_segments(forecast_scorecard_summary)
+    if not accepted_segments or not historical_forecast_samples:
+        return {}
+
+    samples_by_segment: dict[tuple[str, int], list[ForecastTrainingSample]] = {}
+    for sample in historical_forecast_samples:
+        family = str(sample.feature_vector.family).strip()
+        horizon = int(sample.horizon)
+        if horizon in accepted_segments.get(family, ()):
+            samples_by_segment.setdefault((family, horizon), []).append(sample)
+
+    model_by_segment = {
+        segment: fit_hybrid_model(sorted(samples, key=lambda sample: sample.timestamp))
+        for segment, samples in samples_by_segment.items()
+        if len(samples) >= 2
+    }
+    if not model_by_segment:
+        return {}
+
+    advisory_by_id: dict[str, dict[str, str]] = {}
+    for hypothesis in hypotheses:
+        hypothesis_id = str(hypothesis.hypothesis_id).strip()
+        if not hypothesis_id:
+            continue
+        metadata = hypothesis.metadata if isinstance(hypothesis.metadata, Mapping) else {}
+        if _has_explicit_probability_metadata(metadata):
+            continue
+        family = str(metadata.get("family", "")).strip()
+        if not family:
+            continue
+        for horizon in accepted_segments.get(family, ()):
+            model = model_by_segment.get((family, horizon))
+            if model is None:
+                continue
+            feature_vector = build_forecast_feature_vector(hypothesis, feedback_summary=feedback_summary)
+            prediction = model.predict(feature_vector)
+            probability = max(0.0, min(1.0, _safe_float(prediction.predicted_probability, 0.5)))
+            advisory_by_id[hypothesis_id] = {
+                "forecast_probability": _format_advisory_probability(probability),
+                "advisory_forecast_probability": _format_advisory_probability(probability),
+                "advisory_forecast_probability_version": str(_ADVISORY_FORECAST_PROBABILITY_VERSION),
+                "advisory_forecast_probability_source": "accepted_forecast_scorecard_hybrid_model",
+                "advisory_forecast_probability_horizon": str(horizon),
+                "advisory_forecast_probability_samples": str(model.trained_samples),
+                "advisory_forecast_probability_market_prior": _format_advisory_probability(prediction.market_prior),
+                "advisory_forecast_probability_residual": str(round(_safe_float(prediction.residual, 0.0), 8)),
+                "advisory_forecast_probability_feature_residual": str(
+                    round(_safe_float(prediction.feature_residual, 0.0), 8)
+                ),
+                "advisory_forecast_probability_global_bias": str(
+                    round(_safe_float(prediction.global_bias, 0.0), 8)
+                ),
+                "advisory_forecast_probability_family_bias": str(
+                    round(_safe_float(prediction.family_bias, 0.0), 8)
+                ),
+                "advisory_forecast_probability_advisory_only": "true",
+                "advisory_forecast_probability_compare_only": "true",
+                "advisory_forecast_probability_not_for_runtime_policy": "true",
+            }
+            break
+    return advisory_by_id
+
+
+def _optional_float(raw: Any) -> float | None:
+    value = _safe_float(raw, math.nan)
+    return round(value, 8) if math.isfinite(value) else None
+
+
+def _advisory_forecast_probability_evidence(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    probability = _safe_float(metadata.get("advisory_forecast_probability"), math.nan)
+    available = math.isfinite(probability) and 0.0 <= probability <= 1.0
+    return {
+        "version": int(_safe_float(metadata.get("advisory_forecast_probability_version"), 1.0)),
+        "available": available,
+        "advisory_only": _safe_bool(metadata.get("advisory_forecast_probability_advisory_only", True), True),
+        "compare_only": _safe_bool(metadata.get("advisory_forecast_probability_compare_only", True), True),
+        "not_for_runtime_policy": _safe_bool(
+            metadata.get("advisory_forecast_probability_not_for_runtime_policy", True),
+            True,
+        ),
+        "source": _candidate_evidence_text(metadata.get("advisory_forecast_probability_source", "missing"))
+        or "missing",
+        "probability": round(probability, 8) if available else None,
+        "horizon": _candidate_evidence_text(metadata.get("advisory_forecast_probability_horizon", "")),
+        "samples": _safe_count(metadata.get("advisory_forecast_probability_samples", 0), 0),
+        "market_prior": _optional_float(metadata.get("advisory_forecast_probability_market_prior")),
+        "residual": _optional_float(metadata.get("advisory_forecast_probability_residual")),
+        "family_bias": _optional_float(metadata.get("advisory_forecast_probability_family_bias")),
+        "global_bias": _optional_float(metadata.get("advisory_forecast_probability_global_bias")),
+    }
+
+
+def _build_advisory_forecast_probability_summary(candidate_evidence: list[dict[str, Any]]) -> dict[str, Any]:
+    advisory_rows = [
+        row.get("forecast_probability_advisory")
+        for row in candidate_evidence
+        if isinstance(row.get("forecast_probability_advisory"), Mapping)
+    ]
+    available_rows = [row for row in advisory_rows if _safe_bool(row.get("available", False), False)]
+    source_counts: dict[str, int] = {}
+    for row in available_rows:
+        source = str(row.get("source", "missing")).strip() or "missing"
+        source_counts[source] = source_counts.get(source, 0) + 1
+    return {
+        "advisory_forecast_probability_version": _ADVISORY_FORECAST_PROBABILITY_VERSION,
+        "advisory_forecast_probability_advisory_only": True,
+        "advisory_forecast_probability_compare_only": True,
+        "advisory_forecast_probability_not_for_runtime_policy": True,
+        "advisory_forecast_probability_available_count": len(available_rows),
+        "advisory_forecast_probability_missing_count": max(0, len(candidate_evidence) - len(available_rows)),
+        "advisory_forecast_probability_source_counts": {
+            source: source_counts[source] for source in sorted(source_counts)
+        },
+    }
+
+
+def _build_candidate_evidence(
+    record: Any,
+    *,
+    advisory_forecast_probability_by_id: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     proposed_by_id = {
         _candidate_evidence_text(getattr(hypothesis, "hypothesis_id", "")): hypothesis
         for hypothesis in tuple(getattr(record, "proposed", ()) or ())
@@ -724,6 +918,8 @@ def _build_candidate_evidence(record: Any) -> list[dict[str, Any]]:
         metadata = getattr(source_hypothesis, "metadata", {}) if source_hypothesis is not None else {}
         if not isinstance(metadata, Mapping):
             metadata = {}
+        advisory_metadata = dict((advisory_forecast_probability_by_id or {}).get(hypothesis_id, {}))
+        diagnostic_metadata = {**metadata, **advisory_metadata}
 
         market_id = _candidate_evidence_text(getattr(trace, "market_id", "")) or _candidate_evidence_text(
             metadata.get("market_id", "")
@@ -776,8 +972,9 @@ def _build_candidate_evidence(record: Any) -> list[dict[str, Any]]:
                 "regime_state": _candidate_evidence_text(getattr(trace, "regime_state", "")),
                 "live_allowed": _safe_bool(getattr(trace, "live_allowed", False), False),
                 "live_reasons": _candidate_evidence_strings(getattr(trace, "live_reasons", ())),
-                "expected_value_diagnostics": build_expected_value_diagnostic(metadata),
-                "expected_value_input_diagnostics": build_expected_value_input_diagnostic(metadata),
+                "expected_value_diagnostics": build_expected_value_diagnostic(diagnostic_metadata),
+                "expected_value_input_diagnostics": build_expected_value_input_diagnostic(diagnostic_metadata),
+                "forecast_probability_advisory": _advisory_forecast_probability_evidence(diagnostic_metadata),
             }
         )
     evidence.sort(key=lambda row: (str(row.get("candidate_key", "")), str(row.get("hypothesis_id", ""))))
@@ -1938,7 +2135,16 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             active_promote_threshold,
         ),
     )
-    candidate_evidence = _build_candidate_evidence(record)
+    advisory_forecast_probability_by_id = _build_advisory_forecast_probability_map(
+        tuple(record.proposed),
+        historical_forecast_samples=tuple(historical_forecast_samples),
+        forecast_scorecard_summary=forecast_scorecard_summary,
+        feedback_summary=feedback_summary,
+    )
+    candidate_evidence = _build_candidate_evidence(
+        record,
+        advisory_forecast_probability_by_id=advisory_forecast_probability_by_id,
+    )
     current_cycle_journal_entries = storage.list_decision_journal(cycle_id=record.cycle_id)
     shadow_trade_observations = build_shadow_trade_observations(
         current_cycle_journal_entries,
@@ -1973,6 +2179,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "candidate_evidence_count": len(candidate_evidence),
         "candidate_evidence_truncated": False,
         "candidate_evidence": candidate_evidence,
+        **_build_advisory_forecast_probability_summary(candidate_evidence),
         **build_ev_counterfactual_summary(candidate_evidence),
         **shadow_pnl_summary,
         **shadow_markout_enrichment_summary,
