@@ -102,6 +102,29 @@ def build_expected_value_diagnostic(
     }
 
 
+def build_expected_value_input_diagnostic(candidate: Mapping[str, Any]) -> dict[str, object]:
+    probability_fields_present = _present_fields(candidate, _PROBABILITY_FIELDS)
+    price_fields_present = _present_fields(candidate, _PRICE_FIELDS)
+    side_fields_present = _present_fields(candidate, _SIDE_FIELDS)
+
+    return {
+        "version": DIAGNOSTIC_VERSION,
+        "advisory_only": True,
+        "compare_only": True,
+        "probability_fields_present": probability_fields_present,
+        "probability_fields_missing": _missing_fields(_PROBABILITY_FIELDS, probability_fields_present),
+        "price_fields_present": price_fields_present,
+        "price_fields_missing": _missing_fields(_PRICE_FIELDS, price_fields_present),
+        "side_fields_present": side_fields_present,
+        "side_fields_missing": _missing_fields(_SIDE_FIELDS, side_fields_present),
+        "probability_available": _has_unit_value(candidate, _PROBABILITY_FIELDS, allow_zero=True),
+        "price_available": _has_unit_value(candidate, _PRICE_FIELDS, allow_zero=False),
+        "side_available": _has_buy_sell_side(candidate),
+        "probability_recovery_candidate": "none",
+        "recovery_candidate_reason": "non_probability_fields_not_used",
+    }
+
+
 def summarize_expected_value_diagnostics(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -181,6 +204,78 @@ def summarize_expected_value_diagnostics(
     }
 
 
+def summarize_expected_value_input_diagnostics(rows: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+    probability_field_presence_counts: Counter[str] = Counter()
+    missing_probability_by_family: Counter[str] = Counter()
+    missing_probability_by_source_type: Counter[str] = Counter()
+    invalid_or_missing_side_by_family: Counter[str] = Counter()
+    probability_available_count = 0
+    price_available_count = 0
+    side_available_count = 0
+    available_price_missing_probability_count = 0
+
+    for row in rows:
+        diagnostic = row.get("expected_value_input_diagnostics")
+        if isinstance(diagnostic, Mapping):
+            probability_available = _coerce_bool(diagnostic.get("probability_available"))
+            price_available = _coerce_bool(diagnostic.get("price_available"))
+            side_available = _coerce_bool(diagnostic.get("side_available"))
+            for field in _texts(diagnostic.get("probability_fields_present")):
+                if field in _PROBABILITY_FIELDS:
+                    probability_field_presence_counts[field] += 1
+        else:
+            probability_available = False
+            price_available = False
+            side_available = False
+
+        if probability_available:
+            probability_available_count += 1
+        else:
+            family = _text(row.get("family")) or "missing"
+            source_type = _text(row.get("source_type")) or "missing"
+            missing_probability_by_family[family] += 1
+            missing_probability_by_source_type[source_type] += 1
+
+        if price_available:
+            price_available_count += 1
+        if side_available:
+            side_available_count += 1
+        else:
+            invalid_or_missing_side_by_family[_text(row.get("family")) or "missing"] += 1
+
+        if price_available and not probability_available:
+            available_price_missing_probability_count += 1
+
+    total = len(rows)
+    return {
+        "expected_value_input_diagnostics_version": DIAGNOSTIC_VERSION,
+        "expected_value_input_diagnostics_advisory_only": True,
+        "expected_value_input_diagnostics_compare_only": True,
+        "expected_value_input_candidates_total": total,
+        "expected_value_input_probability_available": probability_available_count,
+        "expected_value_input_probability_unavailable": max(0, total - probability_available_count),
+        "expected_value_input_price_available": price_available_count,
+        "expected_value_input_price_unavailable": max(0, total - price_available_count),
+        "expected_value_input_side_available": side_available_count,
+        "expected_value_input_side_unavailable": max(0, total - side_available_count),
+        "expected_value_input_probability_field_presence_counts": _sorted_positive_counts(
+            probability_field_presence_counts
+        ),
+        "expected_value_input_missing_probability_by_family": _sorted_positive_counts(
+            missing_probability_by_family
+        ),
+        "expected_value_input_missing_probability_by_source_type": _sorted_positive_counts(
+            missing_probability_by_source_type
+        ),
+        "expected_value_input_invalid_or_missing_side_by_family": _sorted_positive_counts(
+            invalid_or_missing_side_by_family
+        ),
+        "expected_value_input_available_price_missing_probability_count": (
+            available_price_missing_probability_count
+        ),
+    }
+
+
 def build_ev_counterfactual_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, object]:
     """Compare current promote decisions with an EV-positive candidate set.
 
@@ -254,6 +349,42 @@ def _unit_value(
             return value, field, False
         return None, field, True
     return None, "missing", False
+
+
+def _present_fields(candidate: Mapping[str, Any], fields: Sequence[str]) -> list[str]:
+    return [
+        field
+        for field in fields
+        if field in candidate and _text(candidate.get(field))
+    ]
+
+
+def _missing_fields(fields: Sequence[str], present_fields: Sequence[str]) -> list[str]:
+    present = set(present_fields)
+    return [field for field in fields if field not in present]
+
+
+def _has_unit_value(
+    candidate: Mapping[str, Any],
+    fields: Sequence[str],
+    *,
+    allow_zero: bool,
+) -> bool:
+    for field in fields:
+        if field not in candidate:
+            continue
+        value = _finite_float(candidate.get(field))
+        if value is None:
+            continue
+        if allow_zero and 0.0 <= value <= 1.0:
+            return True
+        if not allow_zero and 0.0 < value < 1.0:
+            return True
+    return False
+
+
+def _has_buy_sell_side(candidate: Mapping[str, Any]) -> bool:
+    return any(_text(candidate.get(field)).lower() in {"buy", "sell"} for field in _SIDE_FIELDS)
 
 
 def _side(candidate: Mapping[str, Any]) -> tuple[str | None, str, bool]:

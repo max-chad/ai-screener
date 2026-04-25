@@ -55,7 +55,11 @@ from src.validation.shadow_pnl import (
     build_shadow_trade_observations,
 )
 from src.validation.calibration import CalibrationConfig
-from src.validation.expected_value import build_ev_counterfactual_summary, build_expected_value_diagnostic
+from src.validation.expected_value import (
+    build_ev_counterfactual_summary,
+    build_expected_value_diagnostic,
+    build_expected_value_input_diagnostic,
+)
 from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
 from src.validation.forecast_eval import evaluate_forecast_model
 
@@ -728,6 +732,7 @@ def _build_candidate_evidence(record: Any) -> list[dict[str, Any]]:
                 "live_allowed": _safe_bool(getattr(trace, "live_allowed", False), False),
                 "live_reasons": _candidate_evidence_strings(getattr(trace, "live_reasons", ())),
                 "expected_value_diagnostics": build_expected_value_diagnostic(metadata),
+                "expected_value_input_diagnostics": build_expected_value_input_diagnostic(metadata),
             }
         )
     evidence.sort(key=lambda row: (str(row.get("candidate_key", "")), str(row.get("hypothesis_id", ""))))

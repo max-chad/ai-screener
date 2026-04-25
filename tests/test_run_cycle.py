@@ -123,6 +123,23 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
             "source_type": "markets",
         },
     )
+    non_probability_hypothesis = Hypothesis(
+        hypothesis_id="h-nonprob",
+        title="No explicit probability candidate",
+        rationale="exercise EV input diagnostics",
+        confidence=0.99,
+        metadata={
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-nonprob",
+            "token_id": "tok-nonprob",
+            "trade_side": "buy",
+            "reference_price": "0.41",
+            "probability": "0.88",
+            "signal_strength": "0.93",
+            "confidence": "0.97",
+            "source_type": "markets",
+        },
+    )
     trace = SimpleNamespace(
         hypothesis_id="h-ev",
         market_id="m-ev",
@@ -147,12 +164,40 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
         live_allowed=False,
         live_reasons=(),
     )
-    record = SimpleNamespace(proposed=[hypothesis], decision_traces=[trace])
+    non_probability_trace = SimpleNamespace(
+        hypothesis_id="h-nonprob",
+        market_id="m-nonprob",
+        governance_decision="monitor",
+        validation_decision="monitor",
+        validation_reason="score_met_monitor_threshold",
+        governance_reasons=("score_met_monitor_threshold",),
+        promotion_block_reasons=(),
+        validation_overlay_reasons=(),
+        shadow_promotion_eligible=True,
+        shadow_evidence_required=False,
+        forecast_shadow_tier="accepted",
+        base_validation_score=0.7,
+        validation_score=0.7,
+        adjusted_validation_score=0.7,
+        semantic_penalty=0.0,
+        forecast_penalty=0.0,
+        confidence_multiplier=1.0,
+        drift_score=0.0,
+        drift_reasons=(),
+        regime_state="normal",
+        live_allowed=False,
+        live_reasons=(),
+    )
+    record = SimpleNamespace(
+        proposed=[hypothesis, non_probability_hypothesis],
+        decision_traces=[trace, non_probability_trace],
+    )
 
     evidence = _build_candidate_evidence(record)
 
-    assert len(evidence) == 1
-    row = evidence[0]
+    assert len(evidence) == 2
+    rows = {str(row["hypothesis_id"]): row for row in evidence}
+    row = rows["h-ev"]
     assert row["decision"] == "promote"
     assert row["expected_value_diagnostics"]["advisory_only"] is True
     assert row["expected_value_diagnostics"]["probability_ev_available"] is True
@@ -165,6 +210,55 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
     assert row["expected_value_diagnostics"]["execution_cost_bps"] == 2.88
     assert row["expected_value_diagnostics"]["net_ev_bps"] == 697.12
     assert row["expected_value_diagnostics"]["positive_after_cost"] is True
+    assert row["expected_value_input_diagnostics"]["version"] == 1
+    assert row["expected_value_input_diagnostics"]["advisory_only"] is True
+    assert row["expected_value_input_diagnostics"]["compare_only"] is True
+    assert row["expected_value_input_diagnostics"]["probability_fields_present"] == [
+        "model_probability",
+    ]
+    assert row["expected_value_input_diagnostics"]["probability_fields_missing"] == [
+        "predicted_probability",
+        "forecast_probability",
+        "hybrid_probability",
+    ]
+    assert row["expected_value_input_diagnostics"]["price_fields_present"] == [
+        "reference_price",
+    ]
+    assert row["expected_value_input_diagnostics"]["price_fields_missing"] == ["price"]
+    assert row["expected_value_input_diagnostics"]["side_fields_present"] == [
+        "trade_side",
+    ]
+    assert row["expected_value_input_diagnostics"]["side_fields_missing"] == [
+        "side",
+        "action",
+    ]
+    assert row["expected_value_input_diagnostics"]["probability_available"] is True
+    assert row["expected_value_input_diagnostics"]["price_available"] is True
+    assert row["expected_value_input_diagnostics"]["side_available"] is True
+    assert row["expected_value_input_diagnostics"]["probability_recovery_candidate"] == "none"
+    assert (
+        row["expected_value_input_diagnostics"]["recovery_candidate_reason"]
+        == "non_probability_fields_not_used"
+    )
+
+    non_probability_row = rows["h-nonprob"]
+    input_diagnostics = non_probability_row["expected_value_input_diagnostics"]
+    assert non_probability_row["expected_value_diagnostics"]["probability_ev_available"] is False
+    assert non_probability_row["expected_value_diagnostics"]["unavailable_reasons"] == [
+        "missing_probability",
+    ]
+    assert input_diagnostics["probability_fields_present"] == []
+    assert input_diagnostics["probability_fields_missing"] == [
+        "model_probability",
+        "predicted_probability",
+        "forecast_probability",
+        "hybrid_probability",
+    ]
+    assert input_diagnostics["probability_available"] is False
+    assert input_diagnostics["price_available"] is True
+    assert input_diagnostics["side_available"] is True
+    assert input_diagnostics["probability_recovery_candidate"] == "none"
+    assert input_diagnostics["recovery_candidate_reason"] == "non_probability_fields_not_used"
 
 
 def test_build_hypotheses_propagates_claim_graph_metadata_from_scan_rows() -> None:
