@@ -438,12 +438,13 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
         end_date = str(market.get("end_date", "") or "").strip()
         market_info = bundle.get("market_info") if isinstance(bundle.get("market_info"), dict) else {}
         constraints = normalize_market_constraints(market_info, bundle.get("book", {}))
+        market_snapshot_ts = str(bundle.get("snapshot_ts", "") or market.get("updated_at", "") or "").strip()
         snapshot = build_rules_snapshot(
             question=question,
             rules_text=rules_text,
             resolution_source=resolution_source,
             end_date=end_date,
-            snapshot_ts=str(bundle.get("snapshot_ts", "") or market.get("updated_at", "") or "").strip(),
+            snapshot_ts=market_snapshot_ts,
         )
         features.append(
             MarketFeature(
@@ -460,6 +461,7 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
                 neg_risk=_to_bool(market.get("neg_risk", False)),
                 neg_risk_augmented=_to_bool(market.get("neg_risk_augmented", False)),
                 rules_hash=snapshot.rules_hash,
+                market_snapshot_ts=market_snapshot_ts,
                 rules_snapshot_ts=snapshot.rules_snapshot_ts,
                 source_type=snapshot.source_type,
                 clarification_seen=snapshot.clarification_seen,

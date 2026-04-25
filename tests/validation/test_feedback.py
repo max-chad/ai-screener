@@ -3,6 +3,8 @@ from __future__ import annotations
 import math
 from types import MappingProxyType
 
+import pytest
+
 from src.storage import DecisionJournalEntry
 from src.validation.feedback import (
     FeedbackStats,
@@ -58,6 +60,43 @@ def test_summarize_feedback_computes_directional_markout_scores() -> None:
     assert summary.family["momentum_exhaustion_reversal"].mean_markout_bps > 0
     assert summary.market["m-buy"].score > 0.5
     assert summary.market["m-sell"].score > 0.5
+
+
+def test_summarize_feedback_uses_dynamic_taker_fee_curve_from_scan_rows() -> None:
+    entries = [
+        DecisionJournalEntry(
+            cycle_id=1,
+            hypothesis_id="h1",
+            market_id="m-buy",
+            decision="promote",
+            decision_reason="ok",
+            validation_score=0.84,
+            adjusted_score=0.84,
+            regime_state="ok",
+            live_allowed=True,
+            family="spread_dislocation_mean_reversion",
+            token_id="tok-buy",
+            trade_side="buy",
+            reference_price=0.50,
+        )
+    ]
+
+    summary = summarize_feedback(
+        entries,
+        current_scan_rows=[
+            {
+                "market_id": "m-buy",
+                "token_id": "tok-buy",
+                "reference_price": 0.52,
+                "taker_base_fee": 400,
+            }
+        ],
+        min_samples=1,
+        fee_bps=4.0,
+    )
+
+    assert summary.market["m-buy"].mean_markout_bps == pytest.approx(200.0)
+    assert summary.family["spread_dislocation_mean_reversion"].mean_markout_bps == pytest.approx(200.0)
 
 
 def test_score_hypothesis_and_dynamic_allowlist_use_feedback_rankings() -> None:

@@ -13,6 +13,7 @@ class HypothesisRule:
     market_id: str
     token_id: str
     rules_hash: str
+    market_snapshot_ts: str
     rules_snapshot_ts: str
     source_type: str
     clarification_seen: bool
@@ -160,6 +161,7 @@ def _append_rule(
             market_id=feature.market_id,
             token_id=feature.token_id,
             rules_hash=feature.rules_hash,
+            market_snapshot_ts=feature.market_snapshot_ts,
             rules_snapshot_ts=feature.rules_snapshot_ts,
             source_type=feature.source_type,
             clarification_seen=feature.clarification_seen,
@@ -339,6 +341,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "market_id": h.market_id,
             "token_id": h.token_id,
             "rules_hash": h.rules_hash,
+            "market_snapshot_ts": h.market_snapshot_ts,
             "rules_snapshot_ts": h.rules_snapshot_ts,
             "source_type": h.source_type,
             "clarification_seen": h.clarification_seen,

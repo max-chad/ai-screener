@@ -8,7 +8,8 @@ import os
 import statistics
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
+from urllib.parse import quote
 
 from src.agents.coordinator import Coordinator
 from src.agents.discovery_agent import DiscoveryAgent, Hypothesis
@@ -22,13 +23,21 @@ from src.live.execution_guard import (
     load_guard_state,
     save_guard_state,
 )
+from src.live.heartbeat_watchdog import HeartbeatWatchdog
 from src.live.polymarket_executor import (
     ExecutionRequest,
     ExecutionResult,
     PolymarketExecutionConfig,
     execute_live_order,
 )
-from src.live.safe_adapter import LiveOrderRequest, LiveSafetyConfig, evaluate_live_order
+from src.live.runtime_control_plane import RuntimeControlPlane
+from src.live.safe_adapter import (
+    LiveOrderDecision,
+    LiveOrderRequest,
+    LiveSafetyConfig,
+    evaluate_live_family_eligibility,
+    evaluate_live_order,
+)
 from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
 from src.forecast.coverage import summarize_forecast_coverage
@@ -39,7 +48,9 @@ from src.semantics.dspy_pipeline import DSPySemanticPipeline
 from src.signals.scanner import InefficiencyScanner
 from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
+from src.validation.shadow_pnl import ShadowTradeObservation, build_shadow_trade_observations
 from src.validation.calibration import CalibrationConfig
+from src.validation.expected_value import build_ev_counterfactual_summary, build_expected_value_diagnostic
 from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
 from src.validation.forecast_eval import evaluate_forecast_model
 
@@ -74,6 +85,9 @@ class CycleRunnerConfig:
     max_daily_drawdown_bps: float = 200.0
     execution_mode: str = "paper"
     executor_dry_run: bool = True
+    resting_order_lifecycle_ready: bool = False
+    polymarket_adapter_kind: str = "legacy"
+    enable_target_adapter_runtime: bool = False
     executor_error_burst_limit: int = 3
     executor_error_cooldown_seconds: float = 60.0
     executor_force_block: bool = False
@@ -138,6 +152,13 @@ _FAMILY_CONFIDENCE = {
 # a bounded reference floor.
 _RUNTIME_SPREAD_REFERENCE_CUTOFF = 0.2
 _RUNTIME_SPREAD_REFERENCE_FLOOR = 0.8
+_REAL_SUBMIT_MAX_DATA_AGE_SECONDS = 300.0
+_BATCH_LIVE_INELIGIBLE_FAMILIES = (
+    "spread_dislocation_mean_reversion",
+    "orderbook_imbalance_reversion",
+    "liquidity_vacuum_dislocation",
+    "momentum_exhaustion_reversal",
+)
 
 # Timestamp-style cycle ids from legacy runs are in Unix-second range. When
 # auto-calibration is enabled we instead use contiguous cycle indices, so ignore
@@ -149,6 +170,10 @@ def _parse_bool(raw: str | None, default: bool) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _utc_now() -> dt.datetime:
+    return dt.datetime.now(tz=dt.timezone.utc)
 
 
 def _parse_markets(raw: str | None) -> tuple[str, ...]:
@@ -164,6 +189,18 @@ def _normalize_token_id(raw: Any) -> str:
     if token_id.lower() in {"none", "null", "nan"}:
         return ""
     return token_id
+
+
+def _build_duplicate_order_key(*, market_id: str, token_id: str, side: str) -> str:
+    normalized_market_id = str(market_id or "").strip()
+    normalized_token_id = str(token_id or "").strip()
+    normalized_side = str(side or "").strip().lower()
+    if normalized_side not in {"buy", "sell"}:
+        return ""
+    identity = normalized_token_id or normalized_market_id
+    if not identity:
+        return ""
+    return f"{identity}:{normalized_side}"
 
 
 def _int_env(name: str, default: int) -> int:
@@ -268,6 +305,11 @@ def load_config_from_env() -> CycleRunnerConfig:
         max_daily_drawdown_bps=_float_env("AI_SCREENER_MAX_DAILY_DRAWDOWN_BPS", 200.0),
         execution_mode=str(os.getenv("AI_SCREENER_EXECUTION_MODE", "paper") or "paper").strip(),
         executor_dry_run=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True),
+        polymarket_adapter_kind=str(os.getenv("AI_SCREENER_POLYMARKET_ADAPTER_KIND", "legacy") or "legacy").strip().lower(),
+        enable_target_adapter_runtime=_parse_bool(
+            os.getenv("AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME"),
+            False,
+        ),
         executor_error_burst_limit=_int_env("AI_SCREENER_EXECUTOR_ERROR_BURST_LIMIT", 3),
         executor_error_cooldown_seconds=_float_env("AI_SCREENER_EXECUTOR_ERROR_COOLDOWN_SECONDS", 60.0),
         executor_force_block=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_FORCE_BLOCK"), False),
@@ -299,6 +341,260 @@ def _safe_float(raw: Any, default: float = 0.0) -> float:
     if not math.isfinite(value):
         return default
     return value
+
+
+def _safe_count(raw: Any, default: int = 0) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(0, value)
+
+
+def _safe_bool(raw: Any, default: bool = False) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off", ""}:
+            return False
+    return default
+
+
+def _count_scan_families(scanned: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in scanned:
+        family = str(row.get("family", "")).strip()
+        if family:
+            counts[family] = counts.get(family, 0) + 1
+    return {family: counts[family] for family in sorted(counts)}
+
+
+def _coerce_count_mapping(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    counts: dict[str, int] = {}
+    for key, value in raw.items():
+        normalized_key = str(key).strip()
+        if not normalized_key:
+            continue
+        normalized_value = _safe_count(value, 0)
+        if normalized_value > 0:
+            counts[normalized_key] = normalized_value
+    return {key: counts[key] for key in sorted(counts)}
+
+
+
+def _mean_rounded(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    return round(sum(values) / len(values), 6)
+
+
+def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dict[str, Any]:
+    observed_rows = [row for row in observations if row.observation_status == "observed"]
+    blocked_rows = [row for row in observations if row.observation_status != "observed"]
+
+    blocked_reason_counts: dict[str, int] = {}
+    for row in blocked_rows:
+        for reason in row.blocked_reasons:
+            normalized = str(reason).strip()
+            if normalized:
+                blocked_reason_counts[normalized] = blocked_reason_counts.get(normalized, 0) + 1
+
+    by_family_rows: dict[str, list[ShadowTradeObservation]] = {}
+    for row in observations:
+        family = str(row.family).strip() or "unknown"
+        by_family_rows.setdefault(family, []).append(row)
+
+    by_family: dict[str, dict[str, object]] = {}
+    for family in sorted(by_family_rows):
+        rows = by_family_rows[family]
+        family_observed = [row for row in rows if row.observation_status == "observed"]
+        family_blocked = [row for row in rows if row.observation_status != "observed"]
+        by_family[family] = {
+            "observation_count": len(rows),
+            "trade_candidate_count": len(family_observed),
+            "blocked_count": len(family_blocked),
+            "requested_notional": round(sum(row.requested_notional for row in rows), 6),
+            "executable_notional": round(sum(row.executable_notional for row in rows), 6),
+            "mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in family_observed]),
+        }
+
+    return {
+        "shadow_pnl_observation_count": len(observations),
+        "shadow_pnl_trade_candidate_count": len(observed_rows),
+        "shadow_pnl_blocked_count": len(blocked_rows),
+        "shadow_pnl_blocked_reason_counts": {key: blocked_reason_counts[key] for key in sorted(blocked_reason_counts)},
+        "shadow_pnl_total_requested_notional": round(sum(row.requested_notional for row in observations), 6),
+        "shadow_pnl_total_executable_notional": round(sum(row.executable_notional for row in observations), 6),
+        "shadow_pnl_mean_executable_edge_bps": _mean_rounded([row.executable_edge_bps for row in observed_rows]),
+        "shadow_pnl_mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in observed_rows]),
+        "shadow_pnl_by_family": by_family,
+    }
+
+
+def _candidate_evidence_text(raw: Any) -> str:
+    return str(raw).strip() if raw is not None else ""
+
+
+def _candidate_evidence_strings(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    sort_values = False
+    if isinstance(raw, (str, bytes, bytearray)):
+        values = (raw,)
+    elif isinstance(raw, (set, frozenset)):
+        values = tuple(raw)
+        sort_values = True
+    elif isinstance(raw, (list, tuple)):
+        values = tuple(raw)
+    else:
+        values = (raw,)
+
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = _candidate_evidence_text(value)
+        if text and text not in seen:
+            seen.add(text)
+            result.append(text)
+    return sorted(result) if sort_values else result
+
+
+def _candidate_evidence_key(*, family: str, market_id: str, token_id: str, trade_side: str, hypothesis_id: str) -> str:
+    parts = (
+        ("family", family),
+        ("market_id", market_id),
+        ("token_id", token_id),
+        ("trade_side", trade_side),
+        ("hypothesis_id", hypothesis_id),
+    )
+    return "v1|" + "|".join(f"{name}={quote(value, safe='')}" for name, value in parts)
+
+
+def _build_candidate_evidence(record: Any) -> list[dict[str, Any]]:
+    proposed_by_id = {
+        _candidate_evidence_text(getattr(hypothesis, "hypothesis_id", "")): hypothesis
+        for hypothesis in tuple(getattr(record, "proposed", ()) or ())
+    }
+    evidence: list[dict[str, Any]] = []
+    for trace in tuple(getattr(record, "decision_traces", ()) or ()):
+        hypothesis_id = _candidate_evidence_text(getattr(trace, "hypothesis_id", ""))
+        source_hypothesis = proposed_by_id.get(hypothesis_id)
+        metadata = getattr(source_hypothesis, "metadata", {}) if source_hypothesis is not None else {}
+        if not isinstance(metadata, Mapping):
+            metadata = {}
+
+        market_id = _candidate_evidence_text(getattr(trace, "market_id", "")) or _candidate_evidence_text(
+            metadata.get("market_id", "")
+        )
+        family = _candidate_evidence_text(metadata.get("family", ""))
+        token_id = _normalize_token_id(metadata.get("token_id", ""))
+        trade_side = _candidate_evidence_text(metadata.get("trade_side", "")).lower()
+        source_type = _candidate_evidence_text(metadata.get("source_type", "missing")) or "missing"
+        validation_reason = _candidate_evidence_text(getattr(trace, "validation_reason", ""))
+        candidate_key = _candidate_evidence_key(
+            family=family,
+            market_id=market_id,
+            token_id=token_id,
+            trade_side=trade_side,
+            hypothesis_id=hypothesis_id,
+        )
+        evidence.append(
+            {
+                "candidate_key": candidate_key,
+                "candidate_key_stable": bool(hypothesis_id and market_id and family),
+                "hypothesis_id": hypothesis_id,
+                "market_id": market_id,
+                "token_id": token_id,
+                "family": family,
+                "trade_side": trade_side,
+                "source_type": source_type,
+                "decision": _candidate_evidence_text(getattr(trace, "governance_decision", "")),
+                "validation_decision": _candidate_evidence_text(getattr(trace, "validation_decision", "")),
+                "governance_decision": _candidate_evidence_text(getattr(trace, "governance_decision", "")),
+                "validation_reason": validation_reason,
+                "governance_reasons": _candidate_evidence_strings(getattr(trace, "governance_reasons", ())),
+                "degradation_reasons": [validation_reason] if validation_reason else [],
+                "promotion_block_reasons": _candidate_evidence_strings(getattr(trace, "promotion_block_reasons", ())),
+                "validation_overlay_reasons": _candidate_evidence_strings(
+                    getattr(trace, "validation_overlay_reasons", ())
+                ),
+                "shadow_promotion_eligible": _safe_bool(getattr(trace, "shadow_promotion_eligible", True), True),
+                "shadow_evidence_required": _safe_bool(getattr(trace, "shadow_evidence_required", False), False),
+                "forecast_shadow_tier": _candidate_evidence_text(getattr(trace, "forecast_shadow_tier", "")),
+                "base_validation_score": round(_safe_float(getattr(trace, "base_validation_score", 0.0), 0.0), 6),
+                "validation_score": round(_safe_float(getattr(trace, "validation_score", 0.0), 0.0), 6),
+                "adjusted_validation_score": round(
+                    _safe_float(getattr(trace, "adjusted_validation_score", 0.0), 0.0), 6
+                ),
+                "semantic_penalty": round(_safe_float(getattr(trace, "semantic_penalty", 0.0), 0.0), 6),
+                "forecast_penalty": round(_safe_float(getattr(trace, "forecast_penalty", 0.0), 0.0), 6),
+                "confidence_multiplier": round(_safe_float(getattr(trace, "confidence_multiplier", 0.0), 0.0), 6),
+                "drift_score": round(_safe_float(getattr(trace, "drift_score", 0.0), 0.0), 6),
+                "drift_reasons": _candidate_evidence_strings(getattr(trace, "drift_reasons", ())),
+                "regime_state": _candidate_evidence_text(getattr(trace, "regime_state", "")),
+                "live_allowed": _safe_bool(getattr(trace, "live_allowed", False), False),
+                "live_reasons": _candidate_evidence_strings(getattr(trace, "live_reasons", ())),
+                "expected_value_diagnostics": build_expected_value_diagnostic(metadata),
+            }
+        )
+    evidence.sort(key=lambda row: (str(row.get("candidate_key", "")), str(row.get("hypothesis_id", ""))))
+    return evidence
+
+
+def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) -> dict[str, Any]:
+    scan_family_counts = _coerce_count_mapping(getattr(scan_report, "scan_family_counts", {}))
+    if not scan_family_counts:
+        scan_family_counts = _count_scan_families(scanned)
+    return {
+        "discovery_markets_primary_count": _safe_count(
+            getattr(scan_report, "discovery_markets_primary_count", 0)
+        ),
+        "discovery_markets_event_count": _safe_count(
+            getattr(scan_report, "discovery_markets_event_count", 0)
+        ),
+        "discovery_discovered_total": _safe_count(
+            getattr(scan_report, "discovery_discovered_total", 0)
+        ),
+        "discovery_usable_bundle_total": _safe_count(
+            getattr(scan_report, "discovery_usable_bundle_total", 0)
+        ),
+        "discovery_drop_reason_counts": _coerce_count_mapping(
+            getattr(scan_report, "discovery_drop_reason_counts", {})
+        ),
+        "discovery_usable_bundle_target": _safe_count(
+            getattr(scan_report, "discovery_usable_bundle_target", 0)
+        ),
+        "discovery_candidate_budget": _safe_count(
+            getattr(scan_report, "discovery_candidate_budget", 0)
+        ),
+        "discovery_candidate_rows_seen": _safe_count(
+            getattr(scan_report, "discovery_candidate_rows_seen", 0)
+        ),
+        "discovery_duplicate_market_count": _safe_count(
+            getattr(scan_report, "discovery_duplicate_market_count", 0)
+        ),
+        "discovery_book_probe_attempts": _safe_count(
+            getattr(scan_report, "discovery_book_probe_attempts", 0)
+        ),
+        "discovery_usable_bundle_shortfall": _safe_count(
+            getattr(scan_report, "discovery_usable_bundle_shortfall", 0)
+        ),
+        "discovery_budget_exhausted": _safe_bool(
+            getattr(scan_report, "discovery_budget_exhausted", False)
+        ),
+        "discovery_exhaustion_reason_counts": _coerce_count_mapping(
+            getattr(scan_report, "discovery_exhaustion_reason_counts", {})
+        ),
+        "scan_family_counts": scan_family_counts,
+        "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
+    }
 
 
 def _clamp_unit(raw: Any, default: float) -> float:
@@ -423,11 +719,18 @@ def _build_hypotheses(
                     "family": family,
                     "trade_side": trade_side,
                     "reference_price": str(row.get("reference_price", reference_price)),
+                    "model_probability": str(row.get("model_probability", "")),
+                    "predicted_probability": str(row.get("predicted_probability", "")),
+                    "forecast_probability": str(row.get("forecast_probability", "")),
+                    "hybrid_probability": str(row.get("hybrid_probability", "")),
+                    "market_prior": str(row.get("market_prior", "")),
                     "spread_bps": str(row.get("spread_bps", 18.0)),
+                    "taker_base_fee": str(row.get("taker_base_fee", "")),
                     "signal_strength": str(row.get("signal_strength", signal_strength)),
                     "liquidity_score": str(row.get("liquidity_score", liquidity_score)),
                     "volume": str(row.get("volume", volume)),
                     "rules_hash": str(row.get("rules_hash", "")),
+                    "market_snapshot_ts": str(row.get("market_snapshot_ts", "")),
                     "rules_snapshot_ts": str(row.get("rules_snapshot_ts", "")),
                     "source_type": str(row.get("source_type", "missing")),
                     "clarification_seen": str(bool(row.get("clarification_seen", False))).lower(),
@@ -583,7 +886,7 @@ def _build_hypotheses(
                     ),
                     "structural_pair_depth_capacity_notional": str(_safe_float(row.get("structural_pair_depth_capacity_notional", 0.0), 0.0)),
                     "structural_pair_depth_utilization": str(_safe_float(row.get("structural_pair_depth_utilization", 0.0), 0.0)),
-                    "structural_pair_executable_edge_bps": str(_safe_float(row.get("structural_pair_executable_edge_bps", 0.0), 0.0)),
+                    "structural_pair_executable_edge_bps": str(row.get("structural_pair_executable_edge_bps", "")),
                     "structural_pair_recommended_edge_bps": str(_safe_float(row.get("structural_pair_recommended_edge_bps", 0.0), 0.0)),
                     "structural_pair_viability_status": str(row.get("structural_pair_viability_status", "")),
                     "structural_pair_viability_reasons": ",".join(
@@ -682,6 +985,91 @@ def _attach_runtime_shadow_metadata(
             )
         )
     return tuple(attached)
+
+
+def _shadow_counterfactual_family_block_reason(metadata: Mapping[str, Any]) -> str | None:
+    supported = _safe_bool(metadata.get("runtime_forecast_supported", False), False)
+    tier = str(metadata.get("runtime_forecast_tier", "")).strip().lower() or "missing"
+    mean_brier_improvement = _safe_float(metadata.get("runtime_forecast_mean_brier_improvement", 0.0), 0.0)
+    mean_hybrid_net_pnl_bps = _safe_float(metadata.get("runtime_forecast_mean_hybrid_net_pnl_bps", 0.0), 0.0)
+    if not supported or tier == "missing":
+        return "forecast_shadow_missing"
+    if tier != "robust":
+        return "forecast_shadow_not_robust"
+    if mean_brier_improvement <= 0.0:
+        return "forecast_shadow_nonpositive_brier"
+    if mean_hybrid_net_pnl_bps <= 0.0:
+        return "forecast_shadow_nonpositive_net_pnl"
+    return None
+
+
+def _shadow_counterfactual_score_without_forecast(trace: Any) -> float:
+    base_score = _safe_float(getattr(trace, "base_validation_score", 0.0), 0.0)
+    semantic_penalty = max(0.0, _safe_float(getattr(trace, "semantic_penalty", 0.0), 0.0))
+    confidence_multiplier = max(0.0, _safe_float(getattr(trace, "confidence_multiplier", 1.0), 1.0))
+    pre_drift_score = max(0.0, min(1.0, base_score - semantic_penalty))
+    return max(0.0, min(1.0, pre_drift_score * confidence_multiplier))
+
+
+def _build_shadow_counterfactual_metrics(
+    record: Any,
+    *,
+    promote_threshold: float,
+    governance_min_promote_confidence: float,
+) -> dict[str, Any]:
+    current_promotes = len(tuple(getattr(record, "promoted", ()) or ()))
+    proposed_by_id = {
+        str(getattr(hypothesis, "hypothesis_id", "")): hypothesis
+        for hypothesis in tuple(getattr(record, "proposed", ()) or ())
+    }
+    recovered_family_counts: dict[str, int] = {}
+    still_blocked_reason_counts: dict[str, int] = {}
+    score_threshold = max(
+        0.0,
+        min(1.0, _safe_float(promote_threshold, 0.8)),
+        min(1.0, _safe_float(governance_min_promote_confidence, 0.8)),
+    )
+
+    for trace in tuple(getattr(record, "decision_traces", ()) or ()):
+        block_reasons = tuple(str(reason) for reason in tuple(getattr(trace, "promotion_block_reasons", ()) or ()) if str(reason))
+        if "forecast_global_shadow_not_accepted" not in block_reasons:
+            continue
+        if any(not reason.startswith("forecast_") for reason in block_reasons):
+            continue
+
+        hypothesis = proposed_by_id.get(str(getattr(trace, "hypothesis_id", "")))
+        metadata = dict(getattr(hypothesis, "metadata", {}) or {}) if hypothesis is not None else {}
+        if _safe_bool(metadata.get("monitor_only", False), False):
+            continue
+        if str(getattr(trace, "regime_state", "ok")).strip() != "ok":
+            continue
+        if tuple(getattr(trace, "governance_reasons", ()) or ()):
+            continue
+        if _shadow_counterfactual_score_without_forecast(trace) < score_threshold:
+            continue
+
+        family_block_reason = _shadow_counterfactual_family_block_reason(metadata)
+        if family_block_reason is not None:
+            still_blocked_reason_counts[family_block_reason] = still_blocked_reason_counts.get(family_block_reason, 0) + 1
+            continue
+
+        family = str(metadata.get("family", "")).strip() or "unknown"
+        recovered_family_counts[family] = recovered_family_counts.get(family, 0) + 1
+
+    recovered_family_counts = {family: recovered_family_counts[family] for family in sorted(recovered_family_counts)}
+    still_blocked_reason_counts = {
+        reason: still_blocked_reason_counts[reason]
+        for reason in sorted(still_blocked_reason_counts)
+        if reason != "forecast_global_shadow_not_accepted"
+    }
+    recovered_promotions = sum(recovered_family_counts.values())
+    return {
+        "shadow_counterfactual_current_promotes": current_promotes,
+        "shadow_counterfactual_no_global_gate_promotes": current_promotes + recovered_promotions,
+        "shadow_counterfactual_recovered_promotions": recovered_promotions,
+        "shadow_counterfactual_recovered_family_counts": recovered_family_counts,
+        "shadow_counterfactual_still_blocked_reason_counts": still_blocked_reason_counts,
+    }
 
 
 def _resolve_allowed_markets(config: CycleRunnerConfig, summary: FeedbackSummary) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
@@ -828,6 +1216,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         semantic_pipeline=semantic_pipeline,
     )
     scanned = scanner.scan(limit=config.market_limit)
+    scan_volume_summary = _build_scan_volume_summary(scanned, getattr(scanner, "last_scan_report", None))
     journal_entries_before_cycle = storage.list_decision_journal()
     feedback_summary = summarize_feedback(
         journal_entries_before_cycle,
@@ -854,6 +1243,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         min_train_size=2,
         n_splits=2,
         cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+        current_scan_rows=scanned,
     )
     forecast_eval_by_horizon: dict[str, dict[str, object]] = {}
     for horizon in historical_forecast_horizons:
@@ -866,6 +1256,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 min_train_size=forecast_min_train_size,
                 n_splits=3,
                 cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+                current_scan_rows=scanned,
             )
         )
     forecast_eval_primary_horizon = None
@@ -896,6 +1287,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     monitor_threshold = max(0.0, min(1.0, config.monitor_threshold))
     if monitor_threshold > promote_threshold:
         monitor_threshold = promote_threshold
+    execution_mode = config.execution_mode if config.execution_mode in {"paper", "live_canary"} else "paper"
+    real_submit_mode = config.enable_live and execution_mode == "live_canary" and not config.executor_dry_run
+    runtime_control_plane_required = real_submit_mode and config.enable_target_adapter_runtime
+    batch_live_blocked_families = _BATCH_LIVE_INELIGIBLE_FAMILIES if execution_mode == "live_canary" else ()
 
     calibration_config = _build_calibration_config(config)
     auto_calibration_every_n_cycles = max(0, int(_safe_float(config.auto_calibration_every_n_cycles, 0.0)))
@@ -914,6 +1309,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             enabled=config.enable_live,
             kill_switch=config.kill_switch,
             allowed_markets=live_safety_allowed_markets,
+            blocked_families=batch_live_blocked_families,
+            require_resting_order_lifecycle_readiness=real_submit_mode,
+            resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
             max_order_notional=config.max_order_notional,
         ),
         storage=storage,
@@ -923,11 +1321,24 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     )
 
     record = coordinator.run_cycle(cycle_id=cycle_id, regime_metrics=runtime_regime_metrics, drift_metrics=runtime_drift_metrics)
+    active_validation_policy = getattr(coordinator.validation_agent, "policy", None)
+    active_promote_threshold = max(
+        0.0,
+        min(
+            1.0,
+            _safe_float(getattr(active_validation_policy, "promote_threshold", promote_threshold), promote_threshold),
+        ),
+    )
 
     execution_config = PolymarketExecutionConfig(
         enabled=config.enable_live,
-        mode=config.execution_mode if config.execution_mode in {"paper", "live_canary"} else "paper",
+        mode=execution_mode,
         dry_run=config.executor_dry_run,
+        require_resting_order_lifecycle_readiness=real_submit_mode,
+        resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
+        require_runtime_control_plane_readiness=runtime_control_plane_required,
+        adapter_kind=config.polymarket_adapter_kind if config.polymarket_adapter_kind in {"legacy", "target"} else "legacy",
+        enable_target_adapter_runtime=config.enable_target_adapter_runtime,
         api_key=config.polymarket_api_key,
         private_key=config.polymarket_private_key,
         passphrase=config.polymarket_passphrase,
@@ -942,6 +1353,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
         submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
         reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
+        fallback_taker_fee_bps=max(0.0, float(config.feedback_fee_bps)),
     )
     execution_results: list[ExecutionResult] = []
     execution_result_sides: list[str] = []
@@ -962,7 +1374,47 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     )
     guard_state = apply_guard_control(loaded_guard, guard_control)
 
-    live_allowed_ids = {trace.hypothesis_id for trace in record.decision_traces if trace.live_allowed}
+    trace_by_id = {trace.hypothesis_id: trace for trace in record.decision_traces}
+    runtime_live_decisions_by_id: dict[str, LiveOrderDecision] = {}
+    runtime_live_rows: list[tuple[LiveOrderDecision, str]] = []
+    batch_live_family_gate_enabled = execution_config.mode == "live_canary"
+
+    for idx, hypothesis in enumerate(record.promoted):
+        family = str(hypothesis.metadata.get("family", "") or "").strip()
+        base_live_decision = record.live_decisions[idx] if idx < len(record.live_decisions) else None
+        if base_live_decision is None:
+            trace = trace_by_id.get(hypothesis.hypothesis_id)
+            base_live_decision = LiveOrderDecision(
+                allowed=bool(getattr(trace, "live_allowed", False)) if trace is not None else False,
+                reasons=tuple(getattr(trace, "live_reasons", ()) or ()) if trace is not None else (),
+            )
+
+        runtime_live_decision = LiveOrderDecision(
+            allowed=bool(getattr(base_live_decision, "allowed", False)),
+            reasons=tuple(getattr(base_live_decision, "reasons", ()) or ()),
+        )
+
+        if batch_live_family_gate_enabled and runtime_live_decision.allowed:
+            trade_side = str(hypothesis.metadata.get("trade_side", "")).strip().lower()
+            normalized_side = trade_side if trade_side in {"buy", "sell"} else "buy"
+            family_eligibility = evaluate_live_family_eligibility(
+                request=LiveOrderRequest(
+                    market_id=str(hypothesis.metadata.get("market_id", hypothesis.hypothesis_id)),
+                    side=normalized_side,
+                    notional=_safe_float(hypothesis.metadata.get("order_notional", config.max_order_notional), 0.0),
+                    family=family,
+                ),
+                config=LiveSafetyConfig(blocked_families=batch_live_blocked_families),
+            )
+            if not family_eligibility.allowed:
+                runtime_live_decision = family_eligibility
+
+        runtime_live_decisions_by_id[hypothesis.hypothesis_id] = runtime_live_decision
+        runtime_live_rows.append((runtime_live_decision, family or "unknown"))
+
+    live_allowed_ids = {
+        hypothesis_id for hypothesis_id, live_decision in runtime_live_decisions_by_id.items() if live_decision.allowed
+    }
     min_adjusted_score = max(0.0, min(1.0, _safe_float(config.execution_min_adjusted_score, 0.82)))
     executions_score_blocked = 0
     executions_allocation_blocked = 0
@@ -986,6 +1438,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     max_live_notional_per_cycle = max(0.0, _safe_float(config.executor_max_live_notional_per_cycle, 5.0))
     live_submit_attempts_in_cycle = 0
     live_submit_notional_attempted = 0.0
+    live_safety_reference_time = _utc_now()
+    runtime_control_plane = (
+        RuntimeControlPlane(heartbeat_watchdog=HeartbeatWatchdog()) if runtime_control_plane_required else None
+    )
+    seen_real_submit_order_keys: set[str] = set()
+    attempted_market_exposure: dict[str, float] = {}
+    attempted_family_exposure: dict[str, float] = {}
 
     for idx, hypothesis in enumerate(record.promoted):
         if hypothesis.hypothesis_id not in live_allowed_ids:
@@ -1019,14 +1478,38 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         side = trade_side
         notional_raw = allocation_map.get(hypothesis.hypothesis_id, metadata.get("order_notional", config.max_order_notional))
         notional = _safe_float(notional_raw, 0.0)
+        duplicate_order_key = _build_duplicate_order_key(market_id=market_id, token_id=token_id, side=side)
+        current_market_exposure = attempted_market_exposure.get(market_id, 0.0) if real_submit_mode else None
+        current_family_exposure = attempted_family_exposure.get(family, 0.0) if real_submit_mode and family else None
 
         runtime_live_decision = evaluate_live_order(
-            request=LiveOrderRequest(market_id=market_id, side=side, notional=notional),
+            request=LiveOrderRequest(
+                market_id=market_id,
+                side=side,
+                notional=notional,
+                token_id=token_id,
+                family=family,
+                freshness_timestamp=str(metadata.get("market_snapshot_ts", "")),
+                duplicate_order_key=duplicate_order_key,
+                current_market_exposure=current_market_exposure,
+                current_family_exposure=current_family_exposure,
+            ),
             config=LiveSafetyConfig(
                 enabled=execution_config.enabled,
                 kill_switch=config.kill_switch,
                 allowed_markets=live_safety_allowed_markets,
+                require_resting_order_lifecycle_readiness=real_submit_mode,
+                resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
                 max_order_notional=config.max_order_notional,
+                require_freshness=real_submit_mode,
+                max_data_age_seconds=_REAL_SUBMIT_MAX_DATA_AGE_SECONDS if real_submit_mode else None,
+                freshness_reference_time=live_safety_reference_time if real_submit_mode else None,
+                require_unique_order=real_submit_mode,
+                seen_order_keys=tuple(seen_real_submit_order_keys) if real_submit_mode else (),
+                enforce_market_exposure_limit=real_submit_mode,
+                max_cumulative_market_notional=config.allocation_max_notional_per_market if real_submit_mode else None,
+                enforce_family_exposure_limit=real_submit_mode,
+                max_cumulative_family_notional=config.allocation_max_notional_per_family if real_submit_mode else None,
             ),
         )
         if not runtime_live_decision.allowed:
@@ -1047,6 +1530,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             side=side,
             notional=notional,
             client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
+            taker_base_fee=_safe_float(hypothesis.metadata.get("taker_base_fee", 0.0), 0.0),
         )
         if real_submit_mode:
             if max_live_submits_per_cycle <= 0 or live_submit_attempts_in_cycle >= max_live_submits_per_cycle:
@@ -1079,13 +1563,19 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         result = execute_live_order(
             request,
             config=execution_config,
+            runtime_control_plane=runtime_control_plane,
             guard_state=guard_state,
             force_block=config.executor_force_block,
         )
         _record_execution_result(result, side, family)
+        if real_submit_mode and duplicate_order_key and (result.submitted or result.status == "error"):
+            seen_real_submit_order_keys.add(duplicate_order_key)
         if real_submit_mode and (result.submitted or result.status == "error"):
             live_submit_attempts_in_cycle += 1
             live_submit_notional_attempted += request.notional
+            attempted_market_exposure[market_id] = attempted_market_exposure.get(market_id, 0.0) + request.notional
+            if family:
+                attempted_family_exposure[family] = attempted_family_exposure.get(family, 0.0) + request.notional
 
     save_guard_state(guard_path, guard_state)
 
@@ -1097,6 +1587,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     )
     execution_reasons = sorted({reason for row in execution_results for reason in row.reasons})
     execution_rows = tuple(zip(execution_results, execution_result_sides, execution_result_families, strict=True))
+    live_block_reasons = sorted(
+        {
+            reason
+            for live_decision, _ in runtime_live_rows
+            if not live_decision.allowed
+            for reason in live_decision.reasons
+        }
+    )
     runtime_shadow_traces = tuple(
         trace for trace in record.decision_traces if bool(getattr(trace, "shadow_evidence_required", False))
     )
@@ -1127,7 +1625,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             float(getattr(trace, "base_validation_score", 0.0) or 0.0)
             - max(0.0, float(getattr(trace, "semantic_penalty", 0.0) or 0.0)),
         )
-        >= promote_threshold
+        >= active_promote_threshold
     )
     runtime_shadow_promotion_block_reason_counts = {
         reason: sum(1 for trace in blocked_promotion_traces if reason in _forecast_block_reasons(trace))
@@ -1155,15 +1653,39 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             }
         )
     }
+    shadow_counterfactual_metrics = _build_shadow_counterfactual_metrics(
+        record,
+        promote_threshold=active_promote_threshold,
+        governance_min_promote_confidence=_safe_float(
+            getattr(coordinator.governance_policy, "min_promote_confidence", active_promote_threshold),
+            active_promote_threshold,
+        ),
+    )
+    candidate_evidence = _build_candidate_evidence(record)
+    current_cycle_journal_entries = storage.list_decision_journal(cycle_id=record.cycle_id)
+    shadow_trade_observations = build_shadow_trade_observations(
+        current_cycle_journal_entries,
+        default_requested_notional=config.max_order_notional,
+    )
+    storage.save_shadow_trade_observations(shadow_trade_observations)
+    shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
 
     summary = {
         "cycle_id": record.cycle_id,
         "scanned_hypotheses": len(scanned),
+        **scan_volume_summary,
         "proposed": len(record.proposed),
         "decisions": len(record.decisions),
         "promoted": len(record.promoted),
         "monitored": len(record.monitored),
         "rejected": len(record.rejected),
+        "candidate_evidence_version": 1,
+        "candidate_evidence_available": bool(candidate_evidence),
+        "candidate_evidence_count": len(candidate_evidence),
+        "candidate_evidence_truncated": False,
+        "candidate_evidence": candidate_evidence,
+        **build_ev_counterfactual_summary(candidate_evidence),
+        **shadow_pnl_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
@@ -1750,6 +2272,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     }
                     for skipped in scorecard.skipped_market_slices
                 ],
+                "forecast_calibration": (
+                    asdict(scorecard.forecast_calibration)
+                    if scorecard.forecast_calibration is not None
+                    else None
+                ),
                 "mean_baseline_brier": scorecard.evaluation.mean_baseline_brier,
                 "mean_hybrid_brier": scorecard.evaluation.mean_hybrid_brier,
                 "mean_baseline_log_loss": scorecard.evaluation.mean_baseline_log_loss,
@@ -1767,6 +2294,16 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_stale_segments": list(forecast_scorecard_summary.stale_segments),
         "forecast_scorecard_future_journal_support_segments": list(forecast_scorecard_summary.future_journal_support_segments),
         "forecast_scorecard_evidence_warning_segments": list(forecast_scorecard_summary.evidence_warning_segments),
+        "forecast_scorecard_calibration_report": (
+            asdict(forecast_scorecard_summary.forecast_calibration_report)
+            if forecast_scorecard_summary.forecast_calibration_report is not None
+            else None
+        ),
+        "forecast_scorecard_alpha_positive_segments": list(forecast_scorecard_summary.forecast_alpha_positive_segments),
+        "forecast_scorecard_harmful_segments": list(forecast_scorecard_summary.forecast_harmful_segments),
+        "forecast_scorecard_insufficient_recent_segments": list(
+            forecast_scorecard_summary.forecast_insufficient_recent_segments
+        ),
         "forecast_scorecard_family_consistency": [
             {
                 "family": row.family,
@@ -2248,6 +2785,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "runtime_shadow_promotion_blocked_hypotheses": len(blocked_promotion_traces),
         "runtime_shadow_forecast_tier_counts": runtime_shadow_forecast_tier_counts,
         "runtime_shadow_promotion_block_reason_counts": runtime_shadow_promotion_block_reason_counts,
+        **shadow_counterfactual_metrics,
         "runtime_validation_semantic_penalty_rows": sum(
             1 for trace in record.decision_traces if float(getattr(trace, "semantic_penalty", 0.0) or 0.0) > 0.0
         ),
@@ -2255,20 +2793,30 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             1 for trace in record.decision_traces if float(getattr(trace, "forecast_penalty", 0.0) or 0.0) > 0.0
         ),
         "runtime_validation_overlay_reason_counts": runtime_validation_overlay_reason_counts,
-        "live_allowed": sum(1 for row in record.live_decisions if row.allowed),
-        "live_blocked": sum(1 for row in record.live_decisions if not row.allowed),
+        "live_allowed": sum(1 for live_decision, _ in runtime_live_rows if live_decision.allowed),
+        "live_blocked": sum(1 for live_decision, _ in runtime_live_rows if not live_decision.allowed),
         "live_block_reason_counts": {
             reason: sum(
-                1 for row in record.live_decisions if (not row.allowed and reason in row.reasons)
+                1 for live_decision, _ in runtime_live_rows if (not live_decision.allowed and reason in live_decision.reasons)
             )
-            for reason in sorted(
-                {
-                    reason
-                    for row in record.live_decisions
-                    if not row.allowed
-                    for reason in row.reasons
-                }
-            )
+            for reason in live_block_reasons
+        },
+        "live_block_reason_family_counts": {
+            reason: {
+                family: sum(
+                    1
+                    for live_decision, row_family in runtime_live_rows
+                    if row_family == family and (not live_decision.allowed and reason in live_decision.reasons)
+                )
+                for family in sorted(
+                    {
+                        row_family
+                        for live_decision, row_family in runtime_live_rows
+                        if not live_decision.allowed and reason in live_decision.reasons
+                    }
+                )
+            }
+            for reason in live_block_reasons
         },
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
@@ -2324,7 +2872,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         },
         "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
         "decision_traces": len(record.decision_traces),
-        "journal_entries": len(storage.list_decision_journal(cycle_id=record.cycle_id)),
+        "journal_entries": len(current_cycle_journal_entries),
         "degradation_triggers": list(report.degradation_triggers),
     }
 
@@ -2384,6 +2932,9 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         max_daily_drawdown_bps=base.max_daily_drawdown_bps,
         execution_mode=args.execution_mode or base.execution_mode,
         executor_dry_run=False if args.executor_no_dry_run else base.executor_dry_run,
+        resting_order_lifecycle_ready=base.resting_order_lifecycle_ready,
+        polymarket_adapter_kind=base.polymarket_adapter_kind,
+        enable_target_adapter_runtime=base.enable_target_adapter_runtime,
         executor_error_burst_limit=base.executor_error_burst_limit,
         executor_error_cooldown_seconds=base.executor_error_cooldown_seconds,
         executor_force_block=base.executor_force_block,

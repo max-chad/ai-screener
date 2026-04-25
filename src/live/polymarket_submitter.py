@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import base64
 import hashlib
-import hmac
 import json
 import math
 import time
@@ -14,8 +12,16 @@ from urllib.request import Request, urlopen
 
 from src.clients.polymarket_constraints import (
     coerce_price_to_tick,
+    estimate_taker_fee_quote,
     extract_minimum_order_size,
     extract_minimum_tick_size,
+    is_marketable_limit_order,
+)
+from src.live.polymarket_legacy_transport import (
+    LegacyPolymarketTransportConfig,
+    LegacyPolymarketTransportError,
+    reconcile_order_via_legacy_rest,
+    submit_order_via_legacy_rest,
 )
 
 HttpRequester = Callable[[str, str, dict[str, str], bytes | None, float], dict[str, Any]]
@@ -35,6 +41,13 @@ class RetryPolicy:
     backoff_seconds: float
 
 
+@dataclass(slots=True, frozen=True)
+class _BalanceAllowanceParamsFallback:
+    asset_type: str
+    token_id: str | None = None
+    signature_type: int = -1
+
+
 class ClobClientLike(Protocol):
     def get_midpoint(self, token_id: str) -> Any: ...
 
@@ -48,6 +61,12 @@ class ClobClientLike(Protocol):
 
     def get_order(self, order_id: str) -> Any: ...
 
+    def cancel(self, order_id: str) -> Any: ...
+
+    def cancel_all(self) -> Any: ...
+
+    def post_heartbeat(self, heartbeat_id: str | None) -> Any: ...
+
 
 ClientFactory = Callable[["PolymarketSubmitterConfig"], ClobClientLike]
 
@@ -57,6 +76,8 @@ class PolymarketSubmitterConfig:
     gamma_base: str = "https://gamma-api.polymarket.com"
     clob_base: str = "https://clob.polymarket.com"
     timeout_seconds: float = 5.0
+    require_resting_order_lifecycle_readiness: bool = False
+    resting_order_lifecycle_ready: bool = False
     api_key: str = ""
     private_key: str = ""
     passphrase: str = ""
@@ -68,15 +89,32 @@ class PolymarketSubmitterConfig:
     requester: HttpRequester | None = None
     transport_requester: HttpRequester | None = None
     client_factory: ClientFactory | None = None
+    enable_target_adapter_runtime: bool = False
     submit_max_attempts: int = 3
     reconcile_max_attempts: int = 3
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
     timestamp_provider: TimestampProvider | None = None
+    fallback_taker_fee_bps: float = 4.0
 
 
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
 Reconciler = Callable[[str], dict[str, Any]]
+Canceler = Callable[[str], dict[str, Any]]
+CancelAller = Callable[[], dict[str, Any]]
+HeartbeatSender = Callable[[], dict[str, Any]]
+
+
+def _build_legacy_transport_config(config: "PolymarketSubmitterConfig") -> LegacyPolymarketTransportConfig:
+    return LegacyPolymarketTransportConfig(
+        clob_base=config.clob_base,
+        timeout_seconds=config.timeout_seconds,
+        api_key=config.api_key,
+        private_key=config.private_key,
+        passphrase=config.passphrase,
+        address=config.address,
+        timestamp_provider=config.timestamp_provider,
+    )
 
 
 def _normalize_address(raw: Any) -> str:
@@ -124,6 +162,29 @@ def _normalize_market_id(raw: Any) -> str:
     if not market_id or market_id.lower() in {"none", "null", "nan"}:
         raise SubmitterRequestError("payload_invalid", retriable=False)
     return market_id
+
+
+def _normalize_order_id(raw: Any) -> str:
+    order_id = str(raw or "").strip()
+    if not order_id or order_id.lower() in {"none", "null", "nan"}:
+        raise SubmitterRequestError("payload_invalid", retriable=False)
+    return order_id
+
+
+def _normalize_client_response(response: Any) -> dict[str, Any]:
+    if isinstance(response, dict):
+        return response
+    return {"raw": response}
+
+
+def _assert_resting_order_lifecycle_ready(config: PolymarketSubmitterConfig) -> None:
+    if config.require_resting_order_lifecycle_readiness and not config.resting_order_lifecycle_ready:
+        raise SubmitterRequestError("resting_order_mode_unsupported", retriable=False)
+
+
+def _assert_target_adapter_runtime_ready(config: PolymarketSubmitterConfig) -> None:
+    if not config.enable_target_adapter_runtime:
+        raise SubmitterRequestError("target_adapter_runtime_not_ready", retriable=False)
 
 
 def _default_http_requester(
@@ -193,40 +254,6 @@ def _validate_market_token_membership(
         raise SubmitterRequestError("token_market_mismatch", retriable=False)
 
 
-def _serialize_signed_order(order: Any, *, owner: str, order_type: Any, post_only: bool = False) -> bytes:
-    if hasattr(order, "dict") and callable(order.dict):
-        order_payload = order.dict()
-    elif isinstance(order, dict):
-        order_payload = order
-    else:
-        raise SubmitterRequestError("invalid_response", retriable=False)
-    body = {
-        "order": order_payload,
-        "owner": owner,
-        "orderType": order_type,
-        "postOnly": post_only,
-    }
-    return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
-def _extract_price(raw: Any) -> float:
-    candidates: list[Any] = []
-    if isinstance(raw, dict):
-        candidates.extend([raw.get("mid"), raw.get("midpoint"), raw.get("price")])
-    else:
-        candidates.append(raw)
-
-    for candidate in candidates:
-        try:
-            value = float(candidate)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(value) and 0.0 < value < 1.0:
-            return value
-
-    raise SubmitterRequestError("price_unavailable", retriable=False)
-
-
 def _derive_nonce(client_order_id: str) -> int:
     digest = hashlib.sha256(client_order_id.encode("utf-8")).digest()
     return int.from_bytes(digest[:8], "big") & 0x7FFFFFFF
@@ -239,26 +266,13 @@ def _resolve_order_nonce(signature_type: int, client_order_id: str) -> int:
     return _derive_nonce(client_order_id)
 
 
-def _extract_order_id(raw: Any) -> str:
-    if not isinstance(raw, dict):
-        return ""
-    for key in ("orderID", "order_id", "orderId", "id"):
-        value = str(raw.get(key, "")).strip()
-        if value:
-            return value
-    data = raw.get("data")
-    if isinstance(data, dict):
-        return _extract_order_id(data)
-    return ""
-
-
 def _side_to_clob(side: str) -> str:
     return "BUY" if side == "buy" else "SELL"
 
 
-def _normalize_limit_price(raw_price: Any) -> float | None:
+def _normalize_limit_price(raw_price: Any) -> float:
     if raw_price is None:
-        return None
+        raise SubmitterRequestError("limit_price_required", retriable=False)
     try:
         price = float(raw_price)
     except (TypeError, ValueError):
@@ -268,7 +282,7 @@ def _normalize_limit_price(raw_price: Any) -> float | None:
     return price
 
 
-def _normalize_submit_payload(payload: dict[str, Any]) -> tuple[str, str, float, str, float | None]:
+def _normalize_submit_payload(payload: dict[str, Any]) -> tuple[str, str, float, str, float]:
     token_id = _normalize_token_id(payload.get("token_id"))
     side = _normalize_side(payload.get("side"))
     notional = _normalize_notional(payload.get("notional", 0.0))
@@ -280,6 +294,8 @@ def _normalize_submit_payload(payload: dict[str, Any]) -> tuple[str, str, float,
 
 
 _BALANCE_UNIT_SCALE = 1_000_000
+_BALANCE_ASSET_COLLATERAL = "COLLATERAL"
+_BALANCE_ASSET_CONDITIONAL = "CONDITIONAL"
 
 
 def _scaled_units(value: float) -> int:
@@ -301,6 +317,35 @@ def _extract_balance_units(payload: Any) -> int:
     return max(0, balance_units)
 
 
+def _build_balance_allowance_params(
+    config: PolymarketSubmitterConfig,
+    *,
+    asset_type: str,
+    token_id: str | None = None,
+) -> Any:
+    signature_type = int(config.signature_type)
+    if config.client_factory is not None:
+        return _BalanceAllowanceParamsFallback(
+            asset_type=asset_type,
+            token_id=token_id,
+            signature_type=signature_type,
+        )
+
+    try:
+        from py_clob_client.clob_types import AssetType, BalanceAllowanceParams  # type: ignore
+    except Exception as exc:  # pragma: no cover - runtime dependency guard.
+        raise SubmitterRequestError("client_dependency_missing", retriable=False) from exc
+
+    resolved_asset_type = (
+        AssetType.COLLATERAL if asset_type == _BALANCE_ASSET_COLLATERAL else AssetType.CONDITIONAL
+    )
+    return BalanceAllowanceParams(
+        asset_type=resolved_asset_type,
+        token_id=token_id,
+        signature_type=signature_type,
+    )
+
+
 def _assert_balance_available(
     client: ClobClientLike,
     config: PolymarketSubmitterConfig,
@@ -309,31 +354,37 @@ def _assert_balance_available(
     side: str,
     notional: float,
     price: float,
+    book: Any,
+    submit_payload: dict[str, Any],
     policy: RetryPolicy,
 ) -> None:
-    try:
-        from py_clob_client.clob_types import AssetType, BalanceAllowanceParams  # type: ignore
-    except Exception as exc:  # pragma: no cover - runtime dependency guard.
-        raise SubmitterRequestError("client_dependency_missing", retriable=False) from exc
-
     def _get_balance(asset_type: str, token: str | None = None) -> int:
-        params = BalanceAllowanceParams(
+        params = _build_balance_allowance_params(
+            config,
             asset_type=asset_type,
             token_id=token,
-            signature_type=int(config.signature_type),
         )
         payload = _request_with_retry(lambda: client.get_balance_allowance(params), policy)
         return _extract_balance_units(payload)
 
     if side == "buy":
-        available_collateral = _get_balance(AssetType.COLLATERAL)
-        required_collateral = _scaled_units(notional)
+        available_collateral = _get_balance(_BALANCE_ASSET_COLLATERAL)
+        required_notional = notional
+        if is_marketable_limit_order(price, side, book):
+            fee_quote = estimate_taker_fee_quote(
+                submit_payload,
+                price=price,
+                notional=notional,
+                fallback_fee_bps=max(0.0, float(config.fallback_taker_fee_bps)),
+            )
+            required_notional += fee_quote.fee_notional
+        required_collateral = _scaled_units(required_notional)
         if available_collateral < required_collateral:
             raise SubmitterRequestError("collateral_balance_insufficient", retriable=False)
         return
 
     required_position = _scaled_units(notional / price)
-    available_position = _get_balance(AssetType.CONDITIONAL, token_id)
+    available_position = _get_balance(_BALANCE_ASSET_CONDITIONAL, token_id)
     if available_position < required_position:
         raise SubmitterRequestError("conditional_token_balance_insufficient", retriable=False)
 
@@ -365,56 +416,6 @@ def _assert_order_size_meets_minimum(book: Any, *, size: float) -> None:
     min_order_size = _extract_min_order_size(book)
     if size < min_order_size:
         raise SubmitterRequestError("order_size_below_minimum", retriable=False)
-
-
-def _build_l2_signature(secret: str, *, timestamp: int, method: str, path: str, body: bytes | None) -> str:
-    decoded_secret: bytes
-    try:
-        decoded_secret = base64.urlsafe_b64decode(secret)
-        if not decoded_secret:
-            decoded_secret = secret.encode("utf-8")
-    except Exception:
-        decoded_secret = secret.encode("utf-8")
-
-    payload = f"{timestamp}{method.upper()}{path}"
-    if body:
-        payload += body.decode("utf-8")
-
-    digest = hmac.new(decoded_secret, payload.encode("utf-8"), hashlib.sha256).digest()
-    return base64.urlsafe_b64encode(digest).decode("utf-8")
-
-
-def _auth_headers(
-    config: PolymarketSubmitterConfig,
-    *,
-    method: str,
-    path: str,
-    body: bytes | None,
-    idempotency_key: str | None = None,
-) -> dict[str, str]:
-    timestamp_fn = config.timestamp_provider or (lambda: int(time.time()))
-    timestamp = int(timestamp_fn())
-    signature = _build_l2_signature(
-        config.private_key,
-        timestamp=timestamp,
-        method=method,
-        path=path,
-        body=body,
-    )
-
-    headers = {
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "User-Agent": "hermes-ai-screener/1.0",
-        "POLY_ADDRESS": config.address,
-        "POLY_SIGNATURE": signature,
-        "POLY_TIMESTAMP": str(timestamp),
-        "POLY_API_KEY": config.api_key,
-        "POLY_PASSPHRASE": config.passphrase,
-    }
-    if idempotency_key:
-        headers["X-Idempotency-Key"] = idempotency_key
-    return headers
 
 
 def _request_with_retry(call: Callable[[], Any], policy: RetryPolicy) -> Any:
@@ -538,131 +539,230 @@ def _build_order_args_factory(config: PolymarketSubmitterConfig) -> tuple[Callab
     return OrderArgs, OrderType.GTC
 
 
-def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
-    submit_policy = RetryPolicy(
+def _build_submit_policy(config: PolymarketSubmitterConfig) -> RetryPolicy:
+    return RetryPolicy(
         max_attempts=config.submit_max_attempts,
         backoff_seconds=config.submit_backoff_seconds,
     )
 
+
+def _build_reconcile_policy(config: PolymarketSubmitterConfig) -> RetryPolicy:
+    return RetryPolicy(
+        max_attempts=config.reconcile_max_attempts,
+        backoff_seconds=config.reconcile_backoff_seconds,
+    )
+
+
+def _build_order_submission(
+    payload: dict[str, Any],
+    *,
+    config: PolymarketSubmitterConfig,
+    client: ClobClientLike,
+    order_args_factory: Callable[..., Any],
+    order_type: Any,
+    submit_policy: RetryPolicy,
+    transport_requester: HttpRequester,
+) -> tuple[Any, Any, str]:
+    market_id = _normalize_market_id(payload.get("market_id"))
+    token_id, side, notional, client_order_id, limit_price = _normalize_submit_payload(payload)
+    _request_with_retry(
+        lambda: _validate_market_token_membership(
+            config,
+            transport_requester,
+            market_id=market_id,
+            token_id=token_id,
+        ),
+        submit_policy,
+    )
+
+    book = _request_with_retry(lambda: client.get_order_book(token_id), submit_policy)
+    tick_size = _extract_tick_size(book)
+    price = _coerce_price_to_tick(limit_price, tick_size, side, strict_bound=True)
+    size = notional / price
+    if not math.isfinite(size) or size <= 0.0:
+        raise SubmitterRequestError("payload_invalid", retriable=False)
+    _assert_balance_available(
+        client,
+        config,
+        token_id=token_id,
+        side=side,
+        notional=notional,
+        price=price,
+        book=book,
+        submit_payload=payload,
+        policy=submit_policy,
+    )
+    _assert_order_size_meets_minimum(book, size=size)
+
+    order_args = order_args_factory(
+        token_id=token_id,
+        price=price,
+        size=size,
+        side=_side_to_clob(side),
+        nonce=_resolve_order_nonce(config.signature_type, client_order_id),
+    )
+    order = _request_with_retry(lambda: client.create_order(order_args), submit_policy)
+    return order, order_type, client_order_id
+
+
+def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
+    _assert_resting_order_lifecycle_ready(config)
+    submit_policy = _build_submit_policy(config)
+
+    client = _build_clob_client(config)
+    order_args_factory, order_type = _build_order_args_factory(config)
+    transport_requester = config.transport_requester or config.requester or _default_http_requester
+    legacy_transport_config = _build_legacy_transport_config(config)
+
+    def _submit(payload: dict[str, Any]) -> dict[str, Any]:
+        order, resolved_order_type, client_order_id = _build_order_submission(
+            payload,
+            config=config,
+            client=client,
+            order_args_factory=order_args_factory,
+            order_type=order_type,
+            submit_policy=submit_policy,
+            transport_requester=transport_requester,
+        )
+        try:
+            return submit_order_via_legacy_rest(
+                legacy_transport_config,
+                transport_requester,
+                retry=lambda call: _request_with_retry(call, submit_policy),
+                order=order,
+                order_type=resolved_order_type,
+                client_order_id=client_order_id,
+                post_only=False,
+            )
+        except LegacyPolymarketTransportError as exc:
+            raise SubmitterRequestError(exc.kind, retriable=False) from exc
+
+    return _submit
+
+
+def build_target_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
+    _assert_resting_order_lifecycle_ready(config)
+    _assert_target_adapter_runtime_ready(config)
+    submit_policy = _build_submit_policy(config)
     client = _build_clob_client(config)
     order_args_factory, order_type = _build_order_args_factory(config)
     transport_requester = config.transport_requester or config.requester or _default_http_requester
 
     def _submit(payload: dict[str, Any]) -> dict[str, Any]:
-        market_id = _normalize_market_id(payload.get("market_id"))
-        token_id, side, notional, client_order_id, limit_price = _normalize_submit_payload(payload)
-        _request_with_retry(
-            lambda: _validate_market_token_membership(
-                config,
-                transport_requester,
-                market_id=market_id,
-                token_id=token_id,
-            ),
-            submit_policy,
-        )
-
-        book = _request_with_retry(lambda: client.get_order_book(token_id), submit_policy)
-        tick_size = _extract_tick_size(book)
-        raw_price = limit_price
-        if raw_price is None:
-            midpoint = _request_with_retry(lambda: client.get_midpoint(token_id), submit_policy)
-            raw_price = _extract_price(midpoint)
-        price = _coerce_price_to_tick(float(raw_price), tick_size, side, strict_bound=limit_price is not None)
-        size = notional / price
-        if not math.isfinite(size) or size <= 0.0:
-            raise SubmitterRequestError("payload_invalid", retriable=False)
-        _assert_balance_available(
-            client,
-            config,
-            token_id=token_id,
-            side=side,
-            notional=notional,
-            price=price,
-            policy=submit_policy,
-        )
-        _assert_order_size_meets_minimum(book, size=size)
-
-        order_args = order_args_factory(
-            token_id=token_id,
-            price=price,
-            size=size,
-            side=_side_to_clob(side),
-            nonce=_resolve_order_nonce(config.signature_type, client_order_id),
-        )
-        order = _request_with_retry(lambda: client.create_order(order_args), submit_policy)
-        body = _serialize_signed_order(order, owner=config.api_key, order_type=order_type, post_only=False)
-        order_path = "/order"
-        headers = _auth_headers(
-            config,
-            method="POST",
-            path=order_path,
-            body=body,
-            idempotency_key=client_order_id,
+        order, resolved_order_type, _client_order_id = _build_order_submission(
+            payload,
+            config=config,
+            client=client,
+            order_args_factory=order_args_factory,
+            order_type=order_type,
+            submit_policy=submit_policy,
+            transport_requester=transport_requester,
         )
         response = _request_with_retry(
-            lambda: transport_requester(
-                "POST",
-                f"{config.clob_base}{order_path}",
-                headers,
-                body,
-                config.timeout_seconds,
-            ),
+            lambda: client.post_order(order, orderType=resolved_order_type, post_only=False),
             submit_policy,
         )
-
-        if isinstance(response, dict):
-            normalized = dict(response)
-        else:
-            normalized = {"raw": response}
-        normalized.setdefault("order_id", _extract_order_id(normalized))
-        return normalized
+        return _normalize_client_response(response)
 
     return _submit
 
 
 def build_polymarket_reconciler(config: PolymarketSubmitterConfig) -> Reconciler:
-    reconcile_policy = RetryPolicy(
-        max_attempts=config.reconcile_max_attempts,
-        backoff_seconds=config.reconcile_backoff_seconds,
-    )
+    reconcile_policy = _build_reconcile_policy(config)
+    legacy_transport_config = _build_legacy_transport_config(config)
 
     if config.requester is not None:
         requester = config.requester
 
         def _reconcile_via_requester(order_id: str) -> dict[str, Any]:
-            normalized_order_id = str(order_id or "").strip()
-            if not normalized_order_id:
-                raise SubmitterRequestError("payload_invalid", retriable=False)
-            path = f"/orders/{normalized_order_id}"
-            headers = _auth_headers(
-                config,
-                method="GET",
-                path=path,
-                body=None,
-                idempotency_key=None,
-            )
-            return _request_with_retry(
-                lambda: requester(
-                    "GET",
-                    f"{config.clob_base}{path}",
-                    headers,
-                    None,
-                    config.timeout_seconds,
-                ),
-                reconcile_policy,
-            )
+            try:
+                return reconcile_order_via_legacy_rest(
+                    legacy_transport_config,
+                    requester,
+                    retry=lambda call: _request_with_retry(call, reconcile_policy),
+                    order_id=order_id,
+                )
+            except LegacyPolymarketTransportError as exc:
+                raise SubmitterRequestError(exc.kind, retriable=False) from exc
 
         return _reconcile_via_requester
 
     client = _build_clob_client(config)
 
     def _reconcile(order_id: str) -> dict[str, Any]:
-        normalized_order_id = str(order_id or "").strip()
-        if not normalized_order_id:
-            raise SubmitterRequestError("payload_invalid", retriable=False)
+        normalized_order_id = _normalize_order_id(order_id)
         response = _request_with_retry(lambda: client.get_order(normalized_order_id), reconcile_policy)
-        if isinstance(response, dict):
-            return response
-        return {"raw": response}
+        return _normalize_client_response(response)
 
     return _reconcile
+
+
+def build_target_polymarket_reconciler(config: PolymarketSubmitterConfig) -> Reconciler:
+    _assert_target_adapter_runtime_ready(config)
+    reconcile_policy = _build_reconcile_policy(config)
+    client = _build_clob_client(config)
+
+    def _reconcile(order_id: str) -> dict[str, Any]:
+        normalized_order_id = _normalize_order_id(order_id)
+        response = _request_with_retry(lambda: client.get_order(normalized_order_id), reconcile_policy)
+        return _normalize_client_response(response)
+
+    return _reconcile
+
+
+def build_target_polymarket_canceler(config: PolymarketSubmitterConfig) -> Canceler:
+    _assert_target_adapter_runtime_ready(config)
+    control_policy = _build_reconcile_policy(config)
+    client = _build_clob_client(config)
+
+    def _cancel(order_id: str) -> dict[str, Any]:
+        normalized_order_id = _normalize_order_id(order_id)
+        response = _request_with_retry(lambda: client.cancel(normalized_order_id), control_policy)
+        return _normalize_client_response(response)
+
+    return _cancel
+
+
+def build_target_polymarket_cancel_all(config: PolymarketSubmitterConfig) -> CancelAller:
+    _assert_target_adapter_runtime_ready(config)
+    control_policy = _build_reconcile_policy(config)
+    client = _build_clob_client(config)
+
+    def _cancel_all() -> dict[str, Any]:
+        response = _request_with_retry(client.cancel_all, control_policy)
+        return _normalize_client_response(response)
+
+    return _cancel_all
+
+
+def build_target_polymarket_heartbeat(config: PolymarketSubmitterConfig) -> HeartbeatSender:
+    _assert_target_adapter_runtime_ready(config)
+    control_policy = _build_reconcile_policy(config)
+    client = _build_clob_client(config)
+
+    def _heartbeat() -> dict[str, Any]:
+        response = _request_with_retry(lambda: client.post_heartbeat(None), control_policy)
+        return _normalize_client_response(response)
+
+    return _heartbeat
+
+
+__all__ = [
+    "CancelAller",
+    "Canceler",
+    "ClobClientLike",
+    "ClientFactory",
+    "HeartbeatSender",
+    "PolymarketSubmitterConfig",
+    "Reconciler",
+    "RetryPolicy",
+    "Submitter",
+    "SubmitterRequestError",
+    "build_polymarket_reconciler",
+    "build_polymarket_submitter",
+    "build_target_polymarket_cancel_all",
+    "build_target_polymarket_canceler",
+    "build_target_polymarket_heartbeat",
+    "build_target_polymarket_reconciler",
+    "build_target_polymarket_submitter",
+]

@@ -317,7 +317,12 @@ class Coordinator:
                     live_decision = LiveOrderDecision(allowed=False, reasons=("direction_uninferred",))
                 else:
                     live_decision = evaluate_live_order(
-                        request=LiveOrderRequest(market_id=market_id, side=trade_side, notional=notional),
+                        request=LiveOrderRequest(
+                            market_id=market_id,
+                            side=trade_side,
+                            notional=notional,
+                            family=str(hypothesis.metadata.get("family", "") or "").strip(),
+                        ),
                         config=self.live_safety_config,
                     )
                 live_decisions.append(live_decision)

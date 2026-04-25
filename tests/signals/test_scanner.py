@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from src.ingest.polymarket_ingestor import IngestReport
 from src.signals.scanner import InefficiencyScanner
 
 
@@ -9,6 +10,128 @@ class DummyIngestor:
 
     def ingest(self, limit: int = 50) -> list[dict]:
         return self.bundles[:limit]
+
+
+class ReportIngestor:
+    def __init__(self, report: IngestReport) -> None:
+        self.report = report
+        self.called_limits: list[int] = []
+
+    def ingest_with_report(self, limit: int = 50) -> IngestReport:
+        self.called_limits.append(limit)
+        return self.report
+
+    def ingest(self, limit: int = 50) -> list[dict]:
+        raise AssertionError("scanner should prefer ingest_with_report when available")
+
+
+class BaseReportIngestor:
+    def ingest_with_report(self, limit: int = 50) -> IngestReport:
+        raise AssertionError("inherited report path should not bypass an ingest override")
+
+    def ingest(self, limit: int = 50) -> list[dict]:
+        raise AssertionError("base ingest should not be called")
+
+
+class IngestOnlyOverride(BaseReportIngestor):
+    def __init__(self, bundles: list[dict]) -> None:
+        self.bundles = bundles
+        self.called_limits: list[int] = []
+
+    def ingest(self, limit: int = 50) -> list[dict]:
+        self.called_limits.append(limit)
+        return self.bundles[:limit]
+
+
+def test_scanner_records_scan_report_from_ingestor_report() -> None:
+    bundles = [
+        {
+            "market": {"id": "m-primary", "outcome_prices": ["0.53", "0.49"], "clob_token_ids": ["tok-primary"]},
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        },
+        {
+            "market": {"id": "m-event", "outcome_prices": ["0.54", "0.48"], "clob_token_ids": ["tok-event"]},
+            "midpoint": 0.51,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.51, 900]], "asks": [[0.52, 100]]},
+            "trades": [{"side": "buy", "price": 0.51, "size": 50}],
+        },
+    ]
+    ingest_report = IngestReport(
+        bundles=bundles,
+        discovery_markets_primary_count=1,
+        discovery_markets_event_count=2,
+        discovery_discovered_total=3,
+        discovery_usable_bundle_total=2,
+        discovery_drop_reason_counts={"no_usable_book": 1},
+        source_by_market_id={"m-primary": "primary", "m-event": "event"},
+        discovery_usable_bundle_target=4,
+        discovery_candidate_budget=12,
+        discovery_candidate_rows_seen=8,
+        discovery_duplicate_market_count=1,
+        discovery_book_probe_attempts=3,
+        discovery_usable_bundle_shortfall=2,
+        discovery_budget_exhausted=True,
+        discovery_exhaustion_reason_counts={"candidate_budget_exhausted": 1},
+    )
+    ingestor = ReportIngestor(report=ingest_report)
+
+    scanner = InefficiencyScanner(ingestor=ingestor)
+    rows = scanner.scan(limit=7)
+
+    assert ingestor.called_limits == [7]
+    assert scanner.last_scan_report is not None
+    assert scanner.last_scan_report.discovery_markets_primary_count == 1
+    assert scanner.last_scan_report.discovery_markets_event_count == 2
+    assert scanner.last_scan_report.discovery_discovered_total == 3
+    assert scanner.last_scan_report.discovery_usable_bundle_total == 2
+    assert scanner.last_scan_report.discovery_drop_reason_counts == {"no_usable_book": 1}
+    assert scanner.last_scan_report.discovery_usable_bundle_target == 4
+    assert scanner.last_scan_report.discovery_candidate_budget == 12
+    assert scanner.last_scan_report.discovery_candidate_rows_seen == 8
+    assert scanner.last_scan_report.discovery_duplicate_market_count == 1
+    assert scanner.last_scan_report.discovery_book_probe_attempts == 3
+    assert scanner.last_scan_report.discovery_usable_bundle_shortfall == 2
+    assert scanner.last_scan_report.discovery_budget_exhausted is True
+    assert scanner.last_scan_report.discovery_exhaustion_reason_counts == {
+        "candidate_budget_exhausted": 1
+    }
+    assert scanner.last_scan_report.scan_family_counts == {
+        family: sum(1 for row in rows if row["family"] == family)
+        for family in sorted({row["family"] for row in rows})
+    }
+    assert scanner.last_scan_report.scan_source_counts == {
+        "event": sum(1 for row in rows if row["market_id"] == "m-event"),
+        "primary": sum(1 for row in rows if row["market_id"] == "m-primary"),
+    }
+
+
+def test_scanner_uses_ingest_override_instead_of_inherited_report_path() -> None:
+    bundles = [
+        {
+            "market": {"id": "m-override", "outcome_prices": ["0.53", "0.49"], "clob_token_ids": ["tok-override"]},
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "oracle_lag_seconds": 180,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.51, 100]]},
+            "trades": [{"side": "buy", "price": 0.50, "size": 50}],
+        }
+    ]
+    ingestor = IngestOnlyOverride(bundles=bundles)
+
+    scanner = InefficiencyScanner(ingestor=ingestor)
+    rows = scanner.scan(limit=1)
+
+    assert ingestor.called_limits == [1]
+    assert rows
+    assert scanner.last_scan_report is not None
+    assert scanner.last_scan_report.discovery_usable_bundle_total == 1
+    assert scanner.last_scan_report.scan_source_counts == {}
 
 
 def test_scanner_builds_hypotheses_from_bundles() -> None:

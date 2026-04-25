@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from src.live.order_manager import OrderManager
+from src.live.polymarket_adapter_protocol import PolymarketAdapterCapabilities
 from src.live.polymarket_executor import (
     ExecutionBurstGuardState,
     ExecutionRequest,
@@ -14,15 +16,17 @@ from src.live.polymarket_submitter import (
     build_polymarket_reconciler,
     build_polymarket_submitter,
 )
+from src.live.runtime_control_plane import RuntimeControlPlane, RuntimeOrderIntent
 
 
-def _request() -> ExecutionRequest:
+def _request(*, limit_price: float | None = 0.5) -> ExecutionRequest:
     return ExecutionRequest(
         market_id="m-safe",
         token_id="token-1",
         side="buy",
         notional=2.0,
         client_order_id="cid-1",
+        limit_price=limit_price,
     )
 
 
@@ -88,6 +92,95 @@ def test_executor_live_canary_requires_credentials_when_not_dry_run() -> None:
     assert result.submitted is False
     assert result.status == "blocked"
     assert "credentials_missing" in result.reasons
+
+
+def test_executor_blocks_resting_order_mode_when_lifecycle_readiness_is_required() -> None:
+    submit_calls = {"n": 0}
+
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            require_resting_order_lifecycle_readiness=True,
+            resting_order_lifecycle_ready=False,
+        ),
+        submitter=_submitter,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("resting_order_mode_unsupported",)
+    assert submit_calls["n"] == 0
+
+
+def test_executor_blocks_when_runtime_control_plane_readiness_is_required_but_missing() -> None:
+    submit_calls = {"n": 0}
+
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            require_runtime_control_plane_readiness=True,
+        ),
+        submitter=_submitter,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("runtime_control_plane_missing",)
+    assert submit_calls["n"] == 0
+
+
+def test_executor_blocks_when_required_runtime_control_plane_has_no_heartbeat_evidence() -> None:
+    submit_calls = {"n": 0}
+
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            require_runtime_control_plane_readiness=True,
+        ),
+        submitter=_submitter,
+        runtime_control_plane=RuntimeControlPlane(),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("runtime_heartbeat_missing",)
+    assert submit_calls["n"] == 0
 
 
 def test_executor_blocks_proxy_wallet_without_explicit_funder() -> None:
@@ -195,6 +288,40 @@ def test_executor_passes_limit_price_to_submitter_payload() -> None:
 
     assert result.submitted is True
     assert called_payload["limit_price"] == pytest.approx(0.42)
+
+
+def test_executor_treats_limit_price_required_as_pre_submit_block() -> None:
+    guard = ExecutionBurstGuardState()
+    called_payload = {}
+
+    def _submitter(payload: dict[str, object]) -> dict[str, object]:
+        called_payload.update(payload)
+        raise SubmitterRequestError(kind="limit_price_required", retriable=False)
+
+    result = execute_live_order(
+        _request(limit_price=None),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submitter,
+        guard_state=guard,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("limit_price_required",)
+    assert "limit_price" not in called_payload
+    assert guard.error_streak == 0
+    assert guard.submit_error_streak == 0
+    assert guard.reconcile_error_streak == 0
+    assert guard.tripped is False
 
 
 def test_executor_blocks_missing_token_id_in_live_canary() -> None:
@@ -343,19 +470,39 @@ def test_executor_live_canary_requires_l1_signer_key_when_not_dry_run() -> None:
     assert result.reasons == ("credentials_missing",)
 
 
-def test_executor_uses_default_submitter_builder_when_not_injected(monkeypatch) -> None:
-    called = {"build": 0, "submit": 0}
+def test_executor_uses_adapter_factory_when_submitter_and_reconciler_are_not_injected(monkeypatch) -> None:
+    called = {"factory": 0, "submit": 0, "reconcile": 0}
 
-    def _fake_build_submitter(config):
-        called["build"] += 1
+    class _FakeAdapter:
+        @property
+        def capabilities(self) -> PolymarketAdapterCapabilities:
+            return PolymarketAdapterCapabilities(submit=True, reconcile=True)
 
-        def _submit(payload: dict[str, object]) -> dict[str, object]:
+        def submit(self, payload: dict[str, object]) -> dict[str, object]:
             called["submit"] += 1
-            return {"order_id": "ord-from-builder"}
+            return {"order_id": "ord-from-adapter"}
 
-        return _submit
+        def reconcile(self, order_id: str) -> dict[str, object]:
+            called["reconcile"] += 1
+            assert order_id == "ord-from-adapter"
+            return {"status": "open"}
 
-    monkeypatch.setattr("src.live.polymarket_executor.build_polymarket_submitter", _fake_build_submitter)
+        def cancel(self, order_id: str) -> dict[str, object]:
+            raise AssertionError("unexpected cancel")
+
+        def cancel_all(self) -> dict[str, object]:
+            raise AssertionError("unexpected cancel_all")
+
+        def heartbeat(self) -> dict[str, object]:
+            raise AssertionError("unexpected heartbeat")
+
+    def _fake_build_adapter(config, *, adapter_kind: str = "legacy"):
+        called["factory"] += 1
+        assert config.address == "0x1111111111111111111111111111111111111111"
+        assert adapter_kind == "legacy"
+        return _FakeAdapter()
+
+    monkeypatch.setattr("src.live.polymarket_executor.build_polymarket_adapter", _fake_build_adapter)
 
     result = execute_live_order(
         _request(),
@@ -365,8 +512,86 @@ def test_executor_uses_default_submitter_builder_when_not_injected(monkeypatch) 
 
     assert result.submitted is True
     assert result.status == "submitted"
-    assert result.order_id == "ord-from-builder"
-    assert called == {"build": 1, "submit": 1}
+    assert result.order_id == "ord-from-adapter"
+    assert result.reconciliation_status == "open"
+    assert called == {"factory": 1, "submit": 1, "reconcile": 1}
+
+
+def test_executor_blocks_target_adapter_when_default_live_path_is_not_ready() -> None:
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            adapter_kind="target",
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("target_adapter_runtime_not_ready",)
+
+
+def test_executor_wraps_submitter_overrides_behind_legacy_adapter(monkeypatch) -> None:
+    called = {"legacy_builder": 0, "submit": 0, "reconcile": 0}
+
+    class _FakeAdapter:
+        @property
+        def capabilities(self) -> PolymarketAdapterCapabilities:
+            return PolymarketAdapterCapabilities(submit=True, reconcile=True)
+
+        def submit(self, payload: dict[str, object]) -> dict[str, object]:
+            called["submit"] += 1
+            assert payload["client_order_id"] == "cid-1"
+            return {"order_id": "ord-legacy-override"}
+
+        def reconcile(self, order_id: str) -> dict[str, object]:
+            called["reconcile"] += 1
+            assert order_id == "ord-legacy-override"
+            return {"status": "matched"}
+
+        def cancel(self, order_id: str) -> dict[str, object]:
+            raise AssertionError("unexpected cancel")
+
+        def cancel_all(self) -> dict[str, object]:
+            raise AssertionError("unexpected cancel_all")
+
+        def heartbeat(self) -> dict[str, object]:
+            raise AssertionError("unexpected heartbeat")
+
+    def _fake_build_legacy_adapter(config, *, submitter=None, reconciler=None):
+        called["legacy_builder"] += 1
+        assert submitter is not None
+        assert reconciler is None
+        return _FakeAdapter()
+
+    monkeypatch.setattr("src.live.polymarket_executor.build_legacy_polymarket_adapter", _fake_build_legacy_adapter)
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=lambda payload: {"order_id": "should-not-be-called-directly"},
+    )
+
+    assert result.submitted is True
+    assert result.order_id == "ord-legacy-override"
+    assert result.reconciliation_status == "matched"
+    assert called == {"legacy_builder": 1, "submit": 1, "reconcile": 1}
 
 
 def test_executor_reconciles_submitted_order_status() -> None:
@@ -389,6 +614,235 @@ def test_executor_reconciles_submitted_order_status() -> None:
     assert result.status == "submitted"
     assert result.order_id == "ord-123"
     assert result.reconciliation_status == "open"
+
+
+
+def test_executor_records_submit_and_reconcile_transitions_in_order_manager() -> None:
+    manager = OrderManager()
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        assert payload["client_order_id"] == "cid-1"
+        return {"order_id": "ord-managed"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        assert order_id == "ord-managed"
+        return {"status": "open"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+        order_manager=manager,
+    )
+
+    tracked = manager.get("ord-managed")
+
+    assert result.submitted is True
+    assert result.order_id == "ord-managed"
+    assert tracked is not None
+    assert tracked.client_order_id == "cid-1"
+    assert tracked.lifecycle_state == "open"
+    assert tracked.terminal is False
+    assert manager.active_order_ids() == ("ord-managed",)
+
+
+def test_executor_blocks_runtime_control_plane_equivalent_order_before_submit() -> None:
+    control_plane = RuntimeControlPlane()
+    control_plane.record_submitted(
+        "ord-existing",
+        intent=RuntimeOrderIntent(
+            market_id="m-safe",
+            token_id="token-1",
+            side="buy",
+            limit_price=0.5,
+            client_order_id="cid-existing",
+        ),
+        notional=2.0,
+        adapter_kind="target",
+    )
+    submit_calls = {"n": 0}
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        _request(limit_price=0.5),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        runtime_control_plane=control_plane,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("equivalent_open_order_active",)
+    assert submit_calls["n"] == 0
+
+
+def test_executor_records_successful_submit_and_reconcile_through_runtime_control_plane() -> None:
+    control_plane = RuntimeControlPlane()
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-runtime"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        assert order_id == "ord-runtime"
+        return {"status": "open"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+        runtime_control_plane=control_plane,
+    )
+
+    managed = control_plane.order_manager.get("ord-runtime")
+    snapshot = control_plane.order_state_machine.get("ord-runtime")
+
+    assert result.submitted is True
+    assert result.order_id == "ord-runtime"
+    assert result.reconciliation_status == "open"
+    assert managed.lifecycle_state == "open"
+    assert snapshot.state == "open"
+
+
+def test_executor_returns_controlled_result_when_runtime_control_reconcile_fails_after_submit() -> None:
+    control_plane = RuntimeControlPlane()
+    guard_state = ExecutionBurstGuardState()
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-runtime-fail"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        assert order_id == "ord-runtime-fail"
+        return {"status": "mystery_live_status"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+        runtime_control_plane=control_plane,
+        guard_state=guard_state,
+    )
+
+    managed = control_plane.order_manager.get("ord-runtime-fail")
+
+    assert result.submitted is True
+    assert result.status == "submitted"
+    assert result.order_id == "ord-runtime-fail"
+    assert result.reconciliation_status == "mystery_live_status"
+    assert result.reasons == ("runtime_control_plane_reconcile_error",)
+    assert managed.lifecycle_state == "submitted"
+    assert guard_state.reconcile_error_streak == 1
+
+
+def test_executor_does_not_double_register_when_order_manager_matches_runtime_control_plane() -> None:
+    control_plane = RuntimeControlPlane()
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-shared"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        return {"status": "open"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+        order_manager=control_plane.order_manager,
+        runtime_control_plane=control_plane,
+    )
+
+    assert result.submitted is True
+    assert control_plane.order_manager.active_order_ids() == ("ord-shared",)
+
+
+
+def test_executor_keeps_submitted_order_tracked_when_reconcile_errors() -> None:
+    manager = OrderManager()
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-err"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+        order_manager=manager,
+    )
+
+    tracked = manager.get("ord-err")
+
+    assert result.submitted is True
+    assert result.order_id == "ord-err"
+    assert result.reconciliation_status is None
+    assert tracked is not None
+    assert tracked.lifecycle_state == "submitted"
+    assert tracked.terminal is False
+    assert manager.active_order_ids() == ("ord-err",)
+
 
 
 def test_build_polymarket_submitter_sets_idempotency_header() -> None:
@@ -423,6 +877,7 @@ def test_build_polymarket_submitter_sets_idempotency_header() -> None:
             "side": "buy",
             "notional": 2.0,
             "client_order_id": "cid-xyz",
+            "limit_price": 0.5,
         }
     )
 
@@ -494,6 +949,7 @@ def test_build_polymarket_submitter_retries_transient_failures() -> None:
         "side": "buy",
         "notional": 2.0,
         "client_order_id": "cid-retry",
+        "limit_price": 0.5,
     }
     response = submitter(payload)
 
@@ -530,6 +986,7 @@ def test_build_polymarket_submitter_adds_signature_headers() -> None:
             "side": "buy",
             "notional": 2.0,
             "client_order_id": "cid-sign",
+            "limit_price": 0.5,
         }
     )
 
@@ -613,6 +1070,7 @@ def test_submitter_uses_separate_retry_policies_for_submit_and_reconcile() -> No
             "side": "buy",
             "notional": 2.0,
             "client_order_id": "cid-split",
+            "limit_price": 0.5,
         }
     )
     reconcile_resp = reconciler("ord-ok")

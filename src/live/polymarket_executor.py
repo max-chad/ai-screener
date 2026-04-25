@@ -5,12 +5,11 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
-from src.live.polymarket_submitter import (
-    PolymarketSubmitterConfig,
-    SubmitterRequestError,
-    build_polymarket_reconciler,
-    build_polymarket_submitter,
-)
+from src.live.order_manager import OrderManager
+from src.live.polymarket_adapter_factory import PolymarketAdapterKind, build_polymarket_adapter
+from src.live.polymarket_legacy_adapter import build_legacy_polymarket_adapter
+from src.live.polymarket_submitter import PolymarketSubmitterConfig, SubmitterRequestError
+from src.live.runtime_control_plane import RuntimeControlPlane, RuntimeOrderIntent
 
 ExecutionMode = Literal["paper", "live_canary"]
 Submitter = Callable[[dict[str, Any]], dict[str, Any]]
@@ -24,12 +23,15 @@ _PRE_SUBMIT_BLOCK_KINDS = {
     "balance_unavailable",
     "payload_invalid",
     "price_unavailable",
+    "limit_price_required",
     "market_token_unverified",
     "token_market_mismatch",
     "credentials_missing",
     "l1_private_key_missing",
     "signer_address_mismatch",
     "client_dependency_missing",
+    "resting_order_mode_unsupported",
+    "target_adapter_runtime_not_ready",
 }
 
 
@@ -38,6 +40,11 @@ class PolymarketExecutionConfig:
     enabled: bool = False
     mode: ExecutionMode = "paper"
     dry_run: bool = True
+    require_resting_order_lifecycle_readiness: bool = False
+    resting_order_lifecycle_ready: bool = False
+    require_runtime_control_plane_readiness: bool = False
+    adapter_kind: PolymarketAdapterKind = "legacy"
+    enable_target_adapter_runtime: bool = False
     api_key: str = ""
     private_key: str = ""
     passphrase: str = ""
@@ -52,6 +59,7 @@ class PolymarketExecutionConfig:
     reconcile_max_attempts: int = 3
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
+    fallback_taker_fee_bps: float = 4.0
 
 
 @dataclass(slots=True)
@@ -71,6 +79,7 @@ class ExecutionRequest:
     notional: float
     client_order_id: str
     limit_price: float | None = None
+    taker_base_fee: float | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -133,6 +142,36 @@ def _normalize_side(raw_side: Any) -> str:
     return side
 
 
+def _build_submitter_config(config: PolymarketExecutionConfig) -> PolymarketSubmitterConfig:
+    return PolymarketSubmitterConfig(
+        api_key=config.api_key,
+        private_key=config.private_key,
+        passphrase=config.passphrase,
+        address=config.address,
+        funder_address=config.funder_address,
+        l1_private_key=config.l1_private_key,
+        chain_id=max(1, int(config.chain_id)),
+        signature_type=max(0, int(config.signature_type)),
+        submit_max_attempts=max(1, int(config.submit_max_attempts)),
+        reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
+        submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
+        reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
+        require_resting_order_lifecycle_readiness=config.require_resting_order_lifecycle_readiness,
+        resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
+        enable_target_adapter_runtime=config.enable_target_adapter_runtime,
+        fallback_taker_fee_bps=max(0.0, float(config.fallback_taker_fee_bps)),
+    )
+
+
+def _adapter_unsupported_reasons(adapter_kind: PolymarketAdapterKind, *, submit: bool, reconcile: bool) -> tuple[str, ...]:
+    reasons: list[str] = []
+    if not submit:
+        reasons.append(f"{adapter_kind}_adapter_submit_unsupported")
+    if not reconcile:
+        reasons.append(f"{adapter_kind}_adapter_reconcile_unsupported")
+    return tuple(reasons)
+
+
 def execute_live_order(
     request: ExecutionRequest,
     *,
@@ -140,6 +179,8 @@ def execute_live_order(
     submitter: Submitter | None = None,
     reconciler: Reconciler | None = None,
     balance_checker: BalanceChecker | None = None,
+    order_manager: OrderManager | None = None,
+    runtime_control_plane: RuntimeControlPlane | None = None,
     guard_state: ExecutionBurstGuardState | None = None,
     now_ts: float | None = None,
     force_block: bool = False,
@@ -184,10 +225,19 @@ def execute_live_order(
 
     if config.dry_run:
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+    if config.require_resting_order_lifecycle_readiness and not config.resting_order_lifecycle_ready:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("resting_order_mode_unsupported",))
 
     side = _normalize_side(request.side)
     if not side:
         return ExecutionResult(submitted=False, status="blocked", reasons=("trade_side_invalid",))
+
+    if config.require_runtime_control_plane_readiness:
+        if runtime_control_plane is None:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
+        runtime_readiness_reasons = runtime_control_plane.readiness_blockers(now_ts=ts)
+        if runtime_readiness_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=runtime_readiness_reasons)
 
     if (
         not config.api_key
@@ -207,20 +257,20 @@ def execute_live_order(
         if normalized_funder == normalized_signer:
             return ExecutionResult(submitted=False, status="blocked", reasons=("funder_matches_signer",))
 
-    submitter_config = PolymarketSubmitterConfig(
-        api_key=config.api_key,
-        private_key=config.private_key,
-        passphrase=config.passphrase,
-        address=config.address,
-        funder_address=config.funder_address,
-        l1_private_key=config.l1_private_key,
-        chain_id=max(1, int(config.chain_id)),
-        signature_type=max(0, int(config.signature_type)),
-        submit_max_attempts=max(1, int(config.submit_max_attempts)),
-        reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
-        submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
-        reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
-    )
+    runtime_intent: RuntimeOrderIntent | None = None
+    if runtime_control_plane is not None:
+        runtime_intent = RuntimeOrderIntent(
+            market_id=request.market_id,
+            token_id=token_id,
+            side=side,
+            limit_price=request.limit_price,
+            client_order_id=request.client_order_id,
+        )
+        runtime_decision = runtime_control_plane.evaluate_submit(runtime_intent, now_ts=ts)
+        if not runtime_decision.allowed:
+            return ExecutionResult(submitted=False, status="blocked", reasons=runtime_decision.reasons)
+
+    submitter_config = _build_submitter_config(config)
 
     try:
         inventory_reasons = tuple(balance_checker(request)) if balance_checker is not None else ()
@@ -233,7 +283,26 @@ def execute_live_order(
     if inventory_reasons:
         return ExecutionResult(submitted=False, status="blocked", reasons=inventory_reasons)
 
-    active_submitter = submitter or build_polymarket_submitter(submitter_config)
+    active_submitter = submitter
+    active_reconciler = reconciler
+    if active_submitter is None and active_reconciler is None:
+        adapter = build_polymarket_adapter(submitter_config, adapter_kind=config.adapter_kind)
+        unsupported_reasons = _adapter_unsupported_reasons(
+            config.adapter_kind,
+            submit=adapter.capabilities.submit,
+            reconcile=adapter.capabilities.reconcile,
+        )
+        if unsupported_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=unsupported_reasons)
+    else:
+        adapter = build_legacy_polymarket_adapter(
+            submitter_config,
+            submitter=active_submitter,
+            reconciler=active_reconciler,
+        )
+
+    active_submitter = adapter.submit
+    active_reconciler = adapter.reconcile
 
     payload = {
         "market_id": request.market_id,
@@ -244,6 +313,8 @@ def execute_live_order(
     }
     if request.limit_price is not None:
         payload["limit_price"] = request.limit_price
+    if request.taker_base_fee is not None and math.isfinite(request.taker_base_fee) and request.taker_base_fee >= 0.0:
+        payload["taker_base_fee"] = request.taker_base_fee
     try:
         response = active_submitter(payload)
     except Exception as exc:
@@ -269,8 +340,46 @@ def execute_live_order(
         )
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
+    if runtime_control_plane is not None and runtime_intent is not None:
+        try:
+            runtime_control_plane.record_submitted(
+                order_id,
+                intent=runtime_intent,
+                notional=request.notional,
+                adapter_kind=config.adapter_kind,
+                observed_at=ts,
+            )
+        except Exception:
+            _guard_register(
+                guard_state,
+                outcome="reconcile_error",
+                limit=config.error_burst_limit,
+                now_ts=ts,
+                cooldown_seconds=config.error_cooldown_seconds,
+            )
+            return ExecutionResult(
+                submitted=True,
+                status="submitted",
+                reasons=("runtime_control_plane_record_error",),
+                order_id=order_id,
+                reconciliation_status=None,
+            )
+
+    if order_manager is not None and (
+        runtime_control_plane is None or order_manager is not runtime_control_plane.order_manager
+    ):
+        order_manager.register_submitted(
+            order_id,
+            market_id=request.market_id,
+            token_id=token_id,
+            side=side,
+            client_order_id=request.client_order_id,
+            limit_price=request.limit_price,
+            notional=request.notional,
+            adapter_kind=config.adapter_kind,
+        )
+
     try:
-        active_reconciler = reconciler or build_polymarket_reconciler(submitter_config)
         reconcile_payload = active_reconciler(order_id)
     except Exception as exc:
         _guard_register(
@@ -307,6 +416,32 @@ def execute_live_order(
             order_id=order_id,
             reconciliation_status=None,
         )
+
+    if runtime_control_plane is not None and isinstance(reconcile_payload, dict):
+        try:
+            runtime_control_plane.apply_reconcile(order_id, reconcile_payload, observed_at=ts)
+        except Exception:
+            _guard_register(
+                guard_state,
+                outcome="reconcile_error",
+                limit=config.error_burst_limit,
+                now_ts=ts,
+                cooldown_seconds=config.error_cooldown_seconds,
+            )
+            return ExecutionResult(
+                submitted=True,
+                status="submitted",
+                reasons=("runtime_control_plane_reconcile_error",),
+                order_id=order_id,
+                reconciliation_status=reconciliation_status,
+            )
+
+    if (
+        order_manager is not None
+        and isinstance(reconcile_payload, dict)
+        and (runtime_control_plane is None or order_manager is not runtime_control_plane.order_manager)
+    ):
+        order_manager.apply_reconcile(order_id, reconcile_payload)
 
     _guard_register(
         guard_state,

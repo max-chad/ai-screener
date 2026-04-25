@@ -1,15 +1,46 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 from types import SimpleNamespace
 
 import pytest
 
 from src.agents.discovery_agent import Hypothesis
+from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
-from src.run_cycle import _FAMILY_CONFIDENCE, CycleRunnerConfig, _build_hypotheses, _safe_float, apply_cli_overrides, load_config_from_env, run_single_cycle
+from src.run_cycle import (
+    _FAMILY_CONFIDENCE,
+    CycleRunnerConfig,
+    _build_candidate_evidence,
+    _build_hypotheses,
+    _candidate_evidence_key,
+    _candidate_evidence_strings,
+    _safe_float,
+    apply_cli_overrides,
+    load_config_from_env,
+    run_single_cycle,
+)
+from src.signals.scanner import ScanReport
+
+
+def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() -> None:
+    assert _candidate_evidence_strings({"zeta", "alpha", "alpha"}) == ["alpha", "zeta"]
+
+    key = _candidate_evidence_key(
+        family="spread|family",
+        market_id="m=unsafe|id",
+        token_id="tok/yes",
+        trade_side="buy",
+        hypothesis_id="h?1",
+    )
+
+    assert key == (
+        "v1|family=spread%7Cfamily|market_id=m%3Dunsafe%7Cid|"
+        "token_id=tok%2Fyes|trade_side=buy|hypothesis_id=h%3F1"
+    )
 
 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
@@ -47,6 +78,7 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
             "liquidity_score": 0.55,
             "volume": 4321,
             "rules_hash": "abc123",
+            "market_snapshot_ts": "2026-04-22T08:10:00Z",
             "rules_snapshot_ts": "2026-04-22T08:11:00Z",
             "source_type": "official",
             "clarification_seen": True,
@@ -65,11 +97,74 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["liquidity_score"] == "0.55"
     assert built[0].metadata["volume"] == "4321"
     assert built[0].metadata["rules_hash"] == "abc123"
+    assert built[0].metadata["market_snapshot_ts"] == "2026-04-22T08:10:00Z"
     assert built[0].metadata["rules_snapshot_ts"] == "2026-04-22T08:11:00Z"
     assert built[0].metadata["source_type"] == "official"
     assert built[0].metadata["clarification_seen"] == "true"
     assert built[0].metadata["revised_data_sensitive"] == "false"
     assert built[0].metadata["late_resolution_source_exposure"] == "true"
+
+
+def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnostics() -> None:
+    hypothesis = Hypothesis(
+        hypothesis_id="h-ev",
+        title="EV candidate",
+        rationale="exercise EV diagnostics",
+        confidence=0.91,
+        metadata={
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-ev",
+            "token_id": "tok-ev",
+            "trade_side": "buy",
+            "reference_price": "0.45",
+            "model_probability": "0.52",
+            "taker_base_fee": "8",
+            "spread_bps": "4",
+            "source_type": "markets",
+        },
+    )
+    trace = SimpleNamespace(
+        hypothesis_id="h-ev",
+        market_id="m-ev",
+        governance_decision="promote",
+        validation_decision="accept",
+        validation_reason="score_met_promote_threshold",
+        governance_reasons=("score_met_promote_threshold",),
+        promotion_block_reasons=(),
+        validation_overlay_reasons=(),
+        shadow_promotion_eligible=True,
+        shadow_evidence_required=False,
+        forecast_shadow_tier="accepted",
+        base_validation_score=0.9,
+        validation_score=0.9,
+        adjusted_validation_score=0.9,
+        semantic_penalty=0.0,
+        forecast_penalty=0.0,
+        confidence_multiplier=1.0,
+        drift_score=0.0,
+        drift_reasons=(),
+        regime_state="normal",
+        live_allowed=False,
+        live_reasons=(),
+    )
+    record = SimpleNamespace(proposed=[hypothesis], decision_traces=[trace])
+
+    evidence = _build_candidate_evidence(record)
+
+    assert len(evidence) == 1
+    row = evidence[0]
+    assert row["decision"] == "promote"
+    assert row["expected_value_diagnostics"]["advisory_only"] is True
+    assert row["expected_value_diagnostics"]["probability_ev_available"] is True
+    assert row["expected_value_diagnostics"]["price_source"] == "reference_price"
+    assert row["expected_value_diagnostics"]["probability_source"] == "model_probability"
+    assert row["expected_value_diagnostics"]["fee_bps"] == 4.4
+    assert row["expected_value_diagnostics"]["fee_cost_bps"] == 1.98
+    assert row["expected_value_diagnostics"]["spread_cost_bps"] == 2.0
+    assert row["expected_value_diagnostics"]["spread_cost_probability_bps"] == 0.9
+    assert row["expected_value_diagnostics"]["execution_cost_bps"] == 2.88
+    assert row["expected_value_diagnostics"]["net_ev_bps"] == 697.12
+    assert row["expected_value_diagnostics"]["positive_after_cost"] is True
 
 
 def test_build_hypotheses_propagates_claim_graph_metadata_from_scan_rows() -> None:
@@ -309,12 +404,56 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert summary["guard_reconcile_error_streak"] == 0
     assert "execution_reason_counts" in summary
     assert "live_block_reason_counts" in summary
+    assert summary["discovery_markets_primary_count"] == 0
+    assert summary["discovery_markets_event_count"] == 0
+    assert summary["discovery_discovered_total"] == 0
+    assert summary["discovery_usable_bundle_total"] == 0
+    assert summary["discovery_drop_reason_counts"] == {}
+    assert summary["discovery_usable_bundle_target"] == 0
+    assert summary["discovery_candidate_budget"] == 0
+    assert summary["discovery_candidate_rows_seen"] == 0
+    assert summary["discovery_duplicate_market_count"] == 0
+    assert summary["discovery_book_probe_attempts"] == 0
+    assert summary["discovery_usable_bundle_shortfall"] == 0
+    assert summary["discovery_budget_exhausted"] is False
+    assert summary["discovery_exhaustion_reason_counts"] == {}
+    assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
+    assert summary["scan_source_counts"] == {}
+    assert summary["shadow_counterfactual_current_promotes"] == summary["promoted"]
+    assert summary["shadow_counterfactual_no_global_gate_promotes"] == summary["promoted"]
+    assert summary["shadow_counterfactual_recovered_promotions"] == 0
+    assert summary["shadow_counterfactual_recovered_family_counts"] == {}
+    assert summary["shadow_counterfactual_still_blocked_reason_counts"] == {}
 
     artifact_path = config.artifacts_dir / "cycle-42.json"
     assert artifact_path.exists()
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["cycle_id"] == 42
     assert "regime_state" in payload
+    assert payload["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
+    assert payload["scan_source_counts"] == {}
+    assert payload["shadow_counterfactual_current_promotes"] == summary["shadow_counterfactual_current_promotes"]
+    assert payload["shadow_counterfactual_no_global_gate_promotes"] == summary["shadow_counterfactual_no_global_gate_promotes"]
+    assert payload["shadow_counterfactual_recovered_promotions"] == 0
+    assert payload["shadow_counterfactual_recovered_family_counts"] == {}
+    assert payload["shadow_counterfactual_still_blocked_reason_counts"] == {}
+    assert payload["candidate_evidence_version"] == 1
+    assert payload["candidate_evidence_available"] is True
+    assert payload["candidate_evidence_count"] == payload["decision_traces"] == 1
+    assert payload["candidate_evidence_truncated"] is False
+    assert len(payload["candidate_evidence"]) == 1
+    candidate = payload["candidate_evidence"][0]
+    assert candidate["hypothesis_id"] == "spread-mr:m-safe"
+    assert candidate["candidate_key_stable"] is True
+    assert candidate["market_id"] == "m-safe"
+    assert candidate["family"] == "spread_dislocation_mean_reversion"
+    assert candidate["source_type"] == "official"
+    assert candidate["decision"] == candidate["governance_decision"]
+    assert candidate["validation_reason"]
+    assert isinstance(candidate["candidate_key"], str) and "market_id=m-safe" in candidate["candidate_key"]
+    assert isinstance(candidate["promotion_block_reasons"], list)
+    assert isinstance(candidate["validation_overlay_reasons"], list)
+    assert isinstance(candidate["degradation_reasons"], list)
 
     journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=42)
     assert len(journal_rows) == 1
@@ -324,6 +463,81 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert journal_rows[0].clarification_seen is True
     assert journal_rows[0].revised_data_sensitive is False
     assert journal_rows[0].late_resolution_source_exposure is True
+
+
+def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_scan_report = ScanReport(
+            discovery_markets_primary_count=1,
+            discovery_markets_event_count=2,
+            discovery_discovered_total=3,
+            discovery_usable_bundle_total=2,
+            discovery_drop_reason_counts={"no_usable_book": 1},
+            discovery_usable_bundle_target=5,
+            discovery_candidate_budget=15,
+            discovery_candidate_rows_seen=9,
+            discovery_duplicate_market_count=1,
+            discovery_book_probe_attempts=4,
+            discovery_usable_bundle_shortfall=3,
+            discovery_budget_exhausted=True,
+            discovery_exhaustion_reason_counts={"candidate_budget_exhausted": 1},
+            scan_family_counts={"spread_dislocation_mean_reversion": 2},
+            scan_source_counts={"primary": 1, "event": 1},
+        )
+        return [
+            {
+                "id": "spread-mr:m-primary",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-primary",
+                "token_id": "tok-primary",
+                "rule": [],
+            },
+            {
+                "id": "spread-mr:m-event",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-event",
+                "token_id": "tok-event",
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=43,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["discovery_markets_primary_count"] == 1
+    assert summary["discovery_markets_event_count"] == 2
+    assert summary["discovery_discovered_total"] == 3
+    assert summary["discovery_usable_bundle_total"] == 2
+    assert summary["discovery_drop_reason_counts"] == {"no_usable_book": 1}
+    assert summary["discovery_usable_bundle_target"] == 5
+    assert summary["discovery_candidate_budget"] == 15
+    assert summary["discovery_candidate_rows_seen"] == 9
+    assert summary["discovery_duplicate_market_count"] == 1
+    assert summary["discovery_book_probe_attempts"] == 4
+    assert summary["discovery_usable_bundle_shortfall"] == 3
+    assert summary["discovery_budget_exhausted"] is True
+    assert summary["discovery_exhaustion_reason_counts"] == {"candidate_budget_exhausted": 1}
+    assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
+    assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
+
+    artifact_path = config.artifacts_dir / "cycle-43.json"
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["discovery_markets_primary_count"] == 1
+    assert payload["discovery_usable_bundle_target"] == 5
+    assert payload["discovery_candidate_budget"] == 15
+    assert payload["discovery_budget_exhausted"] is True
+    assert payload["discovery_exhaustion_reason_counts"] == {"candidate_budget_exhausted": 1}
+    assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 
 def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypatch) -> None:
@@ -457,6 +671,21 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         ("positive_family", "2", 3),
     }
     assert all(card["dominance_warning"] == "dominant_market_within_segment" for card in summary["forecast_scorecards"])
+    assert all(card["forecast_calibration"]["advisory_only"] is True for card in summary["forecast_scorecards"])
+    assert all(card["forecast_calibration"]["not_for_runtime_policy"] is True for card in summary["forecast_scorecards"])
+    assert {card["forecast_calibration"]["family_horizon_calibration_label"] for card in summary["forecast_scorecards"]}
+    assert summary["forecast_scorecard_calibration_report"]["advisory_only"] is True
+    assert summary["forecast_scorecard_calibration_report"]["not_for_runtime_policy"] is True
+    assert isinstance(summary["forecast_scorecard_calibration_report"]["label_counts"], dict)
+    assert set(summary["forecast_scorecard_alpha_positive_segments"]).issubset(
+        {f"{card['family']}@{card['horizon']}" for card in summary["forecast_scorecards"]}
+    )
+    assert set(summary["forecast_scorecard_harmful_segments"]).issubset(
+        {f"{card['family']}@{card['horizon']}" for card in summary["forecast_scorecards"]}
+    )
+    assert set(summary["forecast_scorecard_insufficient_recent_segments"]).issubset(
+        {f"{card['family']}@{card['horizon']}" for card in summary["forecast_scorecards"]}
+    )
     assert summary["forecast_scorecard_market_rollup_segments"] == [
         f"{card['family']}@{card['horizon']}"
         for card in summary["forecast_scorecards"]
@@ -966,6 +1195,349 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert payload["forecast_eval_by_horizon"]["1"]["accepted"] is False
 
 
+def _shadow_leaderboard_row(
+    family: str,
+    *,
+    tier: str = "robust",
+    robust: bool = True,
+    mean_brier_improvement: float = 0.04,
+    mean_hybrid_net_pnl_bps: float = 12.0,
+) -> ForecastFamilyLeaderboardRow:
+    return ForecastFamilyLeaderboardRow(
+        family=family,
+        leaderboard_tier=tier,
+        robust_across_horizons=robust,
+        accepted_horizon_share=1.0 if robust else 0.0,
+        recent_support_horizon_share=1.0,
+        future_journal_support_horizon_share=1.0,
+        warning_signal_count=0,
+        warning_reasons=(),
+        mean_brier_improvement=mean_brier_improvement,
+        mean_hybrid_net_pnl_bps=mean_hybrid_net_pnl_bps,
+    )
+
+
+def _shadow_scorecard_summary(*rows: ForecastFamilyLeaderboardRow) -> ForecastScorecardSummary:
+    robust_families = tuple(sorted(row.family for row in rows if row.leaderboard_tier == "robust"))
+    return ForecastScorecardSummary(
+        scorecards=(),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=tuple(rows),
+        accepted_segment_keys=(),
+        rejected_segment_keys=(),
+        robust_families=robust_families,
+        top_robust_families=robust_families,
+    )
+
+
+def test_run_single_cycle_exports_shadow_counterfactual_recovered_global_gate_promotions(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "global-blocked", "family": "robust_family", "market_id": "m-robust", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="global-blocked",
+                title="robust family behind global shadow gate",
+                rationale="actual policy should monitor, counterfactual should recover",
+                confidence=0.91,
+                metadata={
+                    "market_id": "m-robust",
+                    "token_id": "tok-robust",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "robust_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.86",
+                    "semantic_risk_score": "0.08",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle.build_forecast_scorecards",
+        lambda *args, **kwargs: _shadow_scorecard_summary(_shadow_leaderboard_row("robust_family")),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=103,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-robust",),
+        feedback_min_samples=1,
+        promote_threshold=0.8,
+        monitor_threshold=0.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["promoted"] == 0
+    assert summary["monitored"] == 1
+    assert summary["runtime_shadow_promotion_block_reason_counts"] == {"forecast_global_shadow_not_accepted": 1}
+    assert summary["shadow_counterfactual_current_promotes"] == 0
+    assert summary["shadow_counterfactual_no_global_gate_promotes"] == 1
+    assert summary["shadow_counterfactual_recovered_promotions"] == 1
+    assert summary["shadow_counterfactual_recovered_family_counts"] == {"robust_family": 1}
+    assert summary["shadow_counterfactual_still_blocked_reason_counts"] == {}
+
+    artifact_path = config.artifacts_dir / "cycle-103.json"
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["promoted"] == 0
+    assert payload["shadow_counterfactual_current_promotes"] == summary["shadow_counterfactual_current_promotes"]
+    assert payload["shadow_counterfactual_no_global_gate_promotes"] == summary["shadow_counterfactual_no_global_gate_promotes"]
+    assert payload["shadow_counterfactual_recovered_promotions"] == summary["shadow_counterfactual_recovered_promotions"]
+    assert payload["shadow_counterfactual_recovered_family_counts"] == summary["shadow_counterfactual_recovered_family_counts"]
+    assert (
+        payload["shadow_counterfactual_still_blocked_reason_counts"]
+        == summary["shadow_counterfactual_still_blocked_reason_counts"]
+    )
+
+
+def test_run_single_cycle_uses_calibrated_threshold_for_shadow_counterfactuals(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path / "storage")
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(1, "h1", "m1", "promote", "ok", 0.9, 0.9, "ok", True),
+            DecisionJournalEntry(2, "h2", "m1", "promote", "ok", 0.9, 0.9, "ok", True),
+            DecisionJournalEntry(3, "h3", "m2", "promote", "ok", 0.9, 0.9, "ok", True),
+            DecisionJournalEntry(4, "h4", "m2", "promote", "ok", 0.9, 0.9, "ok", True),
+            DecisionJournalEntry(5, "h5", "m3", "monitor", "ok", 0.7, 0.7, "ok", False),
+        ]
+    )
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "calibrated-global-blocked", "family": "robust_family", "market_id": "m-cal", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="calibrated-global-blocked",
+                title="calibrated threshold keeps sub-threshold shadow candidate monitored",
+                rationale="counterfactual recovery must use the same calibrated threshold as validation",
+                confidence=0.82,
+                metadata={
+                    "market_id": "m-cal",
+                    "token_id": "tok-cal",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "robust_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.82",
+                    "semantic_risk_score": "0.08",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle.build_forecast_scorecards",
+        lambda *args, **kwargs: _shadow_scorecard_summary(_shadow_leaderboard_row("robust_family")),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=108,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-cal",),
+        feedback_min_samples=1,
+        promote_threshold=0.8,
+        monitor_threshold=0.5,
+        auto_calibration_every_n_cycles=1,
+        auto_calibration_window_cycles=200,
+        calibration_target_promote_rate=0.4,
+        calibration_tolerance=0.05,
+        calibration_threshold_step=0.05,
+        calibration_min_samples=5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["calibration_report"] is not None
+    assert summary["calibration_report"]["action"] == "tighten"
+    assert summary["promoted"] == 0
+    assert summary["monitored"] == 1
+    assert summary["runtime_shadow_promotion_block_reason_counts"] == {}
+    assert summary["shadow_counterfactual_current_promotes"] == 0
+    assert summary["shadow_counterfactual_no_global_gate_promotes"] == 0
+    assert summary["shadow_counterfactual_recovered_promotions"] == 0
+    assert summary["shadow_counterfactual_recovered_family_counts"] == {}
+    assert summary["shadow_counterfactual_still_blocked_reason_counts"] == {}
+
+
+def test_run_single_cycle_counts_family_shadow_counterfactual_blockers_when_global_gate_is_ignored(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "mixed-global-blocked", "family": "mixed_family", "market_id": "m-mixed", "rule": []},
+            {"id": "missing-global-blocked", "family": "missing_family", "market_id": "m-missing", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return tuple(
+            Hypothesis(
+                hypothesis_id=str(row["id"]),
+                title=f"{row['family']} behind global shadow gate",
+                rationale="family-level evidence should remain binding in the counterfactual",
+                confidence=0.91,
+                metadata={
+                    "market_id": str(row["market_id"]),
+                    "token_id": f"tok-{row['id']}",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": str(row["family"]),
+                    "reference_price": "0.5",
+                    "signal_strength": "0.86",
+                    "semantic_risk_score": "0.08",
+                },
+            )
+            for row in scan_rows
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle.build_forecast_scorecards",
+        lambda *args, **kwargs: _shadow_scorecard_summary(
+            _shadow_leaderboard_row("mixed_family", tier="mixed", robust=False),
+            _shadow_leaderboard_row("missing_family", tier="missing", robust=False),
+        ),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=104,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-mixed", "m-missing"),
+        feedback_min_samples=1,
+        promote_threshold=0.8,
+        monitor_threshold=0.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["promoted"] == 0
+    assert summary["shadow_counterfactual_current_promotes"] == 0
+    assert summary["shadow_counterfactual_no_global_gate_promotes"] == 0
+    assert summary["shadow_counterfactual_recovered_promotions"] == 0
+    assert summary["shadow_counterfactual_recovered_family_counts"] == {}
+    assert summary["shadow_counterfactual_still_blocked_reason_counts"] == {
+        "forecast_shadow_missing": 1,
+        "forecast_shadow_not_robust": 1,
+    }
+    assert "forecast_global_shadow_not_accepted" not in summary["shadow_counterfactual_still_blocked_reason_counts"]
+
+
+def test_run_single_cycle_excludes_non_shadow_blockers_from_shadow_counterfactual_recovery(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "semantic-blocked", "family": "robust_family", "market_id": "m-semantic", "rule": []},
+            {"id": "monitor-only", "family": "robust_family", "market_id": "m-monitor", "rule": []},
+            {"id": "below-threshold", "family": "robust_family", "market_id": "m-weak", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="semantic-blocked",
+                title="semantic blocker remains binding",
+                rationale="semantic block should exclude counterfactual recovery",
+                confidence=0.91,
+                metadata={
+                    "market_id": "m-semantic",
+                    "token_id": "tok-semantic",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "robust_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.86",
+                    "semantic_ambiguity_blocked": "true",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="monitor-only",
+                title="monitor-only row remains capped",
+                rationale="monitor-only should exclude counterfactual recovery",
+                confidence=0.91,
+                metadata={
+                    "market_id": "m-monitor",
+                    "token_id": "tok-monitor",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "robust_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.86",
+                    "monitor_only": "true",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="below-threshold",
+                title="below-threshold row remains monitored",
+                rationale="score threshold should exclude counterfactual recovery",
+                confidence=0.79,
+                metadata={
+                    "market_id": "m-weak",
+                    "token_id": "tok-weak",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "robust_family",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.79",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle.build_forecast_scorecards",
+        lambda *args, **kwargs: _shadow_scorecard_summary(_shadow_leaderboard_row("robust_family")),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=105,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-semantic", "m-monitor", "m-weak"),
+        feedback_min_samples=1,
+        promote_threshold=0.8,
+        monitor_threshold=0.5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["promoted"] == 0
+    assert summary["shadow_counterfactual_current_promotes"] == 0
+    assert summary["shadow_counterfactual_no_global_gate_promotes"] == 0
+    assert summary["shadow_counterfactual_recovered_promotions"] == 0
+    assert summary["shadow_counterfactual_recovered_family_counts"] == {}
+    assert summary["shadow_counterfactual_still_blocked_reason_counts"] == {}
+
+
 def test_run_single_cycle_uses_runtime_shadow_evidence_to_cap_unproven_promotions(tmp_path, monkeypatch) -> None:
     storage = JsonlStorage(root_dir=tmp_path / "storage")
     storage.save_decision_journal(
@@ -1258,7 +1830,7 @@ def test_run_single_cycle_excludes_semantic_only_blocks_from_runtime_shadow_metr
 
 def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
 
     def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
         return (
@@ -1272,7 +1844,7 @@ def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeyp
                     "token_id": "tok-1",
                     "order_notional": "2",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
                 },
@@ -1298,14 +1870,17 @@ def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeyp
     assert summary["execution_mode"] == "live_canary"
     assert summary["executor_dry_run"] is True
     assert summary["executions_dry_run"] >= 1
+    assert summary["executions_blocked"] == 0
     assert summary["executions_kill_switched"] == 0
     assert summary["execution_reconciliation_status_counts"] == {}
     assert summary["execution_reason_counts"].get("dry_run", 0) >= 1
 
 
-def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) -> None:
+def test_run_single_cycle_real_submit_blocks_resting_order_mode_until_lifecycle_is_ready(tmp_path, monkeypatch) -> None:
+    executed_requests = []
+
     def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
 
     def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
         return (
@@ -1319,15 +1894,21 @@ def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) ->
                     "token_id": "tok-1",
                     "order_notional": "2",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
         )
 
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        executed_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
     monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
 
     config = CycleRunnerConfig(
         storage_dir=tmp_path / "storage",
@@ -1338,6 +1919,179 @@ def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) ->
         allowed_markets=("m-safe",),
         execution_mode="live_canary",
         executor_dry_run=False,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert executed_requests == []
+    assert summary["live_allowed"] == 0
+    assert summary["live_blocked"] == 1
+    assert summary["executions_submitted"] == 0
+    assert summary["executions_blocked"] == 0
+    assert summary["execution_reason_counts"] == {}
+    assert summary["live_block_reason_counts"] == {"resting_order_mode_unsupported": 1}
+
+    journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=44)
+    assert len(journal_rows) == 1
+    assert journal_rows[0].live_allowed is False
+    assert journal_rows[0].live_reason == "resting_order_mode_unsupported"
+
+
+def test_run_single_cycle_real_submit_fails_closed_when_freshness_timestamp_is_missing(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+        )
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=44,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["live_allowed"] == 1
+    assert captured_requests == []
+    assert summary["executions_blocked"] == 1
+    assert summary["execution_reason_counts"].get("freshness_timestamp_missing", 0) == 1
+
+
+def test_run_single_cycle_real_submit_uses_market_snapshot_timestamp_for_freshness_gate(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+    captured_configs = []
+    captured_runtime_control_planes = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-20T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_requests.append(request)
+        captured_configs.append(config)
+        captured_runtime_control_planes.append(runtime_control_plane)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=45,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.client_order_id for request in captured_requests] == ["45:h1:0"]
+    assert [config.require_runtime_control_plane_readiness for config in captured_configs] == [False]
+    assert captured_runtime_control_planes == [None]
+    assert summary["executions_submitted"] == 1
+    assert summary["execution_reason_counts"].get("freshness_timestamp_missing", 0) == 0
+    assert summary["execution_reason_counts"].get("freshness_timestamp_stale", 0) == 0
+
+
+def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=44,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
         polymarket_api_key="k",
         polymarket_private_key="p",
         executor_force_block=True,
@@ -1349,9 +2103,255 @@ def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) ->
     assert summary["execution_reason_counts"].get("execution_kill_switch_forced", 0) >= 1
 
 
+def test_run_single_cycle_real_submit_blocks_duplicate_requests_within_cycle(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []},
+            {"id": "h2", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t1",
+                rationale="r1",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h2",
+                title="t2",
+                rationale="r2",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h1": 1.0, "h2": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=45,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.client_order_id for request in captured_requests] == ["45:h1:0"]
+    assert summary["executions_submitted"] == 1
+    assert summary["executions_blocked"] == 1
+    assert summary["execution_reason_counts"].get("duplicate_order_detected", 0) == 1
+
+
+def test_run_single_cycle_real_submit_does_not_poison_duplicate_key_when_live_check_blocks(
+    tmp_path, monkeypatch
+) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []},
+            {"id": "h2", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t1",
+                rationale="r1",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:00:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:00:00Z",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h2",
+                title="t2",
+                rationale="r2",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h1": 1.0, "h2": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=46,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.client_order_id for request in captured_requests] == ["46:h2:1"]
+    assert summary["executions_submitted"] == 1
+    assert summary["executions_blocked"] == 1
+    assert summary["execution_reason_counts"].get("stale_data", 0) == 1
+    assert "duplicate_order_detected" not in summary["execution_reason_counts"]
+
+
+def test_run_single_cycle_real_submit_blocks_market_and_family_exposure_breaches(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []},
+            {"id": "h2", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t1",
+                rationale="r1",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h2",
+                title="t2",
+                rationale="r2",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-2",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h1": 1.0, "h2": 1.0}
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=True, status="submitted", reasons=())
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=46,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        allocation_max_notional_per_market=1.5,
+        allocation_max_notional_per_family=1.5,
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.client_order_id for request in captured_requests] == ["46:h1:0"]
+    assert summary["executions_submitted"] == 1
+    assert summary["executions_blocked"] == 1
+    assert summary["execution_reason_counts"].get("market_exposure_limit_exceeded", 0) == 1
+    assert summary["execution_reason_counts"].get("family_exposure_limit_exceeded", 0) == 1
+
+
 def test_run_single_cycle_blocks_execution_below_min_adjusted_score(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
 
     def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
         return (
@@ -1365,7 +2365,7 @@ def test_run_single_cycle_blocks_execution_below_min_adjusted_score(tmp_path, mo
                     "token_id": "tok-1",
                     "order_notional": "2",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
                 },
@@ -1397,7 +2397,7 @@ def test_run_single_cycle_blocks_execution_below_min_adjusted_score(tmp_path, mo
 
 def test_run_single_cycle_skips_execution_when_live_safety_blocks(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-unsafe", "rule": []}]
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-unsafe", "rule": []}]
 
     def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
         return (
@@ -1411,7 +2411,7 @@ def test_run_single_cycle_skips_execution_when_live_safety_blocks(tmp_path, monk
                     "token_id": "tok-1",
                     "order_notional": "2",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
                 },
@@ -1443,21 +2443,155 @@ def test_run_single_cycle_skips_execution_when_live_safety_blocks(tmp_path, monk
     assert summary["live_block_reason_counts"].get("market_not_allowlisted", 0) >= 1
 
 
+def test_run_single_cycle_blocks_batch_ineligible_microstructure_families_in_live_summary(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "spread_dislocation_mean_reversion",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=45,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["proposed"] == 1
+    assert summary["promoted"] == 1
+    assert summary["live_allowed"] == 0
+    assert summary["live_blocked"] == 1
+    assert summary["executions_submitted"] == 0
+    assert summary["executions_dry_run"] == 0
+    assert summary["executions_blocked"] == 0
+    assert summary["execution_reason_counts"] == {}
+    assert summary["live_block_reason_counts"] == {"family_batch_live_ineligible": 1}
+    assert summary["live_block_reason_family_counts"] == {
+        "family_batch_live_ineligible": {"spread_dislocation_mean_reversion": 1}
+    }
+
+    payload = json.loads((config.artifacts_dir / "cycle-45.json").read_text(encoding="utf-8"))
+    assert payload["live_block_reason_counts"] == summary["live_block_reason_counts"]
+    assert payload["live_block_reason_family_counts"] == summary["live_block_reason_family_counts"]
+
+    journal_rows = JsonlStorage(root_dir=config.storage_dir).list_decision_journal(cycle_id=45)
+    assert len(journal_rows) == 1
+    assert journal_rows[0].live_allowed is False
+    assert journal_rows[0].live_reason == "family_batch_live_ineligible"
+
+
+def test_run_single_cycle_preserves_live_eligibility_when_non_promoted_rows_precede_promotions(tmp_path, monkeypatch) -> None:
+    captured_requests = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {"id": "h-low", "family": "oracle_lag_update_lag", "market_id": "m-low", "rule": []},
+            {"id": "h-live", "family": "oracle_lag_update_lag", "market_id": "m-live", "rule": []},
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h-low",
+                title="low",
+                rationale="not promoted",
+                confidence=0.1,
+                metadata={
+                    "market_id": "m-low",
+                    "token_id": "tok-low",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.1",
+                },
+            ),
+            Hypothesis(
+                hypothesis_id="h-live",
+                title="live",
+                rationale="promoted",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-live",
+                    "token_id": "tok-live",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.9",
+                },
+            ),
+        )
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_requests.append(request)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=46,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-live",),
+        execution_mode="live_canary",
+        executor_dry_run=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["proposed"] == 2
+    assert summary["promoted"] == 1
+    assert summary["live_allowed"] == 1
+    assert summary["executions_dry_run"] == 1
+    assert len(captured_requests) == 1
+    assert captured_requests[0].market_id == "m-live"
+
+
 def test_run_single_cycle_uses_dynamic_allowlist_from_feedback_history(tmp_path, monkeypatch) -> None:
     storage = JsonlStorage(root_dir=tmp_path / "storage")
     storage.save_decision_journal(
         [
-            DecisionJournalEntry(1, "h1", "m-top", "promote", "ok", 0.84, 0.84, "ok", True, family="spread_dislocation_mean_reversion", token_id="tok-top", trade_side="buy", reference_price=0.40),
-            DecisionJournalEntry(2, "h2", "m-top", "promote", "ok", 0.84, 0.84, "ok", True, family="spread_dislocation_mean_reversion", token_id="tok-top", trade_side="buy", reference_price=0.42),
-            DecisionJournalEntry(1, "h3", "m-low", "promote", "ok", 0.84, 0.84, "ok", True, family="spread_dislocation_mean_reversion", token_id="tok-low", trade_side="buy", reference_price=0.40),
-            DecisionJournalEntry(2, "h4", "m-low", "promote", "ok", 0.84, 0.84, "ok", True, family="spread_dislocation_mean_reversion", token_id="tok-low", trade_side="buy", reference_price=0.42),
+            DecisionJournalEntry(1, "h1", "m-top", "promote", "ok", 0.84, 0.84, "ok", True, family="oracle_lag_update_lag", token_id="tok-top", trade_side="buy", reference_price=0.40),
+            DecisionJournalEntry(2, "h2", "m-top", "promote", "ok", 0.84, 0.84, "ok", True, family="oracle_lag_update_lag", token_id="tok-top", trade_side="buy", reference_price=0.42),
+            DecisionJournalEntry(1, "h3", "m-low", "promote", "ok", 0.84, 0.84, "ok", True, family="oracle_lag_update_lag", token_id="tok-low", trade_side="buy", reference_price=0.40),
+            DecisionJournalEntry(2, "h4", "m-low", "promote", "ok", 0.84, 0.84, "ok", True, family="oracle_lag_update_lag", token_id="tok-low", trade_side="buy", reference_price=0.42),
         ]
     )
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
-            {"id": "top", "family": "spread_dislocation_mean_reversion", "market_id": "m-top", "token_id": "tok-top", "trade_side": "buy", "reference_price": 0.46, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []},
-            {"id": "low", "family": "spread_dislocation_mean_reversion", "market_id": "m-low", "token_id": "tok-low", "trade_side": "buy", "reference_price": 0.39, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []},
+            {"id": "top", "family": "oracle_lag_update_lag", "market_id": "m-top", "token_id": "tok-top", "trade_side": "buy", "reference_price": 0.46, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []},
+            {"id": "low", "family": "oracle_lag_update_lag", "market_id": "m-low", "token_id": "tok-low", "trade_side": "buy", "reference_price": 0.39, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []},
         ]
 
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
@@ -1486,7 +2620,7 @@ def test_run_single_cycle_uses_dynamic_allowlist_from_feedback_history(tmp_path,
 def test_run_single_cycle_fails_closed_when_dynamic_allowlist_resolves_empty(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
-            {"id": "top", "family": "spread_dislocation_mean_reversion", "market_id": "m-top", "token_id": "tok-top", "trade_side": "buy", "reference_price": 0.46, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []}
+            {"id": "top", "family": "oracle_lag_update_lag", "market_id": "m-top", "token_id": "tok-top", "trade_side": "buy", "reference_price": 0.46, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []}
         ]
 
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
@@ -1518,15 +2652,15 @@ def test_run_single_cycle_fails_closed_when_static_and_dynamic_allowlists_do_not
     storage = JsonlStorage(root_dir=tmp_path / "storage")
     storage.save_decision_journal(
         [
-            DecisionJournalEntry(1, "h1", "m-top", "promote", "ok", 0.84, 0.84, "ok", True, family="spread_dislocation_mean_reversion", token_id="tok-top", trade_side="buy", reference_price=0.40),
-            DecisionJournalEntry(2, "h2", "m-top", "promote", "ok", 0.84, 0.84, "ok", True, family="spread_dislocation_mean_reversion", token_id="tok-top", trade_side="buy", reference_price=0.42),
+            DecisionJournalEntry(1, "h1", "m-top", "promote", "ok", 0.84, 0.84, "ok", True, family="oracle_lag_update_lag", token_id="tok-top", trade_side="buy", reference_price=0.40),
+            DecisionJournalEntry(2, "h2", "m-top", "promote", "ok", 0.84, 0.84, "ok", True, family="oracle_lag_update_lag", token_id="tok-top", trade_side="buy", reference_price=0.42),
         ]
     )
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
-            {"id": "top", "family": "spread_dislocation_mean_reversion", "market_id": "m-top", "token_id": "tok-top", "trade_side": "buy", "reference_price": 0.47, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []},
-            {"id": "static", "family": "spread_dislocation_mean_reversion", "market_id": "m-static", "token_id": "tok-static", "trade_side": "buy", "reference_price": 0.47, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []},
+            {"id": "top", "family": "oracle_lag_update_lag", "market_id": "m-top", "token_id": "tok-top", "trade_side": "buy", "reference_price": 0.47, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []},
+            {"id": "static", "family": "oracle_lag_update_lag", "market_id": "m-static", "token_id": "tok-static", "trade_side": "buy", "reference_price": 0.47, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 10000, "rule": []},
         ]
 
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
@@ -1559,17 +2693,17 @@ def test_run_single_cycle_uses_allocator_notional_and_trade_side(tmp_path, monke
     storage = JsonlStorage(root_dir=tmp_path / "storage")
     storage.save_decision_journal(
         [
-            DecisionJournalEntry(1, "h1", "m-sell", "promote", "ok", 0.84, 0.84, "ok", True, family="spread_dislocation_mean_reversion", token_id="tok-sell", trade_side="sell", reference_price=0.70),
-            DecisionJournalEntry(2, "h2", "m-sell", "promote", "ok", 0.84, 0.84, "ok", True, family="spread_dislocation_mean_reversion", token_id="tok-sell", trade_side="sell", reference_price=0.68),
+            DecisionJournalEntry(1, "h1", "m-sell", "promote", "ok", 0.84, 0.84, "ok", True, family="oracle_lag_update_lag", token_id="tok-sell", trade_side="sell", reference_price=0.70),
+            DecisionJournalEntry(2, "h2", "m-sell", "promote", "ok", 0.84, 0.84, "ok", True, family="oracle_lag_update_lag", token_id="tok-sell", trade_side="sell", reference_price=0.68),
         ]
     )
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
-            {"id": "h-sell", "family": "spread_dislocation_mean_reversion", "market_id": "m-sell", "token_id": "tok-sell", "trade_side": "sell", "reference_price": 0.62, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 20000, "rule": []}
+            {"id": "h-sell", "family": "oracle_lag_update_lag", "market_id": "m-sell", "token_id": "tok-sell", "trade_side": "sell", "reference_price": 0.62, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 20000, "rule": []}
         ]
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -1607,10 +2741,10 @@ def test_run_single_cycle_blocks_execution_when_allocator_approves_no_budget(tmp
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
-            {"id": "h-low-budget", "family": "spread_dislocation_mean_reversion", "market_id": "m-low-budget", "token_id": "tok-low-budget", "trade_side": "buy", "reference_price": 0.51, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 15000, "rule": []}
+            {"id": "h-low-budget", "family": "oracle_lag_update_lag", "market_id": "m-low-budget", "token_id": "tok-low-budget", "trade_side": "buy", "reference_price": 0.51, "signal_strength": 0.9, "liquidity_score": 0.8, "volume": 15000, "rule": []}
         ]
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -1641,7 +2775,7 @@ def test_run_single_cycle_runtime_live_gate_uses_effective_safety_config(tmp_pat
     captured_live_configs = []
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
 
     def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
         return (
@@ -1655,7 +2789,7 @@ def test_run_single_cycle_runtime_live_gate_uses_effective_safety_config(tmp_pat
                     "token_id": "tok-1",
                     "order_notional": "2",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
                 },
@@ -1673,7 +2807,7 @@ def test_run_single_cycle_runtime_live_gate_uses_effective_safety_config(tmp_pat
         )
         return SimpleNamespace(allowed=True, reasons=())
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
@@ -1717,14 +2851,14 @@ def test_run_single_cycle_blocks_invalid_trade_side_instead_of_defaulting_to_buy
             "token_id": "tok-1",
             "order_notional": "2",
             "trade_side": "hold",
-            "family": "spread_dislocation_mean_reversion",
+            "family": "oracle_lag_update_lag",
             "reference_price": "0.5",
             "signal_strength": "0.8",
         },
     )
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
 
     def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
         return (hypothesis,)
@@ -1753,7 +2887,7 @@ def test_run_single_cycle_blocks_invalid_trade_side_instead_of_defaulting_to_buy
     def _fake_allocate(*args, **kwargs):
         return {"h1": 1.0}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -1786,8 +2920,8 @@ def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, mon
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
-            {"id": "h1", "family": "orderbook_imbalance_reversion", "market_id": "m-a", "rule": []},
-            {"id": "h2", "family": "orderbook_imbalance_reversion", "market_id": "m-b", "rule": []},
+            {"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-a", "rule": []},
+            {"id": "h2", "family": "oracle_lag_update_lag", "market_id": "m-b", "rule": []},
         ]
 
     def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
@@ -1802,7 +2936,7 @@ def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, mon
                     "token_id": "tok-a",
                     "order_notional": "1",
                     "trade_side": "buy",
-                    "family": "orderbook_imbalance_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
                 },
@@ -1817,7 +2951,7 @@ def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, mon
                     "token_id": "tok-b",
                     "order_notional": "1",
                     "trade_side": "buy",
-                    "family": "orderbook_imbalance_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
                 },
@@ -1830,7 +2964,7 @@ def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, mon
     def _fake_allocate(*args, **kwargs):
         return {"h1": 1.0, "h2": 1.0}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=True, status="submitted", reasons=())
 
@@ -1849,6 +2983,7 @@ def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, mon
         allowed_markets=("m-a", "m-b"),
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
         executor_max_live_submits_per_cycle=1,
         executor_max_live_notional_per_cycle=10.0,
     )
@@ -1863,7 +2998,7 @@ def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, mon
     assert summary["execution_reason_counts"].get("cycle_submit_cap_reached", 0) == 1
     assert summary["execution_reason_side_counts"] == {"cycle_submit_cap_reached": {"buy": 1}}
     assert summary["execution_reason_family_counts"] == {
-        "cycle_submit_cap_reached": {"orderbook_imbalance_reversion": 1}
+        "cycle_submit_cap_reached": {"oracle_lag_update_lag": 1}
     }
 
 
@@ -1872,8 +3007,8 @@ def test_run_single_cycle_enforces_notional_cap(tmp_path, monkeypatch) -> None:
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
-            {"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-a", "rule": []},
-            {"id": "h2", "family": "spread_dislocation_mean_reversion", "market_id": "m-b", "rule": []},
+            {"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-a", "rule": []},
+            {"id": "h2", "family": "oracle_lag_update_lag", "market_id": "m-b", "rule": []},
         ]
 
     def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
@@ -1888,7 +3023,7 @@ def test_run_single_cycle_enforces_notional_cap(tmp_path, monkeypatch) -> None:
                     "token_id": "tok-a",
                     "order_notional": "1",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
                 },
@@ -1903,7 +3038,7 @@ def test_run_single_cycle_enforces_notional_cap(tmp_path, monkeypatch) -> None:
                     "token_id": "tok-b",
                     "order_notional": "1",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
                 },
@@ -1916,7 +3051,7 @@ def test_run_single_cycle_enforces_notional_cap(tmp_path, monkeypatch) -> None:
     def _fake_allocate(*args, **kwargs):
         return {"h1": 1.0, "h2": 1.0}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=True, status="submitted", reasons=())
 
@@ -1935,6 +3070,7 @@ def test_run_single_cycle_enforces_notional_cap(tmp_path, monkeypatch) -> None:
         allowed_markets=("m-a", "m-b"),
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
         executor_max_live_submits_per_cycle=5,
         executor_max_live_notional_per_cycle=1.5,
     )
@@ -1953,7 +3089,7 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
     captured_configs = []
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "spread_dislocation_mean_reversion", "market_id": "m-safe", "rule": []}]
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
 
     def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
         return (
@@ -1967,7 +3103,7 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
                     "token_id": "tok-1",
                     "order_notional": "1",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
                 },
@@ -1977,7 +3113,7 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
     def _fake_runtime_gate(request, config):
         return SimpleNamespace(allowed=True, reasons=())
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_configs.append(config)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -1995,6 +3131,7 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
         allowed_markets=("m-safe",),
         execution_mode="live_canary",
         executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
         polymarket_api_key="api-k",
         polymarket_private_key="pk-k",
         polymarket_passphrase="pass-k",
@@ -2016,6 +3153,70 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
     assert captured_configs[0].l1_private_key == "0xabc123"
     assert captured_configs[0].chain_id == 137
     assert captured_configs[0].signature_type == 2
+    assert captured_configs[0].enable_target_adapter_runtime is False
+
+
+def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monkeypatch) -> None:
+    captured_configs = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                },
+            ),
+        )
+
+    def _fake_runtime_gate(request, config):
+        return SimpleNamespace(allowed=True, reasons=())
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_configs.append(config)
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.evaluate_live_order", _fake_runtime_gate)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=52,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+        polymarket_adapter_kind="target",
+        enable_target_adapter_runtime=True,
+        polymarket_api_key="api-k",
+        polymarket_private_key="pk-k",
+        polymarket_passphrase="pass-k",
+        polymarket_address="0x1111111111111111111111111111111111111111",
+        polymarket_l1_private_key="0xabc123",
+    )
+
+    run_single_cycle(config)
+
+    assert len(captured_configs) == 1
+    assert captured_configs[0].adapter_kind == "target"
+    assert captured_configs[0].enable_target_adapter_runtime is True
 
 
 def test_run_single_cycle_wires_auto_calibration_and_runtime_metrics(tmp_path, monkeypatch) -> None:
@@ -2166,7 +3367,7 @@ def test_run_single_cycle_blocks_execution_when_allocator_notional_exceeds_live_
         return [
             {
                 "id": "h-over",
-                "family": "spread_dislocation_mean_reversion",
+                "family": "oracle_lag_update_lag",
                 "market_id": "m-safe",
                 "token_id": "tok-1",
                 "trade_side": "buy",
@@ -2190,7 +3391,7 @@ def test_run_single_cycle_blocks_execution_when_allocator_notional_exceeds_live_
                     "token_id": "tok-1",
                     "order_notional": "2",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.9",
                     "liquidity_score": "0.8",
@@ -2202,7 +3403,7 @@ def test_run_single_cycle_blocks_execution_when_allocator_notional_exceeds_live_
     def _fake_allocate(*args, **kwargs):
         return {"h-over": 9.0}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -2426,8 +3627,8 @@ def test_run_single_cycle_allocator_excludes_score_blocked_candidates(tmp_path, 
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
-            {"id": "h-high", "family": "spread_dislocation_mean_reversion", "market_id": "m-high", "rule": []},
-            {"id": "h-low", "family": "spread_dislocation_mean_reversion", "market_id": "m-low", "rule": []},
+            {"id": "h-high", "family": "oracle_lag_update_lag", "market_id": "m-high", "rule": []},
+            {"id": "h-low", "family": "oracle_lag_update_lag", "market_id": "m-low", "rule": []},
         ]
 
     def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
@@ -2442,7 +3643,7 @@ def test_run_single_cycle_allocator_excludes_score_blocked_candidates(tmp_path, 
                     "token_id": "tok-high",
                     "order_notional": "2",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.55",
                     "signal_strength": "0.95",
                     "liquidity_score": "0.8",
@@ -2459,7 +3660,7 @@ def test_run_single_cycle_allocator_excludes_score_blocked_candidates(tmp_path, 
                     "token_id": "tok-low",
                     "order_notional": "2",
                     "trade_side": "buy",
-                    "family": "spread_dislocation_mean_reversion",
+                    "family": "oracle_lag_update_lag",
                     "reference_price": "0.55",
                     "signal_strength": "0.81",
                     "liquidity_score": "0.8",
@@ -2472,7 +3673,7 @@ def test_run_single_cycle_allocator_excludes_score_blocked_candidates(tmp_path, 
         captured_metric_ids.extend(metric.hypothesis_id for metric in metrics)
         return {metric.hypothesis_id: 1.0 for metric in metrics}
 
-    def _fake_execute(request, *, config, guard_state, force_block):
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_requests.append(request)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
@@ -2612,11 +3813,21 @@ def test_load_config_from_env_defaults_signature_type_for_proxy_funder(monkeypat
     assert config.polymarket_signature_type == 2
 
 
+def test_load_config_from_env_parses_target_adapter_runtime_opt_in(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME", "true")
+
+    config = load_config_from_env()
+
+    assert config.enable_target_adapter_runtime is True
+
+
 def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_path) -> None:
     base = CycleRunnerConfig(
         storage_dir=tmp_path / "storage",
         artifacts_dir=tmp_path / "artifacts",
         semantic_shadow_enabled=True,
+        polymarket_adapter_kind="target",
+        enable_target_adapter_runtime=True,
         polymarket_api_key="api-k",
         polymarket_private_key="pk-k",
         polymarket_passphrase="pass-k",
@@ -2644,6 +3855,8 @@ def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_
     config = apply_cli_overrides(base, args)
 
     assert config.semantic_shadow_enabled is True
+    assert config.polymarket_adapter_kind == "target"
+    assert config.enable_target_adapter_runtime is True
     assert config.polymarket_api_key == "api-k"
     assert config.polymarket_private_key == "pk-k"
     assert config.polymarket_passphrase == "pass-k"
@@ -3144,3 +4357,82 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
             ],
         }
     ]
+
+
+def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "shadow-observed:m-shadow-1",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-shadow-1",
+                "token_id": "tok-shadow-1",
+                "trade_side": "buy",
+                "reference_price": 0.42,
+                "signal_strength": 1.0,
+                "liquidity_score": 0.8,
+                "structural_pair_executable_edge_bps": 125.0,
+                "structural_pair_recommended_notional": 1.25,
+                "rule": [],
+            },
+            {
+                "id": "shadow-blocked:m-shadow-2",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-shadow-2",
+                "token_id": "",
+                "trade_side": "",
+                "reference_price": 0.51,
+                "signal_strength": 1.0,
+                "liquidity_score": 0.8,
+                "monitor_only": True,
+                "structural_pair_recommended_notional": 0.75,
+                "rule": [],
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=77,
+        enable_live=False,
+        kill_switch=True,
+        allowed_markets=("m-shadow-1", "m-shadow-2"),
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["executions_submitted"] == 0
+    assert summary["shadow_pnl_observation_count"] == 2
+    assert summary["shadow_pnl_trade_candidate_count"] == 1
+    assert summary["shadow_pnl_blocked_count"] == 1
+    assert summary["shadow_pnl_blocked_reason_counts"] == {"missing_token_id": 1, "missing_trade_side": 1}
+    assert summary["shadow_pnl_total_requested_notional"] == 2.0
+    assert summary["shadow_pnl_total_executable_notional"] == 1.25
+    assert summary["shadow_pnl_mean_executable_edge_bps"] == 125.0
+    assert summary["shadow_pnl_mean_net_entry_edge_bps"] == 125.0
+    assert summary["shadow_pnl_by_family"] == {
+        "spread_dislocation_mean_reversion": {
+            "observation_count": 2,
+            "trade_candidate_count": 1,
+            "blocked_count": 1,
+            "requested_notional": 2.0,
+            "executable_notional": 1.25,
+            "mean_net_entry_edge_bps": 125.0,
+        }
+    }
+
+    storage = JsonlStorage(root_dir=config.storage_dir)
+    observations = storage.list_shadow_trade_observations(cycle_id=77)
+    assert len(observations) == 2
+    assert observations[0].observation_status == "observed"
+    assert observations[0].executable_edge_bps == 125.0
+    assert observations[1].observation_status == "blocked"
+    assert observations[1].blocked_reasons == ("missing_token_id", "missing_trade_side")
+
+    artifact_payload = json.loads((config.artifacts_dir / "cycle-77.json").read_text(encoding="utf-8"))
+    assert artifact_payload["shadow_pnl_observation_count"] == summary["shadow_pnl_observation_count"]
+    assert artifact_payload["shadow_pnl_blocked_reason_counts"] == summary["shadow_pnl_blocked_reason_counts"]
+    assert artifact_payload["shadow_pnl_by_family"] == summary["shadow_pnl_by_family"]

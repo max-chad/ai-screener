@@ -17,6 +17,7 @@ class MarketFeature:
     neg_risk: bool = False
     neg_risk_augmented: bool = False
     rules_hash: str = ""
+    market_snapshot_ts: str = ""
     rules_snapshot_ts: str = ""
     source_type: str = "missing"
     clarification_seen: bool = False

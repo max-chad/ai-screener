@@ -1,7 +1,16 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 from typing import Any
+
+
+@dataclass(slots=True, frozen=True)
+class TakerFeeQuote:
+    fee_rate_bps: float
+    fee_bps: float
+    fee_notional: float
+    source: str
 
 
 def _read_field(payload: Any, *keys: str) -> Any:
@@ -130,6 +139,79 @@ def normalize_market_constraints(*payloads: Any) -> dict[str, Any]:
         "clear_book_on_start": extract_clear_book_on_start(*payloads),
         "market_tags": extract_market_tags(*payloads),
     }
+
+
+def estimate_taker_fee_quote(
+    *payloads: Any,
+    price: float,
+    notional: float,
+    fallback_fee_bps: float = 0.0,
+) -> TakerFeeQuote:
+    normalized_price = _to_float_or_none(price)
+    normalized_notional = _to_float_or_none(notional)
+    normalized_fallback_fee_bps = _to_float_or_none(fallback_fee_bps)
+    if normalized_notional is None or normalized_notional < 0.0:
+        normalized_notional = 0.0
+    if normalized_fallback_fee_bps is None or normalized_fallback_fee_bps < 0.0:
+        normalized_fallback_fee_bps = 0.0
+
+    fee_rate_bps = extract_taker_base_fee_bps(*payloads)
+    if fee_rate_bps is not None and fee_rate_bps > 0.0 and normalized_price is not None and 0.0 < normalized_price < 1.0:
+        fee_bps = fee_rate_bps * max(0.0, 1.0 - normalized_price)
+        source = "market_info"
+    elif fee_rate_bps is not None and fee_rate_bps <= 0.0:
+        fee_bps = 0.0
+        source = "market_info"
+    else:
+        fee_bps = normalized_fallback_fee_bps
+        source = "fallback_floor" if fee_bps > 0.0 else "missing"
+
+    fee_notional = normalized_notional * fee_bps / 10_000.0
+    return TakerFeeQuote(
+        fee_rate_bps=round(max(0.0, fee_rate_bps or 0.0), 6),
+        fee_bps=round(max(0.0, fee_bps), 3),
+        fee_notional=round(max(0.0, fee_notional), 6),
+        source=source,
+    )
+
+
+def _extract_book_side_prices(payload: Any, side_key: str) -> tuple[float, ...]:
+    raw_levels = _read_field(payload, side_key)
+    if not isinstance(raw_levels, list):
+        return ()
+    prices: list[float] = []
+    for level in raw_levels:
+        if isinstance(level, (list, tuple)) and level:
+            price = _to_float_or_none(level[0])
+        else:
+            price = _to_float_or_none(_read_field(level, "price", "px"))
+        if price is None or not (0.0 < price < 1.0):
+            continue
+        prices.append(price)
+    return tuple(prices)
+
+
+def _extract_best_book_price(*payloads: Any, side_key: str) -> float | None:
+    for payload in payloads:
+        prices = _extract_book_side_prices(payload, side_key)
+        if not prices:
+            continue
+        return min(prices) if side_key == "asks" else max(prices)
+    return None
+
+
+def is_marketable_limit_order(price: float, side: str, *payloads: Any) -> bool:
+    normalized_price = _to_float_or_none(price)
+    if normalized_price is None or not (0.0 < normalized_price < 1.0):
+        return False
+    normalized_side = str(side or "").strip().lower()
+    if normalized_side == "buy":
+        best_ask = _extract_best_book_price(*payloads, side_key="asks")
+        return best_ask is not None and normalized_price + 1e-12 >= best_ask
+    if normalized_side == "sell":
+        best_bid = _extract_best_book_price(*payloads, side_key="bids")
+        return best_bid is not None and normalized_price - 1e-12 <= best_bid
+    return False
 
 
 def coerce_price_to_tick(price: float, tick_size: float, side: str, *, strict_bound: bool = False) -> float:

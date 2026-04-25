@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+from typing import Mapping
+
+from src.live.heartbeat_watchdog import HeartbeatWatchdog
+from src.live.order_manager import ManagedOrder, OrderManager
+from src.live.order_state_machine import OrderStateMachine, OrderStateSnapshot
+
+
+@dataclass(slots=True, frozen=True)
+class RuntimeOrderIntent:
+    market_id: str
+    token_id: str
+    side: str
+    limit_price: float | None
+    client_order_id: str
+
+
+@dataclass(slots=True, frozen=True)
+class RuntimeControlDecision:
+    allowed: bool
+    reasons: tuple[str, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class RuntimeOrderRecord:
+    order: ManagedOrder
+    state: OrderStateSnapshot
+
+
+@dataclass(slots=True, frozen=True)
+class RuntimeControlPlaneCapabilities:
+    open_order_dedupe: bool = False
+    heartbeat_gate: bool = False
+    cancel_replace_guard: bool = False
+    cancel_all_guard: bool = False
+    reconnect_reconciliation_guard: bool = False
+
+
+RUNTIME_CONTROL_PLANE_CAPABILITIES = RuntimeControlPlaneCapabilities(
+    open_order_dedupe=True,
+    heartbeat_gate=True,
+    cancel_replace_guard=True,
+    cancel_all_guard=True,
+    reconnect_reconciliation_guard=True,
+)
+
+
+class RuntimeControlPlane:
+    def __init__(
+        self,
+        *,
+        order_manager: OrderManager | None = None,
+        order_state_machine: OrderStateMachine | None = None,
+        heartbeat_watchdog: HeartbeatWatchdog | None = None,
+        limit_price_tolerance: float = 0.000001,
+    ) -> None:
+        self.order_manager = order_manager or OrderManager()
+        self.order_state_machine = order_state_machine or OrderStateMachine()
+        self.heartbeat_watchdog = heartbeat_watchdog
+        self.limit_price_tolerance = max(0.0, float(limit_price_tolerance))
+        self._reconnect_sync_required = False
+        self._reconnect_pending_order_ids: set[str] = set()
+        self._cancel_replace_pending_order_ids: set[str] = set()
+        self._cancel_all_pending = False
+
+    def can_submit(self, intent: RuntimeOrderIntent, *, now_ts: float | None = None) -> RuntimeControlDecision:
+        return self.evaluate_submit(intent, now_ts=now_ts)
+
+    def evaluate_submit(
+        self,
+        intent: RuntimeOrderIntent,
+        *,
+        now_ts: float | None = None,
+    ) -> RuntimeControlDecision:
+        reasons: list[str] = []
+        if self._heartbeat_is_stale(now_ts=now_ts):
+            reasons.append("runtime_heartbeat_stale")
+        if self._reconnect_sync_required:
+            reasons.append("runtime_reconnect_sync_required")
+        if self._cancel_all_pending:
+            reasons.append("cancel_all_pending")
+
+        pending_cancel_replace_order = self._find_pending_cancel_replace_order(intent)
+        if pending_cancel_replace_order is not None:
+            reasons.append("cancel_replace_pending")
+        else:
+            equivalent_active_order = self._find_equivalent_active_order(intent)
+            if equivalent_active_order is not None:
+                reasons.append("equivalent_open_order_active")
+
+        return RuntimeControlDecision(allowed=not reasons, reasons=tuple(reasons))
+
+    def record_submitted(
+        self,
+        order_id: str,
+        *,
+        intent: RuntimeOrderIntent,
+        notional: float,
+        adapter_kind: str,
+        observed_at: float | None = None,
+    ) -> RuntimeOrderRecord:
+        existing_order = self.order_manager.get(order_id)
+        if existing_order is None:
+            order = self.order_manager.register_submitted(
+                order_id,
+                market_id=intent.market_id,
+                token_id=intent.token_id,
+                side=intent.side,
+                client_order_id=intent.client_order_id,
+                limit_price=intent.limit_price,
+                notional=notional,
+                adapter_kind=adapter_kind,
+            )
+        else:
+            order = existing_order
+
+        existing_state = self.order_state_machine.get(order_id)
+        if existing_state is None:
+            state = self.order_state_machine.record_submission(order_id, observed_at=observed_at)
+        else:
+            state = existing_state
+        return RuntimeOrderRecord(order=order, state=state)
+
+    def apply_reconcile(
+        self,
+        order_id: str,
+        payload: Mapping[str, object],
+        *,
+        observed_at: float | None = None,
+    ) -> RuntimeOrderRecord:
+        status = _normalize_status(payload.get("status"))
+        if not status:
+            raise ValueError("reconcile payload must include status")
+
+        if status in {"cancel_requested", "cancel_pending"}:
+            state = self.order_state_machine.mark_cancel_requested(order_id, observed_at=observed_at)
+            order = self.order_manager.mark_cancel_requested(order_id, reason="reconcile_cancel_requested")
+        else:
+            state = self.order_state_machine.apply_status(order_id, status, observed_at=observed_at)
+            order = self.order_manager.apply_reconcile(order_id, payload)
+
+        if state.terminal:
+            normalized_order_id = str(order_id or "").strip()
+            self._cancel_replace_pending_order_ids.discard(normalized_order_id)
+            self._reconnect_pending_order_ids.discard(normalized_order_id)
+            if not self.order_manager.active_order_ids():
+                self._cancel_all_pending = False
+        return RuntimeOrderRecord(order=order, state=state)
+
+    def request_cancel_replace(
+        self,
+        order_id: str,
+        *,
+        reason: str = "cancel_replace",
+        observed_at: float | None = None,
+    ) -> RuntimeOrderRecord:
+        normalized_order_id = str(order_id or "").strip()
+        order = self.order_manager.mark_cancel_requested(normalized_order_id, reason=reason)
+        state = self.order_state_machine.mark_cancel_requested(normalized_order_id, observed_at=observed_at)
+        if not order.terminal and not state.terminal:
+            self._cancel_replace_pending_order_ids.add(normalized_order_id)
+        return RuntimeOrderRecord(order=order, state=state)
+
+    def cancel_all(
+        self,
+        *,
+        reason: str = "cancel_all",
+        observed_at: float | None = None,
+    ) -> tuple[str, ...]:
+        active_order_ids = self.order_manager.active_order_ids()
+        if active_order_ids:
+            self._cancel_all_pending = True
+        for order_id in active_order_ids:
+            self.order_manager.mark_cancel_requested(order_id, reason=reason)
+            self.order_state_machine.mark_cancel_requested(order_id, observed_at=observed_at)
+        return active_order_ids
+
+    def mark_reconnect_required(self) -> None:
+        self._reconnect_sync_required = True
+        self._reconnect_pending_order_ids = {
+            str(order_id or "").strip() for order_id in self.order_manager.active_order_ids()
+        }
+
+    def complete_reconnect_sync(
+        self,
+        reconcile_payloads: Mapping[str, Mapping[str, object]],
+        *,
+        observed_at: float | None = None,
+    ) -> tuple[RuntimeOrderRecord, ...]:
+        records = tuple(
+            self.apply_reconcile(order_id, payload, observed_at=observed_at)
+            for order_id, payload in reconcile_payloads.items()
+        )
+        if self._reconnect_sync_required:
+            for order_id in reconcile_payloads:
+                self._reconnect_pending_order_ids.discard(str(order_id or "").strip())
+            self._reconnect_sync_required = bool(self._reconnect_pending_order_ids)
+        return records
+
+    def readiness_blockers(self, *, now_ts: float | None = None) -> tuple[str, ...]:
+        reasons: list[str] = []
+        if self.heartbeat_watchdog is None:
+            reasons.append("runtime_heartbeat_missing")
+        else:
+            ts = float(now_ts) if now_ts is not None else time.monotonic()
+            status = self.heartbeat_watchdog.assess(now=ts)
+            if status.last_channel_activity_at is None and status.last_heartbeat_ack_at is None:
+                reasons.append("runtime_heartbeat_unknown")
+            elif status.level == "stale":
+                reasons.append("runtime_heartbeat_stale")
+            elif status.level == "degraded":
+                reasons.append("runtime_heartbeat_degraded")
+        if self._reconnect_sync_required:
+            reasons.append("runtime_reconnect_sync_required")
+        if self._cancel_all_pending:
+            reasons.append("cancel_all_pending")
+        return tuple(reasons)
+
+    def _heartbeat_is_stale(self, *, now_ts: float | None) -> bool:
+        if self.heartbeat_watchdog is None:
+            return False
+        ts = float(now_ts) if now_ts is not None else time.monotonic()
+        return self.heartbeat_watchdog.assess(now=ts).level == "stale"
+
+    def _find_pending_cancel_replace_order(self, intent: RuntimeOrderIntent) -> ManagedOrder | None:
+        normalized_market_id = str(intent.market_id or "").strip()
+        normalized_token_id = str(intent.token_id or "").strip()
+        normalized_side = str(intent.side or "").strip().lower()
+        for order in self.order_manager.active_orders():
+            if order.order_id not in self._cancel_replace_pending_order_ids:
+                continue
+            if order.market_id != normalized_market_id:
+                continue
+            if order.token_id != normalized_token_id:
+                continue
+            if order.side == normalized_side:
+                return order
+        return None
+
+    def _find_equivalent_active_order(self, intent: RuntimeOrderIntent) -> ManagedOrder | None:
+        normalized_market_id = str(intent.market_id or "").strip()
+        normalized_token_id = str(intent.token_id or "").strip()
+        normalized_side = str(intent.side or "").strip().lower()
+        for order in self.order_manager.active_orders():
+            if order.market_id != normalized_market_id:
+                continue
+            if order.token_id != normalized_token_id:
+                continue
+            if order.side != normalized_side:
+                continue
+            if _limit_prices_match(order.limit_price, intent.limit_price, tolerance=self.limit_price_tolerance):
+                return order
+        return None
+
+
+def _normalize_status(raw_status: object) -> str:
+    return str(raw_status or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def _limit_prices_match(left: float | None, right: float | None, *, tolerance: float) -> bool:
+    if left is None or right is None:
+        return left is None and right is None
+    if not math.isfinite(left) or not math.isfinite(right):
+        return False
+    return abs(float(left) - float(right)) <= tolerance
+
+
+__all__ = [
+    "RUNTIME_CONTROL_PLANE_CAPABILITIES",
+    "RuntimeControlDecision",
+    "RuntimeControlPlane",
+    "RuntimeControlPlaneCapabilities",
+    "RuntimeOrderIntent",
+    "RuntimeOrderRecord",
+]
