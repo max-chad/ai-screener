@@ -347,7 +347,7 @@ def run_single_cycle(config):
 
 
 
-def test_probe_reports_current_repo_with_seeded_ws_watchdog_substrate_but_non_operational_runtime() -> None:
+def test_probe_reports_current_repo_target_ready_after_legacy_runtime_retirement() -> None:
     report = probe_polymarket_capabilities(REPO_ROOT, importer=_importer_for(set(_SDK_MODULES)))
 
     assert report.client_import_available is True
@@ -355,11 +355,11 @@ def test_probe_reports_current_repo_with_seeded_ws_watchdog_substrate_but_non_op
     assert report.clob_types_import_available is True
     assert report.manual_rest_signing_in_submitter is False
     assert report.manual_rest_signing_in_legacy_transport is True
-    assert report.legacy_dependency_pin_present is True
-    assert report.mode == "legacy_only"
+    assert report.legacy_dependency_pin_present is False
+    assert report.mode == "target_ready"
     assert report.readiness.stage == "runtime_control_plane_seeded"
     assert report.readiness.adapter_seam_present is True
-    assert report.readiness.legacy_transport_active is True
+    assert report.readiness.legacy_transport_active is False
     assert report.readiness.legacy_transport_isolated is True
     assert report.readiness.target_adapter_present is True
     assert report.readiness.target_submit_supported is True
@@ -378,11 +378,9 @@ def test_probe_reports_current_repo_with_seeded_ws_watchdog_substrate_but_non_op
     assert report.readiness.runtime_cancel_replace_present is True
     assert report.readiness.runtime_reconnect_reconciliation_present is True
     assert report.readiness.lifecycle_substrate_ready is True
-    assert report.readiness.operationally_ready is False
-    assert report.readiness.blockers == (
-        "compatibility_mode_legacy_only",
-        "legacy_transport_active",
-    )
+    assert report.readiness.runtime_active_notional_cap_present is True
+    assert report.readiness.operationally_ready is True
+    assert report.readiness.blockers == ()
 
 
 
@@ -394,8 +392,8 @@ def test_probe_reports_missing_sdk_imports_without_requiring_real_sdk_install() 
     assert report.clob_types_import_available is False
     assert report.manual_rest_signing_in_submitter is False
     assert report.manual_rest_signing_in_legacy_transport is True
-    assert report.legacy_dependency_pin_present is True
-    assert report.mode == "legacy_only"
+    assert report.legacy_dependency_pin_present is False
+    assert report.mode == "dual_ready"
 
 
 

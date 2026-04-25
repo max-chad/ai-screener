@@ -496,10 +496,10 @@ def test_executor_uses_adapter_factory_when_submitter_and_reconciler_are_not_inj
         def heartbeat(self) -> dict[str, object]:
             raise AssertionError("unexpected heartbeat")
 
-    def _fake_build_adapter(config, *, adapter_kind: str = "legacy"):
+    def _fake_build_adapter(config, *, adapter_kind: str = "target"):
         called["factory"] += 1
         assert config.address == "0x1111111111111111111111111111111111111111"
-        assert adapter_kind == "legacy"
+        assert adapter_kind == "target"
         return _FakeAdapter()
 
     monkeypatch.setattr("src.live.polymarket_executor.build_polymarket_adapter", _fake_build_adapter)
@@ -515,6 +515,36 @@ def test_executor_uses_adapter_factory_when_submitter_and_reconciler_are_not_inj
     assert result.order_id == "ord-from-adapter"
     assert result.reconciliation_status == "open"
     assert called == {"factory": 1, "submit": 1, "reconcile": 1}
+
+
+def test_executor_blocks_explicit_legacy_adapter_before_submit_on_live_path(monkeypatch) -> None:
+    calls = {"factory": 0}
+
+    def _fake_build_adapter(config, *, adapter_kind: str = "target"):
+        calls["factory"] += 1
+        raise AssertionError("legacy adapter factory should not be reached")
+
+    monkeypatch.setattr("src.live.polymarket_executor.build_polymarket_adapter", _fake_build_adapter)
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            adapter_kind="legacy",
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("legacy_adapter_retired",)
+    assert calls == {"factory": 0}
 
 
 def test_executor_blocks_target_adapter_when_default_live_path_is_not_ready() -> None:
