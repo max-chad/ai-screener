@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from types import MappingProxyType
+from dataclasses import asdict
+import json
+from types import MappingProxyType, SimpleNamespace
+
+import pytest
 
 from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
@@ -2134,3 +2138,192 @@ def test_build_family_support_basket_driver_handoff_pair_leaderboard_tracks_clea
     assert top_recurring_ambiguous_switch_pairs == ("support_rotation->dominant_share",)
     assert top_severe_recurring_handoff_pairs == ("support_rotation->dominant_share",)
     assert top_mild_recurring_handoff_pairs == ("dominant_market_switch->dominant_share",)
+
+
+def _phase5_fake_eval_result(
+    *,
+    accepted: bool,
+    brier_improvement: float,
+    log_loss_improvement: float,
+    hybrid_net_pnl_bps: float,
+    calibration_bucket_count: int = 4,
+) -> SimpleNamespace:
+    market_brier = 0.18125
+    market_log_loss = 0.5543313122608056
+    return SimpleNamespace(
+        folds=(),
+        mean_baseline_brier=market_brier,
+        mean_hybrid_brier=market_brier - brier_improvement,
+        mean_brier_improvement=brier_improvement,
+        mean_baseline_log_loss=market_log_loss,
+        mean_hybrid_log_loss=market_log_loss - log_loss_improvement,
+        mean_log_loss_improvement=log_loss_improvement,
+        mean_baseline_calibration_error=0.0,
+        mean_hybrid_calibration_error=0.0,
+        mean_baseline_net_pnl_bps=0.0,
+        mean_hybrid_net_pnl_bps=hybrid_net_pnl_bps,
+        calibration_bucket_count=calibration_bucket_count,
+        accepted=accepted,
+    )
+
+
+def _phase5_family_rows(
+    family: str,
+    horizon: int,
+    start: int,
+    rows: int,
+    *,
+    invert_signal: bool = False,
+) -> list[ForecastTrainingSample]:
+    samples: list[ForecastTrainingSample] = []
+    for index in range(rows):
+        realized = 1.0 if index % 2 else 0.0
+        signal_edge = 0.25 if realized == 1.0 else -0.25
+        if invert_signal:
+            signal_edge = -signal_edge
+        samples.append(
+            _sample(
+                start + index,
+                family=family,
+                horizon=horizon,
+                prior=0.50,
+                realized=realized,
+                signal_edge=signal_edge,
+                feedback_edge=0.0,
+                structural_edge=0.0,
+            )
+        )
+    return samples
+
+
+class _Phase5ResidualOnlyModel:
+    def predict(self, feature_vector: ForecastFeatureVector) -> SimpleNamespace:
+        return SimpleNamespace(
+            predicted_probability=feature_vector.market_prior + feature_vector.feature_values["signal_edge"]
+        )
+
+
+def test_build_forecast_scorecards_attaches_phase5_calibration_labels_and_aggregate_pnl_delta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_evaluate_forecast_model(samples: list[ForecastTrainingSample], **kwargs: object) -> SimpleNamespace:
+        family = str(samples[0].feature_vector.family)
+        if family == "drag_family":
+            return _phase5_fake_eval_result(
+                accepted=False,
+                brier_improvement=-0.38375,
+                log_loss_improvement=-0.8523740461192126,
+                hybrid_net_pnl_bps=-30.0,
+            )
+        return _phase5_fake_eval_result(
+            accepted=True,
+            brier_improvement=0.11625,
+            log_loss_improvement=0.2644220646343345,
+            hybrid_net_pnl_bps=120.0,
+        )
+
+    monkeypatch.setattr("src.forecast.scorecards.evaluate_forecast_model", fake_evaluate_forecast_model)
+    monkeypatch.setattr(
+        "src.forecast.scorecards.fit_hybrid_model",
+        lambda samples: _Phase5ResidualOnlyModel(),
+    )
+
+    summary = build_forecast_scorecards(
+        [
+            *_phase5_family_rows("alpha_family", 1, 10, 5),
+            *_phase5_family_rows("drag_family", 2, 100, 5, invert_signal=True),
+            *_phase5_family_rows("recent_thin_family", 3, 200, 4),
+        ],
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=1,
+        cost_bps=0.0,
+        recent_window_rows=5,
+        min_recent_rows=5,
+        include_family_trends=False,
+    )
+
+    labels = {
+        f"{card.family}@{card.horizon}": card.forecast_calibration.family_horizon_calibration_label
+        for card in summary.scorecards
+    }
+    assert labels == {
+        "alpha_family@1": "alpha_positive",
+        "drag_family@2": "forecast_harmful",
+        "recent_thin_family@3": "insufficient_recent_window",
+    }
+
+    alpha = next(card for card in summary.scorecards if card.family == "alpha_family")
+    assert alpha.forecast_calibration.family == "alpha_family"
+    assert alpha.forecast_calibration.horizon == 1
+    assert alpha.forecast_calibration.market_baseline_brier == pytest.approx(0.25)
+    assert alpha.forecast_calibration.hybrid_model_brier == pytest.approx(0.0625)
+    assert alpha.forecast_calibration.brier_improvement == pytest.approx(0.1875)
+    assert alpha.forecast_calibration.log_loss_improvement == pytest.approx(0.4054651081081645)
+    assert alpha.forecast_calibration.calibration_bucket_count == 2
+
+    thin = next(card for card in summary.scorecards if card.family == "recent_thin_family")
+    assert thin.recency.sufficient_recent_rows is False
+    assert thin.forecast_calibration.full_history_calibration_label == "alpha_positive"
+    assert thin.forecast_calibration.recent_history_calibration_label == "insufficient_recent_window"
+    assert thin.forecast_calibration.recent_brier_improvement is None
+    assert thin.forecast_calibration.recent_log_loss_improvement is None
+
+    aggregate = summary.forecast_calibration_report
+    assert aggregate.accepted_segment_count == 2
+    assert aggregate.rejected_segment_count == 1
+    assert aggregate.accepted_mean_hybrid_net_pnl_bps == pytest.approx(120.0)
+    assert aggregate.rejected_mean_hybrid_net_pnl_bps == pytest.approx(-30.0)
+    assert aggregate.accepted_vs_rejected_pnl_delta == pytest.approx(150.0)
+    assert json.loads(json.dumps(asdict(aggregate), allow_nan=False))["label_counts"] == {
+        "alpha_positive": 1,
+        "forecast_harmful": 1,
+        "insufficient_recent_window": 1,
+    }
+    assert aggregate.label_counts == {
+        "alpha_positive": 1,
+        "forecast_harmful": 1,
+        "insufficient_recent_window": 1,
+    }
+    assert summary.forecast_alpha_positive_segments == ("alpha_family@1",)
+    assert summary.forecast_harmful_segments == ("drag_family@2",)
+    assert summary.forecast_insufficient_recent_segments == ("recent_thin_family@3",)
+
+
+def test_build_forecast_scorecards_uses_recent_calibration_metrics_for_recent_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "src.forecast.scorecards.evaluate_forecast_model",
+        lambda samples, **kwargs: _phase5_fake_eval_result(
+            accepted=True,
+            brier_improvement=0.10,
+            log_loss_improvement=0.20,
+            hybrid_net_pnl_bps=80.0,
+        ),
+    )
+    monkeypatch.setattr(
+        "src.forecast.scorecards.fit_hybrid_model",
+        lambda samples: _Phase5ResidualOnlyModel(),
+    )
+
+    summary = build_forecast_scorecards(
+        [
+            *_phase5_family_rows("decaying_family", 1, 10, 8),
+            *_phase5_family_rows("decaying_family", 1, 18, 3, invert_signal=True),
+        ],
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=1,
+        cost_bps=0.0,
+        recent_window_rows=3,
+        min_recent_rows=3,
+        include_family_trends=False,
+    )
+
+    card = summary.scorecards[0]
+    assert card.forecast_calibration.full_history_calibration_label == "alpha_positive"
+    assert card.forecast_calibration.recent_history_calibration_label == "forecast_harmful"
+    assert card.forecast_calibration.family_horizon_calibration_label == "forecast_harmful"
+    assert card.forecast_calibration.recent_brier_improvement < 0.0
+    assert card.forecast_calibration.recent_log_loss_improvement < 0.0

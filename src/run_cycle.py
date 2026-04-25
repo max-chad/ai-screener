@@ -2272,6 +2272,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     }
                     for skipped in scorecard.skipped_market_slices
                 ],
+                "forecast_calibration": (
+                    asdict(scorecard.forecast_calibration)
+                    if scorecard.forecast_calibration is not None
+                    else None
+                ),
                 "mean_baseline_brier": scorecard.evaluation.mean_baseline_brier,
                 "mean_hybrid_brier": scorecard.evaluation.mean_hybrid_brier,
                 "mean_baseline_log_loss": scorecard.evaluation.mean_baseline_log_loss,
@@ -2289,6 +2294,16 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "forecast_scorecard_stale_segments": list(forecast_scorecard_summary.stale_segments),
         "forecast_scorecard_future_journal_support_segments": list(forecast_scorecard_summary.future_journal_support_segments),
         "forecast_scorecard_evidence_warning_segments": list(forecast_scorecard_summary.evidence_warning_segments),
+        "forecast_scorecard_calibration_report": (
+            asdict(forecast_scorecard_summary.forecast_calibration_report)
+            if forecast_scorecard_summary.forecast_calibration_report is not None
+            else None
+        ),
+        "forecast_scorecard_alpha_positive_segments": list(forecast_scorecard_summary.forecast_alpha_positive_segments),
+        "forecast_scorecard_harmful_segments": list(forecast_scorecard_summary.forecast_harmful_segments),
+        "forecast_scorecard_insufficient_recent_segments": list(
+            forecast_scorecard_summary.forecast_insufficient_recent_segments
+        ),
         "forecast_scorecard_family_consistency": [
             {
                 "family": row.family,

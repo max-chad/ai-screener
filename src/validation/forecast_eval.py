@@ -23,6 +23,9 @@ class ForecastFoldMetrics:
     hybrid_calibration_error: float
     baseline_net_pnl_bps: float
     hybrid_net_pnl_bps: float
+    brier_improvement: float = 0.0
+    log_loss_improvement: float = 0.0
+    calibration_bucket_count: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -37,6 +40,9 @@ class ForecastEvalResult:
     mean_baseline_net_pnl_bps: float
     mean_hybrid_net_pnl_bps: float
     accepted: bool
+    mean_brier_improvement: float = 0.0
+    mean_log_loss_improvement: float = 0.0
+    calibration_bucket_count: int = 0
 
 
 def _clamp_probability(value: float) -> float:
@@ -68,6 +74,21 @@ def _log_loss(predictions: list[float], outcomes: list[float]) -> float:
 
 def _calibration_error(predictions: list[float], outcomes: list[float]) -> float:
     return _mean(abs(prediction - outcome) for prediction, outcome in zip(predictions, outcomes, strict=True))
+
+
+def _safe_positive_int(value: object, default: int = 1) -> int:
+    try:
+        numeric = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return max(1, default)
+    if not math.isfinite(numeric):
+        return max(1, default)
+    return max(1, int(numeric))
+
+
+def _non_empty_probability_bucket_count(predictions: Iterable[float], bucket_count: int) -> int:
+    bucket_total = _safe_positive_int(bucket_count)
+    return len({min(bucket_total - 1, max(0, int(_clamp_probability(prediction) * bucket_total))) for prediction in predictions})
 
 
 def _build_current_scan_row_map(current_scan_rows: list[dict[str, object]] | None) -> dict[str, dict[str, object]]:
@@ -151,11 +172,13 @@ def evaluate_forecast_model(
     cost_bps: float = 4.0,
     current_scan_rows: list[dict[str, object]] | None = None,
     model_config: HybridModelConfig | None = None,
+    probability_bucket_count: int = 5,
 ) -> ForecastEvalResult:
     ordered = sorted(samples, key=lambda sample: sample.timestamp)
     windows = _walk_forward_windows(len(ordered), max(1, min_train_size), max(1, n_splits))
     fold_results: list[ForecastFoldMetrics] = []
     current_scan_row_map = _build_current_scan_row_map(current_scan_rows)
+    all_hybrid_predictions: list[float] = []
     for train_end, test_end in windows:
         train_samples = ordered[:train_end]
         test_samples = ordered[train_end:test_end]
@@ -165,16 +188,27 @@ def evaluate_forecast_model(
         outcomes = [_clamp_probability(sample.realized_probability) for sample in test_samples]
         baseline_predictions = [sample.feature_vector.market_prior for sample in test_samples]
         hybrid_predictions = [model.predict(sample.feature_vector).predicted_probability for sample in test_samples]
+        all_hybrid_predictions.extend(hybrid_predictions)
+        baseline_brier = _brier_score(baseline_predictions, outcomes)
+        hybrid_brier = _brier_score(hybrid_predictions, outcomes)
+        baseline_log_loss = _log_loss(baseline_predictions, outcomes)
+        hybrid_log_loss = _log_loss(hybrid_predictions, outcomes)
         fold_results.append(
             ForecastFoldMetrics(
                 train_size=len(train_samples),
                 test_size=len(test_samples),
-                baseline_brier=_brier_score(baseline_predictions, outcomes),
-                hybrid_brier=_brier_score(hybrid_predictions, outcomes),
-                baseline_log_loss=_log_loss(baseline_predictions, outcomes),
-                hybrid_log_loss=_log_loss(hybrid_predictions, outcomes),
+                baseline_brier=baseline_brier,
+                hybrid_brier=hybrid_brier,
+                brier_improvement=baseline_brier - hybrid_brier,
+                baseline_log_loss=baseline_log_loss,
+                hybrid_log_loss=hybrid_log_loss,
+                log_loss_improvement=baseline_log_loss - hybrid_log_loss,
                 baseline_calibration_error=_calibration_error(baseline_predictions, outcomes),
                 hybrid_calibration_error=_calibration_error(hybrid_predictions, outcomes),
+                calibration_bucket_count=_non_empty_probability_bucket_count(
+                    hybrid_predictions,
+                    probability_bucket_count,
+                ),
                 baseline_net_pnl_bps=0.0,
                 hybrid_net_pnl_bps=_simulate_hybrid_net_pnl_bps(
                     test_samples,
@@ -187,26 +221,31 @@ def evaluate_forecast_model(
 
     mean_baseline_brier = _mean(fold.baseline_brier for fold in fold_results)
     mean_hybrid_brier = _mean(fold.hybrid_brier for fold in fold_results)
+    mean_brier_improvement = _mean(fold.brier_improvement for fold in fold_results)
     mean_baseline_log_loss = _mean(fold.baseline_log_loss for fold in fold_results)
     mean_hybrid_log_loss = _mean(fold.hybrid_log_loss for fold in fold_results)
+    mean_log_loss_improvement = _mean(fold.log_loss_improvement for fold in fold_results)
     mean_baseline_calibration_error = _mean(fold.baseline_calibration_error for fold in fold_results)
     mean_hybrid_calibration_error = _mean(fold.hybrid_calibration_error for fold in fold_results)
     mean_baseline_net_pnl_bps = _mean(fold.baseline_net_pnl_bps for fold in fold_results)
     mean_hybrid_net_pnl_bps = _mean(fold.hybrid_net_pnl_bps for fold in fold_results)
     accepted = bool(fold_results) and (
-        mean_hybrid_brier < mean_baseline_brier
-        and mean_hybrid_log_loss < mean_baseline_log_loss
+        mean_brier_improvement > 0.0
+        and mean_log_loss_improvement > 0.0
         and mean_hybrid_net_pnl_bps > mean_baseline_net_pnl_bps
     )
     return ForecastEvalResult(
         folds=tuple(fold_results),
         mean_baseline_brier=mean_baseline_brier,
         mean_hybrid_brier=mean_hybrid_brier,
+        mean_brier_improvement=mean_brier_improvement,
         mean_baseline_log_loss=mean_baseline_log_loss,
         mean_hybrid_log_loss=mean_hybrid_log_loss,
+        mean_log_loss_improvement=mean_log_loss_improvement,
         mean_baseline_calibration_error=mean_baseline_calibration_error,
         mean_hybrid_calibration_error=mean_hybrid_calibration_error,
         mean_baseline_net_pnl_bps=mean_baseline_net_pnl_bps,
         mean_hybrid_net_pnl_bps=mean_hybrid_net_pnl_bps,
+        calibration_bucket_count=_non_empty_probability_bucket_count(all_hybrid_predictions, probability_bucket_count),
         accepted=accepted,
     )

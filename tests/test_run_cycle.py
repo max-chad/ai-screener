@@ -671,6 +671,21 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         ("positive_family", "2", 3),
     }
     assert all(card["dominance_warning"] == "dominant_market_within_segment" for card in summary["forecast_scorecards"])
+    assert all(card["forecast_calibration"]["advisory_only"] is True for card in summary["forecast_scorecards"])
+    assert all(card["forecast_calibration"]["not_for_runtime_policy"] is True for card in summary["forecast_scorecards"])
+    assert {card["forecast_calibration"]["family_horizon_calibration_label"] for card in summary["forecast_scorecards"]}
+    assert summary["forecast_scorecard_calibration_report"]["advisory_only"] is True
+    assert summary["forecast_scorecard_calibration_report"]["not_for_runtime_policy"] is True
+    assert isinstance(summary["forecast_scorecard_calibration_report"]["label_counts"], dict)
+    assert set(summary["forecast_scorecard_alpha_positive_segments"]).issubset(
+        {f"{card['family']}@{card['horizon']}" for card in summary["forecast_scorecards"]}
+    )
+    assert set(summary["forecast_scorecard_harmful_segments"]).issubset(
+        {f"{card['family']}@{card['horizon']}" for card in summary["forecast_scorecards"]}
+    )
+    assert set(summary["forecast_scorecard_insufficient_recent_segments"]).issubset(
+        {f"{card['family']}@{card['horizon']}" for card in summary["forecast_scorecards"]}
+    )
     assert summary["forecast_scorecard_market_rollup_segments"] == [
         f"{card['family']}@{card['horizon']}"
         for card in summary["forecast_scorecards"]

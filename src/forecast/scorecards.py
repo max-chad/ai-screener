@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from types import MappingProxyType
 from typing import Iterable, Mapping
 
-from src.forecast.hybrid_model import ForecastTrainingSample
+from src.forecast.hybrid_model import ForecastTrainingSample, fit_hybrid_model
+from src.validation.calibration import (
+    ForecastCalibrationObservation,
+    ForecastCalibrationReport,
+    build_forecast_calibration_report,
+)
 from src.validation.forecast_eval import ForecastEvalResult, evaluate_forecast_model
 
 
@@ -22,6 +28,7 @@ class ForecastScorecard:
     dominance_warning: str | None = None
     market_rollups: tuple[ForecastScorecardMarketRollup, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
+    forecast_calibration: ForecastCalibrationReport | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "market_counts", MappingProxyType(dict(self.market_counts)))
@@ -74,6 +81,21 @@ class ForecastScorecardSkippedSlice:
     horizon: int
     rows: int
     reason: str
+
+
+@dataclass(slots=True, frozen=True)
+class ForecastScorecardCalibrationAggregate:
+    accepted_segment_count: int
+    rejected_segment_count: int
+    accepted_mean_hybrid_net_pnl_bps: float | None
+    rejected_mean_hybrid_net_pnl_bps: float | None
+    accepted_vs_rejected_pnl_delta: float | None
+    label_counts: Mapping[str, int]
+    advisory_only: bool = True
+    not_for_runtime_policy: bool = True
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "label_counts", dict(self.label_counts))
 
 
 @dataclass(slots=True, frozen=True)
@@ -369,10 +391,179 @@ class ForecastScorecardSummary:
     top_severe_recurring_handoff_pairs: tuple[str, ...] = ()
     top_mild_recurring_handoff_pairs: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
+    forecast_calibration_report: ForecastScorecardCalibrationAggregate | None = None
+    forecast_alpha_positive_segments: tuple[str, ...] = ()
+    forecast_harmful_segments: tuple[str, ...] = ()
+    forecast_insufficient_recent_segments: tuple[str, ...] = ()
 
 
 def _segment_key(family: str, horizon: int) -> str:
     return f"{family}@{horizon}"
+
+
+def _mean_or_none(values: Iterable[float]) -> float | None:
+    rows = tuple(values)
+    return sum(rows) / len(rows) if rows else None
+
+
+def _scorecard_safe_int(value: object, default: int = 0) -> int:
+    try:
+        numeric = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(numeric):
+        return default
+    return int(numeric)
+
+
+def _scorecard_float(value: object, default: float = 0.0) -> float:
+    try:
+        numeric = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return numeric if math.isfinite(numeric) else default
+
+
+def _evaluation_brier_improvement(evaluation: ForecastEvalResult) -> float:
+    if hasattr(evaluation, "mean_brier_improvement"):
+        return _scorecard_float(getattr(evaluation, "mean_brier_improvement"))
+    return _scorecard_float(evaluation.mean_baseline_brier) - _scorecard_float(evaluation.mean_hybrid_brier)
+
+
+def _evaluation_log_loss_improvement(evaluation: ForecastEvalResult) -> float:
+    if hasattr(evaluation, "mean_log_loss_improvement"):
+        return _scorecard_float(getattr(evaluation, "mean_log_loss_improvement"))
+    return _scorecard_float(evaluation.mean_baseline_log_loss) - _scorecard_float(evaluation.mean_hybrid_log_loss)
+
+
+def _scorecard_observation_pnl_bps(sample: ForecastTrainingSample, predicted_probability: float, cost_bps: float) -> tuple[bool, float]:
+    prior = min(1.0, max(0.0, _scorecard_float(sample.feature_vector.market_prior, 0.5)))
+    realized = min(1.0, max(0.0, _scorecard_float(sample.realized_probability, 0.5)))
+    prediction = min(1.0, max(0.0, _scorecard_float(predicted_probability, prior)))
+    cost_points = max(0.0, _scorecard_float(cost_bps, 0.0)) / 10_000.0
+    edge = prediction - prior
+    if abs(edge) <= cost_points:
+        return False, 0.0
+    if edge > 0.0:
+        return True, (realized - prior - cost_points) * 10_000.0
+    return True, (prior - realized - cost_points) * 10_000.0
+
+
+def _build_scorecard_forecast_observations(
+    samples: Iterable[ForecastTrainingSample],
+    *,
+    cost_bps: float,
+) -> tuple[ForecastCalibrationObservation, ...]:
+    ordered = tuple(sorted(samples, key=lambda sample: sample.timestamp))
+    if not ordered:
+        return ()
+    model = fit_hybrid_model(list(ordered))
+    observations: list[ForecastCalibrationObservation] = []
+    for sample in ordered:
+        prediction = model.predict(sample.feature_vector).predicted_probability
+        accepted, pnl_bps = _scorecard_observation_pnl_bps(sample, prediction, cost_bps)
+        observations.append(
+            ForecastCalibrationObservation(
+                family=str(sample.feature_vector.family or "unknown").strip() or "unknown",
+                horizon=_scorecard_safe_int(sample.horizon, 0),
+                timestamp=sample.timestamp,
+                market_probability=sample.feature_vector.market_prior,
+                hybrid_probability=prediction,
+                realized_probability=sample.realized_probability,
+                forecast_accepted=accepted,
+                net_pnl_bps=pnl_bps,
+            )
+        )
+    return tuple(observations)
+
+
+def _build_scorecard_forecast_calibration(
+    *,
+    family: str,
+    horizon: int,
+    ordered_samples: Iterable[ForecastTrainingSample],
+    min_rows: int,
+    recent_window_rows: int,
+    min_recent_rows: int,
+    cost_bps: float,
+) -> ForecastCalibrationReport:
+    observations = _build_scorecard_forecast_observations(ordered_samples, cost_bps=cost_bps)
+    if observations:
+        return build_forecast_calibration_report(
+            observations,
+            probability_bucket_count=5,
+            min_rows=min_rows,
+            recent_window_rows=recent_window_rows,
+            min_recent_rows=min_recent_rows,
+        )
+    return build_forecast_calibration_report(
+        [
+            ForecastCalibrationObservation(
+                family=family,
+                horizon=horizon,
+                timestamp=0,
+                market_probability=0.5,
+                hybrid_probability=0.5,
+                realized_probability=0.5,
+                forecast_accepted=False,
+                net_pnl_bps=None,
+            )
+        ],
+        probability_bucket_count=5,
+        min_rows=max(min_rows, 2),
+        recent_window_rows=recent_window_rows,
+        min_recent_rows=min_recent_rows,
+    )
+
+
+def _build_forecast_calibration_aggregate(
+    scorecards: Iterable[ForecastScorecard],
+) -> tuple[ForecastScorecardCalibrationAggregate, tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    rows = tuple(scorecards)
+    accepted_pnls = tuple(
+        _scorecard_float(row.evaluation.mean_hybrid_net_pnl_bps)
+        for row in rows
+        if bool(row.evaluation.accepted)
+    )
+    rejected_pnls = tuple(
+        _scorecard_float(row.evaluation.mean_hybrid_net_pnl_bps)
+        for row in rows
+        if not bool(row.evaluation.accepted)
+    )
+    accepted_mean = _mean_or_none(accepted_pnls)
+    rejected_mean = _mean_or_none(rejected_pnls)
+    pnl_delta = accepted_mean - rejected_mean if accepted_mean is not None and rejected_mean is not None else None
+    label_counts: dict[str, int] = {}
+    alpha_segments: list[str] = []
+    harmful_segments: list[str] = []
+    insufficient_recent_segments: list[str] = []
+    for row in rows:
+        calibration = row.forecast_calibration
+        if calibration is None:
+            continue
+        label = calibration.family_horizon_calibration_label
+        label_counts[label] = label_counts.get(label, 0) + 1
+        key = _segment_key(row.family, row.horizon)
+        if label == "alpha_positive":
+            alpha_segments.append(key)
+        elif label == "forecast_harmful":
+            harmful_segments.append(key)
+        elif label == "insufficient_recent_window":
+            insufficient_recent_segments.append(key)
+
+    return (
+        ForecastScorecardCalibrationAggregate(
+            accepted_segment_count=len(accepted_pnls),
+            rejected_segment_count=len(rejected_pnls),
+            accepted_mean_hybrid_net_pnl_bps=accepted_mean,
+            rejected_mean_hybrid_net_pnl_bps=rejected_mean,
+            accepted_vs_rejected_pnl_delta=pnl_delta,
+            label_counts=label_counts,
+        ),
+        tuple(alpha_segments),
+        tuple(harmful_segments),
+        tuple(insufficient_recent_segments),
+    )
 
 
 def _tier_score(tier: str | None) -> int:
@@ -1855,6 +2046,15 @@ def build_forecast_scorecards(
                         row_share=market_rows / rows if rows else 0.0,
                     )
                 )
+        forecast_calibration = _build_scorecard_forecast_calibration(
+            family=family,
+            horizon=horizon,
+            ordered_samples=ordered_samples,
+            min_rows=required_rows,
+            recent_window_rows=recent_window_size,
+            min_recent_rows=required_recent_rows,
+            cost_bps=max(0.0, float(cost_bps)),
+        )
         scorecards.append(
             ForecastScorecard(
                 family=family,
@@ -1869,6 +2069,7 @@ def build_forecast_scorecards(
                 dominance_warning=dominance_warning,
                 market_rollups=tuple(scorecard_market_rollups),
                 skipped_market_slices=tuple(scorecard_skipped_market_slices),
+                forecast_calibration=forecast_calibration,
             )
         )
         key = _segment_key(family, horizon)
@@ -2051,6 +2252,13 @@ def build_forecast_scorecards(
             family_support_basket_driver_handoff,
         )
 
+    (
+        forecast_calibration_report,
+        forecast_alpha_positive_segments,
+        forecast_harmful_segments,
+        forecast_insufficient_recent_segments,
+    ) = _build_forecast_calibration_aggregate(scorecards)
+
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
         skipped_slices=tuple(skipped_slices),
@@ -2105,4 +2313,8 @@ def build_forecast_scorecards(
         top_severe_recurring_handoff_pairs=top_severe_recurring_handoff_pairs,
         top_mild_recurring_handoff_pairs=top_mild_recurring_handoff_pairs,
         skipped_market_slices=tuple(skipped_market_slices),
+        forecast_calibration_report=forecast_calibration_report,
+        forecast_alpha_positive_segments=forecast_alpha_positive_segments,
+        forecast_harmful_segments=forecast_harmful_segments,
+        forecast_insufficient_recent_segments=forecast_insufficient_recent_segments,
     )
