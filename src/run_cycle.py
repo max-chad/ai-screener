@@ -6,7 +6,7 @@ import json
 import math
 import os
 import statistics
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import quote
@@ -48,7 +48,12 @@ from src.semantics.dspy_pipeline import DSPySemanticPipeline
 from src.signals.scanner import InefficiencyScanner
 from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
-from src.validation.shadow_pnl import ShadowTradeObservation, build_shadow_trade_observations
+from src.validation.shadow_pnl import (
+    ShadowPriceObservation,
+    ShadowTradeObservation,
+    apply_markouts_to_shadow_observation,
+    build_shadow_trade_observations,
+)
 from src.validation.calibration import CalibrationConfig
 from src.validation.expected_value import build_ev_counterfactual_summary, build_expected_value_diagnostic
 from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
@@ -164,6 +169,12 @@ _BATCH_LIVE_INELIGIBLE_FAMILIES = (
 # auto-calibration is enabled we instead use contiguous cycle indices, so ignore
 # legacy ids while deriving the next index.
 _AUTO_CALIBRATION_TIMESTAMP_FLOOR = 1_000_000_000
+_SHADOW_MARKOUT_FIELDS_BY_HORIZON = (
+    ("5m", "markout_5m_bps"),
+    ("30m", "markout_30m_bps"),
+    ("2h", "markout_2h_bps"),
+    ("24h", "markout_24h_bps"),
+)
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -436,6 +447,141 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
         "shadow_pnl_mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in observed_rows]),
         "shadow_pnl_by_family": by_family,
     }
+
+
+def _build_shadow_price_observations(scan_rows: list[dict[str, Any]], *, observed_ts: float) -> list[ShadowPriceObservation]:
+    observations: list[ShadowPriceObservation] = []
+    for row in scan_rows:
+        market_id = str(row.get("market_id", "")).strip()
+        token_id = _normalize_token_id(row.get("token_id", ""))
+        price = _safe_float(row.get("reference_price", math.nan), math.nan)
+        if not market_id or not token_id or not math.isfinite(price):
+            continue
+        observations.append(
+            ShadowPriceObservation(
+                market_id=market_id,
+                token_id=token_id,
+                observed_ts=observed_ts,
+                price=price,
+                source="scan_reference_price",
+            )
+        )
+    return observations
+
+
+def _shadow_markout_status_by_horizon(row: ShadowTradeObservation) -> dict[str, str]:
+    statuses = row.markout_status_by_horizon
+    if isinstance(statuses, Mapping):
+        return {str(horizon): str(status) for horizon, status in statuses.items() if str(horizon) and str(status)}
+    out: dict[str, str] = {}
+    for item in statuses:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            horizon = str(item[0]).strip()
+            status = str(item[1]).strip()
+            if horizon and status:
+                out[horizon] = status
+    return out
+
+
+def _shadow_observation_identity(row: ShadowTradeObservation) -> tuple[object, ...]:
+    candidate_key = str(row.candidate_key).strip()
+    if candidate_key:
+        return (row.cycle_id, candidate_key)
+    return (row.cycle_id, row.family, row.market_id, row.token_id, row.trade_side)
+
+
+def _shadow_markout_signature(row: ShadowTradeObservation) -> tuple[tuple[tuple[str, float | None], ...], tuple[tuple[str, str], ...]]:
+    values = tuple((horizon, getattr(row, field_name)) for horizon, field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON)
+    statuses = tuple(sorted(_shadow_markout_status_by_horizon(row).items()))
+    return values, statuses
+
+
+def _shadow_enrichment_score(row: ShadowTradeObservation, source_index: int) -> tuple[int, int, int]:
+    statuses = _shadow_markout_status_by_horizon(row)
+    observed_markouts = sum(1 for status in statuses.values() if status == "observed")
+    return (observed_markouts, len(statuses), source_index)
+
+
+def _has_new_observed_markout(
+    original: ShadowTradeObservation,
+    updated: ShadowTradeObservation,
+) -> bool:
+    original_statuses = _shadow_markout_status_by_horizon(original)
+    updated_statuses = _shadow_markout_status_by_horizon(updated)
+    for horizon, field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON:
+        if original_statuses.get(horizon) == "observed":
+            continue
+        if updated_statuses.get(horizon) != "observed":
+            continue
+        value = getattr(updated, field_name)
+        if value is not None and math.isfinite(value):
+            return True
+    return False
+
+
+def _merge_shadow_markout_enrichment(
+    original: ShadowTradeObservation,
+    updated: ShadowTradeObservation,
+) -> ShadowTradeObservation:
+    original_statuses = _shadow_markout_status_by_horizon(original)
+    merged_statuses = _shadow_markout_status_by_horizon(updated)
+    replacements: dict[str, float | None] = {}
+    for horizon, field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON:
+        original_value = getattr(original, field_name)
+        if original_statuses.get(horizon) == "observed" and original_value is not None:
+            replacements[field_name] = original_value
+            merged_statuses[horizon] = "observed"
+        else:
+            replacements[field_name] = getattr(updated, field_name)
+    ordered_statuses = tuple(
+        (horizon, merged_statuses[horizon])
+        for horizon, _field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON
+        if horizon in merged_statuses
+    )
+    known_horizons = {horizon for horizon, _field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON}
+    extra_statuses = tuple(
+        (horizon, merged_statuses[horizon])
+        for horizon in sorted(set(merged_statuses) - known_horizons)
+    )
+    return replace(updated, **replacements, markout_status_by_horizon=ordered_statuses + extra_statuses)
+
+
+def _enrich_prior_shadow_trade_observations(
+    prior_observations: list[ShadowTradeObservation],
+    price_observations: list[ShadowPriceObservation],
+    *,
+    current_cycle_id: int,
+) -> list[ShadowTradeObservation]:
+    if not prior_observations or not price_observations:
+        return []
+
+    existing_signatures = {
+        (_shadow_observation_identity(row), _shadow_markout_signature(row))
+        for row in prior_observations
+    }
+    best_prior_by_identity: dict[tuple[object, ...], tuple[tuple[int, int, int], ShadowTradeObservation]] = {}
+    for source_index, row in enumerate(prior_observations):
+        if row.cycle_id == current_cycle_id or row.observation_status != "observed":
+            continue
+        identity = _shadow_observation_identity(row)
+        scored = (_shadow_enrichment_score(row, source_index), row)
+        if identity not in best_prior_by_identity or scored[0] >= best_prior_by_identity[identity][0]:
+            best_prior_by_identity[identity] = scored
+
+    enriched: list[ShadowTradeObservation] = []
+    for _score, row in best_prior_by_identity.values():
+        updated = apply_markouts_to_shadow_observation(row, price_observations)
+        merged = _merge_shadow_markout_enrichment(row, updated)
+        if not _has_new_observed_markout(row, merged):
+            continue
+        original_signature = _shadow_markout_signature(row)
+        merged_signature = _shadow_markout_signature(merged)
+        signature_key = (_shadow_observation_identity(merged), merged_signature)
+        if merged_signature == original_signature or signature_key in existing_signatures:
+            continue
+        enriched.append(merged)
+        existing_signatures.add(signature_key)
+    return enriched
 
 
 def _candidate_evidence_text(raw: Any) -> str:
@@ -1667,7 +1813,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         current_cycle_journal_entries,
         default_requested_notional=config.max_order_notional,
     )
-    storage.save_shadow_trade_observations(shadow_trade_observations)
+    shadow_price_observations = _build_shadow_price_observations(scanned, observed_ts=_utc_now().timestamp())
+    enriched_shadow_trade_observations = _enrich_prior_shadow_trade_observations(
+        storage.list_shadow_trade_observations(),
+        shadow_price_observations,
+        current_cycle_id=record.cycle_id,
+    )
+    storage.save_shadow_trade_observations(enriched_shadow_trade_observations + shadow_trade_observations)
     shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
 
     summary = {

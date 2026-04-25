@@ -4436,3 +4436,285 @@ def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(
     assert artifact_payload["shadow_pnl_observation_count"] == summary["shadow_pnl_observation_count"]
     assert artifact_payload["shadow_pnl_blocked_reason_counts"] == summary["shadow_pnl_blocked_reason_counts"]
     assert artifact_payload["shadow_pnl_by_family"] == summary["shadow_pnl_by_family"]
+
+
+def test_run_single_cycle_appends_prior_shadow_markouts_from_later_scan_prices(tmp_path, monkeypatch) -> None:
+    current_ts = {"value": 1_776_000_000.0}
+    current_reference_price = {"value": 0.50}
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "shadow-markout:m-shadow",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-shadow",
+                "token_id": "tok-shadow",
+                "trade_side": "buy",
+                "reference_price": current_reference_price["value"],
+                "signal_strength": 1.0,
+                "liquidity_score": 0.8,
+                "volume": 10_000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        row = scan_rows[0]
+        return (
+            Hypothesis(
+                hypothesis_id=str(row["id"]),
+                title="shadow markout",
+                rationale="exercise prior shadow markout enrichment",
+                confidence=0.9,
+                metadata={
+                    "market_id": str(row["market_id"]),
+                    "token_id": str(row["token_id"]),
+                    "family": str(row["family"]),
+                    "trade_side": str(row["trade_side"]),
+                    "reference_price": str(row["reference_price"]),
+                    "signal_strength": str(row["signal_strength"]),
+                    "liquidity_score": str(row["liquidity_score"]),
+                    "volume": str(row["volume"]),
+                    "decision_ts": str(current_ts["value"]),
+                    "order_notional": "2",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle._utc_now",
+        lambda: dt.datetime.fromtimestamp(current_ts["value"], tz=dt.timezone.utc),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=1,
+        enable_live=False,
+        kill_switch=True,
+        allowed_markets=("m-shadow",),
+    )
+
+    first_summary = run_single_cycle(config)
+
+    storage = JsonlStorage(root_dir=config.storage_dir)
+    first_cycle_rows = storage.list_shadow_trade_observations(cycle_id=1)
+    assert first_summary["shadow_pnl_observation_count"] == 1
+    assert len(first_cycle_rows) == 1
+    assert first_cycle_rows[0].entry_ts == pytest.approx(current_ts["value"])
+    assert first_cycle_rows[0].entry_price == pytest.approx(0.50)
+    assert dict(first_cycle_rows[0].markout_status_by_horizon) == {}
+
+    current_ts["value"] += 300.0
+    current_reference_price["value"] = 0.55
+    second_summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=config.storage_dir,
+            artifacts_dir=config.artifacts_dir,
+            cycle_id=2,
+            enable_live=False,
+            kill_switch=True,
+            allowed_markets=("m-shadow",),
+        )
+    )
+
+    cycle_one_rows = storage.list_shadow_trade_observations(cycle_id=1)
+    enriched = next(row for row in cycle_one_rows if dict(row.markout_status_by_horizon).get("5m") == "observed")
+    assert len(cycle_one_rows) == 2
+    assert enriched.entry_price == pytest.approx(0.50)
+    assert enriched.markout_5m_bps == pytest.approx(1000.0)
+    assert dict(enriched.markout_status_by_horizon) == {
+        "5m": "observed",
+        "30m": "pending",
+        "2h": "pending",
+        "24h": "pending",
+    }
+    assert enriched.markout_30m_bps is None
+    assert enriched.markout_2h_bps is None
+    assert enriched.markout_24h_bps is None
+    assert second_summary["shadow_pnl_observation_count"] == 1
+    assert second_summary["shadow_pnl_trade_candidate_count"] == 1
+
+    current_ts["value"] += 301.0
+    current_reference_price["value"] = 0.60
+    run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=config.storage_dir,
+            artifacts_dir=config.artifacts_dir,
+            cycle_id=3,
+            enable_live=False,
+            kill_switch=True,
+            allowed_markets=("m-shadow",),
+        )
+    )
+
+    cycle_one_rows_after_late_price = storage.list_shadow_trade_observations(cycle_id=1)
+    assert len(cycle_one_rows_after_late_price) == 2
+    assert sum(
+        1
+        for row in cycle_one_rows_after_late_price
+        if dict(row.markout_status_by_horizon).get("5m") == "observed"
+    ) == 1
+    assert all(dict(row.markout_status_by_horizon).get("5m") != "stale" for row in cycle_one_rows_after_late_price)
+
+
+def test_run_single_cycle_does_not_mark_out_prior_shadow_row_for_different_token(tmp_path, monkeypatch) -> None:
+    current_ts = {"value": 1_776_000_000.0}
+    current_token = {"value": "tok-original"}
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": f"shadow-markout:{current_token['value']}",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-shared",
+                "token_id": current_token["value"],
+                "trade_side": "buy",
+                "reference_price": 0.55,
+                "signal_strength": 1.0,
+                "liquidity_score": 0.8,
+                "volume": 10_000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        row = scan_rows[0]
+        return (
+            Hypothesis(
+                hypothesis_id=str(row["id"]),
+                title="shadow token match",
+                rationale="exercise token-scoped markout enrichment",
+                confidence=0.9,
+                metadata={
+                    "market_id": str(row["market_id"]),
+                    "token_id": str(row["token_id"]),
+                    "family": str(row["family"]),
+                    "trade_side": str(row["trade_side"]),
+                    "reference_price": str(row["reference_price"]),
+                    "signal_strength": str(row["signal_strength"]),
+                    "liquidity_score": str(row["liquidity_score"]),
+                    "volume": str(row["volume"]),
+                    "decision_ts": str(current_ts["value"]),
+                    "order_notional": "2",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle._utc_now",
+        lambda: dt.datetime.fromtimestamp(current_ts["value"], tz=dt.timezone.utc),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=1,
+        enable_live=False,
+        kill_switch=True,
+        allowed_markets=("m-shared",),
+    )
+
+    run_single_cycle(config)
+
+    current_ts["value"] += 300.0
+    current_token["value"] = "tok-other"
+    run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=config.storage_dir,
+            artifacts_dir=config.artifacts_dir,
+            cycle_id=2,
+            enable_live=False,
+            kill_switch=True,
+            allowed_markets=("m-shared",),
+        )
+    )
+
+    cycle_one_rows = JsonlStorage(root_dir=config.storage_dir).list_shadow_trade_observations(cycle_id=1)
+    assert len(cycle_one_rows) == 1
+    assert all(row.markout_5m_bps is None for row in cycle_one_rows)
+    assert all(dict(row.markout_status_by_horizon).get("5m") != "observed" for row in cycle_one_rows)
+
+
+def test_run_single_cycle_skips_non_finite_shadow_markout_enrichment(tmp_path, monkeypatch) -> None:
+    current_ts = {"value": 1_776_000_000.0}
+    current_reference_price = {"value": 5e-324}
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "shadow-markout:tiny-entry",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-tiny-entry",
+                "token_id": "tok-tiny-entry",
+                "trade_side": "buy",
+                "reference_price": current_reference_price["value"],
+                "signal_strength": 1.0,
+                "liquidity_score": 0.8,
+                "volume": 10_000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        row = scan_rows[0]
+        return (
+            Hypothesis(
+                hypothesis_id=str(row["id"]),
+                title="shadow finite markout",
+                rationale="avoid non-finite markout enrichment",
+                confidence=0.9,
+                metadata={
+                    "market_id": str(row["market_id"]),
+                    "token_id": str(row["token_id"]),
+                    "family": str(row["family"]),
+                    "trade_side": str(row["trade_side"]),
+                    "reference_price": str(row["reference_price"]),
+                    "signal_strength": str(row["signal_strength"]),
+                    "liquidity_score": str(row["liquidity_score"]),
+                    "volume": str(row["volume"]),
+                    "decision_ts": str(current_ts["value"]),
+                    "order_notional": "2",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle._utc_now",
+        lambda: dt.datetime.fromtimestamp(current_ts["value"], tz=dt.timezone.utc),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=1,
+        enable_live=False,
+        kill_switch=True,
+        allowed_markets=("m-tiny-entry",),
+    )
+
+    run_single_cycle(config)
+
+    current_ts["value"] += 300.0
+    current_reference_price["value"] = 0.55
+    run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=config.storage_dir,
+            artifacts_dir=config.artifacts_dir,
+            cycle_id=2,
+            enable_live=False,
+            kill_switch=True,
+            allowed_markets=("m-tiny-entry",),
+        )
+    )
+
+    cycle_one_rows = JsonlStorage(root_dir=config.storage_dir).list_shadow_trade_observations(cycle_id=1)
+    assert len(cycle_one_rows) == 1
+    assert cycle_one_rows[0].markout_5m_bps is None
+    assert dict(cycle_one_rows[0].markout_status_by_horizon).get("5m") != "observed"
