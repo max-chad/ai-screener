@@ -18,6 +18,7 @@ from src.run_cycle import (
     CycleRunnerConfig,
     _build_advisory_forecast_probability_map,
     _build_candidate_evidence,
+    _build_forecast_gate_relaxation_summary,
     _build_hypotheses,
     _candidate_evidence_key,
     _candidate_evidence_strings,
@@ -49,6 +50,72 @@ def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
     assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
     assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
+
+
+def test_forecast_gate_relaxation_summary_is_compare_only_and_counts_relaxed_ladders() -> None:
+    scorecards = ForecastScorecardSummary(
+        scorecards=(),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=(
+            ForecastFamilyLeaderboardRow(
+                family="fam_a",
+                leaderboard_tier="warning",
+                robust_across_horizons=False,
+                accepted_horizon_share=0.5,
+                recent_support_horizon_share=1.0,
+                future_journal_support_horizon_share=1.0,
+                warning_signal_count=1,
+                warning_reasons=("not_robust",),
+                mean_brier_improvement=0.04,
+                mean_hybrid_net_pnl_bps=8.0,
+            ),
+        ),
+        accepted_segment_keys=("fam_a@1",),
+        rejected_segment_keys=("fam_c@1",),
+        forecast_alpha_positive_segments=("fam_a@1", "fam_b@2"),
+        forecast_harmful_segments=("fam_c@1",),
+        forecast_insufficient_recent_segments=("fam_d@1",),
+    )
+    candidate_evidence = [
+        {
+            "family": "fam_a",
+            "adjusted_validation_score": 0.82,
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+        },
+        {
+            "family": "fam_b",
+            "adjusted_validation_score": 0.78,
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+        },
+        {"family": "fam_c", "adjusted_validation_score": 0.91, "promotion_block_reasons": []},
+        {"family": "fam_low", "adjusted_validation_score": 0.2, "promotion_block_reasons": []},
+    ]
+
+    summary = _build_forecast_gate_relaxation_summary(
+        candidate_evidence,
+        scorecards,
+        promote_threshold=0.75,
+    )
+
+    assert summary["forecast_gate_relaxation_compare_only"] is True
+    assert summary["forecast_gate_relaxation_not_for_runtime_policy"] is True
+    assert summary["forecast_gate_relaxation_strict_advisory_segment_count"] == 0
+    assert summary["forecast_gate_relaxation_scorecard_accepted_segment_count"] == 1
+    assert summary["forecast_gate_relaxation_alpha_positive_segment_count"] == 2
+    assert summary["forecast_gate_relaxation_harmful_segment_count"] == 1
+    assert summary["forecast_gate_relaxation_score_positive_candidate_count"] == 3
+    assert summary["forecast_gate_relaxation_forecast_blocked_score_positive_count"] == 2
+    assert summary["forecast_gate_relaxation_ladder"] == [
+        {"tier": "strict_advisory_segments", "score_positive_candidate_count": 0},
+        {"tier": "scorecard_accepted_segments_no_family_robustness", "score_positive_candidate_count": 1},
+        {"tier": "alpha_positive_segments", "score_positive_candidate_count": 2},
+        {"tier": "no_forecast_gate_score_only", "score_positive_candidate_count": 3},
+    ]
+    assert summary["forecast_gate_relaxation_top_blocked_families"] == [
+        {"family": "fam_a", "score_positive_forecast_blocked_count": 1},
+        {"family": "fam_b", "score_positive_forecast_blocked_count": 1},
+    ]
 
 
 def test_build_hypotheses_propagates_token_id_from_scan_rows() -> None:

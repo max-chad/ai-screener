@@ -8,7 +8,7 @@ import os
 import statistics
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 from src.agents.coordinator import Coordinator
@@ -887,7 +887,7 @@ def _build_advisory_forecast_probability_summary(candidate_evidence: list[dict[s
     available_rows = [row for row in advisory_rows if _safe_bool(row.get("available", False), False)]
     source_counts: dict[str, int] = {}
     for row in available_rows:
-        source = str(row.get("source", "missing")).strip() or "missing"
+        source = _candidate_evidence_text(row.get("source", "missing")) or "missing"
         source_counts[source] = source_counts.get(source, 0) + 1
     return {
         "advisory_forecast_probability_version": _ADVISORY_FORECAST_PROBABILITY_VERSION,
@@ -899,6 +899,112 @@ def _build_advisory_forecast_probability_summary(candidate_evidence: list[dict[s
         "advisory_forecast_probability_source_counts": {
             source: source_counts[source] for source in sorted(source_counts)
         },
+    }
+
+
+def _forecast_segment_families(raw_keys: Iterable[Any]) -> set[str]:
+    families: set[str] = set()
+    for raw_key in raw_keys:
+        parsed = _parse_forecast_segment_key(raw_key)
+        if parsed is None:
+            continue
+        family, _horizon = parsed
+        families.add(family)
+    return families
+
+
+def _candidate_has_forecast_gate_reason(row: Mapping[str, Any]) -> bool:
+    for field in ("promotion_block_reasons", "validation_overlay_reasons", "degradation_reasons", "governance_reasons"):
+        for reason in _candidate_evidence_strings(row.get(field)):
+            if "forecast" in reason.lower():
+                return True
+    validation_reason = _candidate_evidence_text(row.get("validation_reason", ""))
+    return "forecast" in validation_reason.lower()
+
+
+def _build_forecast_gate_relaxation_summary(
+    candidate_evidence: list[dict[str, Any]],
+    forecast_scorecard_summary: ForecastScorecardSummary,
+    *,
+    promote_threshold: float,
+) -> dict[str, Any]:
+    """Compare-only diagnostics for answering whether forecast gates are too tight.
+
+    These counts intentionally do not alter candidate selection, live safety, or
+    advisory forecast probability generation. They only show how many score-positive
+    rows would be visible under increasingly relaxed forecast-gate definitions.
+    """
+
+    strict_segments = _accepted_advisory_forecast_segments(forecast_scorecard_summary)
+    strict_families = set(strict_segments)
+    scorecard_accepted_families = _forecast_segment_families(forecast_scorecard_summary.accepted_segment_keys or ())
+    alpha_positive_families = _forecast_segment_families(
+        forecast_scorecard_summary.forecast_alpha_positive_segments or ()
+    )
+    clamped_threshold = max(0.0, min(1.0, _safe_float(promote_threshold, 0.0)))
+    score_positive_rows = [
+        row
+        for row in candidate_evidence
+        if _safe_float(row.get("adjusted_validation_score"), -math.inf) >= clamped_threshold
+    ]
+
+    def count_for_families(families: set[str]) -> int:
+        if not families:
+            return 0
+        return sum(1 for row in score_positive_rows if _candidate_evidence_text(row.get("family", "")) in families)
+
+    forecast_blocked_rows = [row for row in score_positive_rows if _candidate_has_forecast_gate_reason(row)]
+    blocked_family_counts: dict[str, int] = {}
+    for row in forecast_blocked_rows:
+        family = _candidate_evidence_text(row.get("family", "")) or "unknown"
+        blocked_family_counts[family] = blocked_family_counts.get(family, 0) + 1
+    top_blocked_families = [
+        {"family": family, "score_positive_forecast_blocked_count": count}
+        for family, count in sorted(blocked_family_counts.items(), key=lambda item: (-item[1], item[0]))[:10]
+    ]
+
+    ladder = [
+        {
+            "tier": "strict_advisory_segments",
+            "score_positive_candidate_count": count_for_families(strict_families),
+        },
+        {
+            "tier": "scorecard_accepted_segments_no_family_robustness",
+            "score_positive_candidate_count": count_for_families(scorecard_accepted_families),
+        },
+        {
+            "tier": "alpha_positive_segments",
+            "score_positive_candidate_count": count_for_families(alpha_positive_families),
+        },
+        {
+            "tier": "no_forecast_gate_score_only",
+            "score_positive_candidate_count": len(score_positive_rows),
+        },
+    ]
+
+    return {
+        "forecast_gate_relaxation_version": 1,
+        "forecast_gate_relaxation_advisory_only": True,
+        "forecast_gate_relaxation_compare_only": True,
+        "forecast_gate_relaxation_not_for_runtime_policy": True,
+        "forecast_gate_relaxation_promote_threshold": round(clamped_threshold, 6),
+        "forecast_gate_relaxation_strict_advisory_segment_count": sum(len(horizons) for horizons in strict_segments.values()),
+        "forecast_gate_relaxation_scorecard_accepted_segment_count": len(
+            tuple(forecast_scorecard_summary.accepted_segment_keys or ())
+        ),
+        "forecast_gate_relaxation_alpha_positive_segment_count": len(
+            tuple(forecast_scorecard_summary.forecast_alpha_positive_segments or ())
+        ),
+        "forecast_gate_relaxation_harmful_segment_count": len(
+            tuple(forecast_scorecard_summary.forecast_harmful_segments or ())
+        ),
+        "forecast_gate_relaxation_insufficient_recent_segment_count": len(
+            tuple(forecast_scorecard_summary.forecast_insufficient_recent_segments or ())
+        ),
+        "forecast_gate_relaxation_score_positive_candidate_count": len(score_positive_rows),
+        "forecast_gate_relaxation_forecast_blocked_score_positive_count": len(forecast_blocked_rows),
+        "forecast_gate_relaxation_ladder": ladder,
+        "forecast_gate_relaxation_top_blocked_families": top_blocked_families,
     }
 
 
@@ -2180,6 +2286,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "candidate_evidence_truncated": False,
         "candidate_evidence": candidate_evidence,
         **_build_advisory_forecast_probability_summary(candidate_evidence),
+        **_build_forecast_gate_relaxation_summary(
+            candidate_evidence,
+            forecast_scorecard_summary,
+            promote_threshold=active_promote_threshold,
+        ),
         **build_ev_counterfactual_summary(candidate_evidence),
         **shadow_pnl_summary,
         **shadow_markout_enrichment_summary,
