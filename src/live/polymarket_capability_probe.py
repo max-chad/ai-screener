@@ -103,9 +103,9 @@ def probe_polymarket_capabilities(
     run_cycle_source = _read_text(resolved_root / "src/run_cycle.py")
     pyproject_text = _read_text(resolved_root / "pyproject.toml")
 
-    client_import_available = _import_available("py_clob_client.client", import_module)
-    signer_import_available = _import_available("py_clob_client.signer", import_module)
-    clob_types_import_available = _import_available("py_clob_client.clob_types", import_module)
+    client_import_available = _import_available("py_clob_client_v2.client", import_module)
+    signer_import_available = _import_available("py_clob_client_v2.signer", import_module)
+    clob_types_import_available = _import_available("py_clob_client_v2.clob_types", import_module)
     manual_rest_signing_in_submitter = _has_manual_rest_signing_in_submitter(submitter_source)
     manual_rest_signing_in_legacy_transport = _has_manual_rest_signing_in_legacy_transport(legacy_transport_source)
     legacy_dependency_pin_present = _has_legacy_py_clob_client_pin(pyproject_text)
@@ -622,7 +622,7 @@ def _has_legacy_py_clob_client_pin(pyproject_text: str) -> bool:
         pyproject = tomllib.loads(pyproject_text)
     except tomllib.TOMLDecodeError:
         normalized = pyproject_text.replace(" ", "")
-        return "py-clob-client" in normalized and _LEGACY_PY_CLOB_CLIENT_UPPER_BOUND in normalized
+        return "py-clob-client-v2" not in normalized and "py-clob-client" in normalized and _LEGACY_PY_CLOB_CLIENT_UPPER_BOUND in normalized
 
     dependencies = pyproject.get("project", {}).get("dependencies", [])
     if not isinstance(dependencies, list):
@@ -632,6 +632,8 @@ def _has_legacy_py_clob_client_pin(pyproject_text: str) -> bool:
         if not isinstance(dependency, str):
             continue
         normalized = dependency.replace(" ", "")
+        if normalized.startswith("py-clob-client-v2"):
+            continue
         if normalized.startswith("py-clob-client") and _LEGACY_PY_CLOB_CLIENT_UPPER_BOUND in normalized:
             return True
     return False

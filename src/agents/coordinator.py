@@ -433,7 +433,12 @@ class Coordinator:
                         bid_depth_notional=_to_float(metadata.get("bid_depth_notional", 0.0), 0.0),
                         ask_depth_notional=_to_float(metadata.get("ask_depth_notional", 0.0), 0.0),
                         book_depth_notional=_to_float(metadata.get("book_depth_notional", metadata.get("book_depth", 0.0)), 0.0),
-                        book_ts=str(metadata.get("book_ts", metadata.get("market_snapshot_ts", ""))),
+                        book_ts=str(
+                            metadata.get("book_ts")
+                            or metadata.get("book_received_ts")
+                            or metadata.get("order_book_received_ts")
+                            or ""
+                        ),
                         bid_book_levels=str(metadata.get("bid_book_levels", "")),
                         ask_book_levels=str(metadata.get("ask_book_levels", "")),
                         forecast_probability=_to_float(metadata.get("forecast_probability", 0.0), 0.0),

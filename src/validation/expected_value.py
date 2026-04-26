@@ -5,6 +5,8 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from src.clients.polymarket_constraints import extract_taker_base_fee_bps
+
 
 DIAGNOSTIC_VERSION = 1
 DEFAULT_FALLBACK_FEE_BPS = 4.0
@@ -405,17 +407,18 @@ def _fee_bps(
     fallback_fee_bps: float,
 ) -> tuple[float, str]:
     fallback = max(0.0, _finite_float(fallback_fee_bps) or 0.0)
-    taker_base_fee = _finite_float(candidate.get("taker_base_fee"))
-    if taker_base_fee is None:
+    fee_rate_bps = extract_taker_base_fee_bps(candidate)
+    if fee_rate_bps is None:
         return _round_bps(fallback), "fallback_fee_bps" if fallback > 0.0 else "missing"
-    if taker_base_fee <= 0.0:
-        return 0.0, "taker_base_fee"
+    fee_source = "taker_base_fee" if "taker_base_fee" in candidate else "market_fee_info"
+    if fee_rate_bps <= 0.0:
+        return 0.0, fee_source
     if price is None:
-        return _round_bps(max(0.0, taker_base_fee)), "taker_base_fee"
-    fee_bps = taker_base_fee * max(0.0, 1.0 - price)
+        return _round_bps(max(0.0, fee_rate_bps)), fee_source
+    fee_bps = fee_rate_bps * max(0.0, 1.0 - price)
     if fallback > 0.0:
         fee_bps = max(fee_bps, fallback)
-    return _round_bps(fee_bps), "taker_base_fee"
+    return _round_bps(fee_bps), fee_source
 
 
 def _spread_cost_bps(candidate: Mapping[str, Any]) -> tuple[float, str]:

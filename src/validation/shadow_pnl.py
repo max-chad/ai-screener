@@ -6,6 +6,7 @@ import math
 from typing import AbstractSet
 from urllib.parse import quote
 
+from src.clients.polymarket_constraints import estimate_taker_fee_quote
 from src.storage import DecisionJournalEntry
 
 
@@ -23,6 +24,7 @@ _MARKOUT_FIELD_BY_HORIZON = {
     "24h": "markout_24h_bps",
 }
 _INVALID_IDENTIFIER_TEXTS = frozenset({"nan", "none", "null", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"})
+_MIN_EXECUTABLE_REFERENCE_PRICE = 0.02
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +213,31 @@ def _valid_reference_price(value: object) -> float | None:
     return number
 
 
+def _valid_book_price(value: object) -> float | None:
+    number = _finite_float(value)
+    if 0.0 < number < 1.0:
+        return number
+    return None
+
+
+def _simulated_fill_price(*, trade_side: str, reference_price: float, row: ShadowTradeInput) -> float:
+    if trade_side == "buy":
+        return _valid_book_price(row.best_ask) or reference_price
+    if trade_side == "sell":
+        return _valid_book_price(row.best_bid) or reference_price
+    return reference_price
+
+
+def _book_spread_cost_bps(*, trade_side: str, reference_price: float, fill_price: float) -> float:
+    if reference_price <= 0.0:
+        return 0.0
+    if trade_side == "buy":
+        return max(0.0, (fill_price - reference_price) / reference_price * 10_000.0)
+    if trade_side == "sell":
+        return max(0.0, (reference_price - fill_price) / reference_price * 10_000.0)
+    return 0.0
+
+
 def _valid_markout_price(value: object) -> float | None:
     number = _finite_float(value, default=math.nan)
     if not math.isfinite(number) or number < 0.0 or number > 1.0:
@@ -320,6 +347,8 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
         blocked_reasons.append("invalid_trade_side")
     if reference_price is None:
         blocked_reasons.append("invalid_reference_price")
+    elif reference_price < _MIN_EXECUTABLE_REFERENCE_PRICE:
+        blocked_reasons.append("reference_price_too_low")
 
     if blocked_reasons:
         return ShadowTradeObservation(
@@ -344,6 +373,21 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
         )
 
     executable_edge_bps = _finite_float(row.structural_pair_executable_edge_bps)
+    if executable_edge_bps == 0.0:
+        executable_edge_bps = _finite_float(row.edge_bps)
+    fill_price = _simulated_fill_price(trade_side=trade_side, reference_price=reference_price, row=row)
+    slippage_bps = max(0.0, _finite_float(row.slippage_bps))
+    spread_slippage_bps = _book_spread_cost_bps(
+        trade_side=trade_side,
+        reference_price=reference_price,
+        fill_price=fill_price,
+    ) + slippage_bps
+    fee_quote = estimate_taker_fee_quote(
+        {"taker_base_fee": _finite_float(row.fees_bps)},
+        price=fill_price,
+        notional=requested_notional,
+    )
+    net_entry_edge_bps = executable_edge_bps - spread_slippage_bps - fee_quote.fee_bps
     return ShadowTradeObservation(
         cycle_id=_safe_int(row.cycle_id),
         candidate_key=_text(row.candidate_key),
@@ -352,14 +396,14 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
         family=family,
         trade_side=trade_side,
         observation_status="observed",
-        entry_price=reference_price,
-        simulated_fill_price=reference_price,
+        entry_price=fill_price,
+        simulated_fill_price=fill_price,
         requested_notional=requested_notional,
         executable_notional=requested_notional,
-        fee_notional=0.0,
-        spread_slippage_bps=0.0,
+        fee_notional=fee_quote.fee_notional,
+        spread_slippage_bps=round(spread_slippage_bps, 3),
         executable_edge_bps=executable_edge_bps,
-        net_entry_edge_bps=executable_edge_bps,
+        net_entry_edge_bps=round(net_entry_edge_bps, 3),
         blocked_reasons=(),
         **_observation_context_kwargs(row),
         entry_ts=entry_ts,

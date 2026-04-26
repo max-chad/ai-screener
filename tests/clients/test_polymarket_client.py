@@ -186,6 +186,25 @@ def test_client_endpoints_and_retry() -> None:
     assert client.get_trades("c1") == []
 
 
+def test_get_clob_market_info_prefers_documented_clob_markets_endpoint_and_v2_fields() -> None:
+    requested_urls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_urls.append(url)
+        if url.endswith("/clob-markets/c-v2"):
+            return {"condition_id": "c-v2", "mts": "0.001", "mos": "5", "fd": {"r": "0.04"}}
+        raise AssertionError(f"unexpected legacy market-info endpoint {url}")
+
+    client = PolymarketClient(requester=requester)
+
+    market_info = client.get_clob_market_info("c-v2")
+
+    assert requested_urls == ["https://clob.polymarket.com/clob-markets/c-v2"]
+    assert market_info["minimum_tick_size"] == pytest.approx(0.001)
+    assert market_info["minimum_order_size"] == pytest.approx(5.0)
+    assert market_info["taker_base_fee"] == pytest.approx(400.0)
+
+
 def test_get_markets_and_events_include_optional_offset() -> None:
     requested_urls: list[str] = []
 

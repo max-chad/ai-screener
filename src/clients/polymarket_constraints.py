@@ -58,14 +58,14 @@ def _first_positive_float(payloads: tuple[Any, ...], *keys: str) -> float | None
 
 
 def extract_minimum_tick_size(*payloads: Any) -> float | None:
-    tick_size = _first_positive_float(payloads, "minimum_tick_size", "min_tick_size", "tick_size")
+    tick_size = _first_positive_float(payloads, "minimum_tick_size", "min_tick_size", "tick_size", "tick", "mts")
     if tick_size is None or tick_size <= 0.0 or tick_size >= 1.0:
         return None
     return tick_size
 
 
 def extract_minimum_order_size(*payloads: Any) -> float | None:
-    return _first_positive_float(payloads, "minimum_order_size", "min_order_size")
+    return _first_positive_float(payloads, "minimum_order_size", "min_order_size", "mos")
 
 
 def extract_seconds_delay(*payloads: Any) -> float | None:
@@ -75,15 +75,68 @@ def extract_seconds_delay(*payloads: Any) -> float | None:
     return max(0.0, delay)
 
 
+def _fee_payload_candidates(payload: Any) -> tuple[Any, ...]:
+    nested = (
+        _read_field(payload, "fd"),
+        _read_field(payload, "feeSchedule", "fee_schedule"),
+    )
+    return (payload,) + tuple(candidate for candidate in nested if candidate is not None)
+
+
+def _read_first_fee(payloads: tuple[Any, ...], *keys: str) -> Any:
+    for payload in payloads:
+        for candidate in _fee_payload_candidates(payload):
+            value = _read_field(candidate, *keys)
+            if value is not None:
+                return value
+    return None
+
+
+def _normalize_fee_rate_bps(raw: Any) -> float | None:
+    value = _to_float_or_none(raw)
+    if value is None or value < 0.0:
+        return None
+    if 0.0 < value <= 1.0:
+        return value * 10_000.0
+    return value
+
+
 def extract_maker_base_fee_bps(*payloads: Any) -> float | None:
-    value = _to_float_or_none(_read_first(payloads, "maker_base_fee", "maker_fee_bps"))
+    value = _normalize_fee_rate_bps(
+        _read_first_fee(
+            payloads,
+            "maker_base_fee",
+            "maker_fee_bps",
+            "makerBaseFee",
+            "makerFeeBps",
+            "makerFeeRate",
+            "maker_fee_rate",
+            "maker",
+        )
+    )
     if value is None or value < 0.0:
         return None
     return value
 
 
 def extract_taker_base_fee_bps(*payloads: Any) -> float | None:
-    value = _to_float_or_none(_read_first(payloads, "taker_base_fee", "base_fee", "taker_fee_bps"))
+    value = _normalize_fee_rate_bps(
+        _read_first_fee(
+            payloads,
+            "taker_base_fee",
+            "base_fee",
+            "taker_fee_bps",
+            "takerBaseFee",
+            "takerFeeBps",
+            "takerFeeRate",
+            "taker_fee_rate",
+            "feeRate",
+            "fee_rate",
+            "rate",
+            "r",
+            "taker",
+        )
+    )
     if value is None or value < 0.0:
         return None
     return value
@@ -256,4 +309,3 @@ def adverse_price_to_tick(price: float, tick_size: float, side: str) -> float:
 
 def _clamp_tick_price(price: float, tick_size: float) -> float:
     return round(max(tick_size, min(1.0 - tick_size, price)), 12)
-

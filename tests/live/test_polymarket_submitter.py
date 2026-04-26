@@ -57,14 +57,14 @@ def _requester_config(**overrides: object) -> PolymarketSubmitterConfig:
     return PolymarketSubmitterConfig(**params)
 
 
-def _install_fake_py_clob_client(monkeypatch, *, signer_address: str = SIGNER_ADDRESS) -> dict[str, object]:
+def _install_fake_py_clob_client_v2(monkeypatch, *, signer_address: str = SIGNER_ADDRESS) -> dict[str, object]:
     captured: dict[str, object] = {}
 
-    package_mod = ModuleType("py_clob_client")
+    package_mod = ModuleType("py_clob_client_v2")
     package_mod.__path__ = []
-    client_mod = ModuleType("py_clob_client.client")
-    clob_types_mod = ModuleType("py_clob_client.clob_types")
-    signer_mod = ModuleType("py_clob_client.signer")
+    client_mod = ModuleType("py_clob_client_v2.client")
+    clob_types_mod = ModuleType("py_clob_client_v2.clob_types")
+    signer_mod = ModuleType("py_clob_client_v2.signer")
 
     class FakeApiCreds:
         def __init__(self, api_key: str, api_secret: str, api_passphrase: str) -> None:
@@ -109,19 +109,19 @@ def _install_fake_py_clob_client(monkeypatch, *, signer_address: str = SIGNER_AD
     clob_types_mod.BalanceAllowanceParams = lambda **kwargs: SimpleNamespace(**kwargs)
     signer_mod.Signer = FakeSigner
 
-    monkeypatch.setitem(sys.modules, "py_clob_client", package_mod)
-    monkeypatch.setitem(sys.modules, "py_clob_client.client", client_mod)
-    monkeypatch.setitem(sys.modules, "py_clob_client.clob_types", clob_types_mod)
-    monkeypatch.setitem(sys.modules, "py_clob_client.signer", signer_mod)
+    monkeypatch.setitem(sys.modules, "py_clob_client_v2", package_mod)
+    monkeypatch.setitem(sys.modules, "py_clob_client_v2.client", client_mod)
+    monkeypatch.setitem(sys.modules, "py_clob_client_v2.clob_types", clob_types_mod)
+    monkeypatch.setitem(sys.modules, "py_clob_client_v2.signer", signer_mod)
     return captured
 
 
-def _block_py_clob_client_clob_types_import(monkeypatch) -> None:
+def _block_py_clob_client_v2_clob_types_import(monkeypatch) -> None:
     real_import = builtins.__import__
 
     def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "py_clob_client.clob_types":
-            raise ModuleNotFoundError("No module named 'py_clob_client.clob_types'")
+        if name == "py_clob_client_v2.clob_types":
+            raise ModuleNotFoundError("No module named 'py_clob_client_v2.clob_types'")
         return real_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", _guarded_import)
@@ -154,7 +154,7 @@ def test_requester_submitter_blocks_invalid_payload_before_http(payload: dict[st
 
 
 def test_build_polymarket_submitter_requires_l1_private_key_for_clob_client(monkeypatch) -> None:
-    _install_fake_py_clob_client(monkeypatch)
+    _install_fake_py_clob_client_v2(monkeypatch)
 
     with pytest.raises(SubmitterRequestError) as excinfo:
         build_polymarket_submitter(
@@ -182,7 +182,7 @@ def test_build_polymarket_submitter_blocks_resting_order_mode_when_lifecycle_rea
 
 
 def test_build_polymarket_submitter_passes_signer_and_funder_split_to_clob_client(monkeypatch) -> None:
-    captured = _install_fake_py_clob_client(monkeypatch)
+    captured = _install_fake_py_clob_client_v2(monkeypatch)
 
     build_polymarket_submitter(
         PolymarketSubmitterConfig(
@@ -207,7 +207,7 @@ def test_build_polymarket_submitter_passes_signer_and_funder_split_to_clob_clien
 
 
 def test_build_polymarket_submitter_rejects_proxy_wallet_without_funder(monkeypatch) -> None:
-    _install_fake_py_clob_client(monkeypatch)
+    _install_fake_py_clob_client_v2(monkeypatch)
 
     with pytest.raises(SubmitterRequestError) as excinfo:
         build_polymarket_submitter(
@@ -225,7 +225,7 @@ def test_build_polymarket_submitter_rejects_proxy_wallet_without_funder(monkeypa
 
 
 def test_build_polymarket_submitter_rejects_proxy_wallet_with_signer_funder(monkeypatch) -> None:
-    _install_fake_py_clob_client(monkeypatch)
+    _install_fake_py_clob_client_v2(monkeypatch)
 
     with pytest.raises(SubmitterRequestError) as excinfo:
         build_polymarket_submitter(
@@ -244,7 +244,7 @@ def test_build_polymarket_submitter_rejects_proxy_wallet_with_signer_funder(monk
 
 
 def test_build_polymarket_submitter_rejects_signer_address_mismatch(monkeypatch) -> None:
-    _install_fake_py_clob_client(monkeypatch, signer_address=SIGNER_ADDRESS)
+    _install_fake_py_clob_client_v2(monkeypatch, signer_address=SIGNER_ADDRESS)
 
     with pytest.raises(SubmitterRequestError) as excinfo:
         build_polymarket_submitter(
@@ -261,7 +261,7 @@ def test_build_polymarket_submitter_rejects_signer_address_mismatch(monkeypatch)
 
 
 def test_signed_submitter_posts_http_order_with_idempotency_header(monkeypatch) -> None:
-    _install_fake_py_clob_client(monkeypatch)
+    _install_fake_py_clob_client_v2(monkeypatch)
     calls: list[tuple[str, str, dict[str, str], object | None]] = []
 
     def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
@@ -300,7 +300,7 @@ def test_signed_submitter_posts_http_order_with_idempotency_header(monkeypatch) 
 
 
 def test_build_polymarket_submitter_delegates_rest_submit_through_legacy_transport(monkeypatch) -> None:
-    _install_fake_py_clob_client(monkeypatch)
+    _install_fake_py_clob_client_v2(monkeypatch)
     observed: dict[str, object] = {}
 
     def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
@@ -352,7 +352,6 @@ def test_build_polymarket_submitter_delegates_rest_submit_through_legacy_transpo
         "price": 0.5,
         "size": 4.0,
         "side": "BUY",
-        "nonce": observed["order"]["nonce"],
     }
 
 
@@ -466,7 +465,6 @@ def test_build_target_polymarket_submitter_uses_sdk_post_order_without_legacy_tr
                 "price": 0.5,
                 "size": 4.0,
                 "side": "BUY",
-                "nonce": calls[0][1]["nonce"],
             },
         ),
         (
@@ -710,7 +708,7 @@ def test_build_target_polymarket_heartbeat_uses_sdk_post_heartbeat() -> None:
 
 
 def test_signed_submitter_blocks_token_market_mismatch_before_post(monkeypatch) -> None:
-    _install_fake_py_clob_client(monkeypatch)
+    _install_fake_py_clob_client_v2(monkeypatch)
     calls: list[tuple[str, str]] = []
 
     def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
@@ -738,7 +736,7 @@ def test_signed_submitter_blocks_token_market_mismatch_before_post(monkeypatch) 
 
 
 def test_signed_submitter_blocks_when_market_tokens_cannot_be_verified(monkeypatch) -> None:
-    _install_fake_py_clob_client(monkeypatch)
+    _install_fake_py_clob_client_v2(monkeypatch)
     calls: list[tuple[str, str]] = []
 
     def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
@@ -958,7 +956,7 @@ def test_signed_submitter_uses_fake_client_balance_checks_without_clob_types(
     expected_asset_type: str,
     expected_token_id: str | None,
 ) -> None:
-    _block_py_clob_client_clob_types_import(monkeypatch)
+    _block_py_clob_client_v2_clob_types_import(monkeypatch)
     calls: list[tuple[str, str]] = []
     balance_params: list[object] = []
 
@@ -1007,7 +1005,7 @@ def test_signed_submitter_uses_fake_client_balance_checks_without_clob_types(
 
 
 def test_build_polymarket_submitter_keeps_real_client_path_fail_closed_when_clob_types_missing(monkeypatch) -> None:
-    _block_py_clob_client_clob_types_import(monkeypatch)
+    _block_py_clob_client_v2_clob_types_import(monkeypatch)
 
     with pytest.raises(SubmitterRequestError) as excinfo:
         build_polymarket_submitter(
@@ -1271,14 +1269,7 @@ def test_signed_submitter_rejects_buy_limit_price_that_would_round_worse() -> No
     assert excinfo.value.kind == "payload_invalid"
 
 
-@pytest.mark.parametrize(
-    ("signature_type", "expected_nonce"),
-    [
-        (0, None),
-        (2, 0),
-    ],
-)
-def test_signed_submitter_uses_wallet_compatible_nonce(signature_type: int, expected_nonce: int | None) -> None:
+def test_signed_submitter_omits_legacy_nonce_for_v2_order_args() -> None:
     create_order_calls: list[dict[str, object]] = []
 
     class _FakeClient:
@@ -1309,7 +1300,7 @@ def test_signed_submitter_uses_wallet_compatible_nonce(signature_type: int, expe
             passphrase="pass-k",
             address=SIGNER_ADDRESS,
             l1_private_key=L1_PRIVATE_KEY,
-            signature_type=signature_type,
+            signature_type=2,
             transport_requester=_transport,
             client_factory=lambda _config: _FakeClient(),
         )
@@ -1318,11 +1309,13 @@ def test_signed_submitter_uses_wallet_compatible_nonce(signature_type: int, expe
     submitter(_payload(side="buy", notional=1.0, client_order_id="cid-wallet-nonce", limit_price=0.2))
 
     assert create_order_calls
-    nonce = create_order_calls[0]["nonce"]
-    if expected_nonce is None:
-        assert nonce != 0
-    else:
-        assert nonce == expected_nonce
+    assert create_order_calls[0] == {
+        "token_id": "tok-1",
+        "price": 0.2,
+        "size": 5.0,
+        "side": "BUY",
+    }
+    assert "nonce" not in create_order_calls[0]
 
 
 def test_signed_submitter_blocks_when_order_size_is_below_book_minimum() -> None:

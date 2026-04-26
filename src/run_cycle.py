@@ -16,6 +16,7 @@ from src.agents.discovery_agent import DiscoveryAgent, Hypothesis
 from src.agents.governance import GovernancePolicy
 from src.agents.validation_agent import ValidationAgent, ValidationPolicy
 from src.clients.polymarket_client import PolymarketClient
+from src.clients.polymarket_constraints import adverse_price_to_tick, extract_minimum_tick_size
 from src.ingest.polymarket_ingestor import PolymarketIngestor
 from src.live.execution_guard import (
     ExecutionGuardControl,
@@ -165,7 +166,7 @@ _FAMILY_CONFIDENCE = {
 # a bounded reference floor.
 _RUNTIME_SPREAD_REFERENCE_CUTOFF = 0.2
 _RUNTIME_SPREAD_REFERENCE_FLOOR = 0.8
-_REAL_SUBMIT_MAX_DATA_AGE_SECONDS = 300.0
+_REAL_SUBMIT_MAX_DATA_AGE_SECONDS = 3.0
 _BATCH_LIVE_INELIGIBLE_FAMILIES = (
     "spread_dislocation_mean_reversion",
     "orderbook_imbalance_reversion",
@@ -430,10 +431,90 @@ def _book_level_price(raw: Any) -> float:
     return 0.0
 
 
+def _book_levels(raw: Any) -> tuple[Any, ...]:
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return ()
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError:
+            return ()
+    if isinstance(raw, Mapping):
+        return ()
+    if isinstance(raw, (list, tuple)):
+        return tuple(raw)
+    return ()
+
+
+def _book_level_prices(raw: Any) -> tuple[float, ...]:
+    prices: list[float] = []
+    for level in _book_levels(raw):
+        price = _book_level_price(level)
+        if 0.0 < price < 1.0:
+            prices.append(price)
+    return tuple(prices)
+
+
 def _first_book_price(raw: Any) -> float:
-    if isinstance(raw, (list, tuple)) and raw:
-        return _book_level_price(raw[0])
-    return 0.0
+    prices = _book_level_prices(raw)
+    return prices[0] if prices else 0.0
+
+
+def _best_book_side_price(raw: Any, *, side_key: str) -> float | None:
+    if isinstance(raw, Mapping):
+        raw = raw.get(side_key, ())
+    prices = _book_level_prices(raw)
+    if not prices:
+        return None
+    return min(prices) if side_key == "asks" else max(prices)
+
+
+def _open_unit_price(raw: Any) -> float | None:
+    price = _safe_float(raw, 0.0)
+    if 0.0 < price < 1.0:
+        return price
+    return None
+
+
+def _book_timestamp_from_mapping(row: Mapping[str, Any]) -> str:
+    for key in ("book_ts", "book_received_ts", "order_book_received_ts"):
+        value = str(row.get(key, "") or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _live_limit_price_from_metadata(metadata: Mapping[str, Any], side: str) -> float | None:
+    normalized_side = str(side or "").strip().lower()
+    if normalized_side == "buy":
+        executable_price = _open_unit_price(metadata.get("best_ask"))
+        if executable_price is None:
+            executable_price = _best_book_side_price(metadata.get("ask_book_levels", ()), side_key="asks")
+    elif normalized_side == "sell":
+        executable_price = _open_unit_price(metadata.get("best_bid"))
+        if executable_price is None:
+            executable_price = _best_book_side_price(metadata.get("bid_book_levels", ()), side_key="bids")
+    else:
+        return None
+
+    if executable_price is None:
+        return None
+
+    tick_size = extract_minimum_tick_size(metadata)
+    if tick_size is None:
+        return round(executable_price, 12)
+
+    try:
+        tick_price = adverse_price_to_tick(executable_price, tick_size, normalized_side)
+    except ValueError:
+        return None
+
+    if normalized_side == "buy":
+        tick_price += tick_size
+    else:
+        tick_price -= tick_size
+    return round(max(tick_size, min(1.0 - tick_size, tick_price)), 12)
 
 
 def _outcome_names_text(row: Mapping[str, Any]) -> str:
@@ -1339,8 +1420,14 @@ def _build_hypotheses(
         trade_side = str(row.get("trade_side", "")).strip().lower()
         bid_book_levels = row.get("bid_book_levels", ())
         ask_book_levels = row.get("ask_book_levels", ())
-        best_bid = _safe_float(row.get("best_bid", 0.0), 0.0) or _first_book_price(bid_book_levels)
-        best_ask = _safe_float(row.get("best_ask", 0.0), 0.0) or _first_book_price(ask_book_levels)
+        best_bid = _safe_float(row.get("best_bid", 0.0), 0.0) or (
+            _best_book_side_price(bid_book_levels, side_key="bids") or 0.0
+        )
+        best_ask = _safe_float(row.get("best_ask", 0.0), 0.0) or (
+            _best_book_side_price(ask_book_levels, side_key="asks") or 0.0
+        )
+        book_ts = _book_timestamp_from_mapping(row)
+        minimum_tick_size = extract_minimum_tick_size(row)
         mid_price = _safe_float(row.get("mid_price", row.get("midpoint", reference_price)), reference_price)
         seed.append(
             Hypothesis(
@@ -1372,9 +1459,10 @@ def _build_hypotheses(
                     "book_depth_notional": str(_safe_float(row.get("book_depth_notional", row.get("book_depth", 0.0)), 0.0)),
                     "bid_depth_notional": str(_safe_float(row.get("bid_depth_notional", 0.0), 0.0)),
                     "ask_depth_notional": str(_safe_float(row.get("ask_depth_notional", 0.0), 0.0)),
-                    "book_ts": str(row.get("book_ts", row.get("market_snapshot_ts", ""))),
+                    "book_ts": book_ts,
                     "bid_book_levels": _compact_json_text(bid_book_levels),
                     "ask_book_levels": _compact_json_text(ask_book_levels),
+                    "minimum_tick_size": "" if minimum_tick_size is None else str(minimum_tick_size),
                     "forecast_model_version": str(row.get("forecast_model_version", "")),
                     "forecast_gate_reason": str(row.get("forecast_gate_reason", "")),
                     "forecast_accepted": str(bool(row.get("forecast_accepted", False))).lower(),
@@ -2166,7 +2254,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 notional=notional,
                 token_id=token_id,
                 family=family,
-                freshness_timestamp=str(metadata.get("market_snapshot_ts", "")),
+                freshness_timestamp=_book_timestamp_from_mapping(metadata),
                 duplicate_order_key=duplicate_order_key,
                 current_market_exposure=current_market_exposure,
                 current_family_exposure=current_family_exposure,
@@ -2201,12 +2289,26 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             )
             continue
 
+        limit_price = _live_limit_price_from_metadata(metadata, side) if real_submit_mode else None
+        if real_submit_mode and limit_price is None:
+            _record_execution_result(
+                ExecutionResult(
+                    submitted=False,
+                    status="blocked",
+                    reasons=("limit_price_unavailable",),
+                ),
+                side,
+                family,
+            )
+            continue
+
         request = ExecutionRequest(
             market_id=market_id,
             token_id=token_id,
             side=side,
             notional=notional,
             client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
+            limit_price=limit_price,
             taker_base_fee=_safe_float(hypothesis.metadata.get("taker_base_fee", 0.0), 0.0),
         )
         if real_submit_mode:
