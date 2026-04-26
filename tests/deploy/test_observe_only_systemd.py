@@ -68,3 +68,51 @@ def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> Non
     assert "Unit=ai-screener-observe.service" in timer
     assert "OnUnitActiveSec=30min" in timer
     assert "Persistent=true" in timer
+
+
+def test_observe_only_script_summarizes_cycle_stdout_without_candidate_dump(
+    tmp_path: Path,
+) -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    cycle_stdout = tmp_path / "cycle.json"
+    cycle_stdout.write_text(
+        json.dumps(
+            {
+                "cycle_id": 42,
+                "scanned_hypotheses": 3,
+                "discovery_candidate_rows_seen": 99,
+                "discovery_usable_bundle_total": 7,
+                "discovery_book_probe_attempts": 8,
+                "promoted": 2,
+                "monitored": 1,
+                "rejected": 0,
+                "advisory_forecast_probability_available_count": 4,
+                "ev_counterfactual_ev_positive_candidates": 5,
+                "forecast_gate_relaxation_score_positive_candidate_count": 6,
+                "forecast_gate_relaxation_strict_advisory_segment_count": 1,
+                "shadow_pnl_observation_count": 11,
+                "shadow_markout_enriched_prior_observed_markout_count": 12,
+                "execution_mode": "paper",
+                "executor_dry_run": True,
+                "live_allowed": 0,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+                "candidate_evidence": [{"huge": "payload"}],
+            }
+        )
+    )
+
+    result = subprocess.run(
+        [str(script), "--summarize-cycle-output", str(cycle_stdout)],
+        cwd=ROOT,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+
+    summary = json.loads(result.stdout)
+    assert summary["cycle_id"] == 42
+    assert summary["live_submit_attempts_in_cycle"] == 0
+    assert summary["executions_submitted"] == 0
+    assert "candidate_evidence" not in summary
+    assert "huge" not in result.stdout

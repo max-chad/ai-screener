@@ -170,18 +170,67 @@ if errors:
 PY
 }
 
+summarize_cycle_output() {
+  local output_path="$1"
+  [[ -f "$output_path" ]] || fail "cycle output not found: $output_path"
+  "$AI_SCREENER_PYTHON_BIN" - "$output_path" <<'PY'
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+data = json.loads(path.read_text())
+fields = (
+    "cycle_id",
+    "scanned_hypotheses",
+    "discovery_candidate_rows_seen",
+    "discovery_usable_bundle_total",
+    "discovery_book_probe_attempts",
+    "proposed",
+    "promoted",
+    "monitored",
+    "rejected",
+    "advisory_forecast_probability_available_count",
+    "ev_counterfactual_ev_positive_candidates",
+    "forecast_gate_relaxation_score_positive_candidate_count",
+    "forecast_gate_relaxation_strict_advisory_segment_count",
+    "shadow_pnl_observation_count",
+    "shadow_markout_enriched_prior_observed_markout_count",
+    "execution_mode",
+    "executor_dry_run",
+    "live_allowed",
+    "live_submit_attempts_in_cycle",
+    "executions_submitted",
+    "guard_tripped",
+)
+summary = {field: data.get(field) for field in fields if field in data}
+summary["observe_output_summarized"] = True
+print(json.dumps(summary, sort_keys=True))
+PY
+}
+
 case "$MODE" in
   run|--run|"")
     force_observe_only_env
     mkdir -p "$AI_SCREENER_STORAGE_DIR" "$AI_SCREENER_ARTIFACTS_DIR"
     preflight >&2
-    exec env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
+    cycle_stdout="$(mktemp "${AI_SCREENER_STORAGE_DIR}/observe-cycle-stdout.XXXXXX.json")"
+    if env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
       --storage-dir "$AI_SCREENER_STORAGE_DIR" \
       --artifacts-dir "$AI_SCREENER_ARTIFACTS_DIR" \
       --market-limit "$AI_SCREENER_MARKET_LIMIT" \
       --discovery-limit "$AI_SCREENER_DISCOVERY_LIMIT" \
       --book-probe-limit "$AI_SCREENER_BOOK_PROBE_LIMIT" \
-      --execution-mode paper
+      --execution-mode paper >"$cycle_stdout"; then
+      summarize_cycle_output "$cycle_stdout"
+      rm -f "$cycle_stdout"
+    else
+      status=$?
+      echo "[observe] run_cycle failed with exit status $status; stdout preserved at $cycle_stdout" >&2
+      exit "$status"
+    fi
     ;;
   --print-effective-env)
     force_observe_only_env
@@ -191,8 +240,12 @@ case "$MODE" in
     force_observe_only_env
     preflight
     ;;
+  --summarize-cycle-output)
+    force_observe_only_env
+    summarize_cycle_output "${2:-}"
+    ;;
   --help|-h)
-    echo "Usage: $0 [--run|--print-effective-env|--preflight-only]"
+    echo "Usage: $0 [--run|--print-effective-env|--preflight-only|--summarize-cycle-output PATH]"
     ;;
   *)
     fail "unknown mode: $MODE"
