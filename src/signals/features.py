@@ -9,6 +9,10 @@ class MarketFeature:
     market_slug: str = ""
     question: str = ""
     rules_text: str = ""
+    condition_id: str = ""
+    outcomes: tuple[str, ...] = ()
+    outcome_prices: tuple[float, ...] = ()
+    clob_token_ids: tuple[str, ...] = ()
     resolution_source: str = ""
     end_date: str = ""
     event_id: str = ""

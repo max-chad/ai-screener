@@ -8,13 +8,17 @@ from types import SimpleNamespace
 import pytest
 
 from src.agents.discovery_agent import Hypothesis
+from src.forecast.features import ForecastFeatureVector
+from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
+    _build_advisory_forecast_probability_map,
     _build_candidate_evidence,
+    _build_forecast_gate_relaxation_summary,
     _build_hypotheses,
     _candidate_evidence_key,
     _candidate_evidence_strings,
@@ -46,6 +50,72 @@ def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
     assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
     assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
+
+
+def test_forecast_gate_relaxation_summary_is_compare_only_and_counts_relaxed_ladders() -> None:
+    scorecards = ForecastScorecardSummary(
+        scorecards=(),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=(
+            ForecastFamilyLeaderboardRow(
+                family="fam_a",
+                leaderboard_tier="warning",
+                robust_across_horizons=False,
+                accepted_horizon_share=0.5,
+                recent_support_horizon_share=1.0,
+                future_journal_support_horizon_share=1.0,
+                warning_signal_count=1,
+                warning_reasons=("not_robust",),
+                mean_brier_improvement=0.04,
+                mean_hybrid_net_pnl_bps=8.0,
+            ),
+        ),
+        accepted_segment_keys=("fam_a@1",),
+        rejected_segment_keys=("fam_c@1",),
+        forecast_alpha_positive_segments=("fam_a@1", "fam_b@2"),
+        forecast_harmful_segments=("fam_c@1",),
+        forecast_insufficient_recent_segments=("fam_d@1",),
+    )
+    candidate_evidence = [
+        {
+            "family": "fam_a",
+            "adjusted_validation_score": 0.82,
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+        },
+        {
+            "family": "fam_b",
+            "adjusted_validation_score": 0.78,
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+        },
+        {"family": "fam_c", "adjusted_validation_score": 0.91, "promotion_block_reasons": []},
+        {"family": "fam_low", "adjusted_validation_score": 0.2, "promotion_block_reasons": []},
+    ]
+
+    summary = _build_forecast_gate_relaxation_summary(
+        candidate_evidence,
+        scorecards,
+        promote_threshold=0.75,
+    )
+
+    assert summary["forecast_gate_relaxation_compare_only"] is True
+    assert summary["forecast_gate_relaxation_not_for_runtime_policy"] is True
+    assert summary["forecast_gate_relaxation_strict_advisory_segment_count"] == 0
+    assert summary["forecast_gate_relaxation_scorecard_accepted_segment_count"] == 1
+    assert summary["forecast_gate_relaxation_alpha_positive_segment_count"] == 2
+    assert summary["forecast_gate_relaxation_harmful_segment_count"] == 1
+    assert summary["forecast_gate_relaxation_score_positive_candidate_count"] == 3
+    assert summary["forecast_gate_relaxation_forecast_blocked_score_positive_count"] == 2
+    assert summary["forecast_gate_relaxation_ladder"] == [
+        {"tier": "strict_advisory_segments", "score_positive_candidate_count": 0},
+        {"tier": "scorecard_accepted_segments_no_family_robustness", "score_positive_candidate_count": 1},
+        {"tier": "alpha_positive_segments", "score_positive_candidate_count": 2},
+        {"tier": "no_forecast_gate_score_only", "score_positive_candidate_count": 3},
+    ]
+    assert summary["forecast_gate_relaxation_top_blocked_families"] == [
+        {"family": "fam_a", "score_positive_forecast_blocked_count": 1},
+        {"family": "fam_b", "score_positive_forecast_blocked_count": 1},
+    ]
 
 
 def test_build_hypotheses_propagates_token_id_from_scan_rows() -> None:
@@ -123,6 +193,23 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
             "source_type": "markets",
         },
     )
+    non_probability_hypothesis = Hypothesis(
+        hypothesis_id="h-nonprob",
+        title="No explicit probability candidate",
+        rationale="exercise EV input diagnostics",
+        confidence=0.99,
+        metadata={
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-nonprob",
+            "token_id": "tok-nonprob",
+            "trade_side": "buy",
+            "reference_price": "0.41",
+            "probability": "0.88",
+            "signal_strength": "0.93",
+            "confidence": "0.97",
+            "source_type": "markets",
+        },
+    )
     trace = SimpleNamespace(
         hypothesis_id="h-ev",
         market_id="m-ev",
@@ -147,12 +234,40 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
         live_allowed=False,
         live_reasons=(),
     )
-    record = SimpleNamespace(proposed=[hypothesis], decision_traces=[trace])
+    non_probability_trace = SimpleNamespace(
+        hypothesis_id="h-nonprob",
+        market_id="m-nonprob",
+        governance_decision="monitor",
+        validation_decision="monitor",
+        validation_reason="score_met_monitor_threshold",
+        governance_reasons=("score_met_monitor_threshold",),
+        promotion_block_reasons=(),
+        validation_overlay_reasons=(),
+        shadow_promotion_eligible=True,
+        shadow_evidence_required=False,
+        forecast_shadow_tier="accepted",
+        base_validation_score=0.7,
+        validation_score=0.7,
+        adjusted_validation_score=0.7,
+        semantic_penalty=0.0,
+        forecast_penalty=0.0,
+        confidence_multiplier=1.0,
+        drift_score=0.0,
+        drift_reasons=(),
+        regime_state="normal",
+        live_allowed=False,
+        live_reasons=(),
+    )
+    record = SimpleNamespace(
+        proposed=[hypothesis, non_probability_hypothesis],
+        decision_traces=[trace, non_probability_trace],
+    )
 
     evidence = _build_candidate_evidence(record)
 
-    assert len(evidence) == 1
-    row = evidence[0]
+    assert len(evidence) == 2
+    rows = {str(row["hypothesis_id"]): row for row in evidence}
+    row = rows["h-ev"]
     assert row["decision"] == "promote"
     assert row["expected_value_diagnostics"]["advisory_only"] is True
     assert row["expected_value_diagnostics"]["probability_ev_available"] is True
@@ -165,6 +280,262 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
     assert row["expected_value_diagnostics"]["execution_cost_bps"] == 2.88
     assert row["expected_value_diagnostics"]["net_ev_bps"] == 697.12
     assert row["expected_value_diagnostics"]["positive_after_cost"] is True
+    assert row["expected_value_input_diagnostics"]["version"] == 1
+    assert row["expected_value_input_diagnostics"]["advisory_only"] is True
+    assert row["expected_value_input_diagnostics"]["compare_only"] is True
+    assert row["expected_value_input_diagnostics"]["probability_fields_present"] == [
+        "model_probability",
+    ]
+    assert row["expected_value_input_diagnostics"]["probability_fields_missing"] == [
+        "predicted_probability",
+        "forecast_probability",
+        "hybrid_probability",
+    ]
+    assert row["expected_value_input_diagnostics"]["price_fields_present"] == [
+        "reference_price",
+    ]
+    assert row["expected_value_input_diagnostics"]["price_fields_missing"] == ["price"]
+    assert row["expected_value_input_diagnostics"]["side_fields_present"] == [
+        "trade_side",
+    ]
+    assert row["expected_value_input_diagnostics"]["side_fields_missing"] == [
+        "side",
+        "action",
+    ]
+    assert row["expected_value_input_diagnostics"]["probability_available"] is True
+    assert row["expected_value_input_diagnostics"]["price_available"] is True
+    assert row["expected_value_input_diagnostics"]["side_available"] is True
+    assert row["expected_value_input_diagnostics"]["probability_recovery_candidate"] == "none"
+    assert (
+        row["expected_value_input_diagnostics"]["recovery_candidate_reason"]
+        == "non_probability_fields_not_used"
+    )
+
+    non_probability_row = rows["h-nonprob"]
+    input_diagnostics = non_probability_row["expected_value_input_diagnostics"]
+    assert non_probability_row["expected_value_diagnostics"]["probability_ev_available"] is False
+    assert non_probability_row["expected_value_diagnostics"]["unavailable_reasons"] == [
+        "missing_probability",
+    ]
+    assert input_diagnostics["probability_fields_present"] == []
+    assert input_diagnostics["probability_fields_missing"] == [
+        "model_probability",
+        "predicted_probability",
+        "forecast_probability",
+        "hybrid_probability",
+    ]
+    assert input_diagnostics["probability_available"] is False
+    assert input_diagnostics["price_available"] is True
+    assert input_diagnostics["side_available"] is True
+    assert input_diagnostics["probability_recovery_candidate"] == "none"
+    assert input_diagnostics["recovery_candidate_reason"] == "non_probability_fields_not_used"
+
+
+def test_build_candidate_evidence_applies_advisory_forecast_probability_compare_only() -> None:
+    hypothesis = Hypothesis(
+        hypothesis_id="h-advisory",
+        title="Advisory probability candidate",
+        rationale="exercise advisory forecast probability diagnostics",
+        confidence=0.77,
+        metadata={
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-advisory",
+            "token_id": "tok-advisory",
+            "trade_side": "buy",
+            "reference_price": "0.42",
+            "spread_bps": "2",
+            "source_type": "markets",
+        },
+    )
+    trace = SimpleNamespace(
+        hypothesis_id="h-advisory",
+        market_id="m-advisory",
+        governance_decision="monitor",
+        validation_decision="monitor",
+        validation_reason="score_met_monitor_threshold",
+        governance_reasons=("score_met_monitor_threshold",),
+        promotion_block_reasons=(),
+        validation_overlay_reasons=(),
+        shadow_promotion_eligible=True,
+        shadow_evidence_required=False,
+        forecast_shadow_tier="accepted",
+        base_validation_score=0.7,
+        validation_score=0.7,
+        adjusted_validation_score=0.7,
+        semantic_penalty=0.0,
+        forecast_penalty=0.0,
+        confidence_multiplier=1.0,
+        drift_score=0.0,
+        drift_reasons=(),
+        regime_state="normal",
+        live_allowed=False,
+        live_reasons=(),
+    )
+    record = SimpleNamespace(proposed=[hypothesis], decision_traces=[trace])
+
+    evidence = _build_candidate_evidence(
+        record,
+        advisory_forecast_probability_by_id={
+            "h-advisory": {
+                "forecast_probability": "0.55",
+                "advisory_forecast_probability": "0.55",
+                "advisory_forecast_probability_source": "accepted_forecast_scorecard_hybrid_model",
+                "advisory_forecast_probability_horizon": "1",
+                "advisory_forecast_probability_samples": "6",
+                "advisory_forecast_probability_advisory_only": "true",
+                "advisory_forecast_probability_compare_only": "true",
+                "advisory_forecast_probability_not_for_runtime_policy": "true",
+            }
+        },
+    )
+
+    assert hypothesis.metadata.get("forecast_probability", "") == ""
+    assert len(evidence) == 1
+    row = evidence[0]
+    assert row["expected_value_diagnostics"]["probability_ev_available"] is True
+    assert row["expected_value_diagnostics"]["probability_source"] == "forecast_probability"
+    assert row["expected_value_diagnostics"]["positive_after_cost"] is True
+    assert row["expected_value_input_diagnostics"]["probability_available"] is True
+    assert row["expected_value_input_diagnostics"]["probability_fields_present"] == [
+        "forecast_probability"
+    ]
+    assert row["forecast_probability_advisory"] == {
+        "version": 1,
+        "available": True,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "source": "accepted_forecast_scorecard_hybrid_model",
+        "probability": 0.55,
+        "horizon": "1",
+        "samples": 6,
+        "market_prior": None,
+        "residual": None,
+        "family_bias": None,
+        "global_bias": None,
+    }
+
+
+def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence() -> None:
+    family = "spread_dislocation_mean_reversion"
+    hypothesis = Hypothesis(
+        hypothesis_id="h-forecast",
+        title="Forecast candidate",
+        rationale="current candidate with no explicit probability",
+        confidence=0.82,
+        metadata={
+            "family": family,
+            "market_id": "m-forecast",
+            "token_id": "tok-forecast",
+            "trade_side": "buy",
+            "reference_price": "0.45",
+            "signal_strength": "0.80",
+            "liquidity_score": "0.70",
+            "spread_bps": "2",
+        },
+    )
+    samples = tuple(
+        ForecastTrainingSample(
+            timestamp=idx,
+            realized_probability=0.68,
+            horizon=1,
+            label_source="future_journal",
+            feature_vector=ForecastFeatureVector(
+                hypothesis_id=f"hist-{idx}",
+                market_id=f"hist-market-{idx}",
+                family=family,
+                market_prior=0.45,
+                feature_values={
+                    "signal_edge": 0.18,
+                    "confidence_edge": 0.12,
+                    "liquidity_edge": 0.10,
+                    "spread_penalty": 0.01,
+                },
+            ),
+        )
+        for idx in range(6)
+    )
+    accepted_summary = ForecastScorecardSummary(
+        scorecards=(),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=(
+            ForecastFamilyLeaderboardRow(
+                family=family,
+                leaderboard_tier="robust",
+                robust_across_horizons=True,
+                accepted_horizon_share=1.0,
+                recent_support_horizon_share=1.0,
+                future_journal_support_horizon_share=1.0,
+                warning_signal_count=0,
+                warning_reasons=(),
+                mean_brier_improvement=0.01,
+                mean_hybrid_net_pnl_bps=12.0,
+            ),
+        ),
+        accepted_segment_keys=(f"{family}@1",),
+        rejected_segment_keys=(),
+    )
+    rejected_summary = ForecastScorecardSummary(
+        scorecards=(),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=(
+            ForecastFamilyLeaderboardRow(
+                family=family,
+                leaderboard_tier="warning",
+                robust_across_horizons=False,
+                accepted_horizon_share=0.0,
+                recent_support_horizon_share=1.0,
+                future_journal_support_horizon_share=1.0,
+                warning_signal_count=1,
+                warning_reasons=("not_robust",),
+                mean_brier_improvement=0.01,
+                mean_hybrid_net_pnl_bps=12.0,
+            ),
+        ),
+        accepted_segment_keys=(),
+        rejected_segment_keys=(f"{family}@1",),
+    )
+
+    advisory_map = _build_advisory_forecast_probability_map(
+        (hypothesis,),
+        historical_forecast_samples=samples,
+        forecast_scorecard_summary=accepted_summary,
+    )
+    assert set(advisory_map) == {"h-forecast"}
+    payload = advisory_map["h-forecast"]
+    assert payload["advisory_forecast_probability_source"] == "accepted_forecast_scorecard_hybrid_model"
+    assert payload["advisory_forecast_probability_advisory_only"] == "true"
+    assert payload["advisory_forecast_probability_compare_only"] == "true"
+    assert payload["advisory_forecast_probability_not_for_runtime_policy"] == "true"
+    assert payload["advisory_forecast_probability_horizon"] == "1"
+    assert payload["advisory_forecast_probability_samples"] == "6"
+    assert 0.0 <= float(payload["forecast_probability"]) <= 1.0
+
+    assert (
+        _build_advisory_forecast_probability_map(
+            (hypothesis,),
+            historical_forecast_samples=samples,
+            forecast_scorecard_summary=rejected_summary,
+        )
+        == {}
+    )
+    explicit_probability_hypothesis = Hypothesis(
+        hypothesis_id="h-explicit",
+        title="Already explicit",
+        rationale="do not overwrite upstream probability",
+        confidence=0.82,
+        metadata={**hypothesis.metadata, "model_probability": "0.51"},
+    )
+    assert (
+        _build_advisory_forecast_probability_map(
+            (explicit_probability_hypothesis,),
+            historical_forecast_samples=samples,
+            forecast_scorecard_summary=accepted_summary,
+        )
+        == {}
+    )
 
 
 def test_build_hypotheses_propagates_claim_graph_metadata_from_scan_rows() -> None:
@@ -538,6 +909,96 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert payload["discovery_budget_exhausted"] is True
     assert payload["discovery_exhaustion_reason_counts"] == {"candidate_budget_exhausted": 1}
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
+
+
+def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, monkeypatch) -> None:
+    received: dict[str, int | None] = {}
+
+    def _fake_scan(
+        self,
+        limit: int = 50,
+        *,
+        discovery_limit: int | None = None,
+        book_probe_limit: int | None = None,
+    ) -> list[dict]:
+        received.update(
+            {
+                "limit": limit,
+                "discovery_limit": discovery_limit,
+                "book_probe_limit": book_probe_limit,
+            }
+        )
+        self.last_scan_report = ScanReport(
+            discovery_markets_primary_count=800,
+            discovery_markets_event_count=200,
+            discovery_discovered_total=1000,
+            discovery_usable_bundle_total=1,
+            discovery_usable_bundle_target=50,
+            discovery_candidate_budget=1000,
+            discovery_candidate_rows_seen=1000,
+            discovery_book_probe_attempts=25,
+            discovery_wide_mode_enabled=True,
+            discovery_prefilter_passed_count=320,
+            discovery_book_probe_budget=25,
+            discovery_book_probe_budget_exhausted=True,
+            discovery_gamma_pagination_enabled=True,
+            discovery_gamma_page_size=500,
+            discovery_gamma_markets_pages_fetched=2,
+            discovery_gamma_events_pages_fetched=1,
+            discovery_gamma_market_offsets=(0, 500),
+            discovery_gamma_event_offsets=(0,),
+        )
+        return []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=50,
+        discovery_limit=1000,
+        book_probe_limit=25,
+        cycle_id=44,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert received == {"limit": 50, "discovery_limit": 1000, "book_probe_limit": 25}
+    assert summary["discovery_wide_mode_enabled"] is True
+    assert summary["discovery_prefilter_passed_count"] == 320
+    assert summary["discovery_book_probe_budget"] == 25
+    assert summary["discovery_book_probe_budget_exhausted"] is True
+    assert summary["discovery_gamma_market_offsets"] == [0, 500]
+    artifact_path = config.artifacts_dir / "cycle-44.json"
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["discovery_wide_mode_enabled"] is True
+    assert payload["discovery_book_probe_budget"] == 25
+
+
+def test_run_single_cycle_keeps_legacy_scanner_signature_when_wide_controls_disabled(tmp_path, monkeypatch) -> None:
+    received: dict[str, int] = {}
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        received["limit"] = limit
+        self.last_scan_report = ScanReport(discovery_usable_bundle_total=0)
+        return []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=45,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    run_single_cycle(config)
+
+    assert received == {"limit": 5}
 
 
 def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypatch) -> None:
@@ -3158,6 +3619,7 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
 
 def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monkeypatch) -> None:
     captured_configs = []
+    captured_runtime_control_planes = []
 
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
@@ -3186,6 +3648,7 @@ def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monke
 
     def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
         captured_configs.append(config)
+        captured_runtime_control_planes.append(runtime_control_plane)
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
 
     monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
@@ -3210,6 +3673,8 @@ def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monke
         polymarket_passphrase="pass-k",
         polymarket_address="0x1111111111111111111111111111111111111111",
         polymarket_l1_private_key="0xabc123",
+        allocation_max_notional_per_market=2.75,
+        executor_max_live_notional_per_cycle=3.25,
     )
 
     run_single_cycle(config)
@@ -3217,6 +3682,10 @@ def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monke
     assert len(captured_configs) == 1
     assert captured_configs[0].adapter_kind == "target"
     assert captured_configs[0].enable_target_adapter_runtime is True
+    assert len(captured_runtime_control_planes) == 1
+    assert captured_runtime_control_planes[0] is not None
+    assert captured_runtime_control_planes[0].max_active_notional == 3.25
+    assert captured_runtime_control_planes[0].max_active_market_notional == 2.75
 
 
 def test_run_single_cycle_wires_auto_calibration_and_runtime_metrics(tmp_path, monkeypatch) -> None:
@@ -3358,6 +3827,60 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
     overridden = apply_cli_overrides(base, args)
 
     assert overridden.max_order_notional == 2.5
+
+
+def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=50,
+        discovery_limit=None,
+        book_probe_limit=None,
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        discovery_limit=1000,
+        book_probe_limit=300,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    overridden = apply_cli_overrides(base, args)
+
+    assert overridden.market_limit == 50
+    assert overridden.discovery_limit == 1000
+    assert overridden.book_probe_limit == 300
+
+
+def test_apply_cli_overrides_rejects_non_positive_wide_discovery_controls(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        discovery_limit=0,
+        book_probe_limit=300,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    with pytest.raises(ValueError, match="--discovery-limit must be > 0"):
+        apply_cli_overrides(base, args)
 
 
 def test_run_single_cycle_blocks_execution_when_allocator_notional_exceeds_live_limit(tmp_path, monkeypatch) -> None:
@@ -3765,6 +4288,20 @@ def test_load_config_from_env_parses_semantic_shadow_enabled(monkeypatch, tmp_pa
     config = load_config_from_env()
 
     assert config.semantic_shadow_enabled is True
+
+
+def test_load_config_from_env_parses_wide_discovery_controls(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("AI_SCREENER_MARKET_LIMIT", "300")
+    monkeypatch.setenv("AI_SCREENER_DISCOVERY_LIMIT", "5000")
+    monkeypatch.setenv("AI_SCREENER_BOOK_PROBE_LIMIT", "400")
+
+    config = load_config_from_env()
+
+    assert config.market_limit == 300
+    assert config.discovery_limit == 5000
+    assert config.book_probe_limit == 400
 
 
 def test_load_config_from_env_parses_live_executor_credentials_and_caps(monkeypatch, tmp_path) -> None:
@@ -4436,3 +4973,304 @@ def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(
     assert artifact_payload["shadow_pnl_observation_count"] == summary["shadow_pnl_observation_count"]
     assert artifact_payload["shadow_pnl_blocked_reason_counts"] == summary["shadow_pnl_blocked_reason_counts"]
     assert artifact_payload["shadow_pnl_by_family"] == summary["shadow_pnl_by_family"]
+
+
+def test_run_single_cycle_upserts_prior_shadow_markouts_from_later_scan_prices(tmp_path, monkeypatch) -> None:
+    current_ts = {"value": 1_776_000_000.0}
+    current_reference_price = {"value": 0.50}
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "shadow-markout:m-shadow",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-shadow",
+                "token_id": "tok-shadow",
+                "trade_side": "buy",
+                "reference_price": current_reference_price["value"],
+                "signal_strength": 1.0,
+                "liquidity_score": 0.8,
+                "volume": 10_000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        row = scan_rows[0]
+        return (
+            Hypothesis(
+                hypothesis_id=str(row["id"]),
+                title="shadow markout",
+                rationale="exercise prior shadow markout enrichment",
+                confidence=0.9,
+                metadata={
+                    "market_id": str(row["market_id"]),
+                    "token_id": str(row["token_id"]),
+                    "family": str(row["family"]),
+                    "trade_side": str(row["trade_side"]),
+                    "reference_price": str(row["reference_price"]),
+                    "signal_strength": str(row["signal_strength"]),
+                    "liquidity_score": str(row["liquidity_score"]),
+                    "volume": str(row["volume"]),
+                    "decision_ts": str(current_ts["value"]),
+                    "order_notional": "2",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle._utc_now",
+        lambda: dt.datetime.fromtimestamp(current_ts["value"], tz=dt.timezone.utc),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=1,
+        enable_live=False,
+        kill_switch=True,
+        allowed_markets=("m-shadow",),
+    )
+
+    first_summary = run_single_cycle(config)
+
+    storage = JsonlStorage(root_dir=config.storage_dir)
+    first_cycle_rows = storage.list_shadow_trade_observations(cycle_id=1)
+    assert first_summary["shadow_pnl_observation_count"] == 1
+    assert first_summary["shadow_markout_price_observation_count"] == 1
+    assert first_summary["shadow_markout_prior_observation_count"] == 0
+    assert first_summary["shadow_markout_enriched_prior_observation_count"] == 0
+    assert first_summary["shadow_markout_enriched_prior_observed_markout_count"] == 0
+    assert first_summary["shadow_markout_enriched_prior_observed_by_horizon"] == {}
+    assert len(first_cycle_rows) == 1
+    assert first_cycle_rows[0].entry_ts == pytest.approx(current_ts["value"])
+    assert first_cycle_rows[0].entry_price == pytest.approx(0.50)
+    assert dict(first_cycle_rows[0].markout_status_by_horizon) == {}
+
+    current_ts["value"] += 300.0
+    current_reference_price["value"] = 0.55
+    second_summary = run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=config.storage_dir,
+            artifacts_dir=config.artifacts_dir,
+            cycle_id=2,
+            enable_live=False,
+            kill_switch=True,
+            allowed_markets=("m-shadow",),
+        )
+    )
+
+    cycle_one_rows = storage.list_shadow_trade_observations(cycle_id=1)
+    enriched = next(row for row in cycle_one_rows if dict(row.markout_status_by_horizon).get("5m") == "observed")
+    assert len(cycle_one_rows) == 1
+    assert enriched.entry_price == pytest.approx(0.50)
+    assert enriched.markout_5m_bps == pytest.approx(1000.0)
+    assert dict(enriched.markout_status_by_horizon) == {
+        "5m": "observed",
+        "30m": "pending",
+        "2h": "pending",
+        "24h": "pending",
+    }
+    assert enriched.markout_30m_bps is None
+    assert enriched.markout_2h_bps is None
+    assert enriched.markout_24h_bps is None
+    assert second_summary["shadow_pnl_observation_count"] == 1
+    assert second_summary["shadow_pnl_trade_candidate_count"] == 1
+    assert second_summary["shadow_markout_price_observation_count"] == 1
+    assert second_summary["shadow_markout_prior_observation_count"] == 1
+    assert second_summary["shadow_markout_enriched_prior_observation_count"] == 1
+    assert second_summary["shadow_markout_enriched_prior_observed_markout_count"] == 1
+    assert second_summary["shadow_markout_enriched_prior_observed_by_horizon"] == {"5m": 1}
+    assert second_summary["shadow_markout_enriched_prior_status_counts_by_horizon"] == {
+        "5m": {"observed": 1},
+        "30m": {"pending": 1},
+        "2h": {"pending": 1},
+        "24h": {"pending": 1},
+    }
+
+    second_artifact_payload = json.loads((config.artifacts_dir / "cycle-2.json").read_text(encoding="utf-8"))
+    assert second_artifact_payload["shadow_markout_enriched_prior_observed_by_horizon"] == {"5m": 1}
+
+    current_ts["value"] += 301.0
+    current_reference_price["value"] = 0.60
+    run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=config.storage_dir,
+            artifacts_dir=config.artifacts_dir,
+            cycle_id=3,
+            enable_live=False,
+            kill_switch=True,
+            allowed_markets=("m-shadow",),
+        )
+    )
+
+    cycle_one_rows_after_late_price = storage.list_shadow_trade_observations(cycle_id=1)
+    assert len(cycle_one_rows_after_late_price) == 1
+    assert sum(
+        1
+        for row in cycle_one_rows_after_late_price
+        if dict(row.markout_status_by_horizon).get("5m") == "observed"
+    ) == 1
+    assert all(dict(row.markout_status_by_horizon).get("5m") != "stale" for row in cycle_one_rows_after_late_price)
+
+
+def test_run_single_cycle_does_not_mark_out_prior_shadow_row_for_different_token(tmp_path, monkeypatch) -> None:
+    current_ts = {"value": 1_776_000_000.0}
+    current_token = {"value": "tok-original"}
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": f"shadow-markout:{current_token['value']}",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-shared",
+                "token_id": current_token["value"],
+                "trade_side": "buy",
+                "reference_price": 0.55,
+                "signal_strength": 1.0,
+                "liquidity_score": 0.8,
+                "volume": 10_000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        row = scan_rows[0]
+        return (
+            Hypothesis(
+                hypothesis_id=str(row["id"]),
+                title="shadow token match",
+                rationale="exercise token-scoped markout enrichment",
+                confidence=0.9,
+                metadata={
+                    "market_id": str(row["market_id"]),
+                    "token_id": str(row["token_id"]),
+                    "family": str(row["family"]),
+                    "trade_side": str(row["trade_side"]),
+                    "reference_price": str(row["reference_price"]),
+                    "signal_strength": str(row["signal_strength"]),
+                    "liquidity_score": str(row["liquidity_score"]),
+                    "volume": str(row["volume"]),
+                    "decision_ts": str(current_ts["value"]),
+                    "order_notional": "2",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle._utc_now",
+        lambda: dt.datetime.fromtimestamp(current_ts["value"], tz=dt.timezone.utc),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=1,
+        enable_live=False,
+        kill_switch=True,
+        allowed_markets=("m-shared",),
+    )
+
+    run_single_cycle(config)
+
+    current_ts["value"] += 300.0
+    current_token["value"] = "tok-other"
+    run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=config.storage_dir,
+            artifacts_dir=config.artifacts_dir,
+            cycle_id=2,
+            enable_live=False,
+            kill_switch=True,
+            allowed_markets=("m-shared",),
+        )
+    )
+
+    cycle_one_rows = JsonlStorage(root_dir=config.storage_dir).list_shadow_trade_observations(cycle_id=1)
+    assert len(cycle_one_rows) == 1
+    assert all(row.markout_5m_bps is None for row in cycle_one_rows)
+    assert all(dict(row.markout_status_by_horizon).get("5m") != "observed" for row in cycle_one_rows)
+
+
+def test_run_single_cycle_skips_non_finite_shadow_markout_enrichment(tmp_path, monkeypatch) -> None:
+    current_ts = {"value": 1_776_000_000.0}
+    current_reference_price = {"value": 5e-324}
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "shadow-markout:tiny-entry",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-tiny-entry",
+                "token_id": "tok-tiny-entry",
+                "trade_side": "buy",
+                "reference_price": current_reference_price["value"],
+                "signal_strength": 1.0,
+                "liquidity_score": 0.8,
+                "volume": 10_000,
+                "rule": [],
+            }
+        ]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        row = scan_rows[0]
+        return (
+            Hypothesis(
+                hypothesis_id=str(row["id"]),
+                title="shadow finite markout",
+                rationale="avoid non-finite markout enrichment",
+                confidence=0.9,
+                metadata={
+                    "market_id": str(row["market_id"]),
+                    "token_id": str(row["token_id"]),
+                    "family": str(row["family"]),
+                    "trade_side": str(row["trade_side"]),
+                    "reference_price": str(row["reference_price"]),
+                    "signal_strength": str(row["signal_strength"]),
+                    "liquidity_score": str(row["liquidity_score"]),
+                    "volume": str(row["volume"]),
+                    "decision_ts": str(current_ts["value"]),
+                    "order_notional": "2",
+                },
+            ),
+        )
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr(
+        "src.run_cycle._utc_now",
+        lambda: dt.datetime.fromtimestamp(current_ts["value"], tz=dt.timezone.utc),
+    )
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=1,
+        enable_live=False,
+        kill_switch=True,
+        allowed_markets=("m-tiny-entry",),
+    )
+
+    run_single_cycle(config)
+
+    current_ts["value"] += 300.0
+    current_reference_price["value"] = 0.55
+    run_single_cycle(
+        CycleRunnerConfig(
+            storage_dir=config.storage_dir,
+            artifacts_dir=config.artifacts_dir,
+            cycle_id=2,
+            enable_live=False,
+            kill_switch=True,
+            allowed_markets=("m-tiny-entry",),
+        )
+    )
+
+    cycle_one_rows = JsonlStorage(root_dir=config.storage_dir).list_shadow_trade_observations(cycle_id=1)
+    assert len(cycle_one_rows) == 1
+    assert cycle_one_rows[0].markout_5m_bps is None
+    assert dict(cycle_one_rows[0].markout_status_by_horizon).get("5m") != "observed"

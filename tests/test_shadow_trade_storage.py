@@ -94,6 +94,31 @@ def test_jsonl_storage_uses_separate_shadow_trade_stream_and_ignores_unknown_fie
     assert restored_cycle == [blocked]
 
 
+def test_jsonl_shadow_observations_are_upserted_by_logical_identity(tmp_path: Path) -> None:
+    storage = JsonlStorage(root_dir=tmp_path)
+    original = _observation(cycle_id=7, candidate_key="k-upsert")
+    enriched = ShadowTradeObservation(
+        **{
+            **shadow_trade_observation_to_dict(original),
+            "event_type": "shadow_markout_updated",
+            "observation_version": 2,
+            "markout_30m_bps": 42.0,
+            "markout_status_by_horizon": {"30m": "observed"},
+        }
+    )
+
+    storage.save_shadow_trade_observations([original])
+    storage.save_shadow_trade_observations([enriched])
+
+    shadow_path = tmp_path / "shadow_trade_observations.jsonl"
+    assert len(shadow_path.read_text(encoding="utf-8").splitlines()) == 1
+    restored = storage.list_shadow_trade_observations()
+    assert len(restored) == 1
+    assert restored[0].candidate_key == "k-upsert"
+    assert restored[0].event_type == "shadow_markout_updated"
+    assert restored[0].observation_version == 2
+    assert restored[0].markout_30m_bps == 42.0
+
 
 def test_jsonl_storage_roundtrips_shadow_markout_and_outcome_fields(tmp_path: Path) -> None:
     storage = JsonlStorage(tmp_path)

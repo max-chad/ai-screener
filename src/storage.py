@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -9,6 +10,9 @@ from src.models import Opportunity
 
 if TYPE_CHECKING:
     from src.validation.shadow_pnl import ShadowTradeObservation
+
+
+_INVALID_IDENTITY_TEXTS = frozenset({"nan", "none", "null", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"})
 
 
 @dataclass(slots=True, frozen=True)
@@ -23,6 +27,43 @@ class DecisionJournalEntry:
     regime_state: str
     live_allowed: bool
     live_reason: str = ""
+    schema_version: int = 2
+    case_id: str = ""
+    run_id: str = ""
+    event_type: str = "decision_logged"
+    event_version: int = 1
+    observation_version: int = 1
+    market_title: str = ""
+    question: str = ""
+    rules: str = ""
+    outcome: str = ""
+    outcome_names: str = ""
+    event_title: str = ""
+    condition_id: str = ""
+    market_url: str = ""
+    best_bid: float = 0.0
+    best_ask: float = 0.0
+    mid_price: float = 0.0
+    spread_bps: float = 0.0
+    bid_depth_notional: float = 0.0
+    ask_depth_notional: float = 0.0
+    book_depth_notional: float = 0.0
+    book_ts: str = ""
+    bid_book_levels: str = ""
+    ask_book_levels: str = ""
+    forecast_probability: float = 0.0
+    model_probability: float = 0.0
+    predicted_probability: float = 0.0
+    hybrid_probability: float = 0.0
+    market_prior: float = 0.0
+    forecast_model_version: str = ""
+    forecast_gate_reason: str = ""
+    forecast_accepted: bool = False
+    ev: float = 0.0
+    edge_bps: float = 0.0
+    fees_bps: float = 0.0
+    slippage_bps: float = 0.0
+    capacity_notional: float = 0.0
     family: str = ""
     token_id: str = ""
     trade_side: str = ""
@@ -124,6 +165,30 @@ class DecisionJournalEntry:
     structural_pair_simulated_edge_bps: float = 0.0
 
 
+def _shadow_observation_identity(row: object) -> tuple[str, str, str, str, str, str]:
+    case_id = str(getattr(row, "case_id", "") or "").strip()
+    if case_id.lower() in _INVALID_IDENTITY_TEXTS:
+        case_id = ""
+    cycle_id = str(getattr(row, "cycle_id", "") or "").strip()
+    candidate_key = str(getattr(row, "candidate_key", "") or "").strip()
+    market_id = str(getattr(row, "market_id", "") or "").strip()
+    token_id = str(getattr(row, "token_id", "") or "").strip()
+    trade_side = str(getattr(row, "trade_side", "") or "").strip().lower()
+    if case_id:
+        return ("case_id", case_id, "", "", "", "")
+    return (cycle_id, candidate_key, market_id, token_id, trade_side, "")
+
+
+def _shadow_observation_sort_version(row: object) -> tuple[int, int]:
+    def _safe_int(value: object) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    return (_safe_int(getattr(row, "observation_version", 0)), _safe_int(getattr(row, "event_version", 0)))
+
+
 @dataclass(slots=True)
 class InMemoryStorage:
     _opportunities: list[Opportunity] = field(default_factory=list)
@@ -145,7 +210,13 @@ class InMemoryStorage:
         return [entry for entry in self._decision_journal if entry.cycle_id == cycle_id]
 
     def save_shadow_trade_observations(self, entries: list[ShadowTradeObservation]) -> None:
-        self._shadow_trade_observations.extend(entries)
+        by_key = {_shadow_observation_identity(row): row for row in self._shadow_trade_observations}
+        for entry in entries:
+            key = _shadow_observation_identity(entry)
+            existing = by_key.get(key)
+            if existing is None or _shadow_observation_sort_version(entry) >= _shadow_observation_sort_version(existing):
+                by_key[key] = entry
+        self._shadow_trade_observations = list(by_key.values())
 
     def list_shadow_trade_observations(self, cycle_id: int | None = None) -> list[ShadowTradeObservation]:
         if cycle_id is None:
@@ -232,6 +303,43 @@ class JsonlStorage:
                 regime_state=str(row.get("regime_state", "ok")),
                 live_allowed=bool(row.get("live_allowed", False)),
                 live_reason=str(row.get("live_reason", "")),
+                schema_version=int(row.get("schema_version", 1) or 1),
+                case_id=str(row.get("case_id", "")),
+                run_id=str(row.get("run_id", "")),
+                event_type=str(row.get("event_type", "decision_logged")),
+                event_version=int(row.get("event_version", 1) or 1),
+                observation_version=int(row.get("observation_version", 1) or 1),
+                market_title=str(row.get("market_title", "")),
+                question=str(row.get("question", "")),
+                rules=str(row.get("rules", row.get("rules_text", ""))),
+                outcome=str(row.get("outcome", "")),
+                outcome_names=str(row.get("outcome_names", "")),
+                event_title=str(row.get("event_title", "")),
+                condition_id=str(row.get("condition_id", "")),
+                market_url=str(row.get("market_url", "")),
+                best_bid=float(row.get("best_bid", 0.0) or 0.0),
+                best_ask=float(row.get("best_ask", 0.0) or 0.0),
+                mid_price=float(row.get("mid_price", 0.0) or 0.0),
+                spread_bps=float(row.get("spread_bps", 0.0) or 0.0),
+                bid_depth_notional=float(row.get("bid_depth_notional", 0.0) or 0.0),
+                ask_depth_notional=float(row.get("ask_depth_notional", 0.0) or 0.0),
+                book_depth_notional=float(row.get("book_depth_notional", row.get("book_depth", 0.0)) or 0.0),
+                book_ts=str(row.get("book_ts", "")),
+                bid_book_levels=str(row.get("bid_book_levels", "")),
+                ask_book_levels=str(row.get("ask_book_levels", "")),
+                forecast_probability=float(row.get("forecast_probability", 0.0) or 0.0),
+                model_probability=float(row.get("model_probability", 0.0) or 0.0),
+                predicted_probability=float(row.get("predicted_probability", 0.0) or 0.0),
+                hybrid_probability=float(row.get("hybrid_probability", 0.0) or 0.0),
+                market_prior=float(row.get("market_prior", 0.0) or 0.0),
+                forecast_model_version=str(row.get("forecast_model_version", "")),
+                forecast_gate_reason=str(row.get("forecast_gate_reason", "")),
+                forecast_accepted=bool(row.get("forecast_accepted", False)),
+                ev=float(row.get("ev", 0.0) or 0.0),
+                edge_bps=float(row.get("edge_bps", 0.0) or 0.0),
+                fees_bps=float(row.get("fees_bps", 0.0) or 0.0),
+                slippage_bps=float(row.get("slippage_bps", 0.0) or 0.0),
+                capacity_notional=float(row.get("capacity_notional", 0.0) or 0.0),
                 family=str(row.get("family", "")),
                 token_id=str(row.get("token_id", "")),
                 trade_side=str(row.get("trade_side", "")),
@@ -356,9 +464,36 @@ class JsonlStorage:
         return out
 
     def save_shadow_trade_observations(self, entries: list[ShadowTradeObservation]) -> None:
-        from src.validation.shadow_pnl import shadow_trade_observation_to_dict
+        from src.validation.shadow_pnl import shadow_trade_observation_from_dict, shadow_trade_observation_to_dict
 
-        self._append_jsonl(self._shadow_trade_observations_path, [shadow_trade_observation_to_dict(entry) for entry in entries])
+        if not entries:
+            return
+        existing = [shadow_trade_observation_from_dict(row) for row in self._read_jsonl(self._shadow_trade_observations_path)]
+        by_key = {_shadow_observation_identity(row): row for row in existing}
+        for entry in entries:
+            key = _shadow_observation_identity(entry)
+            current = by_key.get(key)
+            if current is None or _shadow_observation_sort_version(entry) >= _shadow_observation_sort_version(current):
+                by_key[key] = entry
+        rows = [shadow_trade_observation_to_dict(entry) for entry in by_key.values()]
+        temp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=self._shadow_trade_observations_path.parent,
+                prefix=f".{self._shadow_trade_observations_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temp_path = Path(handle.name)
+                for row in rows:
+                    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            temp_path.replace(self._shadow_trade_observations_path)
+        except Exception:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+            raise
 
     def list_shadow_trade_observations(self, cycle_id: int | None = None) -> list[ShadowTradeObservation]:
         from src.validation.shadow_pnl import shadow_trade_observation_from_dict

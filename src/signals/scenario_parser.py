@@ -56,6 +56,27 @@ def _to_bool(value: Any) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _text_tuple(raw: Any) -> tuple[str, ...]:
+    if isinstance(raw, str):
+        values = [raw]
+    elif isinstance(raw, (list, tuple)):
+        values = list(raw)
+    else:
+        return ()
+    return tuple(str(value).strip() for value in values if str(value).strip())
+
+
+def _float_tuple(raw: Any) -> tuple[float, ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    values: list[float] = []
+    for item in raw:
+        value = _to_float(item, math.nan)
+        if math.isfinite(value):
+            values.append(value)
+    return tuple(values)
+
+
 def _extract_token_entries(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     token_data = bundle.get("token_data")
     if not isinstance(token_data, dict):
@@ -453,6 +474,10 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
                 market_slug=str(market.get("slug", "") or "").strip(),
                 question=question,
                 rules_text=rules_text,
+                condition_id=str(market.get("condition_id", market.get("conditionId", "")) or "").strip(),
+                outcomes=_text_tuple(market.get("outcomes", market.get("outcome_names", ()))),
+                outcome_prices=_float_tuple(market.get("outcome_prices", market.get("outcomePrices", ()))),
+                clob_token_ids=_text_tuple(market.get("clob_token_ids", market.get("clobTokenIds", ()))),
                 resolution_source=resolution_source,
                 end_date=end_date,
                 event_id=str(market.get("event_id", "") or "").strip(),

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import math
 
@@ -87,6 +88,70 @@ def test_valid_promoted_candidate_input_creates_observed_shadow_trade() -> None:
     assert observation.executable_edge_bps == pytest.approx(0.0)
     assert observation.net_entry_edge_bps == pytest.approx(0.0)
     assert observation.blocked_reasons == ()
+
+
+def test_journal_context_probability_and_book_fields_propagate_to_shadow_observation() -> None:
+    entry = replace(
+        _entry(
+            family="orderbook_imbalance_reversion",
+            market_id="market-context",
+            token_id="token-context",
+            trade_side="sell",
+            reference_price=0.64,
+            structural_pair_executable_edge_bps=12.5,
+        ),
+        case_id="case-v1|market-context",
+        schema_version=2,
+        event_type="decision_logged",
+        event_version=1,
+        market_title="Will context test resolve Yes?",
+        question="Will context test resolve Yes?",
+        rules="Resolves according to official source.",
+        outcome="Yes",
+        outcome_names="Yes,No",
+        event_title="Context Test Event",
+        condition_id="cond-context",
+        forecast_probability=0.61,
+        model_probability=0.62,
+        predicted_probability=0.63,
+        hybrid_probability=0.64,
+        market_prior=0.55,
+        spread_bps=18.0,
+        best_bid=0.63,
+        best_ask=0.65,
+        bid_depth_notional=120.0,
+        ask_depth_notional=90.0,
+        book_depth_notional=210.0,
+        book_ts="2026-04-26T06:00:00Z",
+        bid_book_levels="[[0.63,100.0]]",
+        ask_book_levels="[[0.65,80.0]]",
+    )
+
+    observations = build_shadow_trade_observations([entry], default_requested_notional=2.0)
+
+    observation = observations[0]
+    payload = shadow_trade_observation_to_dict(observation)
+    assert observation.case_id == "case-v1|market-context"
+    assert observation.schema_version == 2
+    assert observation.event_type == "shadow_observation_snapshot"
+    assert observation.market_title == "Will context test resolve Yes?"
+    assert observation.question == "Will context test resolve Yes?"
+    assert observation.rules == "Resolves according to official source."
+    assert observation.outcome == "Yes"
+    assert observation.event_title == "Context Test Event"
+    assert observation.condition_id == "cond-context"
+    assert observation.forecast_probability == pytest.approx(0.61)
+    assert observation.model_probability == pytest.approx(0.62)
+    assert observation.predicted_probability == pytest.approx(0.63)
+    assert observation.hybrid_probability == pytest.approx(0.64)
+    assert observation.market_prior == pytest.approx(0.55)
+    assert observation.best_bid == pytest.approx(0.63)
+    assert observation.best_ask == pytest.approx(0.65)
+    assert observation.book_depth_notional == pytest.approx(210.0)
+    assert observation.book_ts == "2026-04-26T06:00:00Z"
+    assert payload["case_id"] == "case-v1|market-context"
+    assert payload["market_title"] == "Will context test resolve Yes?"
+    assert payload["forecast_probability"] == pytest.approx(0.61)
 
 
 def test_missing_trade_side_fails_closed_without_prices_or_size() -> None:
@@ -196,6 +261,43 @@ def test_observation_serialization_is_deterministic_and_json_safe() -> None:
         "executable_edge_bps",
         "net_entry_edge_bps",
         "blocked_reasons",
+        "schema_version",
+        "case_id",
+        "run_id",
+        "event_type",
+        "event_version",
+        "observation_version",
+        "market_title",
+        "question",
+        "rules",
+        "outcome",
+        "outcome_names",
+        "event_title",
+        "condition_id",
+        "market_url",
+        "best_bid",
+        "best_ask",
+        "mid_price",
+        "spread_bps",
+        "bid_depth_notional",
+        "ask_depth_notional",
+        "book_depth_notional",
+        "book_ts",
+        "bid_book_levels",
+        "ask_book_levels",
+        "forecast_probability",
+        "model_probability",
+        "predicted_probability",
+        "hybrid_probability",
+        "market_prior",
+        "forecast_model_version",
+        "forecast_gate_reason",
+        "forecast_accepted",
+        "ev",
+        "edge_bps",
+        "fees_bps",
+        "slippage_bps",
+        "capacity_notional",
         "entry_ts",
         "markout_5m_bps",
         "markout_30m_bps",

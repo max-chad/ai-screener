@@ -32,6 +32,7 @@ _PRE_SUBMIT_BLOCK_KINDS = {
     "client_dependency_missing",
     "resting_order_mode_unsupported",
     "target_adapter_runtime_not_ready",
+    "legacy_adapter_retired",
 }
 
 
@@ -43,7 +44,7 @@ class PolymarketExecutionConfig:
     require_resting_order_lifecycle_readiness: bool = False
     resting_order_lifecycle_ready: bool = False
     require_runtime_control_plane_readiness: bool = False
-    adapter_kind: PolymarketAdapterKind = "legacy"
+    adapter_kind: PolymarketAdapterKind = "target"
     enable_target_adapter_runtime: bool = False
     api_key: str = ""
     private_key: str = ""
@@ -228,6 +229,9 @@ def execute_live_order(
     if config.require_resting_order_lifecycle_readiness and not config.resting_order_lifecycle_ready:
         return ExecutionResult(submitted=False, status="blocked", reasons=("resting_order_mode_unsupported",))
 
+    if config.adapter_kind == "legacy":
+        return ExecutionResult(submitted=False, status="blocked", reasons=("legacy_adapter_retired",))
+
     side = _normalize_side(request.side)
     if not side:
         return ExecutionResult(submitted=False, status="blocked", reasons=("trade_side_invalid",))
@@ -265,6 +269,7 @@ def execute_live_order(
             side=side,
             limit_price=request.limit_price,
             client_order_id=request.client_order_id,
+            notional=request.notional,
         )
         runtime_decision = runtime_control_plane.evaluate_submit(runtime_intent, now_ts=ts)
         if not runtime_decision.allowed:

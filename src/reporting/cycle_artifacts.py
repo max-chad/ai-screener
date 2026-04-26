@@ -14,7 +14,10 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from src.validation.expected_value import summarize_expected_value_diagnostics
+from src.validation.expected_value import (
+    summarize_expected_value_diagnostics,
+    summarize_expected_value_input_diagnostics,
+)
 
 
 _CYCLE_FILE_RE = re.compile(r"^cycle-(\d+)\.json$")
@@ -722,6 +725,9 @@ def _coerce_candidate_evidence_rows(payload: Mapping[str, Any], *, cycle_id: int
                 "expected_value_diagnostics": _candidate_evidence_diagnostic(
                     item.get("expected_value_diagnostics")
                 ),
+                "expected_value_input_diagnostics": _candidate_evidence_diagnostic(
+                    item.get("expected_value_input_diagnostics")
+                ),
             }
         )
     return rows, sorted(set(errors))
@@ -815,6 +821,9 @@ def _build_per_candidate_evidence_rollup(
             duplicate_candidate_keys_by_cycle=duplicate_candidate_keys_by_cycle,
         ),
         "expected_value_diagnostics": summarize_expected_value_diagnostics(normalized_candidates),
+        "expected_value_input_diagnostics": summarize_expected_value_input_diagnostics(
+            normalized_candidates
+        ),
         "candidate_count": len(normalized_candidates),
         "degraded_candidate_count": degraded_candidate_count,
         "degradation_reason_count": len(degradation_entries),

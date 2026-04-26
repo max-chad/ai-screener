@@ -6,9 +6,9 @@ import json
 import math
 import os
 import statistics
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 from src.agents.coordinator import Coordinator
@@ -42,15 +42,26 @@ from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
 from src.forecast.coverage import summarize_forecast_coverage
 from src.forecast.dataset import build_forecast_training_samples
+from src.forecast.features import build_forecast_feature_vector
+from src.forecast.hybrid_model import ForecastTrainingSample, fit_hybrid_model
 from src.forecast.scorecards import ForecastScorecardSummary, build_forecast_scorecards
 from src.semantics.dspy_cache import JsonFileDSPyCache
 from src.semantics.dspy_pipeline import DSPySemanticPipeline
 from src.signals.scanner import InefficiencyScanner
 from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
 from src.storage import JsonlStorage
-from src.validation.shadow_pnl import ShadowTradeObservation, build_shadow_trade_observations
+from src.validation.shadow_pnl import (
+    ShadowPriceObservation,
+    ShadowTradeObservation,
+    apply_markouts_to_shadow_observation,
+    build_shadow_trade_observations,
+)
 from src.validation.calibration import CalibrationConfig
-from src.validation.expected_value import build_ev_counterfactual_summary, build_expected_value_diagnostic
+from src.validation.expected_value import (
+    build_ev_counterfactual_summary,
+    build_expected_value_diagnostic,
+    build_expected_value_input_diagnostic,
+)
 from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
 from src.validation.forecast_eval import evaluate_forecast_model
 
@@ -60,6 +71,8 @@ class CycleRunnerConfig:
     storage_dir: Path
     artifacts_dir: Path
     market_limit: int = 50
+    discovery_limit: int | None = None
+    book_probe_limit: int | None = None
     cycle_id: int | None = None
     enable_live: bool = False
     kill_switch: bool = True
@@ -86,7 +99,7 @@ class CycleRunnerConfig:
     execution_mode: str = "paper"
     executor_dry_run: bool = True
     resting_order_lifecycle_ready: bool = False
-    polymarket_adapter_kind: str = "legacy"
+    polymarket_adapter_kind: str = "target"
     enable_target_adapter_runtime: bool = False
     executor_error_burst_limit: int = 3
     executor_error_cooldown_seconds: float = 60.0
@@ -164,6 +177,12 @@ _BATCH_LIVE_INELIGIBLE_FAMILIES = (
 # auto-calibration is enabled we instead use contiguous cycle indices, so ignore
 # legacy ids while deriving the next index.
 _AUTO_CALIBRATION_TIMESTAMP_FLOOR = 1_000_000_000
+_SHADOW_MARKOUT_FIELDS_BY_HORIZON = (
+    ("5m", "markout_5m_bps"),
+    ("30m", "markout_30m_bps"),
+    ("2h", "markout_2h_bps"),
+    ("24h", "markout_24h_bps"),
+)
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -239,6 +258,31 @@ def _strict_positive_int_env(name: str, default: int) -> int:
     return value
 
 
+def _optional_positive_int_env(name: str) -> int | None:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
+def _optional_positive_cli_int(raw: Any, name: str) -> int | None:
+    if raw is None:
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
 def _strict_positive_float_env(name: str, default: float) -> float:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
@@ -280,6 +324,8 @@ def load_config_from_env() -> CycleRunnerConfig:
         storage_dir=storage_dir,
         artifacts_dir=artifacts_dir,
         market_limit=_int_env("AI_SCREENER_MARKET_LIMIT", 50),
+        discovery_limit=_optional_positive_int_env("AI_SCREENER_DISCOVERY_LIMIT"),
+        book_probe_limit=_optional_positive_int_env("AI_SCREENER_BOOK_PROBE_LIMIT"),
         cycle_id=cycle_id,
         enable_live=_parse_bool(os.getenv("AI_SCREENER_LIVE_ENABLED"), False),
         kill_switch=_parse_bool(os.getenv("AI_SCREENER_KILL_SWITCH"), True),
@@ -305,7 +351,7 @@ def load_config_from_env() -> CycleRunnerConfig:
         max_daily_drawdown_bps=_float_env("AI_SCREENER_MAX_DAILY_DRAWDOWN_BPS", 200.0),
         execution_mode=str(os.getenv("AI_SCREENER_EXECUTION_MODE", "paper") or "paper").strip(),
         executor_dry_run=_parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True),
-        polymarket_adapter_kind=str(os.getenv("AI_SCREENER_POLYMARKET_ADAPTER_KIND", "legacy") or "legacy").strip().lower(),
+        polymarket_adapter_kind=str(os.getenv("AI_SCREENER_POLYMARKET_ADAPTER_KIND", "target") or "target").strip().lower(),
         enable_target_adapter_runtime=_parse_bool(
             os.getenv("AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME"),
             False,
@@ -365,6 +411,67 @@ def _safe_bool(raw: Any, default: bool = False) -> bool:
     return default
 
 
+def _compact_json_text(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    try:
+        return json.dumps(raw, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    except TypeError:
+        return str(raw)
+
+
+def _book_level_price(raw: Any) -> float:
+    if isinstance(raw, dict):
+        return _safe_float(raw.get("price", raw.get("px", 0.0)), 0.0)
+    if isinstance(raw, (list, tuple)) and raw:
+        return _safe_float(raw[0], 0.0)
+    return 0.0
+
+
+def _first_book_price(raw: Any) -> float:
+    if isinstance(raw, (list, tuple)) and raw:
+        return _book_level_price(raw[0])
+    return 0.0
+
+
+def _outcome_names_text(row: Mapping[str, Any]) -> str:
+    raw = row.get("outcome_names", row.get("outcomes", ""))
+    if isinstance(raw, (list, tuple)):
+        return ",".join(str(item).strip() for item in raw if str(item).strip())
+    return str(raw or "")
+
+
+def _outcome_text(row: Mapping[str, Any]) -> str:
+    explicit = str(row.get("outcome", row.get("outcome_name", "")) or "").strip()
+    if explicit:
+        return explicit
+    outcomes_raw = row.get("outcomes", row.get("outcome_names", ()))
+    token_ids_raw = row.get("clob_token_ids", row.get("token_ids", ()))
+    outcomes = [str(item).strip() for item in outcomes_raw if str(item).strip()] if isinstance(outcomes_raw, (list, tuple)) else []
+    token_ids = [str(item).strip() for item in token_ids_raw if str(item).strip()] if isinstance(token_ids_raw, (list, tuple)) else []
+    token_id = str(row.get("token_id", "") or "").strip()
+    if token_id and token_ids and outcomes:
+        try:
+            index = token_ids.index(token_id)
+        except ValueError:
+            index = -1
+        if 0 <= index < len(outcomes):
+            return outcomes[index]
+    if len(outcomes) == 1:
+        return outcomes[0]
+    return ""
+
+
+def _market_url_from_row(row: Mapping[str, Any]) -> str:
+    explicit = str(row.get("market_url", "") or "").strip()
+    if explicit:
+        return explicit
+    slug = str(row.get("market_slug", row.get("slug", "")) or "").strip().strip("/")
+    return f"https://polymarket.com/event/{slug}" if slug else ""
+
+
 def _count_scan_families(scanned: list[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in scanned:
@@ -386,6 +493,22 @@ def _coerce_count_mapping(raw: Any) -> dict[str, int]:
         if normalized_value > 0:
             counts[normalized_key] = normalized_value
     return {key: counts[key] for key in sorted(counts)}
+
+
+def _coerce_offset_list(raw: Any) -> list[int]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    offsets: list[int] = []
+    for item in raw:
+        if isinstance(item, bool):
+            continue
+        try:
+            offset = int(item)
+        except (TypeError, ValueError):
+            continue
+        if offset >= 0:
+            offsets.append(offset)
+    return offsets
 
 
 
@@ -438,6 +561,181 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
     }
 
 
+def _build_shadow_markout_enrichment_summary(
+    *,
+    prior_observations: list[ShadowTradeObservation],
+    price_observations: list[ShadowPriceObservation],
+    enriched_observations: list[ShadowTradeObservation],
+) -> dict[str, Any]:
+    observed_by_horizon: dict[str, int] = {}
+    status_counts_by_horizon: dict[str, dict[str, int]] = {}
+    observed_markout_count = 0
+
+    for row in enriched_observations:
+        statuses = _shadow_markout_status_by_horizon(row)
+        for horizon, field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON:
+            status = str(statuses.get(horizon, "")).strip()
+            if status:
+                horizon_counts = status_counts_by_horizon.setdefault(horizon, {})
+                horizon_counts[status] = horizon_counts.get(status, 0) + 1
+            value = getattr(row, field_name)
+            if status == "observed" and value is not None and math.isfinite(value):
+                observed_by_horizon[horizon] = observed_by_horizon.get(horizon, 0) + 1
+                observed_markout_count += 1
+
+    return {
+        "shadow_markout_enrichment_version": 1,
+        "shadow_markout_price_observation_count": len(price_observations),
+        "shadow_markout_prior_observation_count": len(prior_observations),
+        "shadow_markout_enriched_prior_observation_count": len(enriched_observations),
+        "shadow_markout_enriched_prior_observed_markout_count": observed_markout_count,
+        "shadow_markout_enriched_prior_observed_by_horizon": {
+            horizon: observed_by_horizon[horizon]
+            for horizon, _field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON
+            if horizon in observed_by_horizon
+        },
+        "shadow_markout_enriched_prior_status_counts_by_horizon": {
+            horizon: {status: counts[status] for status in sorted(counts)}
+            for horizon, counts in status_counts_by_horizon.items()
+        },
+    }
+
+
+def _build_shadow_price_observations(scan_rows: list[dict[str, Any]], *, observed_ts: float) -> list[ShadowPriceObservation]:
+    observations: list[ShadowPriceObservation] = []
+    for row in scan_rows:
+        market_id = str(row.get("market_id", "")).strip()
+        token_id = _normalize_token_id(row.get("token_id", ""))
+        price = _safe_float(row.get("reference_price", math.nan), math.nan)
+        if not market_id or not token_id or not math.isfinite(price):
+            continue
+        observations.append(
+            ShadowPriceObservation(
+                market_id=market_id,
+                token_id=token_id,
+                observed_ts=observed_ts,
+                price=price,
+                source="scan_reference_price",
+            )
+        )
+    return observations
+
+
+def _shadow_markout_status_by_horizon(row: ShadowTradeObservation) -> dict[str, str]:
+    statuses = row.markout_status_by_horizon
+    if isinstance(statuses, Mapping):
+        return {str(horizon): str(status) for horizon, status in statuses.items() if str(horizon) and str(status)}
+    out: dict[str, str] = {}
+    for item in statuses:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            horizon = str(item[0]).strip()
+            status = str(item[1]).strip()
+            if horizon and status:
+                out[horizon] = status
+    return out
+
+
+def _shadow_observation_identity(row: ShadowTradeObservation) -> tuple[object, ...]:
+    candidate_key = str(row.candidate_key).strip()
+    if candidate_key:
+        return (row.cycle_id, candidate_key)
+    return (row.cycle_id, row.family, row.market_id, row.token_id, row.trade_side)
+
+
+def _shadow_markout_signature(row: ShadowTradeObservation) -> tuple[tuple[tuple[str, float | None], ...], tuple[tuple[str, str], ...]]:
+    values = tuple((horizon, getattr(row, field_name)) for horizon, field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON)
+    statuses = tuple(sorted(_shadow_markout_status_by_horizon(row).items()))
+    return values, statuses
+
+
+def _shadow_enrichment_score(row: ShadowTradeObservation, source_index: int) -> tuple[int, int, int]:
+    statuses = _shadow_markout_status_by_horizon(row)
+    observed_markouts = sum(1 for status in statuses.values() if status == "observed")
+    return (observed_markouts, len(statuses), source_index)
+
+
+def _has_new_observed_markout(
+    original: ShadowTradeObservation,
+    updated: ShadowTradeObservation,
+) -> bool:
+    original_statuses = _shadow_markout_status_by_horizon(original)
+    updated_statuses = _shadow_markout_status_by_horizon(updated)
+    for horizon, field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON:
+        if original_statuses.get(horizon) == "observed":
+            continue
+        if updated_statuses.get(horizon) != "observed":
+            continue
+        value = getattr(updated, field_name)
+        if value is not None and math.isfinite(value):
+            return True
+    return False
+
+
+def _merge_shadow_markout_enrichment(
+    original: ShadowTradeObservation,
+    updated: ShadowTradeObservation,
+) -> ShadowTradeObservation:
+    original_statuses = _shadow_markout_status_by_horizon(original)
+    merged_statuses = _shadow_markout_status_by_horizon(updated)
+    replacements: dict[str, float | None] = {}
+    for horizon, field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON:
+        original_value = getattr(original, field_name)
+        if original_statuses.get(horizon) == "observed" and original_value is not None:
+            replacements[field_name] = original_value
+            merged_statuses[horizon] = "observed"
+        else:
+            replacements[field_name] = getattr(updated, field_name)
+    ordered_statuses = tuple(
+        (horizon, merged_statuses[horizon])
+        for horizon, _field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON
+        if horizon in merged_statuses
+    )
+    known_horizons = {horizon for horizon, _field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON}
+    extra_statuses = tuple(
+        (horizon, merged_statuses[horizon])
+        for horizon in sorted(set(merged_statuses) - known_horizons)
+    )
+    return replace(updated, **replacements, markout_status_by_horizon=ordered_statuses + extra_statuses)
+
+
+def _enrich_prior_shadow_trade_observations(
+    prior_observations: list[ShadowTradeObservation],
+    price_observations: list[ShadowPriceObservation],
+    *,
+    current_cycle_id: int,
+) -> list[ShadowTradeObservation]:
+    if not prior_observations or not price_observations:
+        return []
+
+    existing_signatures = {
+        (_shadow_observation_identity(row), _shadow_markout_signature(row))
+        for row in prior_observations
+    }
+    best_prior_by_identity: dict[tuple[object, ...], tuple[tuple[int, int, int], ShadowTradeObservation]] = {}
+    for source_index, row in enumerate(prior_observations):
+        if row.cycle_id == current_cycle_id or row.observation_status != "observed":
+            continue
+        identity = _shadow_observation_identity(row)
+        scored = (_shadow_enrichment_score(row, source_index), row)
+        if identity not in best_prior_by_identity or scored[0] >= best_prior_by_identity[identity][0]:
+            best_prior_by_identity[identity] = scored
+
+    enriched: list[ShadowTradeObservation] = []
+    for _score, row in best_prior_by_identity.values():
+        updated = apply_markouts_to_shadow_observation(row, price_observations)
+        merged = _merge_shadow_markout_enrichment(row, updated)
+        if not _has_new_observed_markout(row, merged):
+            continue
+        original_signature = _shadow_markout_signature(row)
+        merged_signature = _shadow_markout_signature(merged)
+        signature_key = (_shadow_observation_identity(merged), merged_signature)
+        if merged_signature == original_signature or signature_key in existing_signatures:
+            continue
+        enriched.append(merged)
+        existing_signatures.add(signature_key)
+    return enriched
+
+
 def _candidate_evidence_text(raw: Any) -> str:
     return str(raw).strip() if raw is not None else ""
 
@@ -477,7 +775,305 @@ def _candidate_evidence_key(*, family: str, market_id: str, token_id: str, trade
     return "v1|" + "|".join(f"{name}={quote(value, safe='')}" for name, value in parts)
 
 
-def _build_candidate_evidence(record: Any) -> list[dict[str, Any]]:
+_ADVISORY_FORECAST_PROBABILITY_VERSION = 1
+_PROBABILITY_METADATA_FIELDS = (
+    "model_probability",
+    "predicted_probability",
+    "forecast_probability",
+    "hybrid_probability",
+)
+
+
+def _unit_probability_present(raw: Any) -> bool:
+    if raw is None or str(raw).strip() == "":
+        return False
+    value = _safe_float(raw, math.nan)
+    return math.isfinite(value) and 0.0 <= value <= 1.0
+
+
+def _has_explicit_probability_metadata(metadata: Mapping[str, Any]) -> bool:
+    return any(_unit_probability_present(metadata.get(field)) for field in _PROBABILITY_METADATA_FIELDS)
+
+
+def _parse_forecast_segment_key(raw_key: Any) -> tuple[str, int] | None:
+    text = str(raw_key or "").strip()
+    if "@" not in text:
+        return None
+    family, horizon_raw = text.rsplit("@", 1)
+    family = family.strip()
+    horizon_raw = horizon_raw.strip()
+    if not family or not horizon_raw.isdigit():
+        return None
+    horizon = int(horizon_raw)
+    if horizon <= 0:
+        return None
+    return family, horizon
+
+
+def _accepted_advisory_forecast_segments(
+    forecast_scorecard_summary: ForecastScorecardSummary,
+) -> dict[str, tuple[int, ...]]:
+    robust_families = {
+        str(row.family).strip()
+        for row in tuple(forecast_scorecard_summary.family_leaderboard or ())
+        if str(row.family).strip()
+        and str(row.leaderboard_tier).strip() == "robust"
+        and bool(row.robust_across_horizons)
+        and int(row.warning_signal_count) == 0
+        and _safe_float(row.mean_brier_improvement, 0.0) > 0.0
+        and _safe_float(row.mean_hybrid_net_pnl_bps, 0.0) > 0.0
+    }
+    horizons_by_family: dict[str, set[int]] = {}
+    for raw_key in tuple(forecast_scorecard_summary.accepted_segment_keys or ()):
+        parsed = _parse_forecast_segment_key(raw_key)
+        if parsed is None:
+            continue
+        family, horizon = parsed
+        if family not in robust_families:
+            continue
+        horizons_by_family.setdefault(family, set()).add(horizon)
+    return {family: tuple(sorted(horizons)) for family, horizons in sorted(horizons_by_family.items())}
+
+
+def _format_advisory_probability(value: float) -> str:
+    probability = max(0.0, min(1.0, _safe_float(value, 0.5)))
+    return str(round(probability, 8))
+
+
+def _build_advisory_forecast_probability_map(
+    hypotheses: tuple[Hypothesis, ...],
+    *,
+    historical_forecast_samples: tuple[ForecastTrainingSample, ...],
+    forecast_scorecard_summary: ForecastScorecardSummary,
+    feedback_summary: FeedbackSummary | None = None,
+) -> dict[str, dict[str, str]]:
+    accepted_segments = _accepted_advisory_forecast_segments(forecast_scorecard_summary)
+    if not accepted_segments or not historical_forecast_samples:
+        return {}
+
+    samples_by_segment: dict[tuple[str, int], list[ForecastTrainingSample]] = {}
+    for sample in historical_forecast_samples:
+        family = str(sample.feature_vector.family).strip()
+        horizon = int(sample.horizon)
+        if horizon in accepted_segments.get(family, ()):
+            samples_by_segment.setdefault((family, horizon), []).append(sample)
+
+    model_by_segment = {
+        segment: fit_hybrid_model(sorted(samples, key=lambda sample: sample.timestamp))
+        for segment, samples in samples_by_segment.items()
+        if len(samples) >= 2
+    }
+    if not model_by_segment:
+        return {}
+
+    advisory_by_id: dict[str, dict[str, str]] = {}
+    for hypothesis in hypotheses:
+        hypothesis_id = str(hypothesis.hypothesis_id).strip()
+        if not hypothesis_id:
+            continue
+        metadata = hypothesis.metadata if isinstance(hypothesis.metadata, Mapping) else {}
+        if _has_explicit_probability_metadata(metadata):
+            continue
+        family = str(metadata.get("family", "")).strip()
+        if not family:
+            continue
+        for horizon in accepted_segments.get(family, ()):
+            model = model_by_segment.get((family, horizon))
+            if model is None:
+                continue
+            feature_vector = build_forecast_feature_vector(hypothesis, feedback_summary=feedback_summary)
+            prediction = model.predict(feature_vector)
+            probability = max(0.0, min(1.0, _safe_float(prediction.predicted_probability, 0.5)))
+            advisory_by_id[hypothesis_id] = {
+                "forecast_probability": _format_advisory_probability(probability),
+                "advisory_forecast_probability": _format_advisory_probability(probability),
+                "advisory_forecast_probability_version": str(_ADVISORY_FORECAST_PROBABILITY_VERSION),
+                "advisory_forecast_probability_source": "accepted_forecast_scorecard_hybrid_model",
+                "advisory_forecast_probability_horizon": str(horizon),
+                "advisory_forecast_probability_samples": str(model.trained_samples),
+                "advisory_forecast_probability_market_prior": _format_advisory_probability(prediction.market_prior),
+                "advisory_forecast_probability_residual": str(round(_safe_float(prediction.residual, 0.0), 8)),
+                "advisory_forecast_probability_feature_residual": str(
+                    round(_safe_float(prediction.feature_residual, 0.0), 8)
+                ),
+                "advisory_forecast_probability_global_bias": str(
+                    round(_safe_float(prediction.global_bias, 0.0), 8)
+                ),
+                "advisory_forecast_probability_family_bias": str(
+                    round(_safe_float(prediction.family_bias, 0.0), 8)
+                ),
+                "advisory_forecast_probability_advisory_only": "true",
+                "advisory_forecast_probability_compare_only": "true",
+                "advisory_forecast_probability_not_for_runtime_policy": "true",
+            }
+            break
+    return advisory_by_id
+
+
+def _optional_float(raw: Any) -> float | None:
+    value = _safe_float(raw, math.nan)
+    return round(value, 8) if math.isfinite(value) else None
+
+
+def _advisory_forecast_probability_evidence(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    probability = _safe_float(metadata.get("advisory_forecast_probability"), math.nan)
+    available = math.isfinite(probability) and 0.0 <= probability <= 1.0
+    return {
+        "version": int(_safe_float(metadata.get("advisory_forecast_probability_version"), 1.0)),
+        "available": available,
+        "advisory_only": _safe_bool(metadata.get("advisory_forecast_probability_advisory_only", True), True),
+        "compare_only": _safe_bool(metadata.get("advisory_forecast_probability_compare_only", True), True),
+        "not_for_runtime_policy": _safe_bool(
+            metadata.get("advisory_forecast_probability_not_for_runtime_policy", True),
+            True,
+        ),
+        "source": _candidate_evidence_text(metadata.get("advisory_forecast_probability_source", "missing"))
+        or "missing",
+        "probability": round(probability, 8) if available else None,
+        "horizon": _candidate_evidence_text(metadata.get("advisory_forecast_probability_horizon", "")),
+        "samples": _safe_count(metadata.get("advisory_forecast_probability_samples", 0), 0),
+        "market_prior": _optional_float(metadata.get("advisory_forecast_probability_market_prior")),
+        "residual": _optional_float(metadata.get("advisory_forecast_probability_residual")),
+        "family_bias": _optional_float(metadata.get("advisory_forecast_probability_family_bias")),
+        "global_bias": _optional_float(metadata.get("advisory_forecast_probability_global_bias")),
+    }
+
+
+def _build_advisory_forecast_probability_summary(candidate_evidence: list[dict[str, Any]]) -> dict[str, Any]:
+    advisory_rows = [
+        row.get("forecast_probability_advisory")
+        for row in candidate_evidence
+        if isinstance(row.get("forecast_probability_advisory"), Mapping)
+    ]
+    available_rows = [row for row in advisory_rows if _safe_bool(row.get("available", False), False)]
+    source_counts: dict[str, int] = {}
+    for row in available_rows:
+        source = _candidate_evidence_text(row.get("source", "missing")) or "missing"
+        source_counts[source] = source_counts.get(source, 0) + 1
+    return {
+        "advisory_forecast_probability_version": _ADVISORY_FORECAST_PROBABILITY_VERSION,
+        "advisory_forecast_probability_advisory_only": True,
+        "advisory_forecast_probability_compare_only": True,
+        "advisory_forecast_probability_not_for_runtime_policy": True,
+        "advisory_forecast_probability_available_count": len(available_rows),
+        "advisory_forecast_probability_missing_count": max(0, len(candidate_evidence) - len(available_rows)),
+        "advisory_forecast_probability_source_counts": {
+            source: source_counts[source] for source in sorted(source_counts)
+        },
+    }
+
+
+def _forecast_segment_families(raw_keys: Iterable[Any]) -> set[str]:
+    families: set[str] = set()
+    for raw_key in raw_keys:
+        parsed = _parse_forecast_segment_key(raw_key)
+        if parsed is None:
+            continue
+        family, _horizon = parsed
+        families.add(family)
+    return families
+
+
+def _candidate_has_forecast_gate_reason(row: Mapping[str, Any]) -> bool:
+    for field in ("promotion_block_reasons", "validation_overlay_reasons", "degradation_reasons", "governance_reasons"):
+        for reason in _candidate_evidence_strings(row.get(field)):
+            if "forecast" in reason.lower():
+                return True
+    validation_reason = _candidate_evidence_text(row.get("validation_reason", ""))
+    return "forecast" in validation_reason.lower()
+
+
+def _build_forecast_gate_relaxation_summary(
+    candidate_evidence: list[dict[str, Any]],
+    forecast_scorecard_summary: ForecastScorecardSummary,
+    *,
+    promote_threshold: float,
+) -> dict[str, Any]:
+    """Compare-only diagnostics for answering whether forecast gates are too tight.
+
+    These counts intentionally do not alter candidate selection, live safety, or
+    advisory forecast probability generation. They only show how many score-positive
+    rows would be visible under increasingly relaxed forecast-gate definitions.
+    """
+
+    strict_segments = _accepted_advisory_forecast_segments(forecast_scorecard_summary)
+    strict_families = set(strict_segments)
+    scorecard_accepted_families = _forecast_segment_families(forecast_scorecard_summary.accepted_segment_keys or ())
+    alpha_positive_families = _forecast_segment_families(
+        forecast_scorecard_summary.forecast_alpha_positive_segments or ()
+    )
+    clamped_threshold = max(0.0, min(1.0, _safe_float(promote_threshold, 0.0)))
+    score_positive_rows = [
+        row
+        for row in candidate_evidence
+        if _safe_float(row.get("adjusted_validation_score"), -math.inf) >= clamped_threshold
+    ]
+
+    def count_for_families(families: set[str]) -> int:
+        if not families:
+            return 0
+        return sum(1 for row in score_positive_rows if _candidate_evidence_text(row.get("family", "")) in families)
+
+    forecast_blocked_rows = [row for row in score_positive_rows if _candidate_has_forecast_gate_reason(row)]
+    blocked_family_counts: dict[str, int] = {}
+    for row in forecast_blocked_rows:
+        family = _candidate_evidence_text(row.get("family", "")) or "unknown"
+        blocked_family_counts[family] = blocked_family_counts.get(family, 0) + 1
+    top_blocked_families = [
+        {"family": family, "score_positive_forecast_blocked_count": count}
+        for family, count in sorted(blocked_family_counts.items(), key=lambda item: (-item[1], item[0]))[:10]
+    ]
+
+    ladder = [
+        {
+            "tier": "strict_advisory_segments",
+            "score_positive_candidate_count": count_for_families(strict_families),
+        },
+        {
+            "tier": "scorecard_accepted_segments_no_family_robustness",
+            "score_positive_candidate_count": count_for_families(scorecard_accepted_families),
+        },
+        {
+            "tier": "alpha_positive_segments",
+            "score_positive_candidate_count": count_for_families(alpha_positive_families),
+        },
+        {
+            "tier": "no_forecast_gate_score_only",
+            "score_positive_candidate_count": len(score_positive_rows),
+        },
+    ]
+
+    return {
+        "forecast_gate_relaxation_version": 1,
+        "forecast_gate_relaxation_advisory_only": True,
+        "forecast_gate_relaxation_compare_only": True,
+        "forecast_gate_relaxation_not_for_runtime_policy": True,
+        "forecast_gate_relaxation_promote_threshold": round(clamped_threshold, 6),
+        "forecast_gate_relaxation_strict_advisory_segment_count": sum(len(horizons) for horizons in strict_segments.values()),
+        "forecast_gate_relaxation_scorecard_accepted_segment_count": len(
+            tuple(forecast_scorecard_summary.accepted_segment_keys or ())
+        ),
+        "forecast_gate_relaxation_alpha_positive_segment_count": len(
+            tuple(forecast_scorecard_summary.forecast_alpha_positive_segments or ())
+        ),
+        "forecast_gate_relaxation_harmful_segment_count": len(
+            tuple(forecast_scorecard_summary.forecast_harmful_segments or ())
+        ),
+        "forecast_gate_relaxation_insufficient_recent_segment_count": len(
+            tuple(forecast_scorecard_summary.forecast_insufficient_recent_segments or ())
+        ),
+        "forecast_gate_relaxation_score_positive_candidate_count": len(score_positive_rows),
+        "forecast_gate_relaxation_forecast_blocked_score_positive_count": len(forecast_blocked_rows),
+        "forecast_gate_relaxation_ladder": ladder,
+        "forecast_gate_relaxation_top_blocked_families": top_blocked_families,
+    }
+
+
+def _build_candidate_evidence(
+    record: Any,
+    *,
+    advisory_forecast_probability_by_id: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     proposed_by_id = {
         _candidate_evidence_text(getattr(hypothesis, "hypothesis_id", "")): hypothesis
         for hypothesis in tuple(getattr(record, "proposed", ()) or ())
@@ -489,6 +1085,8 @@ def _build_candidate_evidence(record: Any) -> list[dict[str, Any]]:
         metadata = getattr(source_hypothesis, "metadata", {}) if source_hypothesis is not None else {}
         if not isinstance(metadata, Mapping):
             metadata = {}
+        advisory_metadata = dict((advisory_forecast_probability_by_id or {}).get(hypothesis_id, {}))
+        diagnostic_metadata = {**metadata, **advisory_metadata}
 
         market_id = _candidate_evidence_text(getattr(trace, "market_id", "")) or _candidate_evidence_text(
             metadata.get("market_id", "")
@@ -541,7 +1139,9 @@ def _build_candidate_evidence(record: Any) -> list[dict[str, Any]]:
                 "regime_state": _candidate_evidence_text(getattr(trace, "regime_state", "")),
                 "live_allowed": _safe_bool(getattr(trace, "live_allowed", False), False),
                 "live_reasons": _candidate_evidence_strings(getattr(trace, "live_reasons", ())),
-                "expected_value_diagnostics": build_expected_value_diagnostic(metadata),
+                "expected_value_diagnostics": build_expected_value_diagnostic(diagnostic_metadata),
+                "expected_value_input_diagnostics": build_expected_value_input_diagnostic(diagnostic_metadata),
+                "forecast_probability_advisory": _advisory_forecast_probability_evidence(diagnostic_metadata),
             }
         )
     evidence.sort(key=lambda row: (str(row.get("candidate_key", "")), str(row.get("hypothesis_id", ""))))
@@ -583,6 +1183,18 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "discovery_book_probe_attempts": _safe_count(
             getattr(scan_report, "discovery_book_probe_attempts", 0)
         ),
+        "discovery_wide_mode_enabled": _safe_bool(
+            getattr(scan_report, "discovery_wide_mode_enabled", False)
+        ),
+        "discovery_prefilter_passed_count": _safe_count(
+            getattr(scan_report, "discovery_prefilter_passed_count", 0)
+        ),
+        "discovery_book_probe_budget": _safe_count(
+            getattr(scan_report, "discovery_book_probe_budget", 0)
+        ),
+        "discovery_book_probe_budget_exhausted": _safe_bool(
+            getattr(scan_report, "discovery_book_probe_budget_exhausted", False)
+        ),
         "discovery_usable_bundle_shortfall": _safe_count(
             getattr(scan_report, "discovery_usable_bundle_shortfall", 0)
         ),
@@ -591,6 +1203,24 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         ),
         "discovery_exhaustion_reason_counts": _coerce_count_mapping(
             getattr(scan_report, "discovery_exhaustion_reason_counts", {})
+        ),
+        "discovery_gamma_pagination_enabled": _safe_bool(
+            getattr(scan_report, "discovery_gamma_pagination_enabled", False)
+        ),
+        "discovery_gamma_page_size": _safe_count(
+            getattr(scan_report, "discovery_gamma_page_size", 0)
+        ),
+        "discovery_gamma_markets_pages_fetched": _safe_count(
+            getattr(scan_report, "discovery_gamma_markets_pages_fetched", 0)
+        ),
+        "discovery_gamma_events_pages_fetched": _safe_count(
+            getattr(scan_report, "discovery_gamma_events_pages_fetched", 0)
+        ),
+        "discovery_gamma_market_offsets": _coerce_offset_list(
+            getattr(scan_report, "discovery_gamma_market_offsets", ())
+        ),
+        "discovery_gamma_event_offsets": _coerce_offset_list(
+            getattr(scan_report, "discovery_gamma_event_offsets", ())
         ),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
@@ -707,6 +1337,11 @@ def _build_hypotheses(
         liquidity_score = _safe_float(row.get("liquidity_score", 0.0), 0.0)
         volume = _safe_float(row.get("volume", 0.0), 0.0)
         trade_side = str(row.get("trade_side", "")).strip().lower()
+        bid_book_levels = row.get("bid_book_levels", ())
+        ask_book_levels = row.get("ask_book_levels", ())
+        best_bid = _safe_float(row.get("best_bid", 0.0), 0.0) or _first_book_price(bid_book_levels)
+        best_ask = _safe_float(row.get("best_ask", 0.0), 0.0) or _first_book_price(ask_book_levels)
+        mid_price = _safe_float(row.get("mid_price", row.get("midpoint", reference_price)), reference_price)
         seed.append(
             Hypothesis(
                 hypothesis_id=hypothesis_id,
@@ -719,6 +1354,37 @@ def _build_hypotheses(
                     "family": family,
                     "trade_side": trade_side,
                     "reference_price": str(row.get("reference_price", reference_price)),
+                    "schema_version": "2",
+                    "case_id": str(row.get("case_id", "")),
+                    "run_id": str(row.get("run_id", "")),
+                    "event_version": "1",
+                    "market_title": str(row.get("market_title", row.get("question", ""))),
+                    "question": str(row.get("question", "")),
+                    "rules": str(row.get("rules", row.get("rules_text", ""))),
+                    "outcome": _outcome_text(row),
+                    "outcome_names": _outcome_names_text(row),
+                    "event_title": str(row.get("event_title", "")),
+                    "condition_id": str(row.get("condition_id", "")),
+                    "market_url": _market_url_from_row(row),
+                    "best_bid": str(best_bid),
+                    "best_ask": str(best_ask),
+                    "mid_price": str(mid_price),
+                    "book_depth_notional": str(_safe_float(row.get("book_depth_notional", row.get("book_depth", 0.0)), 0.0)),
+                    "bid_depth_notional": str(_safe_float(row.get("bid_depth_notional", 0.0), 0.0)),
+                    "ask_depth_notional": str(_safe_float(row.get("ask_depth_notional", 0.0), 0.0)),
+                    "book_ts": str(row.get("book_ts", row.get("market_snapshot_ts", ""))),
+                    "bid_book_levels": _compact_json_text(bid_book_levels),
+                    "ask_book_levels": _compact_json_text(ask_book_levels),
+                    "forecast_model_version": str(row.get("forecast_model_version", "")),
+                    "forecast_gate_reason": str(row.get("forecast_gate_reason", "")),
+                    "forecast_accepted": str(bool(row.get("forecast_accepted", False))).lower(),
+                    "ev": str(_safe_float(row.get("ev", row.get("expected_value", 0.0)), 0.0)),
+                    "edge_bps": str(_safe_float(row.get("edge_bps", row.get("structural_pair_executable_edge_bps", 0.0)), 0.0)),
+                    "fees_bps": str(_safe_float(row.get("fees_bps", row.get("taker_base_fee", 0.0)), 0.0)),
+                    "slippage_bps": str(_safe_float(row.get("slippage_bps", row.get("structural_pair_slippage_reserve_bps", 0.0)), 0.0)),
+                    "capacity_notional": str(
+                        _safe_float(row.get("capacity_notional", row.get("structural_pair_depth_capacity_notional", 0.0)), 0.0)
+                    ),
                     "model_probability": str(row.get("model_probability", "")),
                     "predicted_probability": str(row.get("predicted_probability", "")),
                     "forecast_probability": str(row.get("forecast_probability", "")),
@@ -1215,7 +1881,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         ingestor=PolymarketIngestor(client=PolymarketClient()),
         semantic_pipeline=semantic_pipeline,
     )
-    scanned = scanner.scan(limit=config.market_limit)
+    scan_kwargs: dict[str, int] = {}
+    if config.discovery_limit is not None:
+        scan_kwargs["discovery_limit"] = config.discovery_limit
+    if config.book_probe_limit is not None:
+        scan_kwargs["book_probe_limit"] = config.book_probe_limit
+    scanned = scanner.scan(limit=config.market_limit, **scan_kwargs)
     scan_volume_summary = _build_scan_volume_summary(scanned, getattr(scanner, "last_scan_report", None))
     journal_entries_before_cycle = storage.list_decision_journal()
     feedback_summary = summarize_feedback(
@@ -1337,7 +2008,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         require_resting_order_lifecycle_readiness=real_submit_mode,
         resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
         require_runtime_control_plane_readiness=runtime_control_plane_required,
-        adapter_kind=config.polymarket_adapter_kind if config.polymarket_adapter_kind in {"legacy", "target"} else "legacy",
+        adapter_kind=config.polymarket_adapter_kind if config.polymarket_adapter_kind in {"legacy", "target"} else "target",
         enable_target_adapter_runtime=config.enable_target_adapter_runtime,
         api_key=config.polymarket_api_key,
         private_key=config.polymarket_private_key,
@@ -1440,7 +2111,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     live_submit_notional_attempted = 0.0
     live_safety_reference_time = _utc_now()
     runtime_control_plane = (
-        RuntimeControlPlane(heartbeat_watchdog=HeartbeatWatchdog()) if runtime_control_plane_required else None
+        RuntimeControlPlane(
+            heartbeat_watchdog=HeartbeatWatchdog(),
+            max_active_notional=max_live_notional_per_cycle,
+            max_active_market_notional=config.allocation_max_notional_per_market,
+        )
+        if runtime_control_plane_required
+        else None
     )
     seen_real_submit_order_keys: set[str] = set()
     attempted_market_exposure: dict[str, float] = {}
@@ -1661,14 +2338,35 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             active_promote_threshold,
         ),
     )
-    candidate_evidence = _build_candidate_evidence(record)
+    advisory_forecast_probability_by_id = _build_advisory_forecast_probability_map(
+        tuple(record.proposed),
+        historical_forecast_samples=tuple(historical_forecast_samples),
+        forecast_scorecard_summary=forecast_scorecard_summary,
+        feedback_summary=feedback_summary,
+    )
+    candidate_evidence = _build_candidate_evidence(
+        record,
+        advisory_forecast_probability_by_id=advisory_forecast_probability_by_id,
+    )
     current_cycle_journal_entries = storage.list_decision_journal(cycle_id=record.cycle_id)
     shadow_trade_observations = build_shadow_trade_observations(
         current_cycle_journal_entries,
         default_requested_notional=config.max_order_notional,
     )
-    storage.save_shadow_trade_observations(shadow_trade_observations)
+    shadow_price_observations = _build_shadow_price_observations(scanned, observed_ts=_utc_now().timestamp())
+    prior_shadow_trade_observations = storage.list_shadow_trade_observations()
+    enriched_shadow_trade_observations = _enrich_prior_shadow_trade_observations(
+        prior_shadow_trade_observations,
+        shadow_price_observations,
+        current_cycle_id=record.cycle_id,
+    )
+    storage.save_shadow_trade_observations(enriched_shadow_trade_observations + shadow_trade_observations)
     shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
+    shadow_markout_enrichment_summary = _build_shadow_markout_enrichment_summary(
+        prior_observations=prior_shadow_trade_observations,
+        price_observations=shadow_price_observations,
+        enriched_observations=enriched_shadow_trade_observations,
+    )
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -1684,8 +2382,15 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "candidate_evidence_count": len(candidate_evidence),
         "candidate_evidence_truncated": False,
         "candidate_evidence": candidate_evidence,
+        **_build_advisory_forecast_probability_summary(candidate_evidence),
+        **_build_forecast_gate_relaxation_summary(
+            candidate_evidence,
+            forecast_scorecard_summary,
+            promote_threshold=active_promote_threshold,
+        ),
         **build_ev_counterfactual_summary(candidate_evidence),
         **shadow_pnl_summary,
+        **shadow_markout_enrichment_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
@@ -2886,6 +3591,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--storage-dir", type=Path, default=None)
     parser.add_argument("--artifacts-dir", type=Path, default=None)
     parser.add_argument("--market-limit", type=int, default=None)
+    parser.add_argument("--discovery-limit", type=int, default=None)
+    parser.add_argument("--book-probe-limit", type=int, default=None)
     parser.add_argument("--cycle-id", type=int, default=None)
     parser.add_argument("--live-enabled", action="store_true")
     parser.add_argument("--disable-kill-switch", action="store_true")
@@ -2903,10 +3610,21 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         if parsed_max_order_notional > 0:
             max_order_notional = parsed_max_order_notional
 
+    discovery_limit = _optional_positive_cli_int(
+        getattr(args, "discovery_limit", None),
+        "--discovery-limit",
+    )
+    book_probe_limit = _optional_positive_cli_int(
+        getattr(args, "book_probe_limit", None),
+        "--book-probe-limit",
+    )
+
     return CycleRunnerConfig(
         storage_dir=args.storage_dir or base.storage_dir,
         artifacts_dir=args.artifacts_dir or base.artifacts_dir,
         market_limit=args.market_limit if args.market_limit is not None else base.market_limit,
+        discovery_limit=discovery_limit if discovery_limit is not None else base.discovery_limit,
+        book_probe_limit=book_probe_limit if book_probe_limit is not None else base.book_probe_limit,
         cycle_id=args.cycle_id if args.cycle_id is not None else base.cycle_id,
         enable_live=True if args.live_enabled else base.enable_live,
         kill_switch=False if args.disable_kill_switch else base.kill_switch,

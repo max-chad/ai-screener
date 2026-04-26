@@ -13,7 +13,7 @@ PolymarketAdapterKind = Literal["legacy", "target"]
 def build_polymarket_adapter(
     config: PolymarketSubmitterConfig,
     *,
-    adapter_kind: PolymarketAdapterKind = "legacy",
+    adapter_kind: PolymarketAdapterKind = "target",
 ) -> PolymarketAdapterProtocol:
     if adapter_kind == "legacy":
         return LegacyPolymarketAdapter(config=config)

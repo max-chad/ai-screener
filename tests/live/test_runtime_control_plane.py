@@ -17,6 +17,7 @@ def _intent(
     side: str = "buy",
     limit_price: float | None = 0.42,
     client_order_id: str = "cid-1",
+    notional: float = 1.0,
 ) -> RuntimeOrderIntent:
     return RuntimeOrderIntent(
         market_id=market_id,
@@ -24,6 +25,7 @@ def _intent(
         side=side,
         limit_price=limit_price,
         client_order_id=client_order_id,
+        notional=notional,
     )
 
 
@@ -33,6 +35,7 @@ def test_runtime_control_plane_capabilities_are_seeded() -> None:
     assert RUNTIME_CONTROL_PLANE_CAPABILITIES.cancel_replace_guard is True
     assert RUNTIME_CONTROL_PLANE_CAPABILITIES.cancel_all_guard is True
     assert RUNTIME_CONTROL_PLANE_CAPABILITIES.reconnect_reconciliation_guard is True
+    assert RUNTIME_CONTROL_PLANE_CAPABILITIES.active_notional_cap_guard is True
 
 
 def test_runtime_control_plane_blocks_equivalent_active_order_with_price_tolerance() -> None:
@@ -164,6 +167,43 @@ def test_runtime_control_plane_cancel_all_blocks_submits_until_all_orders_termin
     assert still_blocked.reasons == ("cancel_all_pending",)
     assert cleared.allowed is True
     assert cleared.reasons == ()
+
+
+def test_runtime_control_plane_blocks_submit_when_active_notional_caps_would_be_exceeded() -> None:
+    control_plane = RuntimeControlPlane(
+        max_active_notional=3.0,
+        max_active_market_notional=2.5,
+    )
+    control_plane.record_submitted(
+        "ord-a",
+        intent=_intent(token_id="tok-a", notional=2.0),
+        notional=2.0,
+        adapter_kind="target",
+    )
+
+    decision = control_plane.evaluate_submit(_intent(token_id="tok-b", limit_price=0.44, notional=1.1))
+
+    assert decision.allowed is False
+    assert decision.reasons == (
+        "active_notional_cap_exceeded",
+        "active_market_notional_cap_exceeded",
+    )
+
+
+def test_runtime_control_plane_active_notional_caps_ignore_terminal_orders() -> None:
+    control_plane = RuntimeControlPlane(max_active_notional=3.0, max_active_market_notional=2.5)
+    control_plane.record_submitted(
+        "ord-a",
+        intent=_intent(token_id="tok-a", notional=2.0),
+        notional=2.0,
+        adapter_kind="target",
+    )
+    control_plane.apply_reconcile("ord-a", {"status": "filled"}, observed_at=10.0)
+
+    decision = control_plane.evaluate_submit(_intent(token_id="tok-b", limit_price=0.44, notional=2.5))
+
+    assert decision.allowed is True
+    assert decision.reasons == ()
 
 
 def test_runtime_control_plane_reconnect_sync_blocks_and_clears_after_reconcile() -> None:

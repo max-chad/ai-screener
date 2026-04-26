@@ -25,6 +25,7 @@ _RUNTIME_CONTROL_PLANE_CAPABILITY_KEYS = (
     "cancel_replace_guard",
     "cancel_all_guard",
     "reconnect_reconciliation_guard",
+    "active_notional_cap_guard",
 )
 
 _LEGACY_PY_CLOB_CLIENT_UPPER_BOUND = "<0.35"
@@ -61,6 +62,7 @@ class PolymarketReadinessReport:
     runtime_control_plane_runtime_injected: bool
     runtime_cancel_replace_present: bool
     runtime_reconnect_reconciliation_present: bool
+    runtime_active_notional_cap_present: bool
     lifecycle_substrate_ready: bool
     operationally_ready: bool
     blockers: tuple[str, ...]
@@ -107,12 +109,18 @@ def probe_polymarket_capabilities(
     manual_rest_signing_in_submitter = _has_manual_rest_signing_in_submitter(submitter_source)
     manual_rest_signing_in_legacy_transport = _has_manual_rest_signing_in_legacy_transport(legacy_transport_source)
     legacy_dependency_pin_present = _has_legacy_py_clob_client_pin(pyproject_text)
+    legacy_transport_active = _legacy_transport_active(
+        manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
+        manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
+        adapter_factory_source=adapter_factory_source,
+        polymarket_executor_source=polymarket_executor_source,
+        run_cycle_source=run_cycle_source,
+    )
     mode = _classify_mode(
         client_import_available=client_import_available,
         signer_import_available=signer_import_available,
         clob_types_import_available=clob_types_import_available,
-        manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
-        manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
+        legacy_transport_active=legacy_transport_active,
         legacy_dependency_pin_present=legacy_dependency_pin_present,
     )
     readiness = _build_readiness_report(
@@ -131,6 +139,7 @@ def probe_polymarket_capabilities(
         run_cycle_source=run_cycle_source,
         manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
         manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
+        legacy_transport_active=legacy_transport_active,
     )
 
     return PolymarketCapabilityReport(
@@ -183,6 +192,7 @@ def _build_readiness_report(
     run_cycle_source: str,
     manual_rest_signing_in_submitter: bool,
     manual_rest_signing_in_legacy_transport: bool,
+    legacy_transport_active: bool,
 ) -> PolymarketReadinessReport:
     adapter_protocol_present = _class_exists(adapter_protocol_source, class_name="PolymarketAdapterProtocol")
     adapter_factory_present = _function_exists(adapter_factory_source, function_name="build_polymarket_adapter")
@@ -195,7 +205,6 @@ def _build_readiness_report(
     order_state_machine_present = _class_exists(order_state_machine_source, class_name="OrderStateMachine")
     runtime_control_plane_present = _class_exists(runtime_control_plane_source, class_name="RuntimeControlPlane")
     adapter_seam_present = adapter_protocol_present and adapter_factory_present and legacy_adapter_present
-    legacy_transport_active = manual_rest_signing_in_submitter or manual_rest_signing_in_legacy_transport
     legacy_transport_isolated = manual_rest_signing_in_legacy_transport and not manual_rest_signing_in_submitter
     target_capabilities = _extract_boolean_capabilities(
         target_adapter_source,
@@ -226,6 +235,15 @@ def _build_readiness_report(
         and runtime_control_plane_capabilities["reconnect_reconciliation_guard"]
         and _class_method_exists(runtime_control_plane_source, class_name="RuntimeControlPlane", method_name="mark_reconnect_required")
         and _class_method_exists(runtime_control_plane_source, class_name="RuntimeControlPlane", method_name="complete_reconnect_sync")
+    )
+    runtime_active_notional_cap_present = (
+        runtime_control_plane_present
+        and runtime_control_plane_capabilities["active_notional_cap_guard"]
+        and _class_method_exists(
+            runtime_control_plane_source,
+            class_name="RuntimeControlPlane",
+            method_name="_active_notional_cap_reasons",
+        )
     )
     runtime_control_plane_wired = (
         _function_has_parameter(
@@ -268,6 +286,7 @@ def _build_readiness_report(
         and all(runtime_control_plane_capabilities.values())
         and runtime_cancel_replace_present
         and runtime_reconnect_reconciliation_present
+        and runtime_active_notional_cap_present
     )
     lifecycle_substrate_ready = (
         order_manager_seeded
@@ -309,6 +328,7 @@ def _build_readiness_report(
         runtime_control_plane_runtime_injected=runtime_control_plane_runtime_injected,
         runtime_cancel_replace_present=runtime_cancel_replace_present,
         runtime_reconnect_reconciliation_present=runtime_reconnect_reconciliation_present,
+        runtime_active_notional_cap_present=runtime_active_notional_cap_present,
         lifecycle_substrate_ready=lifecycle_substrate_ready,
     )
     return PolymarketReadinessReport(
@@ -342,6 +362,7 @@ def _build_readiness_report(
         runtime_control_plane_runtime_injected=runtime_control_plane_runtime_injected,
         runtime_cancel_replace_present=runtime_cancel_replace_present,
         runtime_reconnect_reconciliation_present=runtime_reconnect_reconciliation_present,
+        runtime_active_notional_cap_present=runtime_active_notional_cap_present,
         lifecycle_substrate_ready=lifecycle_substrate_ready,
         operationally_ready=operationally_ready,
         blockers=blockers,
@@ -366,6 +387,7 @@ def _build_readiness_blockers(
     runtime_control_plane_runtime_injected: bool,
     runtime_cancel_replace_present: bool,
     runtime_reconnect_reconciliation_present: bool,
+    runtime_active_notional_cap_present: bool,
     lifecycle_substrate_ready: bool,
 ) -> tuple[str, ...]:
     blockers: list[str] = []
@@ -405,6 +427,8 @@ def _build_readiness_blockers(
         blockers.append("runtime_cancel_replace_missing")
     if not runtime_reconnect_reconciliation_present:
         blockers.append("runtime_reconnect_reconciliation_missing")
+    if not runtime_active_notional_cap_present:
+        blockers.append("runtime_active_notional_cap_missing")
     if not lifecycle_substrate_ready:
         blockers.append("lifecycle_substrate_missing")
     return tuple(blockers)
@@ -613,23 +637,120 @@ def _has_legacy_py_clob_client_pin(pyproject_text: str) -> bool:
     return False
 
 
+def _legacy_transport_active(
+    *,
+    manual_rest_signing_in_submitter: bool,
+    manual_rest_signing_in_legacy_transport: bool,
+    adapter_factory_source: str,
+    polymarket_executor_source: str,
+    run_cycle_source: str,
+) -> bool:
+    if manual_rest_signing_in_submitter:
+        return True
+    if not manual_rest_signing_in_legacy_transport:
+        return False
+    return not _target_adapter_default_runtime_path(
+        adapter_factory_source=adapter_factory_source,
+        polymarket_executor_source=polymarket_executor_source,
+        run_cycle_source=run_cycle_source,
+    )
+
+
+def _target_adapter_default_runtime_path(
+    *,
+    adapter_factory_source: str,
+    polymarket_executor_source: str,
+    run_cycle_source: str,
+) -> bool:
+    return (
+        _function_kwonly_default_literal(
+            adapter_factory_source,
+            function_name="build_polymarket_adapter",
+            parameter_name="adapter_kind",
+        )
+        == "target"
+        and _class_attribute_literal(
+            polymarket_executor_source,
+            class_name="PolymarketExecutionConfig",
+            attribute_name="adapter_kind",
+        )
+        == "target"
+        and _class_attribute_literal(
+            run_cycle_source,
+            class_name="CycleRunnerConfig",
+            attribute_name="polymarket_adapter_kind",
+        )
+        == "target"
+        and _run_cycle_adapter_env_default_is_target(run_cycle_source)
+        and _run_cycle_invalid_adapter_fallback_is_target(run_cycle_source)
+    )
+
+
+def _function_kwonly_default_literal(source: str, *, function_name: str, parameter_name: str) -> str | None:
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        return None
+    for node in module.body:
+        if not isinstance(node, ast.FunctionDef) or node.name != function_name:
+            continue
+        for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults, strict=False):
+            if argument.arg != parameter_name:
+                continue
+            if isinstance(default, ast.Constant) and isinstance(default.value, str):
+                return default.value
+            return None
+        return None
+    return None
+
+
+def _class_attribute_literal(source: str, *, class_name: str, attribute_name: str) -> str | None:
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        return None
+    for node in module.body:
+        if not isinstance(node, ast.ClassDef) or node.name != class_name:
+            continue
+        for statement in node.body:
+            if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+                if statement.target.id == attribute_name and isinstance(statement.value, ast.Constant):
+                    return statement.value.value if isinstance(statement.value.value, str) else None
+            if isinstance(statement, ast.Assign):
+                if not any(isinstance(target, ast.Name) and target.id == attribute_name for target in statement.targets):
+                    continue
+                if isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str):
+                    return statement.value.value
+                return None
+        return None
+    return None
+
+
+def _run_cycle_adapter_env_default_is_target(source: str) -> bool:
+    normalized = source.replace("'", '"').replace(" ", "")
+    return 'os.getenv("AI_SCREENER_POLYMARKET_ADAPTER_KIND","target")' in normalized
+
+
+def _run_cycle_invalid_adapter_fallback_is_target(source: str) -> bool:
+    normalized = source.replace("'", '"').replace(" ", "")
+    return 'ifconfig.polymarket_adapter_kindin{"legacy","target"}else"target"' in normalized
+
+
 def _classify_mode(
     *,
     client_import_available: bool,
     signer_import_available: bool,
     clob_types_import_available: bool,
-    manual_rest_signing_in_submitter: bool,
-    manual_rest_signing_in_legacy_transport: bool,
+    legacy_transport_active: bool,
     legacy_dependency_pin_present: bool,
 ) -> CapabilityMode:
-    manual_rest_signing_present = manual_rest_signing_in_submitter or manual_rest_signing_in_legacy_transport
-    if manual_rest_signing_present and legacy_dependency_pin_present:
+    if legacy_transport_active and legacy_dependency_pin_present:
         return "legacy_only"
     if (
         client_import_available
         and signer_import_available
         and clob_types_import_available
-        and not manual_rest_signing_present
+        and not legacy_transport_active
         and not legacy_dependency_pin_present
     ):
         return "target_ready"

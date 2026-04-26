@@ -1737,3 +1737,126 @@ def test_per_candidate_evidence_rollup_summarizes_expected_value_diagnostics(tmp
             "net_ev_bps": 24.0,
         }
     ]
+
+
+def test_per_candidate_evidence_rollup_summarizes_expected_value_input_diagnostics(
+    tmp_path: Path,
+) -> None:
+    with_probability = _candidate_evidence_row(
+        family="spread",
+        market_id="m-prob",
+        token_id="tok-prob",
+        hypothesis_id="h-prob",
+        source_type="markets",
+    )
+    with_probability["expected_value_input_diagnostics"] = {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "probability_fields_present": ["model_probability"],
+        "probability_fields_missing": [
+            "predicted_probability",
+            "forecast_probability",
+            "hybrid_probability",
+        ],
+        "price_fields_present": ["reference_price"],
+        "price_fields_missing": ["price"],
+        "side_fields_present": ["trade_side"],
+        "side_fields_missing": ["side", "action"],
+        "probability_available": True,
+        "price_available": True,
+        "side_available": True,
+        "probability_recovery_candidate": "none",
+        "recovery_candidate_reason": "non_probability_fields_not_used",
+    }
+    price_without_probability = _candidate_evidence_row(
+        family="structural_exact_equivalent_monitor",
+        market_id="m-missing-prob",
+        token_id="tok-missing-prob",
+        hypothesis_id="h-missing-prob",
+        source_type="scanner",
+    )
+    price_without_probability["expected_value_input_diagnostics"] = {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "probability_fields_present": [],
+        "probability_fields_missing": [
+            "model_probability",
+            "predicted_probability",
+            "forecast_probability",
+            "hybrid_probability",
+        ],
+        "price_fields_present": ["reference_price"],
+        "price_fields_missing": ["price"],
+        "side_fields_present": ["trade_side"],
+        "side_fields_missing": ["side", "action"],
+        "probability_available": False,
+        "price_available": True,
+        "side_available": True,
+        "probability_recovery_candidate": "none",
+        "recovery_candidate_reason": "non_probability_fields_not_used",
+    }
+    invalid_side = _candidate_evidence_row(
+        family="momentum",
+        market_id="m-invalid-side",
+        token_id="tok-invalid-side",
+        hypothesis_id="h-invalid-side",
+        trade_side="hold",
+        source_type="events",
+    )
+    invalid_side["expected_value_input_diagnostics"] = {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "probability_fields_present": ["predicted_probability"],
+        "probability_fields_missing": [
+            "model_probability",
+            "forecast_probability",
+            "hybrid_probability",
+        ],
+        "price_fields_present": ["price"],
+        "price_fields_missing": ["reference_price"],
+        "side_fields_present": ["trade_side"],
+        "side_fields_missing": ["side", "action"],
+        "probability_available": True,
+        "price_available": True,
+        "side_available": False,
+        "probability_recovery_candidate": "none",
+        "recovery_candidate_reason": "non_probability_fields_not_used",
+    }
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _candidate_evidence_artifact(
+            1,
+            [with_probability, price_without_probability, invalid_side],
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    ev_input = payload["candidate_degradation_drilldown"]["per_candidate_evidence"][
+        "expected_value_input_diagnostics"
+    ]
+    assert ev_input["expected_value_input_diagnostics_version"] == 1
+    assert ev_input["expected_value_input_candidates_total"] == 3
+    assert ev_input["expected_value_input_probability_available"] == 2
+    assert ev_input["expected_value_input_probability_unavailable"] == 1
+    assert ev_input["expected_value_input_price_available"] == 3
+    assert ev_input["expected_value_input_price_unavailable"] == 0
+    assert ev_input["expected_value_input_side_available"] == 2
+    assert ev_input["expected_value_input_side_unavailable"] == 1
+    assert ev_input["expected_value_input_probability_field_presence_counts"] == {
+        "model_probability": 1,
+        "predicted_probability": 1,
+    }
+    assert ev_input["expected_value_input_missing_probability_by_family"] == {
+        "structural_exact_equivalent_monitor": 1,
+    }
+    assert ev_input["expected_value_input_missing_probability_by_source_type"] == {
+        "scanner": 1,
+    }
+    assert ev_input["expected_value_input_invalid_or_missing_side_by_family"] == {
+        "momentum": 1,
+    }
+    assert ev_input["expected_value_input_available_price_missing_probability_count"] == 1

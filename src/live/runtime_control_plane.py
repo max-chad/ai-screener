@@ -17,6 +17,7 @@ class RuntimeOrderIntent:
     side: str
     limit_price: float | None
     client_order_id: str
+    notional: float = 0.0
 
 
 @dataclass(slots=True, frozen=True)
@@ -38,6 +39,7 @@ class RuntimeControlPlaneCapabilities:
     cancel_replace_guard: bool = False
     cancel_all_guard: bool = False
     reconnect_reconciliation_guard: bool = False
+    active_notional_cap_guard: bool = False
 
 
 RUNTIME_CONTROL_PLANE_CAPABILITIES = RuntimeControlPlaneCapabilities(
@@ -46,6 +48,7 @@ RUNTIME_CONTROL_PLANE_CAPABILITIES = RuntimeControlPlaneCapabilities(
     cancel_replace_guard=True,
     cancel_all_guard=True,
     reconnect_reconciliation_guard=True,
+    active_notional_cap_guard=True,
 )
 
 
@@ -57,11 +60,15 @@ class RuntimeControlPlane:
         order_state_machine: OrderStateMachine | None = None,
         heartbeat_watchdog: HeartbeatWatchdog | None = None,
         limit_price_tolerance: float = 0.000001,
+        max_active_notional: float | None = None,
+        max_active_market_notional: float | None = None,
     ) -> None:
         self.order_manager = order_manager or OrderManager()
         self.order_state_machine = order_state_machine or OrderStateMachine()
         self.heartbeat_watchdog = heartbeat_watchdog
         self.limit_price_tolerance = max(0.0, float(limit_price_tolerance))
+        self.max_active_notional = _positive_finite_or_none(max_active_notional)
+        self.max_active_market_notional = _positive_finite_or_none(max_active_market_notional)
         self._reconnect_sync_required = False
         self._reconnect_pending_order_ids: set[str] = set()
         self._cancel_replace_pending_order_ids: set[str] = set()
@@ -83,6 +90,9 @@ class RuntimeControlPlane:
             reasons.append("runtime_reconnect_sync_required")
         if self._cancel_all_pending:
             reasons.append("cancel_all_pending")
+
+        active_notional_reasons = self._active_notional_cap_reasons(intent)
+        reasons.extend(active_notional_reasons)
 
         pending_cancel_replace_order = self._find_pending_cancel_replace_order(intent)
         if pending_cancel_replace_order is not None:
@@ -241,6 +251,30 @@ class RuntimeControlPlane:
                 return order
         return None
 
+    def _active_notional_cap_reasons(self, intent: RuntimeOrderIntent) -> tuple[str, ...]:
+        requested_notional = _positive_finite_or_none(intent.notional)
+        if requested_notional is None:
+            return ()
+
+        reasons: list[str] = []
+        active_orders = self.order_manager.active_orders()
+        if self.max_active_notional is not None:
+            active_notional = sum(_positive_notional(order.notional) for order in active_orders)
+            if active_notional + requested_notional > self.max_active_notional:
+                reasons.append("active_notional_cap_exceeded")
+
+        if self.max_active_market_notional is not None:
+            market_id = str(intent.market_id or "").strip()
+            active_market_notional = sum(
+                _positive_notional(order.notional)
+                for order in active_orders
+                if order.market_id == market_id
+            )
+            if active_market_notional + requested_notional > self.max_active_market_notional:
+                reasons.append("active_market_notional_cap_exceeded")
+
+        return tuple(reasons)
+
     def _find_equivalent_active_order(self, intent: RuntimeOrderIntent) -> ManagedOrder | None:
         normalized_market_id = str(intent.market_id or "").strip()
         normalized_token_id = str(intent.token_id or "").strip()
@@ -259,6 +293,20 @@ class RuntimeControlPlane:
 
 def _normalize_status(raw_status: object) -> str:
     return str(raw_status or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def _positive_finite_or_none(raw: object) -> float | None:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value <= 0.0:
+        return None
+    return value
+
+
+def _positive_notional(raw: object) -> float:
+    return _positive_finite_or_none(raw) or 0.0
 
 
 def _limit_prices_match(left: float | None, right: float | None, *, tolerance: float) -> bool:
