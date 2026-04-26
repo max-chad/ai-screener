@@ -20,6 +20,8 @@ from src.run_cycle import (
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
     _build_hypotheses,
+    _build_relaxed_paper_discovery_summary,
+    _build_relaxed_paper_shadow_observations,
     _candidate_evidence_key,
     _candidate_evidence_strings,
     _safe_float,
@@ -70,6 +72,39 @@ def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
     assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
     assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
+
+
+def _decision_entry_for_relaxed_paper(
+    *,
+    hypothesis_id: str,
+    family: str,
+    market_id: str,
+    token_id: str,
+    trade_side: str = "buy",
+    decision: str = "reject",
+    reference_price: float = 0.52,
+    best_bid: float = 0.51,
+    best_ask: float = 0.53,
+) -> DecisionJournalEntry:
+    return DecisionJournalEntry(
+        cycle_id=77,
+        hypothesis_id=hypothesis_id,
+        market_id=market_id,
+        decision=decision,
+        decision_reason="forecast gated",
+        validation_score=0.55,
+        adjusted_score=0.35,
+        regime_state="ok",
+        live_allowed=False,
+        family=family,
+        token_id=token_id,
+        trade_side=trade_side,
+        reference_price=reference_price,
+        best_bid=best_bid,
+        best_ask=best_ask,
+        decision_ts=1_800_000_000.0,
+    )
+
 
 
 def test_forecast_gate_relaxation_summary_is_compare_only_and_counts_relaxed_ladders() -> None:
@@ -136,6 +171,179 @@ def test_forecast_gate_relaxation_summary_is_compare_only_and_counts_relaxed_lad
         {"family": "fam_a", "score_positive_forecast_blocked_count": 1},
         {"family": "fam_b", "score_positive_forecast_blocked_count": 1},
     ]
+
+
+def test_relaxed_paper_discovery_selects_score_only_candidates_for_shadow_learning() -> None:
+    journal_entries = [
+        _decision_entry_for_relaxed_paper(
+            hypothesis_id="h-relaxed",
+            family="spread_dislocation_mean_reversion",
+            market_id="m-relaxed",
+            token_id="tok-relaxed",
+            decision="reject",
+        ),
+        _decision_entry_for_relaxed_paper(
+            hypothesis_id="h-strict",
+            family="spread_dislocation_mean_reversion",
+            market_id="m-strict",
+            token_id="tok-strict",
+            decision="monitor",
+        ),
+        _decision_entry_for_relaxed_paper(
+            hypothesis_id="h-hard",
+            family="spread_dislocation_mean_reversion",
+            market_id="m-hard",
+            token_id="tok-hard",
+            decision="reject",
+        ),
+        _decision_entry_for_relaxed_paper(
+            hypothesis_id="h-tiny-price",
+            family="spread_dislocation_mean_reversion",
+            market_id="m-tiny-price",
+            token_id="tok-tiny-price",
+            decision="reject",
+            reference_price=0.01,
+            best_ask=0.01,
+        ),
+    ]
+    candidate_evidence = [
+        {
+            "candidate_key": _candidate_evidence_key(
+                family="spread_dislocation_mean_reversion",
+                market_id="m-relaxed",
+                token_id="tok-relaxed",
+                trade_side="buy",
+                hypothesis_id="h-relaxed",
+            ),
+            "hypothesis_id": "h-relaxed",
+            "family": "spread_dislocation_mean_reversion",
+            "base_validation_score": 0.67,
+            "semantic_penalty": 0.02,
+            "validation_score": 0.43,
+            "adjusted_validation_score": 0.301,
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+        },
+        {
+            "candidate_key": _candidate_evidence_key(
+                family="spread_dislocation_mean_reversion",
+                market_id="m-strict",
+                token_id="tok-strict",
+                trade_side="buy",
+                hypothesis_id="h-strict",
+            ),
+            "hypothesis_id": "h-strict",
+            "family": "spread_dislocation_mean_reversion",
+            "base_validation_score": 0.9,
+            "semantic_penalty": 0.0,
+            "validation_score": 0.81,
+            "adjusted_validation_score": 0.81,
+            "promotion_block_reasons": [],
+        },
+        {
+            "candidate_key": _candidate_evidence_key(
+                family="spread_dislocation_mean_reversion",
+                market_id="m-hard",
+                token_id="tok-hard",
+                trade_side="buy",
+                hypothesis_id="h-hard",
+            ),
+            "hypothesis_id": "h-hard",
+            "family": "spread_dislocation_mean_reversion",
+            "base_validation_score": 0.95,
+            "semantic_penalty": 0.0,
+            "validation_score": 0.9,
+            "adjusted_validation_score": 0.9,
+            "promotion_block_reasons": ["semantic_ambiguity_blocked"],
+        },
+        {
+            "candidate_key": _candidate_evidence_key(
+                family="spread_dislocation_mean_reversion",
+                market_id="m-tiny-price",
+                token_id="tok-tiny-price",
+                trade_side="buy",
+                hypothesis_id="h-tiny-price",
+            ),
+            "hypothesis_id": "h-tiny-price",
+            "family": "spread_dislocation_mean_reversion",
+            "base_validation_score": 0.91,
+            "semantic_penalty": 0.0,
+            "validation_score": 0.91,
+            "adjusted_validation_score": 0.91,
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+        },
+    ]
+
+    summary = _build_relaxed_paper_discovery_summary(
+        candidate_evidence,
+        journal_entries,
+        enabled=True,
+        score_threshold=0.60,
+        max_observations=10,
+    )
+
+    assert summary["relaxed_paper_discovery_enabled"] is True
+    assert summary["relaxed_paper_discovery_paper_only"] is True
+    assert summary["relaxed_paper_discovery_not_for_live"] is True
+    assert summary["relaxed_paper_discovery_score_threshold"] == 0.6
+    assert summary["relaxed_paper_discovery_score_threshold_candidate_count"] == 4
+    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 2
+    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 1
+    assert summary["relaxed_paper_discovery_hard_blocked_count"] == 1
+    assert summary["relaxed_paper_discovery_invalid_candidate_count"] == 1
+    assert summary["relaxed_paper_discovery_invalid_reason_counts"] == {
+        "non_executable_reference_price": 1
+    }
+    assert summary["relaxed_paper_discovery_selected_decision_counts"] == {"monitor": 1, "reject": 1}
+    assert summary["relaxed_paper_discovery_incremental_candidate_keys"] == [
+        candidate_evidence[0]["candidate_key"]
+    ]
+    assert summary["relaxed_paper_discovery_top_candidates"][0]["hypothesis_id"] == "h-strict"
+    assert summary["relaxed_paper_discovery_top_candidates"][1]["hypothesis_id"] == "h-relaxed"
+
+
+def test_relaxed_paper_shadow_observations_are_tagged_and_do_not_reuse_strict_case_id() -> None:
+    journal_entry = _decision_entry_for_relaxed_paper(
+        hypothesis_id="h-relaxed",
+        family="spread_dislocation_mean_reversion",
+        market_id="m-relaxed",
+        token_id="tok-relaxed",
+        decision="reject",
+    )
+    candidate_key = _candidate_evidence_key(
+        family="spread_dislocation_mean_reversion",
+        market_id="m-relaxed",
+        token_id="tok-relaxed",
+        trade_side="buy",
+        hypothesis_id="h-relaxed",
+    )
+
+    observations = _build_relaxed_paper_shadow_observations(
+        [candidate_key],
+        [journal_entry],
+        default_requested_notional=1.0,
+    )
+
+    assert len(observations) == 1
+    observation = observations[0]
+    assert observation.observation_status == "observed"
+    assert observation.case_id.startswith("relaxed-paper-v1|")
+    assert observation.candidate_key.startswith("relaxed-paper-v1|")
+    assert observation.candidate_key.endswith(candidate_key)
+    assert observation.entry_price == 0.53
+
+
+def test_relaxed_paper_discovery_is_disabled_by_default() -> None:
+    summary = _build_relaxed_paper_discovery_summary(
+        [],
+        [],
+        enabled=False,
+        score_threshold=0.60,
+        max_observations=10,
+    )
+
+    assert summary["relaxed_paper_discovery_enabled"] is False
+    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 0
+    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 0
 
 
 def test_build_hypotheses_propagates_token_id_from_scan_rows() -> None:
@@ -4115,6 +4323,36 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
     overridden = apply_cli_overrides(base, args)
 
     assert overridden.max_order_notional == 2.5
+
+
+def test_apply_cli_overrides_preserves_relaxed_paper_discovery_env_config(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        relaxed_paper_discovery_enabled=True,
+        relaxed_paper_discovery_score_threshold=0.61,
+        relaxed_paper_discovery_max_observations=500,
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        discovery_limit=None,
+        book_probe_limit=None,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    overridden = apply_cli_overrides(base, args)
+
+    assert overridden.relaxed_paper_discovery_enabled is True
+    assert overridden.relaxed_paper_discovery_score_threshold == 0.61
+    assert overridden.relaxed_paper_discovery_max_observations == 500
 
 
 def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:

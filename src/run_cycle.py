@@ -50,12 +50,14 @@ from src.semantics.dspy_cache import JsonFileDSPyCache
 from src.semantics.dspy_pipeline import DSPySemanticPipeline
 from src.signals.scanner import InefficiencyScanner
 from src.sim.allocator import AllocationConfig, allocate_notional_by_risk
-from src.storage import JsonlStorage
+from src.storage import DecisionJournalEntry, JsonlStorage
 from src.validation.shadow_pnl import (
     ShadowPriceObservation,
     ShadowTradeObservation,
     apply_markouts_to_shadow_observation,
+    build_shadow_trade_observation,
     build_shadow_trade_observations,
+    shadow_trade_input_from_journal_entry,
 )
 from src.validation.calibration import CalibrationConfig
 from src.validation.expected_value import (
@@ -122,6 +124,9 @@ class CycleRunnerConfig:
     polymarket_chain_id: int = 137
     polymarket_signature_type: int = 0
     semantic_shadow_enabled: bool = False
+    relaxed_paper_discovery_enabled: bool = False
+    relaxed_paper_discovery_score_threshold: float = 0.60
+    relaxed_paper_discovery_max_observations: int = 250
 
 
 @dataclass(slots=True, frozen=True)
@@ -377,6 +382,18 @@ def load_config_from_env() -> CycleRunnerConfig:
         polymarket_chain_id=polymarket_chain_id,
         polymarket_signature_type=polymarket_signature_type,
         semantic_shadow_enabled=_parse_bool(os.getenv("AI_SCREENER_SEMANTIC_SHADOW_ENABLED"), False),
+        relaxed_paper_discovery_enabled=_parse_bool(
+            os.getenv("AI_SCREENER_RELAXED_PAPER_DISCOVERY_ENABLED"),
+            False,
+        ),
+        relaxed_paper_discovery_score_threshold=_float_env(
+            "AI_SCREENER_RELAXED_PAPER_DISCOVERY_SCORE_THRESHOLD",
+            0.60,
+        ),
+        relaxed_paper_discovery_max_observations=_int_env(
+            "AI_SCREENER_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS",
+            250,
+        ),
     )
 
 
@@ -1148,6 +1165,262 @@ def _build_forecast_gate_relaxation_summary(
         "forecast_gate_relaxation_ladder": ladder,
         "forecast_gate_relaxation_top_blocked_families": top_blocked_families,
     }
+
+
+_RELAXED_PAPER_DISCOVERY_PREFIX = "relaxed-paper-v1"
+_RELAXED_PAPER_MIN_REFERENCE_PRICE = 0.02
+_RELAXED_PAPER_STRICT_DECISIONS = {"promote", "monitor"}
+
+
+def _sorted_count_items(counts: Mapping[str, int]) -> dict[str, int]:
+    return {key: value for key, value in sorted(counts.items(), key=lambda item: (-item[1], item[0])) if value > 0}
+
+
+def _journal_entry_candidate_key(entry: DecisionJournalEntry) -> str:
+    return _candidate_evidence_key(
+        family=_candidate_evidence_text(entry.family),
+        market_id=_candidate_evidence_text(entry.market_id),
+        token_id=_normalize_token_id(entry.token_id),
+        trade_side=_candidate_evidence_text(entry.trade_side).lower(),
+        hypothesis_id=_candidate_evidence_text(entry.hypothesis_id),
+    )
+
+
+def _relaxed_paper_score(row: Mapping[str, Any]) -> float:
+    # For discovery-only learning, remove forecast/shadow penalties and family-confidence
+    # multipliers that currently create the zero-data dead loop. Keep semantic penalties:
+    # these are about market/rules ambiguity, not model-history confidence.
+    base_score = _safe_float(row.get("base_validation_score"), 0.0)
+    semantic_penalty = _safe_float(row.get("semantic_penalty"), 0.0)
+    return max(0.0, min(1.0, base_score - semantic_penalty))
+
+
+def _relaxed_paper_reason_is_soft(reason: str) -> bool:
+    normalized = reason.strip().lower()
+    if not normalized:
+        return True
+    if "forecast" in normalized or "shadow" in normalized:
+        return True
+    if normalized in {"score below monitor threshold", "score_below_monitor_threshold"}:
+        return True
+    if normalized.startswith(("score_below_", "adjusted_score_below_", "score_met_")):
+        return True
+    return False
+
+
+def _relaxed_paper_hard_reasons(row: Mapping[str, Any]) -> tuple[str, ...]:
+    reasons: list[str] = []
+    for field in ("promotion_block_reasons", "validation_overlay_reasons", "governance_reasons"):
+        for reason in _candidate_evidence_strings(row.get(field)):
+            if not _relaxed_paper_reason_is_soft(reason):
+                reasons.append(reason)
+    return tuple(sorted(dict.fromkeys(reasons)))
+
+
+def _relaxed_paper_entry_executable_price(entry: DecisionJournalEntry) -> float:
+    side = _candidate_evidence_text(entry.trade_side).lower()
+    if side == "buy":
+        return _safe_float(entry.best_ask, 0.0) or _safe_float(entry.reference_price, 0.0)
+    if side == "sell":
+        return _safe_float(entry.best_bid, 0.0) or _safe_float(entry.reference_price, 0.0)
+    return 0.0
+
+
+def _relaxed_paper_discovery_row(
+    row: Mapping[str, Any],
+    entry: DecisionJournalEntry,
+    *,
+    relaxed_score: float,
+) -> dict[str, Any]:
+    decision = _candidate_evidence_text(entry.decision).lower() or "unknown"
+    reference_price = _safe_float(entry.reference_price, 0.0)
+    executable_price = _relaxed_paper_entry_executable_price(entry)
+    return {
+        "candidate_key": _candidate_evidence_text(row.get("candidate_key", "")),
+        "hypothesis_id": _candidate_evidence_text(row.get("hypothesis_id", "")),
+        "family": _candidate_evidence_text(row.get("family", "")) or "unknown",
+        "market_id": _candidate_evidence_text(entry.market_id),
+        "token_id": _normalize_token_id(entry.token_id),
+        "trade_side": _candidate_evidence_text(entry.trade_side).lower(),
+        "strict_policy_decision": decision,
+        "relaxed_paper_discovery_tier": "score_only_no_forecast_gate",
+        "relaxed_validation_score": round(relaxed_score, 6),
+        "base_validation_score": round(_safe_float(row.get("base_validation_score"), 0.0), 6),
+        "semantic_penalty": round(_safe_float(row.get("semantic_penalty"), 0.0), 6),
+        "validation_score": round(_safe_float(row.get("validation_score"), 0.0), 6),
+        "adjusted_validation_score": round(_safe_float(row.get("adjusted_validation_score"), 0.0), 6),
+        "reference_price": round(reference_price, 6),
+        "executable_price": round(executable_price, 6),
+        "promotion_block_reasons": _candidate_evidence_strings(row.get("promotion_block_reasons")),
+        "validation_overlay_reasons": _candidate_evidence_strings(row.get("validation_overlay_reasons")),
+        "governance_reasons": _candidate_evidence_strings(row.get("governance_reasons")),
+    }
+
+
+def _select_relaxed_paper_discovery_rows(
+    candidate_evidence: list[dict[str, Any]],
+    decision_journal_entries: list[DecisionJournalEntry],
+    *,
+    enabled: bool,
+    score_threshold: float,
+    max_observations: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    threshold = max(0.0, min(1.0, _safe_float(score_threshold, 0.60)))
+    max_selected = max(0, int(max_observations))
+    diagnostics = {
+        "score_threshold_candidate_count": 0,
+        "hard_blocked_count": 0,
+        "missing_journal_entry_count": 0,
+        "invalid_candidate_count": 0,
+        "hard_block_reason_counts": {},
+        "invalid_reason_counts": {},
+    }
+    if not enabled or max_selected <= 0:
+        return [], diagnostics
+
+    journal_by_key = {_journal_entry_candidate_key(entry): entry for entry in decision_journal_entries}
+    selected: list[dict[str, Any]] = []
+    hard_counts: dict[str, int] = {}
+    invalid_counts: dict[str, int] = {}
+
+    for row in candidate_evidence:
+        relaxed_score = _relaxed_paper_score(row)
+        if relaxed_score < threshold:
+            continue
+        diagnostics["score_threshold_candidate_count"] += 1
+        hard_reasons = _relaxed_paper_hard_reasons(row)
+        if hard_reasons:
+            diagnostics["hard_blocked_count"] += 1
+            for reason in hard_reasons:
+                hard_counts[reason] = hard_counts.get(reason, 0) + 1
+            continue
+
+        candidate_key = _candidate_evidence_text(row.get("candidate_key", ""))
+        entry = journal_by_key.get(candidate_key)
+        if entry is None:
+            diagnostics["missing_journal_entry_count"] += 1
+            continue
+
+        side = _candidate_evidence_text(entry.trade_side).lower()
+        reference_price = _safe_float(entry.reference_price, 0.0)
+        executable_price = _relaxed_paper_entry_executable_price(entry)
+        if side not in {"buy", "sell"}:
+            reason = "invalid_trade_side"
+        elif reference_price < _RELAXED_PAPER_MIN_REFERENCE_PRICE or executable_price < _RELAXED_PAPER_MIN_REFERENCE_PRICE:
+            reason = "non_executable_reference_price"
+        elif reference_price >= 1.0 or executable_price >= 1.0:
+            reason = "invalid_reference_price"
+        elif not _candidate_evidence_text(entry.market_id) or not _normalize_token_id(entry.token_id):
+            reason = "missing_market_or_token"
+        else:
+            reason = ""
+        if reason:
+            diagnostics["invalid_candidate_count"] += 1
+            invalid_counts[reason] = invalid_counts.get(reason, 0) + 1
+            continue
+
+        selected.append(_relaxed_paper_discovery_row(row, entry, relaxed_score=relaxed_score))
+
+    selected.sort(
+        key=lambda item: (
+            -_safe_float(item.get("relaxed_validation_score"), 0.0),
+            -_safe_float(item.get("adjusted_validation_score"), 0.0),
+            str(item.get("candidate_key", "")),
+        )
+    )
+    diagnostics["hard_block_reason_counts"] = _sorted_count_items(hard_counts)
+    diagnostics["invalid_reason_counts"] = _sorted_count_items(invalid_counts)
+    return selected[:max_selected], diagnostics
+
+
+def _build_relaxed_paper_discovery_summary(
+    candidate_evidence: list[dict[str, Any]],
+    decision_journal_entries: list[DecisionJournalEntry],
+    *,
+    enabled: bool,
+    score_threshold: float,
+    max_observations: int,
+) -> dict[str, Any]:
+    selected_rows, diagnostics = _select_relaxed_paper_discovery_rows(
+        candidate_evidence,
+        decision_journal_entries,
+        enabled=enabled,
+        score_threshold=score_threshold,
+        max_observations=max_observations,
+    )
+    decision_counts: dict[str, int] = {}
+    family_counts: dict[str, int] = {}
+    incremental_keys: list[str] = []
+    for row in selected_rows:
+        decision = str(row.get("strict_policy_decision", "unknown")) or "unknown"
+        family = str(row.get("family", "unknown")) or "unknown"
+        decision_counts[decision] = decision_counts.get(decision, 0) + 1
+        family_counts[family] = family_counts.get(family, 0) + 1
+        if decision not in _RELAXED_PAPER_STRICT_DECISIONS:
+            key = str(row.get("candidate_key", ""))
+            if key:
+                incremental_keys.append(key)
+
+    threshold = max(0.0, min(1.0, _safe_float(score_threshold, 0.60)))
+    max_selected = max(0, int(max_observations))
+    return {
+        "relaxed_paper_discovery_version": 1,
+        "relaxed_paper_discovery_enabled": bool(enabled),
+        "relaxed_paper_discovery_paper_only": True,
+        "relaxed_paper_discovery_not_for_live": True,
+        "relaxed_paper_discovery_policy": "score_only_no_forecast_gate_shadow_learning",
+        "relaxed_paper_discovery_score_threshold": round(threshold, 6),
+        "relaxed_paper_discovery_max_observations": max_selected,
+        "relaxed_paper_discovery_score_threshold_candidate_count": diagnostics["score_threshold_candidate_count"],
+        "relaxed_paper_discovery_selected_candidate_count": len(selected_rows),
+        "relaxed_paper_discovery_incremental_observation_count": len(incremental_keys),
+        "relaxed_paper_discovery_hard_blocked_count": diagnostics["hard_blocked_count"],
+        "relaxed_paper_discovery_missing_journal_entry_count": diagnostics["missing_journal_entry_count"],
+        "relaxed_paper_discovery_invalid_candidate_count": diagnostics["invalid_candidate_count"],
+        "relaxed_paper_discovery_hard_block_reason_counts": diagnostics["hard_block_reason_counts"],
+        "relaxed_paper_discovery_invalid_reason_counts": diagnostics["invalid_reason_counts"],
+        "relaxed_paper_discovery_selected_decision_counts": _sorted_count_items(decision_counts),
+        "relaxed_paper_discovery_selected_family_counts": _sorted_count_items(family_counts),
+        "relaxed_paper_discovery_incremental_candidate_keys": incremental_keys,
+        "relaxed_paper_discovery_top_candidates": selected_rows[:25],
+    }
+
+
+def _build_relaxed_paper_shadow_observations(
+    candidate_keys: list[str],
+    decision_journal_entries: list[DecisionJournalEntry],
+    *,
+    default_requested_notional: float,
+) -> list[ShadowTradeObservation]:
+    journal_by_key = {_journal_entry_candidate_key(entry): entry for entry in decision_journal_entries}
+    observations: list[ShadowTradeObservation] = []
+    for candidate_key in dict.fromkeys(candidate_keys):
+        entry = journal_by_key.get(candidate_key)
+        if entry is None:
+            continue
+        shadow_input = shadow_trade_input_from_journal_entry(
+            entry,
+            default_requested_notional=default_requested_notional,
+        )
+        relaxed_key = f"{_RELAXED_PAPER_DISCOVERY_PREFIX}|{shadow_input.candidate_key}"
+        relaxed_case_id = f"{_RELAXED_PAPER_DISCOVERY_PREFIX}|{shadow_input.case_id}"
+        relaxed_input = replace(
+            shadow_input,
+            candidate_key=relaxed_key,
+            case_id=relaxed_case_id,
+            decision="relaxed_paper_discovery",
+            event_type="relaxed_paper_discovery_selected",
+        )
+        observations.append(build_shadow_trade_observation(relaxed_input))
+    return observations
+
+
+def _prefix_shadow_pnl_summary(summary: Mapping[str, Any], *, prefix: str) -> dict[str, Any]:
+    prefixed: dict[str, Any] = {}
+    for key, value in summary.items():
+        if key.startswith("shadow_pnl_"):
+            prefixed[f"{prefix}_{key[len('shadow_pnl_'):]}"] = value
+    return prefixed
 
 
 def _build_candidate_evidence(
@@ -2451,6 +2724,18 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         advisory_forecast_probability_by_id=advisory_forecast_probability_by_id,
     )
     current_cycle_journal_entries = storage.list_decision_journal(cycle_id=record.cycle_id)
+    relaxed_paper_discovery_summary = _build_relaxed_paper_discovery_summary(
+        candidate_evidence,
+        current_cycle_journal_entries,
+        enabled=config.relaxed_paper_discovery_enabled,
+        score_threshold=config.relaxed_paper_discovery_score_threshold,
+        max_observations=config.relaxed_paper_discovery_max_observations,
+    )
+    relaxed_paper_shadow_observations = _build_relaxed_paper_shadow_observations(
+        list(relaxed_paper_discovery_summary.get("relaxed_paper_discovery_incremental_candidate_keys", [])),
+        current_cycle_journal_entries,
+        default_requested_notional=config.max_order_notional,
+    )
     shadow_trade_observations = build_shadow_trade_observations(
         current_cycle_journal_entries,
         default_requested_notional=config.max_order_notional,
@@ -2462,8 +2747,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         shadow_price_observations,
         current_cycle_id=record.cycle_id,
     )
-    storage.save_shadow_trade_observations(enriched_shadow_trade_observations + shadow_trade_observations)
+    storage.save_shadow_trade_observations(
+        enriched_shadow_trade_observations + shadow_trade_observations + relaxed_paper_shadow_observations
+    )
     shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
+    relaxed_paper_shadow_pnl_summary = _prefix_shadow_pnl_summary(
+        _build_shadow_pnl_summary(relaxed_paper_shadow_observations),
+        prefix="relaxed_paper_discovery_shadow_pnl",
+    )
     shadow_markout_enrichment_summary = _build_shadow_markout_enrichment_summary(
         prior_observations=prior_shadow_trade_observations,
         price_observations=shadow_price_observations,
@@ -2491,7 +2782,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             promote_threshold=active_promote_threshold,
         ),
         **build_ev_counterfactual_summary(candidate_evidence),
+        **relaxed_paper_discovery_summary,
         **shadow_pnl_summary,
+        **relaxed_paper_shadow_pnl_summary,
         **shadow_markout_enrichment_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
@@ -3775,6 +4068,9 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         polymarket_chain_id=base.polymarket_chain_id,
         polymarket_signature_type=base.polymarket_signature_type,
         semantic_shadow_enabled=base.semantic_shadow_enabled,
+        relaxed_paper_discovery_enabled=base.relaxed_paper_discovery_enabled,
+        relaxed_paper_discovery_score_threshold=base.relaxed_paper_discovery_score_threshold,
+        relaxed_paper_discovery_max_observations=base.relaxed_paper_discovery_max_observations,
     )
 
 

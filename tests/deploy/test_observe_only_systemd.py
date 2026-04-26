@@ -49,6 +49,9 @@ def test_observe_only_script_forces_safe_mode_and_sanitizes_secret_env() -> None
     assert payload["AI_SCREENER_MARKET_LIMIT"] == "123"
     assert payload["AI_SCREENER_DISCOVERY_LIMIT"] == "456"
     assert payload["AI_SCREENER_BOOK_PROBE_LIMIT"] == "78"
+    assert payload["AI_SCREENER_RELAXED_PAPER_DISCOVERY_ENABLED"] == "true"
+    assert payload["AI_SCREENER_RELAXED_PAPER_DISCOVERY_SCORE_THRESHOLD"] == "0.60"
+    assert payload["AI_SCREENER_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS"] == "500"
     assert payload["AI_SCREENER_STORAGE_DIR"] == "/tmp/observe-storage-test"
     assert payload["AI_SCREENER_ARTIFACTS_DIR"] == "/tmp/observe-storage-test/artifacts"
     assert payload["credential_env_present_after_sanitization"] == []
@@ -67,6 +70,9 @@ def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> Non
     assert "Environment=AI_SCREENER_OBSERVE_MARKET_LIMIT=2000" in service
     assert "Environment=AI_SCREENER_OBSERVE_DISCOVERY_LIMIT=150000" in service
     assert "Environment=AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=2000" in service
+    assert "Environment=AI_SCREENER_OBSERVE_RELAXED_PAPER_DISCOVERY_ENABLED=true" in service
+    assert "Environment=AI_SCREENER_OBSERVE_RELAXED_PAPER_DISCOVERY_SCORE_THRESHOLD=0.60" in service
+    assert "Environment=AI_SCREENER_OBSERVE_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS=500" in service
     assert "TimeoutStartSec=4h" in service
     assert "ai-screener-cycle.service" not in timer
     assert "Unit=ai-screener-observe.service" in timer
@@ -95,6 +101,10 @@ def test_observe_only_script_summarizes_cycle_stdout_without_candidate_dump(
                 "ev_counterfactual_ev_positive_candidates": 5,
                 "forecast_gate_relaxation_score_positive_candidate_count": 6,
                 "forecast_gate_relaxation_strict_advisory_segment_count": 1,
+                "relaxed_paper_discovery_enabled": True,
+                "relaxed_paper_discovery_selected_candidate_count": 7,
+                "relaxed_paper_discovery_incremental_observation_count": 8,
+                "relaxed_paper_discovery_shadow_pnl_observation_count": 9,
                 "shadow_pnl_observation_count": 11,
                 "shadow_markout_enriched_prior_observed_markout_count": 12,
                 "execution_mode": "paper",
@@ -118,6 +128,9 @@ def test_observe_only_script_summarizes_cycle_stdout_without_candidate_dump(
     summary = json.loads(result.stdout)
     assert summary["cycle_id"] == 42
     assert summary["live_submit_attempts_in_cycle"] == 0
+    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 7
+    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 8
+    assert summary["relaxed_paper_discovery_shadow_pnl_observation_count"] == 9
     assert summary["executions_submitted"] == 0
     assert "candidate_evidence" not in summary
     assert "huge" not in result.stdout

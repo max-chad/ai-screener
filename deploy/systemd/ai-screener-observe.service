@@ -16,6 +16,9 @@ Environment=AI_SCREENER_OBSERVE_ARTIFACTS_DIR=/var/lib/ai-screener-observe/artif
 Environment=AI_SCREENER_OBSERVE_MARKET_LIMIT=2000
 Environment=AI_SCREENER_OBSERVE_DISCOVERY_LIMIT=150000
 Environment=AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=2000
+Environment=AI_SCREENER_OBSERVE_RELAXED_PAPER_DISCOVERY_ENABLED=true
+Environment=AI_SCREENER_OBSERVE_RELAXED_PAPER_DISCOVERY_SCORE_THRESHOLD=0.60
+Environment=AI_SCREENER_OBSERVE_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS=500
 StateDirectory=ai-screener-observe
 RuntimeDirectory=ai-screener-observe
 ExecStart=/opt/ai-screener/deploy/scripts/observe-only-cycle.sh
