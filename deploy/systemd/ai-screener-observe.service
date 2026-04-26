@@ -13,13 +13,13 @@ WorkingDirectory=/opt/ai-screener
 EnvironmentFile=-/etc/ai-screener/runner.env
 Environment=AI_SCREENER_OBSERVE_STORAGE_DIR=/var/lib/ai-screener-observe
 Environment=AI_SCREENER_OBSERVE_ARTIFACTS_DIR=/var/lib/ai-screener-observe/artifacts
-Environment=AI_SCREENER_OBSERVE_MARKET_LIMIT=500
-Environment=AI_SCREENER_OBSERVE_DISCOVERY_LIMIT=120000
-Environment=AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=500
+Environment=AI_SCREENER_OBSERVE_MARKET_LIMIT=2000
+Environment=AI_SCREENER_OBSERVE_DISCOVERY_LIMIT=150000
+Environment=AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=2000
 StateDirectory=ai-screener-observe
 RuntimeDirectory=ai-screener-observe
 ExecStart=/opt/ai-screener/deploy/scripts/observe-only-cycle.sh
-TimeoutStartSec=2h
+TimeoutStartSec=4h
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

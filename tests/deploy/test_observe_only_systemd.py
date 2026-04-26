@@ -64,9 +64,14 @@ def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> Non
     assert "ExecStart=/opt/ai-screener/deploy/scripts/observe-only-cycle.sh" in service
     assert "StateDirectory=ai-screener-observe" in service
     assert "ReadWritePaths=/var/lib/ai-screener-observe" in service
+    assert "Environment=AI_SCREENER_OBSERVE_MARKET_LIMIT=2000" in service
+    assert "Environment=AI_SCREENER_OBSERVE_DISCOVERY_LIMIT=150000" in service
+    assert "Environment=AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=2000" in service
+    assert "TimeoutStartSec=4h" in service
     assert "ai-screener-cycle.service" not in timer
     assert "Unit=ai-screener-observe.service" in timer
-    assert "OnUnitActiveSec=30min" in timer
+    assert "OnUnitInactiveSec=30min" in timer
+    assert "OnUnitActiveSec=" not in timer
     assert "Persistent=true" in timer
 
 
