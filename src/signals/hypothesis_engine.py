@@ -12,6 +12,15 @@ class HypothesisRule:
     family: str
     market_id: str
     token_id: str
+    market_slug: str
+    question: str
+    rules_text: str
+    condition_id: str
+    outcomes: tuple[str, ...]
+    outcome_prices: tuple[float, ...]
+    clob_token_ids: tuple[str, ...]
+    event_title: str
+    end_date: str
     rules_hash: str
     market_snapshot_ts: str
     rules_snapshot_ts: str
@@ -40,6 +49,11 @@ class HypothesisRule:
     signal_strength: float
     reference_price: float
     spread_bps: float
+    bid_depth_notional: float
+    ask_depth_notional: float
+    book_depth_notional: float
+    bid_book_levels: tuple[tuple[float, float], ...]
+    ask_book_levels: tuple[tuple[float, float], ...]
     liquidity_score: float
     volume: float
     rule: dict[str, list[dict[str, Any]]]
@@ -160,6 +174,15 @@ def _append_rule(
             family=family,
             market_id=feature.market_id,
             token_id=feature.token_id,
+            market_slug=feature.market_slug,
+            question=feature.question,
+            rules_text=feature.rules_text,
+            condition_id=feature.condition_id,
+            outcomes=feature.outcomes,
+            outcome_prices=feature.outcome_prices,
+            clob_token_ids=feature.clob_token_ids,
+            event_title=feature.event_title,
+            end_date=feature.end_date,
             rules_hash=feature.rules_hash,
             market_snapshot_ts=feature.market_snapshot_ts,
             rules_snapshot_ts=feature.rules_snapshot_ts,
@@ -188,6 +211,11 @@ def _append_rule(
             signal_strength=_signal_strength(family, feature, thresholds=thresholds),
             reference_price=float(feature.reference_price or 0.0),
             spread_bps=float(feature.spread_bps or 0.0),
+            bid_depth_notional=float(feature.bid_depth_notional or 0.0),
+            ask_depth_notional=float(feature.ask_depth_notional or 0.0),
+            book_depth_notional=float(feature.book_depth_notional or 0.0),
+            bid_book_levels=feature.bid_book_levels,
+            ask_book_levels=feature.ask_book_levels,
             liquidity_score=float(feature.liquidity_score or 0.0),
             volume=float(feature.volume or 0.0),
             rule=rule,
@@ -340,6 +368,15 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "family": h.family,
             "market_id": h.market_id,
             "token_id": h.token_id,
+            "market_slug": h.market_slug,
+            "question": h.question,
+            "rules_text": h.rules_text,
+            "condition_id": h.condition_id,
+            "outcomes": list(h.outcomes),
+            "outcome_prices": list(h.outcome_prices),
+            "clob_token_ids": list(h.clob_token_ids),
+            "event_title": h.event_title,
+            "end_date": h.end_date,
             "rules_hash": h.rules_hash,
             "market_snapshot_ts": h.market_snapshot_ts,
             "rules_snapshot_ts": h.rules_snapshot_ts,
@@ -368,6 +405,11 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "signal_strength": h.signal_strength,
             "reference_price": h.reference_price,
             "spread_bps": h.spread_bps,
+            "bid_depth_notional": h.bid_depth_notional,
+            "ask_depth_notional": h.ask_depth_notional,
+            "book_depth_notional": h.book_depth_notional,
+            "bid_book_levels": [list(level) for level in h.bid_book_levels],
+            "ask_book_levels": [list(level) for level in h.ask_book_levels],
             "liquidity_score": h.liquidity_score,
             "volume": h.volume,
             "rule": h.rule,

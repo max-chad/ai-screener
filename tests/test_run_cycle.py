@@ -4975,7 +4975,7 @@ def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(
     assert artifact_payload["shadow_pnl_by_family"] == summary["shadow_pnl_by_family"]
 
 
-def test_run_single_cycle_appends_prior_shadow_markouts_from_later_scan_prices(tmp_path, monkeypatch) -> None:
+def test_run_single_cycle_upserts_prior_shadow_markouts_from_later_scan_prices(tmp_path, monkeypatch) -> None:
     current_ts = {"value": 1_776_000_000.0}
     current_reference_price = {"value": 0.50}
 
@@ -5064,7 +5064,7 @@ def test_run_single_cycle_appends_prior_shadow_markouts_from_later_scan_prices(t
 
     cycle_one_rows = storage.list_shadow_trade_observations(cycle_id=1)
     enriched = next(row for row in cycle_one_rows if dict(row.markout_status_by_horizon).get("5m") == "observed")
-    assert len(cycle_one_rows) == 2
+    assert len(cycle_one_rows) == 1
     assert enriched.entry_price == pytest.approx(0.50)
     assert enriched.markout_5m_bps == pytest.approx(1000.0)
     assert dict(enriched.markout_status_by_horizon) == {
@@ -5107,7 +5107,7 @@ def test_run_single_cycle_appends_prior_shadow_markouts_from_later_scan_prices(t
     )
 
     cycle_one_rows_after_late_price = storage.list_shadow_trade_observations(cycle_id=1)
-    assert len(cycle_one_rows_after_late_price) == 2
+    assert len(cycle_one_rows_after_late_price) == 1
     assert sum(
         1
         for row in cycle_one_rows_after_late_price

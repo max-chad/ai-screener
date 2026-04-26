@@ -88,6 +88,13 @@ def _clamp_unit(value: object) -> float:
     return max(0.0, min(1.0, _to_float(value, 0.0)))
 
 
+def _case_id_text(value: object) -> str:
+    text = str(value or "").strip()
+    if text.lower() in {"nan", "none", "null", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}:
+        return ""
+    return text
+
+
 def _build_regime_inputs(regime_metrics: Mapping[str, float] | None) -> RegimeInputs:
     payload = regime_metrics or {}
     return RegimeInputs(
@@ -404,6 +411,44 @@ class Coordinator:
                         regime_state=trace.regime_state,
                         live_allowed=trace.live_allowed,
                         live_reason=",".join(trace.live_reasons),
+                        schema_version=2,
+                        case_id=_case_id_text(metadata.get("case_id", ""))
+                        or f"case-v1|cycle_id={cycle_id}|hypothesis_id={trace.hypothesis_id}|market_id={trace.market_id}",
+                        run_id=str(metadata.get("run_id", cycle_id)),
+                        event_type="decision_logged",
+                        event_version=1,
+                        observation_version=1,
+                        market_title=str(metadata.get("market_title", "")),
+                        question=str(metadata.get("question", "")),
+                        rules=str(metadata.get("rules", metadata.get("rules_text", ""))),
+                        outcome=str(metadata.get("outcome", "")),
+                        outcome_names=str(metadata.get("outcome_names", "")),
+                        event_title=str(metadata.get("event_title", "")),
+                        condition_id=str(metadata.get("condition_id", "")),
+                        market_url=str(metadata.get("market_url", "")),
+                        best_bid=_to_float(metadata.get("best_bid", 0.0), 0.0),
+                        best_ask=_to_float(metadata.get("best_ask", 0.0), 0.0),
+                        mid_price=_to_float(metadata.get("mid_price", metadata.get("reference_price", 0.0)), 0.0),
+                        spread_bps=_to_float(metadata.get("spread_bps", 0.0), 0.0),
+                        bid_depth_notional=_to_float(metadata.get("bid_depth_notional", 0.0), 0.0),
+                        ask_depth_notional=_to_float(metadata.get("ask_depth_notional", 0.0), 0.0),
+                        book_depth_notional=_to_float(metadata.get("book_depth_notional", metadata.get("book_depth", 0.0)), 0.0),
+                        book_ts=str(metadata.get("book_ts", metadata.get("market_snapshot_ts", ""))),
+                        bid_book_levels=str(metadata.get("bid_book_levels", "")),
+                        ask_book_levels=str(metadata.get("ask_book_levels", "")),
+                        forecast_probability=_to_float(metadata.get("forecast_probability", 0.0), 0.0),
+                        model_probability=_to_float(metadata.get("model_probability", 0.0), 0.0),
+                        predicted_probability=_to_float(metadata.get("predicted_probability", 0.0), 0.0),
+                        hybrid_probability=_to_float(metadata.get("hybrid_probability", 0.0), 0.0),
+                        market_prior=_to_float(metadata.get("market_prior", 0.0), 0.0),
+                        forecast_model_version=str(metadata.get("forecast_model_version", "")),
+                        forecast_gate_reason=str(metadata.get("forecast_gate_reason", "")),
+                        forecast_accepted=_to_bool(metadata.get("forecast_accepted", False), default=False),
+                        ev=_to_float(metadata.get("ev", metadata.get("expected_value", 0.0)), 0.0),
+                        edge_bps=_to_float(metadata.get("edge_bps", metadata.get("structural_pair_executable_edge_bps", 0.0)), 0.0),
+                        fees_bps=_to_float(metadata.get("fees_bps", metadata.get("taker_base_fee", 0.0)), 0.0),
+                        slippage_bps=_to_float(metadata.get("slippage_bps", metadata.get("structural_pair_slippage_reserve_bps", 0.0)), 0.0),
+                        capacity_notional=_to_float(metadata.get("capacity_notional", metadata.get("structural_pair_depth_capacity_notional", 0.0)), 0.0),
                         family=str(metadata.get("family", "")),
                         token_id=str(metadata.get("token_id", "")),
                         trade_side=str(metadata.get("trade_side", "")),

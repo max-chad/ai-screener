@@ -411,6 +411,67 @@ def _safe_bool(raw: Any, default: bool = False) -> bool:
     return default
 
 
+def _compact_json_text(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    try:
+        return json.dumps(raw, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    except TypeError:
+        return str(raw)
+
+
+def _book_level_price(raw: Any) -> float:
+    if isinstance(raw, dict):
+        return _safe_float(raw.get("price", raw.get("px", 0.0)), 0.0)
+    if isinstance(raw, (list, tuple)) and raw:
+        return _safe_float(raw[0], 0.0)
+    return 0.0
+
+
+def _first_book_price(raw: Any) -> float:
+    if isinstance(raw, (list, tuple)) and raw:
+        return _book_level_price(raw[0])
+    return 0.0
+
+
+def _outcome_names_text(row: Mapping[str, Any]) -> str:
+    raw = row.get("outcome_names", row.get("outcomes", ""))
+    if isinstance(raw, (list, tuple)):
+        return ",".join(str(item).strip() for item in raw if str(item).strip())
+    return str(raw or "")
+
+
+def _outcome_text(row: Mapping[str, Any]) -> str:
+    explicit = str(row.get("outcome", row.get("outcome_name", "")) or "").strip()
+    if explicit:
+        return explicit
+    outcomes_raw = row.get("outcomes", row.get("outcome_names", ()))
+    token_ids_raw = row.get("clob_token_ids", row.get("token_ids", ()))
+    outcomes = [str(item).strip() for item in outcomes_raw if str(item).strip()] if isinstance(outcomes_raw, (list, tuple)) else []
+    token_ids = [str(item).strip() for item in token_ids_raw if str(item).strip()] if isinstance(token_ids_raw, (list, tuple)) else []
+    token_id = str(row.get("token_id", "") or "").strip()
+    if token_id and token_ids and outcomes:
+        try:
+            index = token_ids.index(token_id)
+        except ValueError:
+            index = -1
+        if 0 <= index < len(outcomes):
+            return outcomes[index]
+    if len(outcomes) == 1:
+        return outcomes[0]
+    return ""
+
+
+def _market_url_from_row(row: Mapping[str, Any]) -> str:
+    explicit = str(row.get("market_url", "") or "").strip()
+    if explicit:
+        return explicit
+    slug = str(row.get("market_slug", row.get("slug", "")) or "").strip().strip("/")
+    return f"https://polymarket.com/event/{slug}" if slug else ""
+
+
 def _count_scan_families(scanned: list[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in scanned:
@@ -1276,6 +1337,11 @@ def _build_hypotheses(
         liquidity_score = _safe_float(row.get("liquidity_score", 0.0), 0.0)
         volume = _safe_float(row.get("volume", 0.0), 0.0)
         trade_side = str(row.get("trade_side", "")).strip().lower()
+        bid_book_levels = row.get("bid_book_levels", ())
+        ask_book_levels = row.get("ask_book_levels", ())
+        best_bid = _safe_float(row.get("best_bid", 0.0), 0.0) or _first_book_price(bid_book_levels)
+        best_ask = _safe_float(row.get("best_ask", 0.0), 0.0) or _first_book_price(ask_book_levels)
+        mid_price = _safe_float(row.get("mid_price", row.get("midpoint", reference_price)), reference_price)
         seed.append(
             Hypothesis(
                 hypothesis_id=hypothesis_id,
@@ -1288,6 +1354,37 @@ def _build_hypotheses(
                     "family": family,
                     "trade_side": trade_side,
                     "reference_price": str(row.get("reference_price", reference_price)),
+                    "schema_version": "2",
+                    "case_id": str(row.get("case_id", "")),
+                    "run_id": str(row.get("run_id", "")),
+                    "event_version": "1",
+                    "market_title": str(row.get("market_title", row.get("question", ""))),
+                    "question": str(row.get("question", "")),
+                    "rules": str(row.get("rules", row.get("rules_text", ""))),
+                    "outcome": _outcome_text(row),
+                    "outcome_names": _outcome_names_text(row),
+                    "event_title": str(row.get("event_title", "")),
+                    "condition_id": str(row.get("condition_id", "")),
+                    "market_url": _market_url_from_row(row),
+                    "best_bid": str(best_bid),
+                    "best_ask": str(best_ask),
+                    "mid_price": str(mid_price),
+                    "book_depth_notional": str(_safe_float(row.get("book_depth_notional", row.get("book_depth", 0.0)), 0.0)),
+                    "bid_depth_notional": str(_safe_float(row.get("bid_depth_notional", 0.0), 0.0)),
+                    "ask_depth_notional": str(_safe_float(row.get("ask_depth_notional", 0.0), 0.0)),
+                    "book_ts": str(row.get("book_ts", row.get("market_snapshot_ts", ""))),
+                    "bid_book_levels": _compact_json_text(bid_book_levels),
+                    "ask_book_levels": _compact_json_text(ask_book_levels),
+                    "forecast_model_version": str(row.get("forecast_model_version", "")),
+                    "forecast_gate_reason": str(row.get("forecast_gate_reason", "")),
+                    "forecast_accepted": str(bool(row.get("forecast_accepted", False))).lower(),
+                    "ev": str(_safe_float(row.get("ev", row.get("expected_value", 0.0)), 0.0)),
+                    "edge_bps": str(_safe_float(row.get("edge_bps", row.get("structural_pair_executable_edge_bps", 0.0)), 0.0)),
+                    "fees_bps": str(_safe_float(row.get("fees_bps", row.get("taker_base_fee", 0.0)), 0.0)),
+                    "slippage_bps": str(_safe_float(row.get("slippage_bps", row.get("structural_pair_slippage_reserve_bps", 0.0)), 0.0)),
+                    "capacity_notional": str(
+                        _safe_float(row.get("capacity_notional", row.get("structural_pair_depth_capacity_notional", 0.0)), 0.0)
+                    ),
                     "model_probability": str(row.get("model_probability", "")),
                     "predicted_probability": str(row.get("predicted_probability", "")),
                     "forecast_probability": str(row.get("forecast_probability", "")),

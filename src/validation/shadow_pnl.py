@@ -48,6 +48,43 @@ class ShadowTradeInput:
     adjusted_score: float
     reference_price: float
     requested_notional: float
+    schema_version: int = 2
+    case_id: str = ""
+    run_id: str = ""
+    event_type: str = "decision_logged"
+    event_version: int = 1
+    observation_version: int = 1
+    market_title: str = ""
+    question: str = ""
+    rules: str = ""
+    outcome: str = ""
+    outcome_names: str = ""
+    event_title: str = ""
+    condition_id: str = ""
+    market_url: str = ""
+    best_bid: float = 0.0
+    best_ask: float = 0.0
+    mid_price: float = 0.0
+    spread_bps: float = 0.0
+    bid_depth_notional: float = 0.0
+    ask_depth_notional: float = 0.0
+    book_depth_notional: float = 0.0
+    book_ts: str = ""
+    bid_book_levels: str = ""
+    ask_book_levels: str = ""
+    forecast_probability: float = 0.0
+    model_probability: float = 0.0
+    predicted_probability: float = 0.0
+    hybrid_probability: float = 0.0
+    market_prior: float = 0.0
+    forecast_model_version: str = ""
+    forecast_gate_reason: str = ""
+    forecast_accepted: bool = False
+    ev: float = 0.0
+    edge_bps: float = 0.0
+    fees_bps: float = 0.0
+    slippage_bps: float = 0.0
+    capacity_notional: float = 0.0
     structural_pair_id: str = ""
     structural_pair_executable_edge_bps: float = 0.0
     structural_pair_recommended_notional: float = 0.0
@@ -73,6 +110,43 @@ class ShadowTradeObservation:
     executable_edge_bps: float
     net_entry_edge_bps: float
     blocked_reasons: tuple[str, ...]
+    schema_version: int = 2
+    case_id: str = ""
+    run_id: str = ""
+    event_type: str = "shadow_observation_snapshot"
+    event_version: int = 1
+    observation_version: int = 1
+    market_title: str = ""
+    question: str = ""
+    rules: str = ""
+    outcome: str = ""
+    outcome_names: str = ""
+    event_title: str = ""
+    condition_id: str = ""
+    market_url: str = ""
+    best_bid: float = 0.0
+    best_ask: float = 0.0
+    mid_price: float = 0.0
+    spread_bps: float = 0.0
+    bid_depth_notional: float = 0.0
+    ask_depth_notional: float = 0.0
+    book_depth_notional: float = 0.0
+    book_ts: str = ""
+    bid_book_levels: str = ""
+    ask_book_levels: str = ""
+    forecast_probability: float = 0.0
+    model_probability: float = 0.0
+    predicted_probability: float = 0.0
+    hybrid_probability: float = 0.0
+    market_prior: float = 0.0
+    forecast_model_version: str = ""
+    forecast_gate_reason: str = ""
+    forecast_accepted: bool = False
+    ev: float = 0.0
+    edge_bps: float = 0.0
+    fees_bps: float = 0.0
+    slippage_bps: float = 0.0
+    capacity_notional: float = 0.0
     entry_ts: float = 0.0
     markout_5m_bps: float | None = None
     markout_30m_bps: float | None = None
@@ -144,6 +218,67 @@ def _valid_markout_price(value: object) -> float | None:
     return number
 
 
+def _safe_positive_int(value: object, *, default: int = 1) -> int:
+    parsed = _safe_int(value)
+    return parsed if parsed > 0 else default
+
+
+def _case_id_from_row(row: ShadowTradeInput) -> str:
+    explicit = _identifier(row.case_id)
+    if explicit:
+        return explicit
+    parts = (
+        ("cycle_id", str(_safe_int(row.cycle_id))),
+        ("candidate_key", _text(row.candidate_key)),
+        ("market_id", _identifier(row.market_id)),
+        ("token_id", _identifier(row.token_id)),
+        ("trade_side", _normalized_trade_side(row.trade_side)),
+    )
+    return "case-v1|" + "|".join(f"{name}={quote(value, safe='')}" for name, value in parts)
+
+
+def _observation_context_kwargs(row: ShadowTradeInput) -> dict[str, object]:
+    return {
+        "schema_version": _safe_positive_int(row.schema_version, default=2),
+        "case_id": _case_id_from_row(row),
+        "run_id": _text(row.run_id),
+        "event_type": "shadow_observation_snapshot",
+        "event_version": _safe_positive_int(row.event_version, default=1),
+        "observation_version": _safe_positive_int(row.observation_version, default=1),
+        "market_title": _text(row.market_title),
+        "question": _text(row.question),
+        "rules": _text(row.rules),
+        "outcome": _text(row.outcome),
+        "outcome_names": _text(row.outcome_names),
+        "event_title": _text(row.event_title),
+        "condition_id": _text(row.condition_id),
+        "market_url": _text(row.market_url),
+        "best_bid": _finite_float(row.best_bid),
+        "best_ask": _finite_float(row.best_ask),
+        "mid_price": _finite_float(row.mid_price),
+        "spread_bps": _finite_float(row.spread_bps),
+        "bid_depth_notional": _non_negative_float(row.bid_depth_notional),
+        "ask_depth_notional": _non_negative_float(row.ask_depth_notional),
+        "book_depth_notional": _non_negative_float(row.book_depth_notional),
+        "book_ts": _text(row.book_ts),
+        "bid_book_levels": _text(row.bid_book_levels),
+        "ask_book_levels": _text(row.ask_book_levels),
+        "forecast_probability": _finite_float(row.forecast_probability),
+        "model_probability": _finite_float(row.model_probability),
+        "predicted_probability": _finite_float(row.predicted_probability),
+        "hybrid_probability": _finite_float(row.hybrid_probability),
+        "market_prior": _finite_float(row.market_prior),
+        "forecast_model_version": _text(row.forecast_model_version),
+        "forecast_gate_reason": _text(row.forecast_gate_reason),
+        "forecast_accepted": bool(row.forecast_accepted),
+        "ev": _finite_float(row.ev),
+        "edge_bps": _finite_float(row.edge_bps),
+        "fees_bps": _finite_float(row.fees_bps),
+        "slippage_bps": _finite_float(row.slippage_bps),
+        "capacity_notional": _non_negative_float(row.capacity_notional),
+    }
+
+
 def build_shadow_candidate_key(
     *,
     family: str,
@@ -204,6 +339,7 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
             executable_edge_bps=0.0,
             net_entry_edge_bps=0.0,
             blocked_reasons=tuple(blocked_reasons),
+            **_observation_context_kwargs(row),
             entry_ts=entry_ts,
         )
 
@@ -225,6 +361,7 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
         executable_edge_bps=executable_edge_bps,
         net_entry_edge_bps=executable_edge_bps,
         blocked_reasons=(),
+        **_observation_context_kwargs(row),
         entry_ts=entry_ts,
     )
 
@@ -293,6 +430,43 @@ def shadow_trade_observation_to_dict(row: ShadowTradeObservation) -> dict[str, o
         "executable_edge_bps": _json_float(row.executable_edge_bps),
         "net_entry_edge_bps": _json_float(row.net_entry_edge_bps),
         "blocked_reasons": list(row.blocked_reasons),
+        "schema_version": _safe_positive_int(row.schema_version, default=2),
+        "case_id": _text(row.case_id),
+        "run_id": _text(row.run_id),
+        "event_type": _text(row.event_type) or "shadow_observation_snapshot",
+        "event_version": _safe_positive_int(row.event_version, default=1),
+        "observation_version": _safe_positive_int(row.observation_version, default=1),
+        "market_title": _text(row.market_title),
+        "question": _text(row.question),
+        "rules": _text(row.rules),
+        "outcome": _text(row.outcome),
+        "outcome_names": _text(row.outcome_names),
+        "event_title": _text(row.event_title),
+        "condition_id": _text(row.condition_id),
+        "market_url": _text(row.market_url),
+        "best_bid": _json_float(row.best_bid),
+        "best_ask": _json_float(row.best_ask),
+        "mid_price": _json_float(row.mid_price),
+        "spread_bps": _json_float(row.spread_bps),
+        "bid_depth_notional": _json_float(row.bid_depth_notional),
+        "ask_depth_notional": _json_float(row.ask_depth_notional),
+        "book_depth_notional": _json_float(row.book_depth_notional),
+        "book_ts": _text(row.book_ts),
+        "bid_book_levels": _text(row.bid_book_levels),
+        "ask_book_levels": _text(row.ask_book_levels),
+        "forecast_probability": _json_float(row.forecast_probability),
+        "model_probability": _json_float(row.model_probability),
+        "predicted_probability": _json_float(row.predicted_probability),
+        "hybrid_probability": _json_float(row.hybrid_probability),
+        "market_prior": _json_float(row.market_prior),
+        "forecast_model_version": _text(row.forecast_model_version),
+        "forecast_gate_reason": _text(row.forecast_gate_reason),
+        "forecast_accepted": bool(row.forecast_accepted),
+        "ev": _json_float(row.ev),
+        "edge_bps": _json_float(row.edge_bps),
+        "fees_bps": _json_float(row.fees_bps),
+        "slippage_bps": _json_float(row.slippage_bps),
+        "capacity_notional": _json_float(row.capacity_notional),
         "entry_ts": _json_float(row.entry_ts),
         "markout_5m_bps": _json_optional_float(row.markout_5m_bps),
         "markout_30m_bps": _json_optional_float(row.markout_30m_bps),
@@ -355,6 +529,43 @@ def shadow_trade_observation_from_dict(row: Mapping[str, object]) -> ShadowTrade
         executable_edge_bps=_finite_float(row.get("executable_edge_bps", 0.0)),
         net_entry_edge_bps=_finite_float(row.get("net_entry_edge_bps", 0.0)),
         blocked_reasons=_tuple_texts(row.get("blocked_reasons", ())),
+        schema_version=_safe_positive_int(row.get("schema_version", 1), default=1),
+        case_id=_text(row.get("case_id", "")),
+        run_id=_text(row.get("run_id", "")),
+        event_type=_text(row.get("event_type", "shadow_observation_snapshot")) or "shadow_observation_snapshot",
+        event_version=_safe_positive_int(row.get("event_version", 1), default=1),
+        observation_version=_safe_positive_int(row.get("observation_version", 1), default=1),
+        market_title=_text(row.get("market_title", "")),
+        question=_text(row.get("question", "")),
+        rules=_text(row.get("rules", row.get("rules_text", ""))),
+        outcome=_text(row.get("outcome", "")),
+        outcome_names=_text(row.get("outcome_names", "")),
+        event_title=_text(row.get("event_title", "")),
+        condition_id=_text(row.get("condition_id", "")),
+        market_url=_text(row.get("market_url", "")),
+        best_bid=_finite_float(row.get("best_bid", 0.0)),
+        best_ask=_finite_float(row.get("best_ask", 0.0)),
+        mid_price=_finite_float(row.get("mid_price", 0.0)),
+        spread_bps=_finite_float(row.get("spread_bps", 0.0)),
+        bid_depth_notional=_non_negative_float(row.get("bid_depth_notional", 0.0)),
+        ask_depth_notional=_non_negative_float(row.get("ask_depth_notional", 0.0)),
+        book_depth_notional=_non_negative_float(row.get("book_depth_notional", row.get("book_depth", 0.0))),
+        book_ts=_text(row.get("book_ts", "")),
+        bid_book_levels=_text(row.get("bid_book_levels", "")),
+        ask_book_levels=_text(row.get("ask_book_levels", "")),
+        forecast_probability=_finite_float(row.get("forecast_probability", 0.0)),
+        model_probability=_finite_float(row.get("model_probability", 0.0)),
+        predicted_probability=_finite_float(row.get("predicted_probability", 0.0)),
+        hybrid_probability=_finite_float(row.get("hybrid_probability", 0.0)),
+        market_prior=_finite_float(row.get("market_prior", 0.0)),
+        forecast_model_version=_text(row.get("forecast_model_version", "")),
+        forecast_gate_reason=_text(row.get("forecast_gate_reason", "")),
+        forecast_accepted=bool(row.get("forecast_accepted", False)),
+        ev=_finite_float(row.get("ev", 0.0)),
+        edge_bps=_finite_float(row.get("edge_bps", 0.0)),
+        fees_bps=_finite_float(row.get("fees_bps", 0.0)),
+        slippage_bps=_finite_float(row.get("slippage_bps", 0.0)),
+        capacity_notional=_non_negative_float(row.get("capacity_notional", 0.0)),
         entry_ts=_non_negative_float(row.get("entry_ts", 0.0)),
         markout_5m_bps=_optional_finite_float(row.get("markout_5m_bps")),
         markout_30m_bps=_optional_finite_float(row.get("markout_30m_bps")),
@@ -384,16 +595,17 @@ def shadow_trade_input_from_journal_entry(
     default_notional = _non_negative_float(default_requested_notional)
     structural_notional = _positive_float(entry.structural_pair_recommended_notional)
     requested_notional = structural_notional if structural_notional > 0.0 else default_notional
+    candidate_key = build_shadow_candidate_key(
+        family=family,
+        market_id=market_id,
+        token_id=token_id,
+        trade_side=trade_side,
+        hypothesis_id=hypothesis_id,
+    )
 
     return ShadowTradeInput(
         cycle_id=_safe_int(entry.cycle_id),
-        candidate_key=build_shadow_candidate_key(
-            family=family,
-            market_id=market_id,
-            token_id=token_id,
-            trade_side=trade_side,
-            hypothesis_id=hypothesis_id,
-        ),
+        candidate_key=candidate_key,
         hypothesis_id=hypothesis_id,
         market_id=market_id,
         token_id=token_id,
@@ -404,6 +616,50 @@ def shadow_trade_input_from_journal_entry(
         adjusted_score=_finite_float(entry.adjusted_score),
         reference_price=_finite_float(entry.reference_price),
         requested_notional=requested_notional,
+        schema_version=_safe_positive_int(entry.schema_version, default=2),
+        case_id=_text(entry.case_id)
+        or "case-v1|" + "|".join(
+            f"{name}={quote(value, safe='')}"
+            for name, value in (
+                ("cycle_id", str(_safe_int(entry.cycle_id))),
+                ("candidate_key", candidate_key),
+            )
+        ),
+        run_id=_text(entry.run_id),
+        event_type=_text(entry.event_type) or "decision_logged",
+        event_version=_safe_positive_int(entry.event_version, default=1),
+        observation_version=_safe_positive_int(entry.observation_version, default=1),
+        market_title=_text(entry.market_title),
+        question=_text(entry.question),
+        rules=_text(entry.rules),
+        outcome=_text(entry.outcome),
+        outcome_names=_text(entry.outcome_names),
+        event_title=_text(entry.event_title),
+        condition_id=_text(entry.condition_id),
+        market_url=_text(entry.market_url),
+        best_bid=_finite_float(entry.best_bid),
+        best_ask=_finite_float(entry.best_ask),
+        mid_price=_finite_float(entry.mid_price),
+        spread_bps=_finite_float(entry.spread_bps),
+        bid_depth_notional=_non_negative_float(entry.bid_depth_notional),
+        ask_depth_notional=_non_negative_float(entry.ask_depth_notional),
+        book_depth_notional=_non_negative_float(entry.book_depth_notional),
+        book_ts=_text(entry.book_ts),
+        bid_book_levels=_text(entry.bid_book_levels),
+        ask_book_levels=_text(entry.ask_book_levels),
+        forecast_probability=_finite_float(entry.forecast_probability),
+        model_probability=_finite_float(entry.model_probability),
+        predicted_probability=_finite_float(entry.predicted_probability),
+        hybrid_probability=_finite_float(entry.hybrid_probability),
+        market_prior=_finite_float(entry.market_prior),
+        forecast_model_version=_text(entry.forecast_model_version),
+        forecast_gate_reason=_text(entry.forecast_gate_reason),
+        forecast_accepted=bool(entry.forecast_accepted),
+        ev=_finite_float(entry.ev),
+        edge_bps=_finite_float(entry.edge_bps),
+        fees_bps=_finite_float(entry.fees_bps),
+        slippage_bps=_finite_float(entry.slippage_bps),
+        capacity_notional=_non_negative_float(entry.capacity_notional),
         structural_pair_id=_text(entry.structural_pair_id),
         structural_pair_executable_edge_bps=_finite_float(entry.structural_pair_executable_edge_bps),
         structural_pair_recommended_notional=structural_notional,
@@ -515,6 +771,9 @@ def apply_markouts_to_shadow_observation(
 
     return replace(
         observation,
+        event_type="shadow_markout_updated",
+        event_version=max(1, _safe_int(observation.event_version)) + 1,
+        observation_version=max(1, _safe_int(observation.observation_version)) + 1,
         markout_5m_bps=values_by_horizon.get("5m"),
         markout_30m_bps=values_by_horizon.get("30m"),
         markout_2h_bps=values_by_horizon.get("2h"),
