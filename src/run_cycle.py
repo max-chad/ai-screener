@@ -228,6 +228,10 @@ def _build_duplicate_order_key(*, market_id: str, token_id: str, side: str) -> s
     return f"{identity}:{normalized_side}"
 
 
+def _real_submit_accounting_consumed(result: ExecutionResult) -> bool:
+    return bool(result.submitted or result.status == "error")
+
+
 def _int_env(name: str, default: int) -> int:
     raw = os.getenv(name)
     if raw is None:
@@ -2480,6 +2484,17 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         if runtime_control_plane_required
         else None
     )
+    runtime_control_plane_readiness_blockers = (
+        runtime_control_plane.readiness_blockers()
+        if runtime_control_plane_required and runtime_control_plane is not None
+        else ()
+    )
+    runtime_control_plane_readiness_blocker_counts = _sorted_count_items(
+        {
+            reason: runtime_control_plane_readiness_blockers.count(reason)
+            for reason in set(runtime_control_plane_readiness_blockers)
+        }
+    )
     seen_real_submit_order_keys: set[str] = set()
     attempted_market_exposure: dict[str, float] = {}
     attempted_family_exposure: dict[str, float] = {}
@@ -2620,9 +2635,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             force_block=config.executor_force_block,
         )
         _record_execution_result(result, side, family)
-        if real_submit_mode and duplicate_order_key and (result.submitted or result.status == "error"):
+        real_submit_accounting_consumed = _real_submit_accounting_consumed(result)
+        if real_submit_mode and duplicate_order_key and real_submit_accounting_consumed:
             seen_real_submit_order_keys.add(duplicate_order_key)
-        if real_submit_mode and (result.submitted or result.status == "error"):
+        if real_submit_mode and real_submit_accounting_consumed:
             live_submit_attempts_in_cycle += 1
             live_submit_notional_attempted += request.notional
             attempted_market_exposure[market_id] = attempted_market_exposure.get(market_id, 0.0) + request.notional
@@ -3920,6 +3936,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         },
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
+        "runtime_control_plane_required": runtime_control_plane_required,
+        "runtime_control_plane_ready": bool(
+            runtime_control_plane_required and not runtime_control_plane_readiness_blockers
+        ),
+        "runtime_control_plane_readiness_blockers": list(runtime_control_plane_readiness_blockers),
+        "runtime_control_plane_readiness_blocker_counts": runtime_control_plane_readiness_blocker_counts,
         "executor_max_live_submits_per_cycle": max_live_submits_per_cycle,
         "executor_max_live_notional_per_cycle": max_live_notional_per_cycle,
         "live_submit_attempts_in_cycle": live_submit_attempts_in_cycle,

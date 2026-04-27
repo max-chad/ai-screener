@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import src.run_cycle as run_cycle_module
 from src.agents.discovery_agent import Hypothesis
 from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
@@ -72,6 +73,26 @@ def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
     assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
     assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    (
+        (ExecutionResult(submitted=True, status="submitted", reasons=()), True),
+        (ExecutionResult(submitted=True, status="submitted", reasons=("reconcile_error",)), True),
+        (ExecutionResult(submitted=False, status="error", reasons=("submit_error",)), True),
+        (ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_forced",)), False),
+        (ExecutionResult(submitted=False, status="blocked", reasons=("runtime_heartbeat_unknown",)), False),
+        (ExecutionResult(submitted=False, status="blocked", reasons=("limit_price_unavailable",)), False),
+        (ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",)), False),
+        (ExecutionResult(submitted=False, status="paper_mode", reasons=("paper_mode",)), False),
+    ),
+)
+def test_real_submit_accounting_consumes_only_exchange_ambiguous_results(
+    result: ExecutionResult,
+    expected: bool,
+) -> None:
+    assert run_cycle_module._real_submit_accounting_consumed(result) is expected
 
 
 def _decision_entry_for_relaxed_paper(
@@ -4182,6 +4203,76 @@ def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monke
     assert captured_runtime_control_planes[0] is not None
     assert captured_runtime_control_planes[0].max_active_notional == 3.25
     assert captured_runtime_control_planes[0].max_active_market_notional == 2.75
+
+
+def test_run_single_cycle_reports_runtime_readiness_blockers_without_submit_accounting(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "1",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    **_live_executable_metadata(),
+                },
+            ),
+        )
+
+    def _fake_allocate(*args, **kwargs):
+        return {"h1": 1.0}
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=53,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+        polymarket_adapter_kind="target",
+        enable_target_adapter_runtime=True,
+        executor_max_live_submits_per_cycle=1,
+        executor_max_live_notional_per_cycle=1.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["runtime_control_plane_required"] is True
+    assert summary["runtime_control_plane_ready"] is False
+    assert summary["runtime_control_plane_readiness_blockers"] == ["runtime_heartbeat_unknown"]
+    assert summary["runtime_control_plane_readiness_blocker_counts"] == {"runtime_heartbeat_unknown": 1}
+    assert summary["executions_submitted"] == 0
+    assert summary["executions_blocked"] == 1
+    assert summary["live_submit_attempts_in_cycle"] == 0
+    assert summary["live_submit_notional_attempted"] == 0.0
+    assert summary["execution_reason_counts"].get("runtime_heartbeat_unknown", 0) == 1
+
+    payload = json.loads((config.artifacts_dir / "cycle-53.json").read_text(encoding="utf-8"))
+    assert payload["runtime_control_plane_required"] is True
+    assert payload["runtime_control_plane_readiness_blockers"] == ["runtime_heartbeat_unknown"]
+    assert payload["live_submit_attempts_in_cycle"] == 0
+    assert payload["live_submit_notional_attempted"] == 0.0
 
 
 def test_run_single_cycle_wires_auto_calibration_and_runtime_metrics(tmp_path, monkeypatch) -> None:
