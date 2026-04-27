@@ -82,23 +82,6 @@ def test_generate_hypotheses_propagates_token_id() -> None:
     assert out[0]["token_id"] == "tok-1"
 
 
-def test_generate_hypotheses_propagates_book_receive_timestamp() -> None:
-    out = generate_hypotheses(
-        [
-            MarketFeature(
-                market_id="m-book-ts",
-                token_id="tok-book-ts",
-                oracle_lag_seconds=180,
-                book_received_ts="2026-04-27T08:42:43Z",
-            )
-        ]
-    )
-
-    assert len(out) == 1
-    assert out[0]["book_received_ts"] == "2026-04-27T08:42:43Z"
-    assert out[0]["book_ts"] == "2026-04-27T08:42:43Z"
-
-
 def test_generate_hypotheses_emits_direction_and_signal_strength_when_inferable() -> None:
     out = generate_hypotheses(
         [

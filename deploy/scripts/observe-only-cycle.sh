@@ -45,11 +45,6 @@ force_observe_only_env() {
   export AI_SCREENER_MARKET_LIMIT="${AI_SCREENER_OBSERVE_MARKET_LIMIT:-500}"
   export AI_SCREENER_DISCOVERY_LIMIT="${AI_SCREENER_OBSERVE_DISCOVERY_LIMIT:-120000}"
   export AI_SCREENER_BOOK_PROBE_LIMIT="${AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT:-500}"
-  export AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS="${AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS:-600}"
-  export AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS="$AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"
-  export AI_SCREENER_RELAXED_PAPER_DISCOVERY_ENABLED="${AI_SCREENER_OBSERVE_RELAXED_PAPER_DISCOVERY_ENABLED:-true}"
-  export AI_SCREENER_RELAXED_PAPER_DISCOVERY_SCORE_THRESHOLD="${AI_SCREENER_OBSERVE_RELAXED_PAPER_DISCOVERY_SCORE_THRESHOLD:-0.60}"
-  export AI_SCREENER_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS="${AI_SCREENER_OBSERVE_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS:-500}"
 
   # Hard safety overrides. These deliberately win over /etc/ai-screener/runner.env.
   export AI_SCREENER_LIVE_ENABLED=false
@@ -81,7 +76,6 @@ force_observe_only_env() {
   require_positive_int AI_SCREENER_MARKET_LIMIT
   require_positive_int AI_SCREENER_DISCOVERY_LIMIT
   require_positive_int AI_SCREENER_BOOK_PROBE_LIMIT
-  require_positive_int AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS
 }
 
 print_effective_env() {
@@ -97,11 +91,6 @@ fields = (
     "AI_SCREENER_MARKET_LIMIT",
     "AI_SCREENER_DISCOVERY_LIMIT",
     "AI_SCREENER_BOOK_PROBE_LIMIT",
-    "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS",
-    "AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS",
-    "AI_SCREENER_RELAXED_PAPER_DISCOVERY_ENABLED",
-    "AI_SCREENER_RELAXED_PAPER_DISCOVERY_SCORE_THRESHOLD",
-    "AI_SCREENER_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS",
     "AI_SCREENER_LIVE_ENABLED",
     "AI_SCREENER_KILL_SWITCH",
     "AI_SCREENER_EXECUTOR_DRY_RUN",
@@ -140,7 +129,6 @@ preflight() {
 from __future__ import annotations
 
 import json
-import os
 from src.run_cycle import load_config_from_env
 
 cfg = load_config_from_env()
@@ -170,10 +158,6 @@ payload = {
     "market_limit": cfg.market_limit,
     "discovery_limit": cfg.discovery_limit,
     "book_probe_limit": cfg.book_probe_limit,
-    "heartbeat_interval_seconds": int(os.environ["AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS"]),
-    "relaxed_paper_discovery_enabled": cfg.relaxed_paper_discovery_enabled,
-    "relaxed_paper_discovery_score_threshold": cfg.relaxed_paper_discovery_score_threshold,
-    "relaxed_paper_discovery_max_observations": cfg.relaxed_paper_discovery_max_observations,
     "execution_mode": cfg.execution_mode,
     "executor_dry_run": cfg.executor_dry_run,
     "enable_live": cfg.enable_live,
@@ -212,10 +196,6 @@ fields = (
     "ev_counterfactual_ev_positive_candidates",
     "forecast_gate_relaxation_score_positive_candidate_count",
     "forecast_gate_relaxation_strict_advisory_segment_count",
-    "relaxed_paper_discovery_enabled",
-    "relaxed_paper_discovery_selected_candidate_count",
-    "relaxed_paper_discovery_incremental_observation_count",
-    "relaxed_paper_discovery_shadow_pnl_observation_count",
     "shadow_pnl_observation_count",
     "shadow_markout_enriched_prior_observed_markout_count",
     "execution_mode",
@@ -231,100 +211,23 @@ print(json.dumps(summary, sort_keys=True))
 PY
 }
 
-emit_observe_heartbeat() {
-  local output_path="$1"
-  local child_pid="$2"
-  local elapsed_seconds="$3"
-  local cycle_stdout_bytes=0
-
-  if [[ -f "$output_path" ]]; then
-    cycle_stdout_bytes="$(wc -c < "$output_path")"
-  fi
-
-  AI_SCREENER_OBSERVE_HEARTBEAT_CHILD_PID="$child_pid" \
-  AI_SCREENER_OBSERVE_HEARTBEAT_ELAPSED_SECONDS="$elapsed_seconds" \
-  AI_SCREENER_OBSERVE_HEARTBEAT_STDOUT_BYTES="$cycle_stdout_bytes" \
-    "$AI_SCREENER_PYTHON_BIN" - <<'PY'
-from __future__ import annotations
-
-import json
-import os
-
-
-def _bool_env(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-payload = {
-    "observe_heartbeat": "running",
-    "elapsed_seconds": int(os.environ["AI_SCREENER_OBSERVE_HEARTBEAT_ELAPSED_SECONDS"]),
-    "child_pid": int(os.environ["AI_SCREENER_OBSERVE_HEARTBEAT_CHILD_PID"]),
-    "cycle_stdout_bytes": int(os.environ["AI_SCREENER_OBSERVE_HEARTBEAT_STDOUT_BYTES"]),
-    "market_limit": int(os.environ["AI_SCREENER_MARKET_LIMIT"]),
-    "discovery_limit": int(os.environ["AI_SCREENER_DISCOVERY_LIMIT"]),
-    "book_probe_limit": int(os.environ["AI_SCREENER_BOOK_PROBE_LIMIT"]),
-    "storage_dir": os.environ["AI_SCREENER_STORAGE_DIR"],
-    "artifacts_dir": os.environ["AI_SCREENER_ARTIFACTS_DIR"],
-    "execution_mode": os.environ["AI_SCREENER_EXECUTION_MODE"],
-    "executor_dry_run": _bool_env("AI_SCREENER_EXECUTOR_DRY_RUN"),
-    "enable_live": _bool_env("AI_SCREENER_LIVE_ENABLED"),
-    "kill_switch": _bool_env("AI_SCREENER_KILL_SWITCH"),
-    "executor_force_block": _bool_env("AI_SCREENER_EXECUTOR_FORCE_BLOCK"),
-}
-print(json.dumps(payload, sort_keys=True))
-PY
-}
-
-start_heartbeat_loop() {
-  local output_path="$1"
-  local child_pid="$2"
-  (
-    trap 'exit 0' TERM INT
-    local start_epoch
-    start_epoch="$(date +%s)"
-    while kill -0 "$child_pid" 2>/dev/null; do
-      sleep "$AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS" || exit 0
-      if kill -0 "$child_pid" 2>/dev/null; then
-        local now_epoch
-        now_epoch="$(date +%s)"
-        emit_observe_heartbeat "$output_path" "$child_pid" "$((now_epoch - start_epoch))" >&2 || true
-      fi
-    done
-  ) &
-  OBSERVE_HEARTBEAT_PID="$!"
-}
-
-stop_heartbeat_loop() {
-  local heartbeat_pid="$1"
-  [[ -n "$heartbeat_pid" ]] || return 0
-  kill "$heartbeat_pid" 2>/dev/null || true
-  wait "$heartbeat_pid" 2>/dev/null || true
-}
-
 case "$MODE" in
   run|--run|"")
     force_observe_only_env
     mkdir -p "$AI_SCREENER_STORAGE_DIR" "$AI_SCREENER_ARTIFACTS_DIR"
     preflight >&2
     cycle_stdout="$(mktemp "${AI_SCREENER_STORAGE_DIR}/observe-cycle-stdout.XXXXXX.json")"
-    env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
+    if env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
       --storage-dir "$AI_SCREENER_STORAGE_DIR" \
       --artifacts-dir "$AI_SCREENER_ARTIFACTS_DIR" \
       --market-limit "$AI_SCREENER_MARKET_LIMIT" \
       --discovery-limit "$AI_SCREENER_DISCOVERY_LIMIT" \
       --book-probe-limit "$AI_SCREENER_BOOK_PROBE_LIMIT" \
-      --execution-mode paper >"$cycle_stdout" &
-    child_pid="$!"
-    heartbeat_pid=""
-    start_heartbeat_loop "$cycle_stdout" "$child_pid"
-    heartbeat_pid="$OBSERVE_HEARTBEAT_PID"
-    status=0
-    wait "$child_pid" || status=$?
-    stop_heartbeat_loop "$heartbeat_pid"
-    if [[ "$status" -eq 0 ]]; then
+      --execution-mode paper >"$cycle_stdout"; then
       summarize_cycle_output "$cycle_stdout"
       rm -f "$cycle_stdout"
     else
+      status=$?
       echo "[observe] run_cycle failed with exit status $status; stdout preserved at $cycle_stdout" >&2
       exit "$status"
     fi
@@ -341,12 +244,8 @@ case "$MODE" in
     force_observe_only_env
     summarize_cycle_output "${2:-}"
     ;;
-  --emit-heartbeat-once)
-    force_observe_only_env
-    emit_observe_heartbeat "${2:-}" "${3:-}" "${4:-}"
-    ;;
   --help|-h)
-    echo "Usage: $0 [--run|--print-effective-env|--preflight-only|--summarize-cycle-output PATH|--emit-heartbeat-once PATH CHILD_PID ELAPSED_SECONDS]"
+    echo "Usage: $0 [--run|--print-effective-env|--preflight-only|--summarize-cycle-output PATH]"
     ;;
   *)
     fail "unknown mode: $MODE"

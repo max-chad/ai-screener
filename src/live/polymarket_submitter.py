@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import time
@@ -253,6 +254,18 @@ def _validate_market_token_membership(
         raise SubmitterRequestError("token_market_mismatch", retriable=False)
 
 
+def _derive_nonce(client_order_id: str) -> int:
+    digest = hashlib.sha256(client_order_id.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") & 0x7FFFFFFF
+
+
+def _resolve_order_nonce(signature_type: int, client_order_id: str) -> int:
+    normalized_signature_type = max(0, int(signature_type))
+    if normalized_signature_type in {1, 2}:
+        return 0
+    return _derive_nonce(client_order_id)
+
+
 def _side_to_clob(side: str) -> str:
     return "BUY" if side == "buy" else "SELL"
 
@@ -319,7 +332,7 @@ def _build_balance_allowance_params(
         )
 
     try:
-        from py_clob_client_v2.clob_types import AssetType, BalanceAllowanceParams  # type: ignore
+        from py_clob_client.clob_types import AssetType, BalanceAllowanceParams  # type: ignore
     except Exception as exc:  # pragma: no cover - runtime dependency guard.
         raise SubmitterRequestError("client_dependency_missing", retriable=False) from exc
 
@@ -442,7 +455,7 @@ def _classify_error(exc: Exception) -> SubmitterRequestError:
         return SubmitterRequestError("network_timeout", retriable=True)
 
     try:
-        from py_clob_client_v2.exceptions import PolyApiException  # type: ignore
+        from py_clob_client.exceptions import PolyApiException  # type: ignore
     except Exception:  # pragma: no cover - defensive import fallback.
         PolyApiException = None  # type: ignore
 
@@ -470,9 +483,9 @@ def _build_clob_client(config: PolymarketSubmitterConfig) -> ClobClientLike:
         return config.client_factory(config)
 
     try:
-        from py_clob_client_v2.client import ClobClient
-        from py_clob_client_v2.clob_types import ApiCreds
-        from py_clob_client_v2.signer import Signer
+        from py_clob_client.client import ClobClient
+        from py_clob_client.clob_types import ApiCreds
+        from py_clob_client.signer import Signer
     except Exception as exc:  # pragma: no cover - runtime dependency guard.
         raise SubmitterRequestError("client_dependency_missing", retriable=False) from exc
 
@@ -520,7 +533,7 @@ def _build_order_args_factory(config: PolymarketSubmitterConfig) -> tuple[Callab
         return (lambda **kwargs: kwargs), "GTC"
 
     try:
-        from py_clob_client_v2.clob_types import OrderArgs, OrderType
+        from py_clob_client.clob_types import OrderArgs, OrderType
     except Exception as exc:  # pragma: no cover - runtime dependency guard.
         raise SubmitterRequestError("client_dependency_missing", retriable=False) from exc
     return OrderArgs, OrderType.GTC
@@ -586,6 +599,7 @@ def _build_order_submission(
         price=price,
         size=size,
         side=_side_to_clob(side),
+        nonce=_resolve_order_nonce(config.signature_type, client_order_id),
     )
     order = _request_with_retry(lambda: client.create_order(order_args), submit_policy)
     return order, order_type, client_order_id

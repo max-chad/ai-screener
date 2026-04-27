@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from src.clients.polymarket_constraints import normalize_market_constraints
@@ -307,32 +307,19 @@ class PolymarketClient:
     def get_book(self, token_id: str) -> dict[str, Any]:
         return dict(self._request_json(f"{self.clob_base}/book?{urlencode({'token_id': token_id})}"))
 
-    def _market_info_from_payload(self, payload: Json) -> dict[str, Any]:
+    def get_clob_market_info(self, condition_id: str) -> dict[str, Any]:
+        condition = str(condition_id or "").strip()
+        if not condition:
+            return {}
+        payload = self._request_json(f"{self.clob_base}/markets/{condition}")
         if isinstance(payload, dict):
             market_info = dict(payload)
         elif isinstance(payload, list):
             market_info = next((dict(row) for row in payload if isinstance(row, dict)), {})
         else:
             market_info = {}
-        if market_info:
-            market_info.update(normalize_market_constraints(market_info))
+        market_info.update(normalize_market_constraints(market_info))
         return market_info
-
-    def get_clob_market_info(self, condition_id: str) -> dict[str, Any]:
-        condition = str(condition_id or "").strip()
-        if not condition:
-            return {}
-        encoded_condition = quote(condition, safe="")
-        try:
-            payload = self._request_json(f"{self.clob_base}/clob-markets/{encoded_condition}")
-            market_info = self._market_info_from_payload(payload)
-            if market_info:
-                return market_info
-        except HTTPError as exc:
-            if exc.code not in {400, 404}:
-                raise
-        payload = self._request_json(f"{self.clob_base}/markets/{encoded_condition}")
-        return self._market_info_from_payload(payload)
 
     def get_midpoint(self, token_id: str) -> float:
         payload = self._request_json(f"{self.clob_base}/midpoint?{urlencode({'token_id': token_id})}")

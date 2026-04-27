@@ -224,51 +224,6 @@ def test_parse_market_features_derives_rules_snapshot_metadata() -> None:
     assert feature.late_resolution_source_exposure is True
 
 
-def test_parse_market_features_propagates_book_receive_timestamp() -> None:
-    features = parse_market_features(
-        [
-            {
-                "snapshot_ts": "2026-04-20T00:00:00Z",
-                "book_received_ts": "2026-04-27T08:42:43Z",
-                "market": {"id": "m-book-ts", "outcome_prices": ["0.5", "0.5"]},
-                "midpoint": 0.5,
-                "spread": 0.01,
-                "book": {"bids": [[0.49, 100]], "asks": [[0.51, 100]]},
-            }
-        ]
-    )
-
-    assert len(features) == 1
-    feature = features[0]
-    assert feature.market_snapshot_ts == "2026-04-20T00:00:00Z"
-    assert feature.book_received_ts == "2026-04-27T08:42:43Z"
-    assert feature.book_ts == "2026-04-27T08:42:43Z"
-
-
-def test_parse_market_features_does_not_fall_back_to_market_timestamp_for_book_receive_timestamp() -> None:
-    features = parse_market_features(
-        [
-            {
-                "snapshot_ts": "2026-04-20T00:00:00Z",
-                "market": {
-                    "id": "m-no-book-ts",
-                    "updated_at": "2026-04-20T00:00:00Z",
-                    "outcome_prices": ["0.5", "0.5"],
-                },
-                "midpoint": 0.5,
-                "spread": 0.01,
-                "book": {"bids": [[0.49, 100]], "asks": [[0.51, 100]]},
-            }
-        ]
-    )
-
-    assert len(features) == 1
-    feature = features[0]
-    assert feature.market_snapshot_ts == "2026-04-20T00:00:00Z"
-    assert feature.book_received_ts == ""
-    assert feature.book_ts == ""
-
-
 def test_parse_market_features_propagates_depth_metrics() -> None:
     features = parse_market_features(
         [

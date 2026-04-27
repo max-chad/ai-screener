@@ -1,9 +1,9 @@
 [Unit]
-Description=Run AI Screener observe-only evidence collector 30 minutes after each completed cycle
+Description=Run AI Screener observe-only evidence collector every 30 minutes
 
 [Timer]
 OnBootSec=3min
-OnUnitInactiveSec=30min
+OnUnitActiveSec=30min
 AccuracySec=1min
 RandomizedDelaySec=2min
 Unit=ai-screener-observe.service

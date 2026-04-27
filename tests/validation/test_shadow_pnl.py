@@ -90,41 +90,6 @@ def test_valid_promoted_candidate_input_creates_observed_shadow_trade() -> None:
     assert observation.blocked_reasons == ()
 
 
-@pytest.mark.parametrize(
-    ("trade_side", "expected_fill_price", "expected_fee_bps", "expected_net_edge_bps"),
-    (
-        ("buy", 0.52, 192.0, 83.0),
-        ("sell", 0.48, 208.0, 67.0),
-    ),
-)
-def test_shadow_trade_uses_executable_book_fill_and_subtracts_costs(
-    trade_side: str,
-    expected_fill_price: float,
-    expected_fee_bps: float,
-    expected_net_edge_bps: float,
-) -> None:
-    observation = build_shadow_trade_observation(
-        _input(
-            trade_side=trade_side,
-            reference_price=0.50,
-            best_bid=0.48,
-            best_ask=0.52,
-            requested_notional=100.0,
-            structural_pair_executable_edge_bps=700.0,
-            fees_bps=400.0,
-            slippage_bps=25.0,
-        )
-    )
-
-    assert observation.observation_status == "observed"
-    assert observation.entry_price == pytest.approx(expected_fill_price)
-    assert observation.simulated_fill_price == pytest.approx(expected_fill_price)
-    assert observation.fee_notional == pytest.approx(expected_fee_bps / 100.0)
-    assert observation.spread_slippage_bps == pytest.approx(425.0)
-    assert observation.executable_edge_bps == pytest.approx(700.0)
-    assert observation.net_entry_edge_bps == pytest.approx(expected_net_edge_bps)
-
-
 def test_journal_context_probability_and_book_fields_propagate_to_shadow_observation() -> None:
     entry = replace(
         _entry(
@@ -253,23 +218,6 @@ def test_missing_or_non_finite_reference_price_fails_closed(bad_price: float) ->
 
     assert observation.observation_status == "blocked"
     assert "invalid_reference_price" in observation.blocked_reasons
-    assert observation.entry_price is None
-    assert observation.simulated_fill_price is None
-    assert observation.executable_notional == pytest.approx(0.0)
-
-
-def test_low_reference_price_is_blocked_to_avoid_bps_hallucination() -> None:
-    observation = build_shadow_trade_observation(
-        _input(
-            reference_price=0.019,
-            best_bid=0.018,
-            best_ask=0.020,
-            structural_pair_executable_edge_bps=10_000.0,
-        )
-    )
-
-    assert observation.observation_status == "blocked"
-    assert "reference_price_too_low" in observation.blocked_reasons
     assert observation.entry_price is None
     assert observation.simulated_fill_price is None
     assert observation.executable_notional == pytest.approx(0.0)

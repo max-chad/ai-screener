@@ -312,34 +312,6 @@ def _extract_token_id(bundle: dict[str, Any], market: dict[str, Any]) -> str:
     return ""
 
 
-def _extract_book_received_ts(bundle: dict[str, Any], token_id: str) -> str:
-    for key in ("book_received_ts", "book_ts", "order_book_received_ts"):
-        value = str(bundle.get(key, "") or "").strip()
-        if value:
-            return value
-
-    token_data = bundle.get("token_data")
-    if not isinstance(token_data, dict):
-        return ""
-
-    if token_id:
-        entry = token_data.get(token_id)
-        if isinstance(entry, dict):
-            for key in ("book_received_ts", "book_ts", "order_book_received_ts"):
-                value = str(entry.get(key, "") or "").strip()
-                if value:
-                    return value
-
-    for entry in token_data.values():
-        if not isinstance(entry, dict):
-            continue
-        for key in ("book_received_ts", "book_ts", "order_book_received_ts"):
-            value = str(entry.get(key, "") or "").strip()
-            if value:
-                return value
-    return ""
-
-
 def _extract_catalyst_metrics(
     bundle: dict[str, Any], market: dict[str, Any], midpoint: float
 ) -> tuple[float, float]:
@@ -488,7 +460,6 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
         market_info = bundle.get("market_info") if isinstance(bundle.get("market_info"), dict) else {}
         constraints = normalize_market_constraints(market_info, bundle.get("book", {}))
         market_snapshot_ts = str(bundle.get("snapshot_ts", "") or market.get("updated_at", "") or "").strip()
-        book_received_ts = _extract_book_received_ts(bundle, snap.token_id)
         snapshot = build_rules_snapshot(
             question=question,
             rules_text=rules_text,
@@ -516,8 +487,6 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
                 neg_risk_augmented=_to_bool(market.get("neg_risk_augmented", False)),
                 rules_hash=snapshot.rules_hash,
                 market_snapshot_ts=market_snapshot_ts,
-                book_received_ts=book_received_ts,
-                book_ts=book_received_ts,
                 rules_snapshot_ts=snapshot.rules_snapshot_ts,
                 source_type=snapshot.source_type,
                 clarification_seen=snapshot.clarification_seen,

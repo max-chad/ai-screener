@@ -89,10 +89,6 @@ def _usable_token_ids(market: dict[str, Any]) -> list[str]:
     return tokens
 
 
-def _utc_now_iso() -> str:
-    return dt.datetime.now(tz=dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
 def _usable_target(limit: int) -> int:
     try:
         value = int(limit)
@@ -337,7 +333,6 @@ class PolymarketIngestor:
             book = self._safe_call(lambda: self.client.get_book(token_id), None)
             if not isinstance(book, dict):
                 continue
-            book_received_ts = _utc_now_iso()
 
             midpoint = self._safe_call(lambda: self.client.get_midpoint(token_id), 0.0)
             price = self._safe_call(lambda: self.client.get_price(token_id, side="buy"), 0.0)
@@ -345,9 +340,6 @@ class PolymarketIngestor:
 
             token_data[token_id] = {
                 "book": book,
-                "book_received_ts": book_received_ts,
-                "book_ts": book_received_ts,
-                "order_book_received_ts": book_received_ts,
                 "market_info": market_info,
                 "midpoint": float(midpoint),
                 "price": float(price),
@@ -368,8 +360,7 @@ class PolymarketIngestor:
 
         snapshot_ts = str(market.get("updated_at", "") or "").strip()
         if not snapshot_ts:
-            snapshot_ts = _utc_now_iso()
-        book_received_ts = str(first.get("book_received_ts", "") or "").strip() if first else ""
+            snapshot_ts = dt.datetime.now(tz=dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
         return {
             "market": market,
@@ -378,9 +369,6 @@ class PolymarketIngestor:
             "token_id": primary_token_id,
             "token_data": token_data,
             "book": first["book"] if first else {},
-            "book_received_ts": book_received_ts,
-            "book_ts": book_received_ts,
-            "order_book_received_ts": book_received_ts,
             "midpoint": first["midpoint"] if first else 0.0,
             "price": first["price"] if first else 0.0,
             "spread": first["spread"] if first else 0.0,

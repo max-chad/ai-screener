@@ -6,9 +6,9 @@ from src.live.polymarket_capability_probe import probe_polymarket_capabilities
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _SDK_MODULES = {
-    "py_clob_client_v2.client",
-    "py_clob_client_v2.signer",
-    "py_clob_client_v2.clob_types",
+    "py_clob_client.client",
+    "py_clob_client.signer",
+    "py_clob_client.clob_types",
 }
 
 
@@ -385,7 +385,7 @@ def test_probe_reports_current_repo_target_ready_after_legacy_runtime_retirement
 
 
 def test_probe_reports_missing_sdk_imports_without_requiring_real_sdk_install() -> None:
-    report = probe_polymarket_capabilities(REPO_ROOT, importer=_importer_for({"py_clob_client_v2.client"}))
+    report = probe_polymarket_capabilities(REPO_ROOT, importer=_importer_for({"py_clob_client.client"}))
 
     assert report.client_import_available is True
     assert report.signer_import_available is False
@@ -400,7 +400,7 @@ def test_probe_reports_missing_sdk_imports_without_requiring_real_sdk_install() 
 def test_probe_reports_target_ready_when_legacy_markers_are_absent(tmp_path: Path) -> None:
     _write_repo_fixture(
         tmp_path,
-        dependency_spec="py-clob-client-v2>=1.0.0",
+        dependency_spec="py-clob-client>=0.35",
         submitter_source=_target_submitter_source(),
     )
 
@@ -416,7 +416,7 @@ def test_probe_reports_target_ready_when_legacy_markers_are_absent(tmp_path: Pat
 def test_probe_reports_dual_ready_for_mixed_transition_state(tmp_path: Path) -> None:
     _write_repo_fixture(
         tmp_path,
-        dependency_spec="py-clob-client-v2>=1.0.0",
+        dependency_spec="py-clob-client>=0.35",
         submitter_source=_target_submitter_source(),
         legacy_transport_source=_legacy_transport_source(),
     )
@@ -482,7 +482,7 @@ def test_probe_reports_legacy_only_when_adapter_seam_is_absent(tmp_path: Path) -
 def test_probe_reports_target_compatibility_with_seeded_order_manager_but_missing_ws_watchdog(tmp_path: Path) -> None:
     _write_repo_fixture(
         tmp_path,
-        dependency_spec="py-clob-client-v2>=1.0.0",
+        dependency_spec="py-clob-client>=0.35",
         submitter_source=_target_submitter_source(),
         adapter_protocol_source=_adapter_protocol_source(),
         adapter_factory_source=_adapter_factory_source(),
@@ -532,7 +532,7 @@ def test_probe_reports_target_compatibility_with_seeded_order_manager_but_missin
 def test_probe_keeps_seeded_target_substrate_non_operational_without_ws_market_data_and_state_machine(tmp_path: Path) -> None:
     _write_repo_fixture(
         tmp_path,
-        dependency_spec="py-clob-client-v2>=1.0.0",
+        dependency_spec="py-clob-client>=0.35",
         submitter_source=_target_submitter_source(),
         adapter_protocol_source=_adapter_protocol_source(),
         adapter_factory_source=_adapter_factory_source(),
@@ -575,7 +575,7 @@ def test_probe_keeps_seeded_target_substrate_non_operational_without_ws_market_d
 def test_probe_keeps_target_ready_substrate_non_operational_without_runtime_control_plane(tmp_path: Path) -> None:
     _write_repo_fixture(
         tmp_path,
-        dependency_spec="py-clob-client-v2>=1.0.0",
+        dependency_spec="py-clob-client>=0.35",
         submitter_source=_target_submitter_source(),
         adapter_protocol_source=_adapter_protocol_source(),
         adapter_factory_source=_adapter_factory_source(),
@@ -614,7 +614,7 @@ def test_probe_keeps_target_ready_substrate_non_operational_without_runtime_acti
 ) -> None:
     _write_repo_fixture(
         tmp_path,
-        dependency_spec="py-clob-client-v2>=1.0.0",
+        dependency_spec="py-clob-client>=0.35",
         submitter_source=_target_submitter_source(),
         adapter_protocol_source=_adapter_protocol_source(),
         adapter_factory_source=_adapter_factory_source(),
@@ -649,7 +649,7 @@ def test_probe_keeps_target_ready_substrate_non_operational_without_runtime_acti
 def test_probe_reports_operationally_ready_only_when_runtime_control_plane_evidence_exists(tmp_path: Path) -> None:
     _write_repo_fixture(
         tmp_path,
-        dependency_spec="py-clob-client-v2>=1.0.0",
+        dependency_spec="py-clob-client>=0.35",
         submitter_source=_target_submitter_source(),
         adapter_protocol_source=_adapter_protocol_source(),
         adapter_factory_source=_adapter_factory_source(),

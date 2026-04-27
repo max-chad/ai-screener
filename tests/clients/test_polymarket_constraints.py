@@ -47,49 +47,6 @@ def test_normalize_market_constraints_falls_back_to_order_book_objects() -> None
     assert constraints["minimum_order_size"] == pytest.approx(1.0)
 
 
-def test_normalize_market_constraints_parses_v2_aliases_and_decimal_fee_rates() -> None:
-    constraints = normalize_market_constraints(
-        {
-            "mts": "0.001",
-            "mos": "5",
-            "fd": {"takerFeeRate": "0.04", "makerFeeRate": "0"},
-        }
-    )
-
-    assert constraints["minimum_tick_size"] == pytest.approx(0.001)
-    assert constraints["minimum_order_size"] == pytest.approx(5.0)
-    assert constraints["taker_base_fee"] == pytest.approx(400.0)
-    assert constraints["maker_base_fee"] == pytest.approx(0.0)
-
-    fee_quote = estimate_taker_fee_quote(
-        {"feeSchedule": {"takerFeeRate": "0.04"}},
-        price=0.5,
-        notional=100.0,
-    )
-
-    assert fee_quote.fee_rate_bps == pytest.approx(400.0)
-    assert fee_quote.fee_bps == pytest.approx(200.0)
-    assert fee_quote.fee_notional == pytest.approx(2.0)
-    assert fee_quote.source == "market_info"
-
-
-def test_normalize_market_constraints_parses_fd_r_as_taker_fee_only() -> None:
-    constraints = normalize_market_constraints({"fd": {"r": "0.04", "e": "fee-enabled", "to": "collateral"}})
-
-    assert constraints["taker_base_fee"] == pytest.approx(400.0)
-    assert constraints["maker_base_fee"] is None
-
-    fee_quote = estimate_taker_fee_quote(
-        {"fd": {"r": "0.04", "e": "fee-enabled", "to": "collateral"}},
-        price=0.5,
-        notional=100.0,
-    )
-
-    assert fee_quote.fee_rate_bps == pytest.approx(400.0)
-    assert fee_quote.fee_bps == pytest.approx(200.0)
-    assert fee_quote.fee_notional == pytest.approx(2.0)
-
-
 def test_tick_helpers_preserve_submitter_and_simulator_rounding_semantics() -> None:
     assert coerce_price_to_tick(0.031146, 0.001, "sell") == pytest.approx(0.032)
     assert coerce_price_to_tick(0.031146, 0.001, "buy") == pytest.approx(0.031)
@@ -123,18 +80,6 @@ def test_estimate_taker_fee_quote_uses_market_curve_before_fallback_floor() -> N
     assert fallback.source == "fallback_floor"
 
 
-def test_estimate_taker_fee_quote_preserves_existing_bps_fee_inputs() -> None:
-    quote = estimate_taker_fee_quote(
-        {"taker_base_fee": 400},
-        price=0.5,
-        notional=100.0,
-    )
-
-    assert quote.fee_rate_bps == pytest.approx(400.0)
-    assert quote.fee_bps == pytest.approx(200.0)
-    assert quote.fee_notional == pytest.approx(2.0)
-
-
 def test_is_marketable_limit_order_uses_top_of_book() -> None:
     book = {
         "bids": [{"price": "0.49", "size": "10"}],
@@ -145,3 +90,4 @@ def test_is_marketable_limit_order_uses_top_of_book() -> None:
     assert is_marketable_limit_order(0.50, "buy", book) is False
     assert is_marketable_limit_order(0.49, "sell", book) is True
     assert is_marketable_limit_order(0.50, "sell", book) is False
+

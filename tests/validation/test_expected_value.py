@@ -62,28 +62,6 @@ def test_sell_side_probability_ev_uses_price_minus_probability() -> None:
     assert diagnostic["positive_after_cost"] is True
 
 
-def test_probability_ev_normalizes_v2_fd_decimal_fee_rate() -> None:
-    from src.validation.expected_value import build_expected_value_diagnostic
-
-    diagnostic = build_expected_value_diagnostic(
-        {
-            "trade_side": "buy",
-            "reference_price": "0.50",
-            "model_probability": "0.55",
-            "fd": {"r": "0.04", "to": "collateral"},
-            "spread_bps": "0",
-        },
-        fallback_fee_bps=0.0,
-    )
-
-    assert diagnostic["fee_bps"] == 200.0
-    assert diagnostic["fee_cost_bps"] == 100.0
-    assert diagnostic["execution_cost_bps"] == 100.0
-    assert diagnostic["gross_edge_bps"] == 500.0
-    assert diagnostic["net_ev_bps"] == 400.0
-    assert diagnostic["positive_after_cost"] is True
-
-
 def test_missing_probability_is_unavailable_without_using_confidence_or_signal_strength() -> None:
     from src.validation.expected_value import build_expected_value_diagnostic
 

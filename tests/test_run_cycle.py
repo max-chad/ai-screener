@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import src.run_cycle as run_cycle_module
 from src.agents.discovery_agent import Hypothesis
 from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
@@ -21,8 +20,6 @@ from src.run_cycle import (
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
     _build_hypotheses,
-    _build_relaxed_paper_discovery_summary,
-    _build_relaxed_paper_shadow_observations,
     _candidate_evidence_key,
     _candidate_evidence_strings,
     _safe_float,
@@ -31,26 +28,6 @@ from src.run_cycle import (
     run_single_cycle,
 )
 from src.signals.scanner import ScanReport
-
-
-_FRESH_BOOK_TS = "2026-04-23T11:59:59Z"
-
-
-def _live_executable_metadata(
-    *,
-    book_ts: str = _FRESH_BOOK_TS,
-    best_bid: str = "0.49",
-    best_ask: str = "0.51",
-    tick_key: str = "minimum_tick_size",
-) -> dict[str, str]:
-    return {
-        "best_bid": best_bid,
-        "best_ask": best_ask,
-        tick_key: "0.01",
-        "book_ts": book_ts,
-        "market_snapshot_ts": "2026-04-23T11:00:00Z",
-        "rules_snapshot_ts": "2026-04-23T11:00:00Z",
-    }
 
 
 def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() -> None:
@@ -73,59 +50,6 @@ def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
     assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
     assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
-
-
-@pytest.mark.parametrize(
-    ("result", "expected"),
-    (
-        (ExecutionResult(submitted=True, status="submitted", reasons=()), True),
-        (ExecutionResult(submitted=True, status="submitted", reasons=("reconcile_error",)), True),
-        (ExecutionResult(submitted=False, status="error", reasons=("submit_error",)), True),
-        (ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_forced",)), False),
-        (ExecutionResult(submitted=False, status="blocked", reasons=("runtime_heartbeat_unknown",)), False),
-        (ExecutionResult(submitted=False, status="blocked", reasons=("limit_price_unavailable",)), False),
-        (ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",)), False),
-        (ExecutionResult(submitted=False, status="paper_mode", reasons=("paper_mode",)), False),
-    ),
-)
-def test_real_submit_accounting_consumes_only_exchange_ambiguous_results(
-    result: ExecutionResult,
-    expected: bool,
-) -> None:
-    assert run_cycle_module._real_submit_accounting_consumed(result) is expected
-
-
-def _decision_entry_for_relaxed_paper(
-    *,
-    hypothesis_id: str,
-    family: str,
-    market_id: str,
-    token_id: str,
-    trade_side: str = "buy",
-    decision: str = "reject",
-    reference_price: float = 0.52,
-    best_bid: float = 0.51,
-    best_ask: float = 0.53,
-) -> DecisionJournalEntry:
-    return DecisionJournalEntry(
-        cycle_id=77,
-        hypothesis_id=hypothesis_id,
-        market_id=market_id,
-        decision=decision,
-        decision_reason="forecast gated",
-        validation_score=0.55,
-        adjusted_score=0.35,
-        regime_state="ok",
-        live_allowed=False,
-        family=family,
-        token_id=token_id,
-        trade_side=trade_side,
-        reference_price=reference_price,
-        best_bid=best_bid,
-        best_ask=best_ask,
-        decision_ts=1_800_000_000.0,
-    )
-
 
 
 def test_forecast_gate_relaxation_summary_is_compare_only_and_counts_relaxed_ladders() -> None:
@@ -194,179 +118,6 @@ def test_forecast_gate_relaxation_summary_is_compare_only_and_counts_relaxed_lad
     ]
 
 
-def test_relaxed_paper_discovery_selects_score_only_candidates_for_shadow_learning() -> None:
-    journal_entries = [
-        _decision_entry_for_relaxed_paper(
-            hypothesis_id="h-relaxed",
-            family="spread_dislocation_mean_reversion",
-            market_id="m-relaxed",
-            token_id="tok-relaxed",
-            decision="reject",
-        ),
-        _decision_entry_for_relaxed_paper(
-            hypothesis_id="h-strict",
-            family="spread_dislocation_mean_reversion",
-            market_id="m-strict",
-            token_id="tok-strict",
-            decision="monitor",
-        ),
-        _decision_entry_for_relaxed_paper(
-            hypothesis_id="h-hard",
-            family="spread_dislocation_mean_reversion",
-            market_id="m-hard",
-            token_id="tok-hard",
-            decision="reject",
-        ),
-        _decision_entry_for_relaxed_paper(
-            hypothesis_id="h-tiny-price",
-            family="spread_dislocation_mean_reversion",
-            market_id="m-tiny-price",
-            token_id="tok-tiny-price",
-            decision="reject",
-            reference_price=0.01,
-            best_ask=0.01,
-        ),
-    ]
-    candidate_evidence = [
-        {
-            "candidate_key": _candidate_evidence_key(
-                family="spread_dislocation_mean_reversion",
-                market_id="m-relaxed",
-                token_id="tok-relaxed",
-                trade_side="buy",
-                hypothesis_id="h-relaxed",
-            ),
-            "hypothesis_id": "h-relaxed",
-            "family": "spread_dislocation_mean_reversion",
-            "base_validation_score": 0.67,
-            "semantic_penalty": 0.02,
-            "validation_score": 0.43,
-            "adjusted_validation_score": 0.301,
-            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
-        },
-        {
-            "candidate_key": _candidate_evidence_key(
-                family="spread_dislocation_mean_reversion",
-                market_id="m-strict",
-                token_id="tok-strict",
-                trade_side="buy",
-                hypothesis_id="h-strict",
-            ),
-            "hypothesis_id": "h-strict",
-            "family": "spread_dislocation_mean_reversion",
-            "base_validation_score": 0.9,
-            "semantic_penalty": 0.0,
-            "validation_score": 0.81,
-            "adjusted_validation_score": 0.81,
-            "promotion_block_reasons": [],
-        },
-        {
-            "candidate_key": _candidate_evidence_key(
-                family="spread_dislocation_mean_reversion",
-                market_id="m-hard",
-                token_id="tok-hard",
-                trade_side="buy",
-                hypothesis_id="h-hard",
-            ),
-            "hypothesis_id": "h-hard",
-            "family": "spread_dislocation_mean_reversion",
-            "base_validation_score": 0.95,
-            "semantic_penalty": 0.0,
-            "validation_score": 0.9,
-            "adjusted_validation_score": 0.9,
-            "promotion_block_reasons": ["semantic_ambiguity_blocked"],
-        },
-        {
-            "candidate_key": _candidate_evidence_key(
-                family="spread_dislocation_mean_reversion",
-                market_id="m-tiny-price",
-                token_id="tok-tiny-price",
-                trade_side="buy",
-                hypothesis_id="h-tiny-price",
-            ),
-            "hypothesis_id": "h-tiny-price",
-            "family": "spread_dislocation_mean_reversion",
-            "base_validation_score": 0.91,
-            "semantic_penalty": 0.0,
-            "validation_score": 0.91,
-            "adjusted_validation_score": 0.91,
-            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
-        },
-    ]
-
-    summary = _build_relaxed_paper_discovery_summary(
-        candidate_evidence,
-        journal_entries,
-        enabled=True,
-        score_threshold=0.60,
-        max_observations=10,
-    )
-
-    assert summary["relaxed_paper_discovery_enabled"] is True
-    assert summary["relaxed_paper_discovery_paper_only"] is True
-    assert summary["relaxed_paper_discovery_not_for_live"] is True
-    assert summary["relaxed_paper_discovery_score_threshold"] == 0.6
-    assert summary["relaxed_paper_discovery_score_threshold_candidate_count"] == 4
-    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 2
-    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 1
-    assert summary["relaxed_paper_discovery_hard_blocked_count"] == 1
-    assert summary["relaxed_paper_discovery_invalid_candidate_count"] == 1
-    assert summary["relaxed_paper_discovery_invalid_reason_counts"] == {
-        "non_executable_reference_price": 1
-    }
-    assert summary["relaxed_paper_discovery_selected_decision_counts"] == {"monitor": 1, "reject": 1}
-    assert summary["relaxed_paper_discovery_incremental_candidate_keys"] == [
-        candidate_evidence[0]["candidate_key"]
-    ]
-    assert summary["relaxed_paper_discovery_top_candidates"][0]["hypothesis_id"] == "h-strict"
-    assert summary["relaxed_paper_discovery_top_candidates"][1]["hypothesis_id"] == "h-relaxed"
-
-
-def test_relaxed_paper_shadow_observations_are_tagged_and_do_not_reuse_strict_case_id() -> None:
-    journal_entry = _decision_entry_for_relaxed_paper(
-        hypothesis_id="h-relaxed",
-        family="spread_dislocation_mean_reversion",
-        market_id="m-relaxed",
-        token_id="tok-relaxed",
-        decision="reject",
-    )
-    candidate_key = _candidate_evidence_key(
-        family="spread_dislocation_mean_reversion",
-        market_id="m-relaxed",
-        token_id="tok-relaxed",
-        trade_side="buy",
-        hypothesis_id="h-relaxed",
-    )
-
-    observations = _build_relaxed_paper_shadow_observations(
-        [candidate_key],
-        [journal_entry],
-        default_requested_notional=1.0,
-    )
-
-    assert len(observations) == 1
-    observation = observations[0]
-    assert observation.observation_status == "observed"
-    assert observation.case_id.startswith("relaxed-paper-v1|")
-    assert observation.candidate_key.startswith("relaxed-paper-v1|")
-    assert observation.candidate_key.endswith(candidate_key)
-    assert observation.entry_price == 0.53
-
-
-def test_relaxed_paper_discovery_is_disabled_by_default() -> None:
-    summary = _build_relaxed_paper_discovery_summary(
-        [],
-        [],
-        enabled=False,
-        score_threshold=0.60,
-        max_observations=10,
-    )
-
-    assert summary["relaxed_paper_discovery_enabled"] is False
-    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 0
-    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 0
-
-
 def test_build_hypotheses_propagates_token_id_from_scan_rows() -> None:
     rows = [
         {
@@ -422,33 +173,6 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["clarification_seen"] == "true"
     assert built[0].metadata["revised_data_sensitive"] == "false"
     assert built[0].metadata["late_resolution_source_exposure"] == "true"
-
-
-def test_build_hypotheses_propagates_clob_book_timestamp_and_v2_tick_aliases() -> None:
-    rows = [
-        {
-            "id": "h1",
-            "family": "oracle_lag_update_lag",
-            "market_id": "m-safe",
-            "token_id": "tok-yes",
-            "trade_side": "buy",
-            "reference_price": 0.5,
-            "best_bid": 0.49,
-            "best_ask": 0.51,
-            "mts": "0.01",
-            "book_received_ts": "2026-04-23T11:59:59Z",
-            "market_snapshot_ts": "2026-04-23T11:00:00Z",
-            "rule": [],
-        }
-    ]
-
-    built = _build_hypotheses(rows)
-
-    assert built[0].metadata["book_ts"] == "2026-04-23T11:59:59Z"
-    assert built[0].metadata["market_snapshot_ts"] == "2026-04-23T11:00:00Z"
-    assert built[0].metadata["minimum_tick_size"] == "0.01"
-    assert built[0].metadata["best_bid"] == "0.49"
-    assert built[0].metadata["best_ask"] == "0.51"
 
 
 def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnostics() -> None:
@@ -2728,7 +2452,7 @@ def test_run_single_cycle_real_submit_fails_closed_when_freshness_timestamp_is_m
     assert summary["execution_reason_counts"].get("freshness_timestamp_missing", 0) == 1
 
 
-def test_run_single_cycle_real_submit_uses_book_timestamp_for_freshness_gate(tmp_path, monkeypatch) -> None:
+def test_run_single_cycle_real_submit_uses_market_snapshot_timestamp_for_freshness_gate(tmp_path, monkeypatch) -> None:
     captured_requests = []
     captured_configs = []
     captured_runtime_control_planes = []
@@ -2751,7 +2475,8 @@ def test_run_single_cycle_real_submit_uses_book_timestamp_for_freshness_gate(tmp
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(tick_key="mts"),
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-20T11:59:00Z",
                 },
             ),
         )
@@ -2782,254 +2507,11 @@ def test_run_single_cycle_real_submit_uses_book_timestamp_for_freshness_gate(tmp
     summary = run_single_cycle(config)
 
     assert [request.client_order_id for request in captured_requests] == ["45:h1:0"]
-    assert [request.limit_price for request in captured_requests] == [pytest.approx(0.52)]
     assert [config.require_runtime_control_plane_readiness for config in captured_configs] == [False]
     assert captured_runtime_control_planes == [None]
     assert summary["executions_submitted"] == 1
     assert summary["execution_reason_counts"].get("freshness_timestamp_missing", 0) == 0
     assert summary["execution_reason_counts"].get("freshness_timestamp_stale", 0) == 0
-
-
-@pytest.mark.parametrize(
-    ("trade_side", "expected_limit_price"),
-    (
-        ("buy", 0.52),
-        ("sell", 0.48),
-    ),
-)
-def test_run_single_cycle_real_submit_passes_adverse_tick_limit_from_executable_book(
-    tmp_path,
-    monkeypatch,
-    trade_side: str,
-    expected_limit_price: float,
-) -> None:
-    captured_requests = []
-
-    def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
-
-    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
-        return (
-            Hypothesis(
-                hypothesis_id="h1",
-                title="t",
-                rationale="r",
-                confidence=0.9,
-                metadata={
-                    "market_id": "m-safe",
-                    "token_id": "tok-1",
-                    "order_notional": "2",
-                    "trade_side": trade_side,
-                    "family": "oracle_lag_update_lag",
-                    "reference_price": "0.5",
-                    "signal_strength": "0.8",
-                    **_live_executable_metadata(tick_key="mts"),
-                },
-            ),
-        )
-
-    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
-        captured_requests.append(request)
-        return ExecutionResult(submitted=True, status="submitted", reasons=())
-
-    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
-    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
-    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
-    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
-
-    config = CycleRunnerConfig(
-        storage_dir=tmp_path / "storage",
-        artifacts_dir=tmp_path / "artifacts",
-        cycle_id=45,
-        enable_live=True,
-        kill_switch=False,
-        allowed_markets=("m-safe",),
-        execution_mode="live_canary",
-        executor_dry_run=False,
-        resting_order_lifecycle_ready=True,
-    )
-
-    summary = run_single_cycle(config)
-
-    assert [request.limit_price for request in captured_requests] == [pytest.approx(expected_limit_price)]
-    assert summary["executions_submitted"] == 1
-
-
-def test_run_single_cycle_real_submit_blocks_before_execute_when_limit_price_unavailable(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    captured_requests = []
-
-    def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
-
-    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
-        return (
-            Hypothesis(
-                hypothesis_id="h1",
-                title="t",
-                rationale="r",
-                confidence=0.9,
-                metadata={
-                    "market_id": "m-safe",
-                    "token_id": "tok-1",
-                    "order_notional": "2",
-                    "trade_side": "buy",
-                    "family": "oracle_lag_update_lag",
-                    "reference_price": "0.5",
-                    "signal_strength": "0.8",
-                    **_live_executable_metadata(best_ask=""),
-                },
-            ),
-        )
-
-    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
-        captured_requests.append(request)
-        return ExecutionResult(submitted=True, status="submitted", reasons=())
-
-    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
-    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
-    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
-    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
-
-    config = CycleRunnerConfig(
-        storage_dir=tmp_path / "storage",
-        artifacts_dir=tmp_path / "artifacts",
-        cycle_id=45,
-        enable_live=True,
-        kill_switch=False,
-        allowed_markets=("m-safe",),
-        execution_mode="live_canary",
-        executor_dry_run=False,
-        resting_order_lifecycle_ready=True,
-    )
-
-    summary = run_single_cycle(config)
-
-    assert captured_requests == []
-    assert summary["executions_submitted"] == 0
-    assert summary["executions_blocked"] == 1
-    assert summary["execution_reason_counts"].get("limit_price_unavailable", 0) == 1
-
-
-def test_run_single_cycle_real_submit_blocks_when_book_timestamp_is_missing_even_if_gamma_is_fresh(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    captured_requests = []
-
-    def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
-
-    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
-        return (
-            Hypothesis(
-                hypothesis_id="h1",
-                title="t",
-                rationale="r",
-                confidence=0.9,
-                metadata={
-                    "market_id": "m-safe",
-                    "token_id": "tok-1",
-                    "order_notional": "2",
-                    "trade_side": "buy",
-                    "family": "oracle_lag_update_lag",
-                    "reference_price": "0.5",
-                    "signal_strength": "0.8",
-                    "best_ask": "0.51",
-                    "minimum_tick_size": "0.01",
-                    "market_snapshot_ts": "2026-04-23T11:59:59Z",
-                },
-            ),
-        )
-
-    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
-        captured_requests.append(request)
-        return ExecutionResult(submitted=True, status="submitted", reasons=())
-
-    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
-    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
-    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
-    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
-
-    config = CycleRunnerConfig(
-        storage_dir=tmp_path / "storage",
-        artifacts_dir=tmp_path / "artifacts",
-        cycle_id=45,
-        enable_live=True,
-        kill_switch=False,
-        allowed_markets=("m-safe",),
-        execution_mode="live_canary",
-        executor_dry_run=False,
-        resting_order_lifecycle_ready=True,
-    )
-
-    summary = run_single_cycle(config)
-
-    assert captured_requests == []
-    assert summary["executions_blocked"] == 1
-    assert summary["execution_reason_counts"].get("freshness_timestamp_missing", 0) == 1
-
-
-def test_run_single_cycle_real_submit_blocks_when_book_timestamp_exceeds_microstructure_age(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    captured_requests = []
-
-    def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
-
-    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
-        return (
-            Hypothesis(
-                hypothesis_id="h1",
-                title="t",
-                rationale="r",
-                confidence=0.9,
-                metadata={
-                    "market_id": "m-safe",
-                    "token_id": "tok-1",
-                    "order_notional": "2",
-                    "trade_side": "buy",
-                    "family": "oracle_lag_update_lag",
-                    "reference_price": "0.5",
-                    "signal_strength": "0.8",
-                    **_live_executable_metadata(
-                        book_ts="2026-04-23T11:59:56Z",
-                    ),
-                    "market_snapshot_ts": "2026-04-23T11:59:59Z",
-                },
-            ),
-        )
-
-    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
-        captured_requests.append(request)
-        return ExecutionResult(submitted=True, status="submitted", reasons=())
-
-    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
-    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
-    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
-    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
-
-    config = CycleRunnerConfig(
-        storage_dir=tmp_path / "storage",
-        artifacts_dir=tmp_path / "artifacts",
-        cycle_id=45,
-        enable_live=True,
-        kill_switch=False,
-        allowed_markets=("m-safe",),
-        execution_mode="live_canary",
-        executor_dry_run=False,
-        resting_order_lifecycle_ready=True,
-    )
-
-    summary = run_single_cycle(config)
-
-    assert captured_requests == []
-    assert summary["executions_blocked"] == 1
-    assert summary["execution_reason_counts"].get("stale_data", 0) == 1
 
 
 def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) -> None:
@@ -3051,7 +2533,8 @@ def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) ->
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
         )
@@ -3105,7 +2588,8 @@ def test_run_single_cycle_real_submit_blocks_duplicate_requests_within_cycle(tmp
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
             Hypothesis(
@@ -3121,7 +2605,8 @@ def test_run_single_cycle_real_submit_blocks_duplicate_requests_within_cycle(tmp
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
         )
@@ -3185,7 +2670,8 @@ def test_run_single_cycle_real_submit_does_not_poison_duplicate_key_when_live_ch
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(book_ts="2026-04-23T11:59:56Z"),
+                    "market_snapshot_ts": "2026-04-23T11:00:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:00:00Z",
                 },
             ),
             Hypothesis(
@@ -3201,7 +2687,8 @@ def test_run_single_cycle_real_submit_does_not_poison_duplicate_key_when_live_ch
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
         )
@@ -3264,7 +2751,8 @@ def test_run_single_cycle_real_submit_blocks_market_and_family_exposure_breaches
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
             Hypothesis(
@@ -3280,7 +2768,8 @@ def test_run_single_cycle_real_submit_blocks_market_and_family_exposure_breaches
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
                 },
             ),
         )
@@ -3911,7 +3400,6 @@ def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, mon
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
                 },
             ),
             Hypothesis(
@@ -3927,7 +3415,6 @@ def test_run_single_cycle_enforces_submit_cap_and_reason_breakdown(tmp_path, mon
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
                 },
             ),
         )
@@ -4000,7 +3487,6 @@ def test_run_single_cycle_enforces_notional_cap(tmp_path, monkeypatch) -> None:
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
                 },
             ),
             Hypothesis(
@@ -4016,7 +3502,6 @@ def test_run_single_cycle_enforces_notional_cap(tmp_path, monkeypatch) -> None:
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
                 },
             ),
         )
@@ -4082,7 +3567,6 @@ def test_run_single_cycle_forwards_live_executor_credentials(tmp_path, monkeypat
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
                 },
             ),
         )
@@ -4155,7 +3639,6 @@ def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monke
                     "family": "oracle_lag_update_lag",
                     "reference_price": "0.5",
                     "signal_strength": "0.8",
-                    **_live_executable_metadata(),
                 },
             ),
         )
@@ -4203,76 +3686,6 @@ def test_run_single_cycle_forwards_target_adapter_runtime_opt_in(tmp_path, monke
     assert captured_runtime_control_planes[0] is not None
     assert captured_runtime_control_planes[0].max_active_notional == 3.25
     assert captured_runtime_control_planes[0].max_active_market_notional == 2.75
-
-
-def test_run_single_cycle_reports_runtime_readiness_blockers_without_submit_accounting(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    def _fake_scan(self, limit: int = 50) -> list[dict]:
-        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
-
-    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
-        return (
-            Hypothesis(
-                hypothesis_id="h1",
-                title="t",
-                rationale="r",
-                confidence=0.9,
-                metadata={
-                    "market_id": "m-safe",
-                    "token_id": "tok-1",
-                    "order_notional": "1",
-                    "trade_side": "buy",
-                    "family": "oracle_lag_update_lag",
-                    "reference_price": "0.5",
-                    "signal_strength": "0.8",
-                    **_live_executable_metadata(),
-                },
-            ),
-        )
-
-    def _fake_allocate(*args, **kwargs):
-        return {"h1": 1.0}
-
-    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
-    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
-    monkeypatch.setattr("src.run_cycle.allocate_notional_by_risk", _fake_allocate)
-    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
-
-    config = CycleRunnerConfig(
-        storage_dir=tmp_path / "storage",
-        artifacts_dir=tmp_path / "artifacts",
-        cycle_id=53,
-        enable_live=True,
-        kill_switch=False,
-        allowed_markets=("m-safe",),
-        execution_mode="live_canary",
-        executor_dry_run=False,
-        resting_order_lifecycle_ready=True,
-        polymarket_adapter_kind="target",
-        enable_target_adapter_runtime=True,
-        executor_max_live_submits_per_cycle=1,
-        executor_max_live_notional_per_cycle=1.0,
-    )
-
-    summary = run_single_cycle(config)
-
-    assert summary["runtime_control_plane_required"] is True
-    assert summary["runtime_control_plane_ready"] is False
-    assert summary["runtime_control_plane_readiness_blockers"] == ["runtime_heartbeat_unknown"]
-    assert summary["runtime_control_plane_readiness_blocker_counts"] == {"runtime_heartbeat_unknown": 1}
-    assert summary["executions_submitted"] == 0
-    assert summary["executions_blocked"] == 1
-    assert summary["live_submit_attempts_in_cycle"] == 0
-    assert summary["live_submit_notional_attempted"] == 0.0
-    assert summary["execution_reason_counts"].get("runtime_heartbeat_unknown", 0) == 1
-
-    payload = json.loads((config.artifacts_dir / "cycle-53.json").read_text(encoding="utf-8"))
-    assert payload["runtime_control_plane_required"] is True
-    assert payload["runtime_control_plane_readiness_blockers"] == ["runtime_heartbeat_unknown"]
-    assert payload["live_submit_attempts_in_cycle"] == 0
-    assert payload["live_submit_notional_attempted"] == 0.0
 
 
 def test_run_single_cycle_wires_auto_calibration_and_runtime_metrics(tmp_path, monkeypatch) -> None:
@@ -4414,36 +3827,6 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
     overridden = apply_cli_overrides(base, args)
 
     assert overridden.max_order_notional == 2.5
-
-
-def test_apply_cli_overrides_preserves_relaxed_paper_discovery_env_config(tmp_path) -> None:
-    base = CycleRunnerConfig(
-        storage_dir=tmp_path / "storage",
-        artifacts_dir=tmp_path / "artifacts",
-        relaxed_paper_discovery_enabled=True,
-        relaxed_paper_discovery_score_threshold=0.61,
-        relaxed_paper_discovery_max_observations=500,
-    )
-    args = argparse.Namespace(
-        storage_dir=None,
-        artifacts_dir=None,
-        market_limit=None,
-        discovery_limit=None,
-        book_probe_limit=None,
-        cycle_id=None,
-        live_enabled=False,
-        disable_kill_switch=False,
-        max_order_notional=None,
-        allowed_markets=None,
-        execution_mode=None,
-        executor_no_dry_run=False,
-    )
-
-    overridden = apply_cli_overrides(base, args)
-
-    assert overridden.relaxed_paper_discovery_enabled is True
-    assert overridden.relaxed_paper_discovery_score_threshold == 0.61
-    assert overridden.relaxed_paper_discovery_max_observations == 500
 
 
 def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:

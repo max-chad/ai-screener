@@ -23,8 +23,6 @@ class HypothesisRule:
     end_date: str
     rules_hash: str
     market_snapshot_ts: str
-    book_received_ts: str
-    book_ts: str
     rules_snapshot_ts: str
     source_type: str
     clarification_seen: bool
@@ -187,8 +185,6 @@ def _append_rule(
             end_date=feature.end_date,
             rules_hash=feature.rules_hash,
             market_snapshot_ts=feature.market_snapshot_ts,
-            book_received_ts=feature.book_received_ts or feature.book_ts,
-            book_ts=feature.book_ts or feature.book_received_ts,
             rules_snapshot_ts=feature.rules_snapshot_ts,
             source_type=feature.source_type,
             clarification_seen=feature.clarification_seen,
@@ -383,8 +379,6 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "end_date": h.end_date,
             "rules_hash": h.rules_hash,
             "market_snapshot_ts": h.market_snapshot_ts,
-            "book_received_ts": h.book_received_ts,
-            "book_ts": h.book_ts or h.book_received_ts,
             "rules_snapshot_ts": h.rules_snapshot_ts,
             "source_type": h.source_type,
             "clarification_seen": h.clarification_seen,
