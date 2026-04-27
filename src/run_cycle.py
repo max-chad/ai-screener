@@ -1222,6 +1222,8 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "discovery_gamma_event_offsets": _coerce_offset_list(
             getattr(scan_report, "discovery_gamma_event_offsets", ())
         ),
+        "collection_mode": str(getattr(scan_report, "collection_mode", "") or "").strip(),
+        "endpoint_call_counts": _coerce_count_mapping(getattr(scan_report, "endpoint_call_counts", {})),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
     }

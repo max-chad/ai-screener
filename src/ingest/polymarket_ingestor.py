@@ -65,6 +65,8 @@ class IngestReport:
     discovery_gamma_events_pages_fetched: int = 0
     discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
     discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
+    collection_mode: str = ""
+    endpoint_call_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -197,6 +199,53 @@ def _cheap_probe_rank_key(market: dict[str, Any]) -> tuple[float, str]:
     return (-_safe_float(market.get("volume"), 0.0), _market_key(market))
 
 
+def _book_level_price(raw: Any) -> float:
+    if isinstance(raw, dict):
+        return _safe_float(raw.get("price", raw.get("px", 0.0)), 0.0)
+    if isinstance(raw, (list, tuple)) and raw:
+        return _safe_float(raw[0], 0.0)
+    return 0.0
+
+
+def _best_book_price(levels: Any, *, side: str) -> float:
+    if not isinstance(levels, list):
+        return 0.0
+    prices = [price for price in (_book_level_price(level) for level in levels) if price > 0.0]
+    if not prices:
+        return 0.0
+    return max(prices) if side == "bid" else min(prices)
+
+
+def _derive_book_prices(book: dict[str, Any]) -> tuple[float, float, float]:
+    best_bid = _best_book_price(book.get("bids", []), side="bid")
+    best_ask = _best_book_price(book.get("asks", []), side="ask")
+    if best_bid > 0.0 and best_ask > 0.0:
+        midpoint = (best_bid + best_ask) / 2.0
+        return midpoint, best_ask, max(0.0, best_ask - best_bid)
+    if best_ask > 0.0:
+        return best_ask, best_ask, 0.0
+    if best_bid > 0.0:
+        return best_bid, best_bid, 0.0
+    return 0.0, 0.0, 0.0
+
+
+def _positive_count_mapping(raw: Counter[str] | dict[str, int] | None) -> dict[str, int]:
+    if raw is None:
+        return {}
+    counts: dict[str, int] = {}
+    for key, value in raw.items():
+        normalized_key = str(key).strip()
+        if not normalized_key:
+            continue
+        try:
+            normalized_value = int(value)
+        except (TypeError, ValueError):
+            continue
+        if normalized_value > 0:
+            counts[normalized_key] = normalized_value
+    return {key: counts[key] for key in sorted(counts)}
+
+
 @dataclass(slots=True)
 class PolymarketIngestor:
     client: PolymarketClient
@@ -310,43 +359,18 @@ class PolymarketIngestor:
             **_gamma_telemetry_from_state(gamma_pagination),
         )
 
-    def collect_market_bundle(self, market: dict[str, Any]) -> dict[str, Any]:
-        raw_tokens = market.get("clob_token_ids", [])
-        tokens: list[str] = []
-        for raw in raw_tokens if isinstance(raw_tokens, list) else []:
-            token_id = str(raw).strip()
-            if token_id and token_id not in tokens:
-                tokens.append(token_id)
+    def _record_endpoint_call(self, endpoint_call_counts: Counter[str] | None, endpoint: str) -> None:
+        if endpoint_call_counts is not None:
+            endpoint_call_counts[endpoint] += 1
 
-        condition_id = str(market.get("condition_id", ""))
-        trades = self._safe_call(lambda: self.client.get_trades(condition_id, limit=50), []) if condition_id else []
-        market_info = (
-            self._safe_call(lambda: self.client.get_clob_market_info(condition_id), {})
-            if condition_id
-            else {}
-        )
-        if not isinstance(market_info, dict):
-            market_info = {}
-
-        token_data: dict[str, dict[str, Any]] = {}
-        for token_id in tokens:
-            book = self._safe_call(lambda: self.client.get_book(token_id), None)
-            if not isinstance(book, dict):
-                continue
-
-            midpoint = self._safe_call(lambda: self.client.get_midpoint(token_id), 0.0)
-            price = self._safe_call(lambda: self.client.get_price(token_id, side="buy"), 0.0)
-            spread = self._safe_call(lambda: self.client.get_spread(token_id), 0.0)
-
-            token_data[token_id] = {
-                "book": book,
-                "market_info": market_info,
-                "midpoint": float(midpoint),
-                "price": float(price),
-                "spread": float(spread),
-                "trades": trades if isinstance(trades, list) else [],
-            }
-
+    def _market_bundle_from_token_data(
+        self,
+        *,
+        market: dict[str, Any],
+        tokens: list[str],
+        token_data: dict[str, dict[str, Any]],
+        market_info: dict[str, Any],
+    ) -> dict[str, Any]:
         primary_token_id = ""
         first = None
         if tokens:
@@ -375,6 +399,124 @@ class PolymarketIngestor:
             "trades": first["trades"] if first else [],
         }
 
+    def _collect_market_bundle_full(
+        self,
+        market: dict[str, Any],
+        *,
+        endpoint_call_counts: Counter[str] | None = None,
+    ) -> dict[str, Any]:
+        raw_tokens = market.get("clob_token_ids", [])
+        tokens: list[str] = []
+        for raw in raw_tokens if isinstance(raw_tokens, list) else []:
+            token_id = str(raw).strip()
+            if token_id and token_id not in tokens:
+                tokens.append(token_id)
+
+        condition_id = str(market.get("condition_id", ""))
+        trades = []
+        if condition_id:
+            self._record_endpoint_call(endpoint_call_counts, "get_trades")
+            trades = self._safe_call(lambda: self.client.get_trades(condition_id, limit=50), [])
+        market_info = {}
+        if condition_id:
+            self._record_endpoint_call(endpoint_call_counts, "get_clob_market_info")
+            market_info = self._safe_call(lambda: self.client.get_clob_market_info(condition_id), {})
+        if not isinstance(market_info, dict):
+            market_info = {}
+
+        token_data: dict[str, dict[str, Any]] = {}
+        for token_id in tokens:
+            self._record_endpoint_call(endpoint_call_counts, "get_book")
+            book = self._safe_call(lambda: self.client.get_book(token_id), None)
+            if not isinstance(book, dict):
+                continue
+
+            self._record_endpoint_call(endpoint_call_counts, "get_midpoint")
+            midpoint = self._safe_call(lambda: self.client.get_midpoint(token_id), 0.0)
+            self._record_endpoint_call(endpoint_call_counts, "get_price")
+            price = self._safe_call(lambda: self.client.get_price(token_id, side="buy"), 0.0)
+            self._record_endpoint_call(endpoint_call_counts, "get_spread")
+            spread = self._safe_call(lambda: self.client.get_spread(token_id), 0.0)
+
+            token_data[token_id] = {
+                "book": book,
+                "market_info": market_info,
+                "midpoint": float(midpoint),
+                "price": float(price),
+                "spread": float(spread),
+                "trades": trades if isinstance(trades, list) else [],
+            }
+
+        return self._market_bundle_from_token_data(
+            market=market,
+            tokens=tokens,
+            token_data=token_data,
+            market_info=market_info,
+        )
+
+    def _collect_market_bundle_book_only(
+        self,
+        market: dict[str, Any],
+        *,
+        endpoint_call_counts: Counter[str] | None = None,
+    ) -> dict[str, Any]:
+        raw_tokens = market.get("clob_token_ids", [])
+        tokens: list[str] = []
+        for raw in raw_tokens if isinstance(raw_tokens, list) else []:
+            token_id = str(raw).strip()
+            if token_id and token_id not in tokens:
+                tokens.append(token_id)
+
+        token_data: dict[str, dict[str, Any]] = {}
+        for token_id in tokens:
+            self._record_endpoint_call(endpoint_call_counts, "get_book")
+            book = self._safe_call(lambda: self.client.get_book(token_id), None)
+            if not isinstance(book, dict):
+                continue
+            midpoint, price, spread = _derive_book_prices(book)
+            token_data[token_id] = {
+                "book": book,
+                "market_info": {},
+                "midpoint": midpoint,
+                "price": price,
+                "spread": spread,
+                "trades": [],
+            }
+
+        return self._market_bundle_from_token_data(
+            market=market,
+            tokens=tokens,
+            token_data=token_data,
+            market_info={},
+        )
+
+    def collect_market_bundle(self, market: dict[str, Any]) -> dict[str, Any]:
+        return self._collect_market_bundle_full(market)
+
+    def _collection_mode_for_ingest(self, *, wide_mode: bool) -> str:
+        if type(self).collect_market_bundle is not PolymarketIngestor.collect_market_bundle:
+            return "custom"
+        return "book_only" if wide_mode else "full"
+
+    def _collect_bundle_for_ingest(
+        self,
+        market: dict[str, Any],
+        *,
+        wide_mode: bool,
+        endpoint_call_counts: Counter[str],
+    ) -> dict[str, Any]:
+        if type(self).collect_market_bundle is not PolymarketIngestor.collect_market_bundle:
+            return self.collect_market_bundle(market)
+        if wide_mode:
+            return self._collect_market_bundle_book_only(
+                market,
+                endpoint_call_counts=endpoint_call_counts,
+            )
+        return self._collect_market_bundle_full(
+            market,
+            endpoint_call_counts=endpoint_call_counts,
+        )
+
     def ingest(self, limit: int = 50) -> list[dict[str, Any]]:
         return self.ingest_with_report(limit=limit).bundles
 
@@ -401,6 +543,8 @@ class PolymarketIngestor:
         source_budget = _source_candidate_budget(target)
         candidate_budget = source_budget * 2
         gamma_pagination = _new_gamma_pagination_state(source_budget)
+        endpoint_call_counts: Counter[str] = Counter()
+        collection_mode = self._collection_mode_for_ingest(wide_mode=False)
         if target <= 0:
             return IngestReport(
                 bundles=[],
@@ -412,6 +556,8 @@ class PolymarketIngestor:
                 source_by_market_id={},
                 discovery_usable_bundle_target=target,
                 discovery_candidate_budget=0,
+                collection_mode=collection_mode,
+                endpoint_call_counts={},
                 **_gamma_telemetry_from_state(gamma_pagination),
             )
 
@@ -455,7 +601,11 @@ class PolymarketIngestor:
 
             book_probe_attempts += 1
             try:
-                bundle = self.collect_market_bundle(market)
+                bundle = self._collect_bundle_for_ingest(
+                    market,
+                    wide_mode=False,
+                    endpoint_call_counts=endpoint_call_counts,
+                )
             except Exception:
                 drop_reason_counts["bundle_collection_error"] += 1
                 return True
@@ -516,6 +666,8 @@ class PolymarketIngestor:
             source_by_market_id=source_by_market_id,
             events_called=events_called,
             gamma_telemetry=_gamma_telemetry_from_state(gamma_pagination),
+            collection_mode=collection_mode,
+            endpoint_call_counts=endpoint_call_counts,
         )
 
     def _ingest_wide_target(
@@ -531,6 +683,8 @@ class PolymarketIngestor:
             discovery_budget = _source_candidate_budget(target)
         book_probe_budget = _usable_target(book_probe_limit if book_probe_limit is not None else target)
         gamma_pagination = _new_gamma_pagination_state(discovery_budget)
+        endpoint_call_counts: Counter[str] = Counter()
+        collection_mode = self._collection_mode_for_ingest(wide_mode=True)
         if target <= 0:
             return IngestReport(
                 bundles=[],
@@ -544,6 +698,8 @@ class PolymarketIngestor:
                 discovery_candidate_budget=discovery_budget,
                 discovery_wide_mode_enabled=True,
                 discovery_book_probe_budget=book_probe_budget,
+                collection_mode=collection_mode,
+                endpoint_call_counts={},
                 **_gamma_telemetry_from_state(gamma_pagination),
             )
 
@@ -628,7 +784,11 @@ class PolymarketIngestor:
                 break
             book_probe_attempts += 1
             try:
-                bundle = self.collect_market_bundle(market)
+                bundle = self._collect_bundle_for_ingest(
+                    market,
+                    wide_mode=True,
+                    endpoint_call_counts=endpoint_call_counts,
+                )
             except Exception:
                 drop_reason_counts["bundle_collection_error"] += 1
                 continue
@@ -661,6 +821,8 @@ class PolymarketIngestor:
             prefilter_passed_count=len(prefiltered),
             book_probe_budget=book_probe_budget,
             book_probe_budget_exhausted=book_probe_budget_exhausted,
+            collection_mode=collection_mode,
+            endpoint_call_counts=endpoint_call_counts,
         )
 
     def _collect_ingest_report_from_discovery(
@@ -672,6 +834,8 @@ class PolymarketIngestor:
         target = _usable_target(limit)
         bundles: list[dict[str, Any]] = []
         drop_reason_counts: Counter[str] = Counter()
+        endpoint_call_counts: Counter[str] = Counter()
+        collection_mode = self._collection_mode_for_ingest(wide_mode=False)
         book_probe_attempts = 0
         candidate_rows_seen = 0
         for market in discovery.markets:
@@ -683,7 +847,11 @@ class PolymarketIngestor:
                 continue
             book_probe_attempts += 1
             try:
-                bundle = self.collect_market_bundle(market)
+                bundle = self._collect_bundle_for_ingest(
+                    market,
+                    wide_mode=False,
+                    endpoint_call_counts=endpoint_call_counts,
+                )
             except Exception:
                 drop_reason_counts["bundle_collection_error"] += 1
                 continue
@@ -705,6 +873,8 @@ class PolymarketIngestor:
             source_by_market_id=dict(discovery.source_by_market_id),
             events_called=discovery.discovery_markets_event_count > 0,
             gamma_telemetry=_gamma_telemetry_from_report(discovery),
+            collection_mode=collection_mode,
+            endpoint_call_counts=endpoint_call_counts,
         )
 
     def _finalize_ingest_report(
@@ -727,6 +897,8 @@ class PolymarketIngestor:
         prefilter_passed_count: int = 0,
         book_probe_budget: int = 0,
         book_probe_budget_exhausted: bool = False,
+        collection_mode: str = "",
+        endpoint_call_counts: Counter[str] | dict[str, int] | None = None,
     ) -> IngestReport:
         shortfall = max(0, target - len(bundles))
         budget_exhausted = bool(shortfall and candidate_budget > 0 and candidate_rows_seen >= candidate_budget)
@@ -764,6 +936,8 @@ class PolymarketIngestor:
             discovery_exhaustion_reason_counts={
                 reason: exhaustion_reason_counts[reason] for reason in sorted(exhaustion_reason_counts)
             },
+            collection_mode=str(collection_mode or "").strip(),
+            endpoint_call_counts=_positive_count_mapping(endpoint_call_counts),
             **(gamma_telemetry or {}),
         )
 

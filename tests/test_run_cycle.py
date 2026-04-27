@@ -852,6 +852,15 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
             discovery_usable_bundle_shortfall=3,
             discovery_budget_exhausted=True,
             discovery_exhaustion_reason_counts={"candidate_budget_exhausted": 1},
+            collection_mode="full",
+            endpoint_call_counts={
+                "get_book": 4,
+                "get_clob_market_info": 2,
+                "get_midpoint": 4,
+                "get_price": 4,
+                "get_spread": 4,
+                "get_trades": 2,
+            },
             scan_family_counts={"spread_dislocation_mean_reversion": 2},
             scan_source_counts={"primary": 1, "event": 1},
         )
@@ -898,6 +907,15 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert summary["discovery_usable_bundle_shortfall"] == 3
     assert summary["discovery_budget_exhausted"] is True
     assert summary["discovery_exhaustion_reason_counts"] == {"candidate_budget_exhausted": 1}
+    assert summary["collection_mode"] == "full"
+    assert summary["endpoint_call_counts"] == {
+        "get_book": 4,
+        "get_clob_market_info": 2,
+        "get_midpoint": 4,
+        "get_price": 4,
+        "get_spread": 4,
+        "get_trades": 2,
+    }
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
     assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
 
@@ -908,6 +926,15 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert payload["discovery_candidate_budget"] == 15
     assert payload["discovery_budget_exhausted"] is True
     assert payload["discovery_exhaustion_reason_counts"] == {"candidate_budget_exhausted": 1}
+    assert payload["collection_mode"] == "full"
+    assert payload["endpoint_call_counts"] == {
+        "get_book": 4,
+        "get_clob_market_info": 2,
+        "get_midpoint": 4,
+        "get_price": 4,
+        "get_spread": 4,
+        "get_trades": 2,
+    }
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 
@@ -947,6 +974,8 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
             discovery_gamma_events_pages_fetched=1,
             discovery_gamma_market_offsets=(0, 500),
             discovery_gamma_event_offsets=(0,),
+            collection_mode="book_only",
+            endpoint_call_counts={"get_book": 50},
         )
         return []
 
@@ -971,10 +1000,14 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
     assert summary["discovery_book_probe_budget"] == 25
     assert summary["discovery_book_probe_budget_exhausted"] is True
     assert summary["discovery_gamma_market_offsets"] == [0, 500]
+    assert summary["collection_mode"] == "book_only"
+    assert summary["endpoint_call_counts"] == {"get_book": 50}
     artifact_path = config.artifacts_dir / "cycle-44.json"
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["discovery_wide_mode_enabled"] is True
     assert payload["discovery_book_probe_budget"] == 25
+    assert payload["collection_mode"] == "book_only"
+    assert payload["endpoint_call_counts"] == {"get_book": 50}
 
 
 def test_run_single_cycle_keeps_legacy_scanner_signature_when_wide_controls_disabled(tmp_path, monkeypatch) -> None:

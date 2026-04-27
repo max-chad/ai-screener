@@ -39,6 +39,112 @@ class _BundleCollectingIngestor(PolymarketIngestor):
         }
 
 
+def test_normal_ingest_reports_full_collection_endpoint_counts() -> None:
+    calls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        calls.append(url)
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-full",
+                    "conditionId": "c-full",
+                    "clobTokenIds": '["tok-a", "tok-b"]',
+                    "volume": "10",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/markets/c-full"):
+            return {"condition_id": "c-full", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/book"):
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}]}
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            return {"mid": "0.42"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            return {"price": "0.44"}
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.04"}
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-full"]
+    assert report.collection_mode == "full"
+    assert report.endpoint_call_counts == {
+        "get_book": 2,
+        "get_clob_market_info": 1,
+        "get_midpoint": 2,
+        "get_price": 2,
+        "get_spread": 2,
+        "get_trades": 1,
+    }
+    assert any(url.startswith("https://data-api.polymarket.com/trades") for url in calls)
+    assert any(url.startswith("https://clob.polymarket.com/markets/c-full") for url in calls)
+    assert any(url.startswith("https://clob.polymarket.com/midpoint") for url in calls)
+    assert any(url.startswith("https://clob.polymarket.com/price") for url in calls)
+    assert any(url.startswith("https://clob.polymarket.com/spread") for url in calls)
+
+
+def test_wide_base_ingest_uses_book_only_collection_and_reports_endpoint_counts() -> None:
+    calls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        calls.append(url)
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-wide",
+                    "conditionId": "c-wide",
+                    "clobTokenIds": '["tok-a", "tok-b"]',
+                    "volume": "10",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://clob.polymarket.com/book"):
+            if "tok-a" in url:
+                return {"bids": [{"price": "0.40", "size": "7"}], "asks": [{"price": "0.44", "size": "3"}]}
+            return {"bids": [{"price": "0.60", "size": "5"}], "asks": [{"price": "0.62", "size": "2"}]}
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": [{"price": "0.41"}]}
+        if url.startswith("https://clob.polymarket.com/markets/c-wide"):
+            return {"condition_id": "c-wide", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            return {"mid": "0.50"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            return {"price": "0.51"}
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.01"}
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.ingest_with_report(limit=1, discovery_limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-wide"]
+    bundle = report.bundles[0]
+    assert bundle["token_id"] == "tok-a"
+    assert round(bundle["midpoint"], 8) == 0.42
+    assert bundle["price"] == 0.44
+    assert round(bundle["spread"], 8) == 0.04
+    assert bundle["trades"] == []
+    assert round(bundle["token_data"]["tok-b"]["midpoint"], 8) == 0.61
+    assert bundle["token_data"]["tok-b"]["price"] == 0.62
+    assert round(bundle["token_data"]["tok-b"]["spread"], 8) == 0.02
+    assert report.collection_mode == "book_only"
+    assert report.endpoint_call_counts == {"get_book": 2}
+    assert not any(url.startswith("https://data-api.polymarket.com/trades") for url in calls)
+    assert not any(url.startswith("https://clob.polymarket.com/markets/c-wide") for url in calls)
+    assert not any(url.startswith("https://clob.polymarket.com/midpoint") for url in calls)
+    assert not any(url.startswith("https://clob.polymarket.com/price") for url in calls)
+    assert not any(url.startswith("https://clob.polymarket.com/spread") for url in calls)
+
+
 def _market(market_id: str, token_id: str | None = None, *, volume: float = 0.0) -> dict:
     return {
         "id": market_id,
