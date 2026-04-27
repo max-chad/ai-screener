@@ -207,6 +207,9 @@ def _safe_float(raw: object, default: float = 0.0) -> float:
     return value if math.isfinite(value) else default
 
 
+def _book_received_ts(feature: MarketFeature) -> str:
+    return str(feature.book_received_ts or feature.book_ts or "").strip()
+
 
 def _normalize_market_ids(market_ids: tuple[str, ...] | list[str]) -> tuple[str, ...]:
     return tuple(sorted({str(token).strip() for token in market_ids if str(token).strip()}))
@@ -1264,6 +1267,7 @@ def _append_monitor_row(
         signatures_by_market=signatures_by_market,
         relation_type_peers_by_market=relation_type_peers_by_market,
     )
+    book_received_ts = _book_received_ts(feature)
     rows.append(
         {
             "id": f"{family}:{feature.market_id}",
@@ -1279,6 +1283,8 @@ def _append_monitor_row(
             "clob_token_ids": list(feature.clob_token_ids),
             "event_title": feature.event_title,
             "end_date": feature.end_date,
+            "book_received_ts": book_received_ts,
+            "book_ts": book_received_ts,
             "bid_depth_notional": _safe_float(feature.bid_depth_notional, 0.0),
             "ask_depth_notional": _safe_float(feature.ask_depth_notional, 0.0),
             "book_depth_notional": _safe_float(feature.book_depth_notional, 0.0),

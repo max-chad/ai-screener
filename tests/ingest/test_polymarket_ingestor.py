@@ -1,3 +1,6 @@
+import datetime as dt
+
+import src.ingest.polymarket_ingestor as ingestor_module
 from src.clients.polymarket_client import PolymarketClient
 from src.ingest.polymarket_ingestor import IngestReport, MarketDiscoveryReport, PolymarketIngestor
 
@@ -125,6 +128,43 @@ def test_collect_market_bundle_attaches_clob_market_info_once_per_market() -> No
     assert bundle["market_info"]["market_tags"] == ("finance",)
     assert bundle["token_data"]["tok-a"]["market_info"] == bundle["market_info"]
     assert len([url for url in calls if "/markets/c1" in url]) == 1
+
+
+def test_collect_market_bundle_attaches_local_book_receive_timestamp(monkeypatch) -> None:
+    class _FixedDateTime(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 4, 27, 8, 42, 43, tzinfo=tz or dt.timezone.utc)
+
+    monkeypatch.setattr(ingestor_module.dt, "datetime", _FixedDateTime)
+
+    def requester(url: str, _timeout: float):
+        if "/book" in url:
+            return {"bids": [[0.49, 10]], "asks": [[0.51, 10]]}
+        if "/midpoint" in url:
+            return {"mid": "0.5"}
+        if "/price" in url:
+            return {"price": "0.5"}
+        if "/spread" in url:
+            return {"spread": "0.01"}
+        if "/trades" in url:
+            return {"trades": []}
+        return []
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+    bundle = ingestor.collect_market_bundle(
+        {
+            "id": "m1",
+            "updated_at": "2026-04-20T00:00:00Z",
+            "clob_token_ids": ["tok-a"],
+            "condition_id": "c1",
+        }
+    )
+
+    assert bundle["snapshot_ts"] == "2026-04-20T00:00:00Z"
+    assert bundle["book_received_ts"] == "2026-04-27T08:42:43Z"
+    assert bundle["book_ts"] == "2026-04-27T08:42:43Z"
+    assert bundle["token_data"]["tok-a"]["book_received_ts"] == "2026-04-27T08:42:43Z"
 
 
 def test_ingest_skips_markets_that_fail_bundle_collection() -> None:

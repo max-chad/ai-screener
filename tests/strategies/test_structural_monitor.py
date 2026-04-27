@@ -79,6 +79,36 @@ def test_generate_structural_monitor_rows_emits_monitor_only_rows_for_claim_grap
     assert near_row["claim_relation_peer_market_ids"] == ["m-d"]
 
 
+def test_generate_structural_monitor_rows_propagates_book_receive_timestamp() -> None:
+    rows = generate_structural_monitor_rows(
+        [
+            MarketFeature(
+                market_id="m-a",
+                token_id="tok-a",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-b",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.51,
+                book_received_ts="2026-04-27T08:42:43Z",
+            ),
+            MarketFeature(
+                market_id="m-b",
+                token_id="tok-b",
+                claim_graph_peer_count=1,
+                claim_graph_peer_market_ids=("m-a",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.49,
+                book_received_ts="2026-04-27T08:42:44Z",
+            ),
+        ]
+    )
+
+    by_id = {row["id"]: row for row in rows}
+
+    row = by_id["structural_exact_equivalent_monitor:m-a"]
+    assert row["book_received_ts"] == "2026-04-27T08:42:43Z"
+    assert row["book_ts"] == "2026-04-27T08:42:43Z"
+
 
 def test_annotate_structural_relations_detects_complementary_actions_within_same_cluster() -> None:
     annotated = annotate_structural_relations(

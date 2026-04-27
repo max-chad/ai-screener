@@ -24,10 +24,14 @@ def _risk_level(score: float) -> str:
     return "low"
 
 
+def _book_received_ts(feature: MarketFeature) -> str:
+    return str(feature.book_received_ts or feature.book_ts or "").strip()
+
 
 def generate_semantic_risk_monitor_rows(features: list[MarketFeature]) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for feature in features:
+        book_received_ts = _book_received_ts(feature)
         resolution_signal = assess_resolution_risk(feature)
         if resolution_signal.risk_score >= 0.25:
             rows.append(
@@ -45,6 +49,8 @@ def generate_semantic_risk_monitor_rows(features: list[MarketFeature]) -> list[d
                     "clob_token_ids": list(feature.clob_token_ids),
                     "event_title": feature.event_title,
                     "end_date": feature.end_date,
+                    "book_received_ts": book_received_ts,
+                    "book_ts": book_received_ts,
                     "bid_depth_notional": _safe_float(feature.bid_depth_notional, 0.0),
                     "ask_depth_notional": _safe_float(feature.ask_depth_notional, 0.0),
                     "book_depth_notional": _safe_float(feature.book_depth_notional, 0.0),
@@ -86,6 +92,8 @@ def generate_semantic_risk_monitor_rows(features: list[MarketFeature]) -> list[d
                     "clob_token_ids": list(feature.clob_token_ids),
                     "event_title": feature.event_title,
                     "end_date": feature.end_date,
+                    "book_received_ts": book_received_ts,
+                    "book_ts": book_received_ts,
                     "bid_depth_notional": _safe_float(feature.bid_depth_notional, 0.0),
                     "ask_depth_notional": _safe_float(feature.ask_depth_notional, 0.0),
                     "book_depth_notional": _safe_float(feature.book_depth_notional, 0.0),
