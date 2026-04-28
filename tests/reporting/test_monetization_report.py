@@ -718,6 +718,98 @@ def test_monetization_report_uses_persisted_shadow_distribution_for_primary_focu
 
 
 
+def test_monetization_report_enriches_focused_momentum_pockets_with_shadow_outcome_proxy() -> None:
+    artifact = _artifact(
+        44,
+        [
+            _segment(
+                "family:momentum_exhaustion_reversal",
+                "noisy_monitor",
+                sample_count=220,
+                evidence_count=107,
+                markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                markout_count_by_horizon={"30m": 107, "2h": 107},
+            )
+        ],
+    )
+    artifact["monetization_candidate_distribution_version"] = 1
+    artifact["monetization_candidate_distribution_advisory_only"] = True
+    artifact["monetization_candidate_distribution_not_for_runtime_policy"] = True
+    artifact["monetization_candidate_distribution_granularity"] = "shadow_observation_distribution_only"
+    artifact["monetization_candidate_distribution_rows"] = [
+        {
+            "cycle_id": 44,
+            "candidate_key": "mom-buy-a",
+            "family": "momentum_exhaustion_reversal",
+            "segment_id": "family:momentum_exhaustion_reversal",
+            "trade_side": "buy",
+            "source_type": "shadow_trade_observation",
+            "decision": "shadow_observation",
+            "reference_price": 0.43,
+            "expected_value_input_diagnostics": {"price_available": True, "probability_available": False},
+            "expected_value_diagnostics": {
+                "price": 0.43,
+                "spread_cost_probability_bps": 10.0,
+                "positive_after_cost": None,
+                "status": "missing_probability",
+            },
+            "markout_mean_bps_by_horizon": {"30m": 80.0, "2h": -20.0},
+            "markout_status_by_horizon": {"30m": "observed", "2h": "observed"},
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        },
+        {
+            "cycle_id": 44,
+            "candidate_key": "mom-buy-b",
+            "family": "momentum_exhaustion_reversal",
+            "segment_id": "family:momentum_exhaustion_reversal",
+            "trade_side": "buy",
+            "source_type": "shadow_trade_observation",
+            "decision": "shadow_observation",
+            "reference_price": 0.44,
+            "expected_value_input_diagnostics": {"price_available": True, "probability_available": False},
+            "expected_value_diagnostics": {
+                "price": 0.44,
+                "spread_cost_probability_bps": 10.0,
+                "positive_after_cost": None,
+                "status": "missing_probability",
+            },
+            "markout_mean_bps_by_horizon": {"30m": 60.0, "2h": 10.0},
+            "markout_status_by_horizon": {"30m": "observed", "2h": "observed"},
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        },
+    ]
+
+    report = build_monetization_operator_report([artifact])
+    payload = report.to_dict()
+    focused = payload["focused_subsegment_rankings"][0]
+
+    assert focused["subsegment_id"] == (
+        "family:momentum_exhaustion_reversal|side:buy|source:shadow_trade_observation|"
+        "price:mid_30_70|spread:0_25bps"
+    )
+    assert focused["probability_available_count"] == 0
+    assert focused["positive_ev_count"] == 0
+    assert focused["shadow_outcome_ev_proxy_available"] is True
+    assert focused["shadow_outcome_ev_proxy_label"] == "positive_shadow_markout_proxy"
+    assert focused["shadow_outcome_observed_count_by_horizon"] == {"2h": 2, "30m": 2}
+    assert focused["shadow_outcome_mean_markout_bps_by_horizon"] == {"2h": -5.0, "30m": 70.0}
+    assert focused["shadow_outcome_mean_net_markout_bps_by_horizon"] == {"2h": -15.0, "30m": 60.0}
+    assert focused["shadow_outcome_positive_count_by_horizon"] == {"30m": 2}
+    assert focused["shadow_outcome_positive_rate_by_horizon"] == {"2h": 0.0, "30m": 1.0}
+    assert focused["best_shadow_outcome_horizon"] == "30m"
+    assert focused["best_shadow_outcome_net_markout_bps"] == 60.0
+    assert focused["best_shadow_outcome_positive_rate"] == 1.0
+    assert focused["shadow_outcome_ev_proxy_basis"] == "observed_shadow_markout_minus_entry_cost"
+    assert focused["shadow_outcome_ev_proxy_not_for_runtime_policy"] is True
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "shadow_best=30m" in markdown
+    assert "shadow_net=60.00bps" in markdown
+
+
+
 def test_monetization_report_dedupes_cumulative_shadow_distribution_by_cycle_and_key() -> None:
     def distribution_row(cycle_id: int, candidate_key: str, *, advisory_only: bool = True) -> dict[str, object]:
         return {

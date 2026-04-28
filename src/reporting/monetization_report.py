@@ -58,6 +58,7 @@ _MONETIZATION_PRIORITY_BY_HORIZON_LABEL = {
 _MONETIZATION_PRIORITY_ORDER = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
 _FOCUSED_SUBSEGMENT_PARENT_TIERS = {"P1", "P2"}
 _SUBSEGMENT_DRILLDOWN_LIMIT = 20
+_SHADOW_OUTCOME_HORIZON_ORDER = ("5m", "30m", "2h", "24h")
 
 
 @dataclass(slots=True, frozen=True)
@@ -671,6 +672,49 @@ def _mapping(value: object) -> Mapping[str, object]:
     return {}
 
 
+def _ordered_horizon_items(values: Mapping[str, object]) -> tuple[tuple[str, float], ...]:
+    parsed: dict[str, float] = {}
+    for horizon, raw in values.items():
+        numeric = _safe_float(raw)
+        if numeric is not None:
+            parsed[str(horizon)] = numeric
+    ordered_horizons = [horizon for horizon in _SHADOW_OUTCOME_HORIZON_ORDER if horizon in parsed]
+    ordered_horizons.extend(sorted(horizon for horizon in parsed if horizon not in set(_SHADOW_OUTCOME_HORIZON_ORDER)))
+    return tuple((horizon, parsed[horizon]) for horizon in ordered_horizons)
+
+
+def _shadow_outcome_row_values(
+    row: Mapping[str, object], ev_diagnostics: Mapping[str, object]
+) -> tuple[dict[str, float], dict[str, float], dict[str, bool]]:
+    diagnostics = _mapping(row.get("shadow_outcome_ev_diagnostics"))
+    raw_markouts = diagnostics.get("markout_bps_by_horizon")
+    if not isinstance(raw_markouts, Mapping):
+        raw_markouts = row.get("markout_mean_bps_by_horizon")
+    markouts = {horizon: value for horizon, value in _ordered_horizon_items(_mapping(raw_markouts))}
+    if not markouts:
+        return {}, {}, {}
+
+    raw_nets = diagnostics.get("net_markout_after_entry_cost_bps_by_horizon")
+    nets = {horizon: value for horizon, value in _ordered_horizon_items(_mapping(raw_nets))}
+    if not nets:
+        entry_cost_bps = _safe_float(diagnostics.get("entry_cost_bps"))
+        if entry_cost_bps is None:
+            entry_cost_bps = _safe_float(ev_diagnostics.get("spread_cost_probability_bps")) or 0.0
+        nets = {horizon: round(markout - max(0.0, entry_cost_bps), 6) for horizon, markout in markouts.items()}
+    positives = {horizon: net_value > 0.0 for horizon, net_value in nets.items()}
+    return markouts, nets, positives
+
+
+def _shadow_outcome_proxy_label(*, observed_count_by_horizon: Mapping[str, int], mean_net_by_horizon: Mapping[str, float]) -> str:
+    if not observed_count_by_horizon:
+        return "missing_shadow_markout_proxy"
+    if any(value > 0.0 for value in mean_net_by_horizon.values()):
+        return "positive_shadow_markout_proxy"
+    if all(value <= 0.0 for value in mean_net_by_horizon.values()):
+        return "negative_shadow_markout_proxy"
+    return "mixed_shadow_markout_proxy"
+
+
 def _candidate_distribution_row_identity(
     row: Mapping[str, object],
     *,
@@ -770,6 +814,10 @@ def _build_subsegment_drilldowns(
                 "decision_counts": Counter(),
                 "promotion_block_reason_counts": Counter(),
                 "validation_overlay_reason_counts": Counter(),
+                "_shadow_outcome_observed_count_by_horizon": Counter(),
+                "_shadow_outcome_positive_count_by_horizon": Counter(),
+                "_shadow_outcome_markout_sum_bps_by_horizon": {},
+                "_shadow_outcome_net_sum_bps_by_horizon": {},
                 "monetization_granularity": "candidate_distribution_only",
                 "advisory_only": True,
                 "not_for_runtime_policy": True,
@@ -791,6 +839,22 @@ def _build_subsegment_drilldowns(
         validation_counter = bucket["validation_overlay_reason_counts"]
         if isinstance(validation_counter, Counter):
             validation_counter.update(_string_list(row.get("validation_overlay_reasons")))
+        markouts, net_markouts, positives = _shadow_outcome_row_values(row, ev_diagnostics)
+        observed_counter = bucket["_shadow_outcome_observed_count_by_horizon"]
+        positive_counter = bucket["_shadow_outcome_positive_count_by_horizon"]
+        markout_sum_by_horizon = bucket["_shadow_outcome_markout_sum_bps_by_horizon"]
+        net_sum_by_horizon = bucket["_shadow_outcome_net_sum_bps_by_horizon"]
+        if isinstance(observed_counter, Counter) and isinstance(positive_counter, Counter):
+            for horizon, markout_bps in markouts.items():
+                observed_counter[horizon] += 1
+                if isinstance(markout_sum_by_horizon, dict):
+                    markout_sum_by_horizon[horizon] = _safe_float(markout_sum_by_horizon.get(horizon)) or 0.0
+                    markout_sum_by_horizon[horizon] += markout_bps
+                if horizon in net_markouts and isinstance(net_sum_by_horizon, dict):
+                    net_sum_by_horizon[horizon] = _safe_float(net_sum_by_horizon.get(horizon)) or 0.0
+                    net_sum_by_horizon[horizon] += net_markouts[horizon]
+                if positives.get(horizon):
+                    positive_counter[horizon] += 1
 
     drilldowns: list[dict[str, object]] = []
     for bucket in grouped.values():
@@ -802,6 +866,48 @@ def _build_subsegment_drilldowns(
         ):
             counter = row[key]
             row[key] = _sorted_counter(counter) if isinstance(counter, Counter) else {}
+
+        observed_counter = row.pop("_shadow_outcome_observed_count_by_horizon", Counter())
+        positive_counter = row.pop("_shadow_outcome_positive_count_by_horizon", Counter())
+        markout_sums = row.pop("_shadow_outcome_markout_sum_bps_by_horizon", {})
+        net_sums = row.pop("_shadow_outcome_net_sum_bps_by_horizon", {})
+        observed_counts = _sorted_counter(observed_counter) if isinstance(observed_counter, Counter) else {}
+        positive_counts = _sorted_counter(positive_counter) if isinstance(positive_counter, Counter) else {}
+        mean_markouts: dict[str, float] = {}
+        mean_nets: dict[str, float] = {}
+        positive_rates: dict[str, float] = {}
+        if isinstance(markout_sums, Mapping) and isinstance(net_sums, Mapping):
+            for horizon in _SHADOW_OUTCOME_HORIZON_ORDER + tuple(sorted(set(observed_counts) - set(_SHADOW_OUTCOME_HORIZON_ORDER))):
+                count = observed_counts.get(horizon, 0)
+                if count <= 0:
+                    continue
+                markout_sum = _safe_float(markout_sums.get(horizon))
+                net_sum = _safe_float(net_sums.get(horizon))
+                if markout_sum is not None:
+                    mean_markouts[horizon] = round(markout_sum / count, 6)
+                if net_sum is not None:
+                    mean_nets[horizon] = round(net_sum / count, 6)
+                positive_rates[horizon] = round(positive_counts.get(horizon, 0) / count, 6)
+        best_horizon = max(mean_nets, key=lambda horizon: mean_nets[horizon]) if mean_nets else None
+        row.update(
+            {
+                "shadow_outcome_ev_proxy_available": bool(observed_counts),
+                "shadow_outcome_ev_proxy_label": _shadow_outcome_proxy_label(
+                    observed_count_by_horizon=observed_counts,
+                    mean_net_by_horizon=mean_nets,
+                ),
+                "shadow_outcome_observed_count_by_horizon": observed_counts,
+                "shadow_outcome_mean_markout_bps_by_horizon": mean_markouts,
+                "shadow_outcome_mean_net_markout_bps_by_horizon": mean_nets,
+                "shadow_outcome_positive_count_by_horizon": positive_counts,
+                "shadow_outcome_positive_rate_by_horizon": positive_rates,
+                "best_shadow_outcome_horizon": best_horizon,
+                "best_shadow_outcome_net_markout_bps": mean_nets.get(best_horizon) if best_horizon else None,
+                "best_shadow_outcome_positive_rate": positive_rates.get(best_horizon) if best_horizon else None,
+                "shadow_outcome_ev_proxy_basis": "observed_shadow_markout_minus_entry_cost",
+                "shadow_outcome_ev_proxy_not_for_runtime_policy": True,
+            }
+        )
         drilldowns.append(row)
 
     sorted_drilldowns = tuple(
@@ -1091,12 +1197,16 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
     if not report.focused_subsegment_rankings:
         lines.append("- none")
     for row in report.focused_subsegment_rankings[:top_n]:
+        shadow_best = row.get("best_shadow_outcome_horizon") or "n/a"
+        shadow_net = _fmt_float(_safe_float(row.get("best_shadow_outcome_net_markout_bps")), "bps")
         lines.append(
             "- "
             f"{row['parent_priority_tier']} {row['subsegment_id']}: "
             f"candidates={row['candidate_count']}; "
             f"probability_available={row['probability_available_count']}; "
             f"positive_ev={row['positive_ev_count']}; "
+            f"shadow_best={shadow_best}; "
+            f"shadow_net={shadow_net}; "
             f"intent={row['ranking_intent']}; "
             f"granularity={row['monetization_granularity']}"
         )

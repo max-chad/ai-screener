@@ -709,6 +709,46 @@ def _shadow_distribution_markout_statuses(row: ShadowTradeObservation) -> dict[s
     return dict(_shadow_markout_status_by_horizon(row))
 
 
+def _shadow_outcome_ev_diagnostics(row: ShadowTradeObservation, *, entry_cost_bps: float) -> dict[str, Any]:
+    markouts = _shadow_distribution_markout_values(row)
+    if not markouts:
+        return {
+            "version": 1,
+            "advisory_only": True,
+            "compare_only": True,
+            "not_for_runtime_policy": True,
+            "status": "missing_observed_markout",
+            "observed_horizons": [],
+            "entry_cost_bps": round(max(0.0, entry_cost_bps), 6),
+            "markout_bps_by_horizon": {},
+            "net_markout_after_entry_cost_bps_by_horizon": {},
+            "positive_after_entry_cost_by_horizon": {},
+            "best_observed_horizon": None,
+            "best_net_markout_after_entry_cost_bps": None,
+            "best_positive_after_entry_cost": None,
+        }
+
+    cost_bps = round(max(0.0, entry_cost_bps), 6)
+    net_by_horizon = {horizon: round(markout - cost_bps, 6) for horizon, markout in markouts.items()}
+    positive_by_horizon = {horizon: net_value > 0.0 for horizon, net_value in net_by_horizon.items()}
+    best_horizon = max(net_by_horizon, key=lambda horizon: net_by_horizon[horizon])
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "status": "observed_markout_proxy_available",
+        "observed_horizons": list(markouts),
+        "entry_cost_bps": cost_bps,
+        "markout_bps_by_horizon": markouts,
+        "net_markout_after_entry_cost_bps_by_horizon": net_by_horizon,
+        "positive_after_entry_cost_by_horizon": positive_by_horizon,
+        "best_observed_horizon": best_horizon,
+        "best_net_markout_after_entry_cost_bps": net_by_horizon[best_horizon],
+        "best_positive_after_entry_cost": positive_by_horizon[best_horizon],
+    }
+
+
 def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dict[str, Any] | None:
     family = _candidate_evidence_text(row.family) or "unknown"
     candidate_key = _candidate_evidence_text(row.candidate_key)
@@ -752,6 +792,7 @@ def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dic
             "positive_after_cost": positive_after_cost,
             "net_entry_edge_bps": round(_safe_float(row.net_entry_edge_bps, 0.0), 6),
         },
+        "shadow_outcome_ev_diagnostics": _shadow_outcome_ev_diagnostics(row, entry_cost_bps=spread_cost_bps),
         "markout_mean_bps_by_horizon": _shadow_distribution_markout_values(row),
         "markout_status_by_horizon": _shadow_distribution_markout_statuses(row),
         "promotion_block_reasons": list(row.blocked_reasons),

@@ -188,10 +188,27 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
     assert rows[0]["expected_value_input_diagnostics"]["probability_available"] is True
     assert rows[0]["expected_value_diagnostics"]["positive_after_cost"] is True
     assert rows[0]["expected_value_diagnostics"]["spread_cost_probability_bps"] == 12.0
+    assert rows[0]["shadow_outcome_ev_diagnostics"] == {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "status": "observed_markout_proxy_available",
+        "observed_horizons": ["5m"],
+        "entry_cost_bps": 12.0,
+        "markout_bps_by_horizon": {"5m": 55.0},
+        "net_markout_after_entry_cost_bps_by_horizon": {"5m": 43.0},
+        "positive_after_entry_cost_by_horizon": {"5m": True},
+        "best_observed_horizon": "5m",
+        "best_net_markout_after_entry_cost_bps": 43.0,
+        "best_positive_after_entry_cost": True,
+    }
     assert rows[0]["advisory_only"] is True
     assert rows[0]["not_for_runtime_policy"] is True
     assert rows[1]["source_type"] == "relaxed_paper_shadow_observation"
     assert rows[1]["expected_value_input_diagnostics"]["probability_available"] is False
+    assert rows[1]["shadow_outcome_ev_diagnostics"]["status"] == "missing_observed_markout"
+    assert rows[1]["shadow_outcome_ev_diagnostics"]["not_for_runtime_policy"] is True
 
 
 def test_rejection_diagnostics_rolls_up_reasons_and_counterfactuals() -> None:
