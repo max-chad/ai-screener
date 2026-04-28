@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import tempfile
+from collections import deque
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -204,10 +206,22 @@ class InMemoryStorage:
     def save_decision_journal(self, entries: list[DecisionJournalEntry]) -> None:
         self._decision_journal.extend(entries)
 
-    def list_decision_journal(self, cycle_id: int | None = None) -> list[DecisionJournalEntry]:
-        if cycle_id is None:
-            return list(self._decision_journal)
-        return [entry for entry in self._decision_journal if entry.cycle_id == cycle_id]
+    def list_decision_journal(
+        self,
+        cycle_id: int | None = None,
+        *,
+        max_rows: int | None = None,
+    ) -> list[DecisionJournalEntry]:
+        if max_rows is not None and max_rows <= 0:
+            raise ValueError(f"max_rows must be > 0, got {max_rows}")
+        entries = (
+            list(self._decision_journal)
+            if cycle_id is None
+            else [entry for entry in self._decision_journal if entry.cycle_id == cycle_id]
+        )
+        if max_rows is None:
+            return entries
+        return entries[-max_rows:]
 
     def save_shadow_trade_observations(self, entries: list[ShadowTradeObservation]) -> None:
         by_key = {_shadow_observation_identity(row): row for row in self._shadow_trade_observations}
@@ -255,10 +269,9 @@ class JsonlStorage:
             for row in rows:
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    def _read_jsonl(self, path: Path) -> list[dict[str, object]]:
+    def _iter_jsonl(self, path: Path) -> Iterator[dict[str, object]]:
         if not path.exists():
-            return []
-        rows: list[dict[str, object]] = []
+            return
         with path.open("r", encoding="utf-8") as handle:
             for raw in handle:
                 line = raw.strip()
@@ -266,8 +279,10 @@ class JsonlStorage:
                     continue
                 parsed = json.loads(line)
                 if isinstance(parsed, dict):
-                    rows.append(parsed)
-        return rows
+                    yield parsed
+
+    def _read_jsonl(self, path: Path) -> list[dict[str, object]]:
+        return list(self._iter_jsonl(path))
 
     def save_opportunity(self, opportunity: Opportunity) -> None:
         self._append_jsonl(self._opportunities_path, [asdict(opportunity)])
@@ -288,10 +303,17 @@ class JsonlStorage:
     def save_decision_journal(self, entries: list[DecisionJournalEntry]) -> None:
         self._append_jsonl(self._decision_journal_path, [asdict(entry) for entry in entries])
 
-    def list_decision_journal(self, cycle_id: int | None = None) -> list[DecisionJournalEntry]:
-        rows = self._read_jsonl(self._decision_journal_path)
+    def list_decision_journal(
+        self,
+        cycle_id: int | None = None,
+        *,
+        max_rows: int | None = None,
+    ) -> list[DecisionJournalEntry]:
+        if max_rows is not None and max_rows <= 0:
+            raise ValueError(f"max_rows must be > 0, got {max_rows}")
         out: list[DecisionJournalEntry] = []
-        for row in rows:
+        bounded_out: deque[DecisionJournalEntry] | None = deque(maxlen=max_rows) if max_rows is not None else None
+        for row in self._iter_jsonl(self._decision_journal_path):
             entry = DecisionJournalEntry(
                 cycle_id=int(row.get("cycle_id", 0) or 0),
                 hypothesis_id=str(row.get("hypothesis_id", "")),
@@ -460,8 +482,11 @@ class JsonlStorage:
             )
             if cycle_id is not None and entry.cycle_id != cycle_id:
                 continue
-            out.append(entry)
-        return out
+            if bounded_out is not None:
+                bounded_out.append(entry)
+            else:
+                out.append(entry)
+        return list(bounded_out) if bounded_out is not None else out
 
     def save_shadow_trade_observations(self, entries: list[ShadowTradeObservation]) -> None:
         from src.validation.shadow_pnl import shadow_trade_observation_from_dict, shadow_trade_observation_to_dict

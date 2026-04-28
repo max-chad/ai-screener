@@ -1023,6 +1023,50 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert journal_rows[0].late_resolution_source_exposure is True
 
 
+def test_run_single_cycle_uses_bounded_decision_journal_history(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "spread-mr:m-safe",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-safe",
+                "rule": [],
+            }
+        ]
+
+    calls: list[tuple[int | None, int | None]] = []
+    original_list_decision_journal = JsonlStorage.list_decision_journal
+
+    def _guarded_list_decision_journal(
+        self,
+        cycle_id: int | None = None,
+        *,
+        max_rows: int | None = None,
+    ):
+        calls.append((cycle_id, max_rows))
+        if cycle_id is None and max_rows is None:
+            raise AssertionError("run_single_cycle must not materialize the full decision journal")
+        return original_list_decision_journal(self, cycle_id=cycle_id, max_rows=max_rows)
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr(JsonlStorage, "list_decision_journal", _guarded_list_decision_journal)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=43,
+        enable_live=False,
+        kill_switch=True,
+        decision_journal_history_limit=3,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["cycle_id"] == 43
+    assert (None, 3) in calls
+    assert any(cycle_id == 43 for cycle_id, _ in calls)
+
 
 def test_run_single_cycle_relaxed_paper_discovery_persists_live_blocked_rejects(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
@@ -4095,6 +4139,7 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
         storage_dir=tmp_path / "storage",
         artifacts_dir=tmp_path / "artifacts",
         max_order_notional=2.5,
+        decision_journal_history_limit=77,
         relaxed_paper_discovery_enabled=True,
         relaxed_paper_discovery_score_threshold=0.72,
         relaxed_paper_discovery_max_observations=11,
@@ -4115,6 +4160,7 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
     overridden = apply_cli_overrides(base, args)
 
     assert overridden.max_order_notional == 2.5
+    assert overridden.decision_journal_history_limit == 77
     assert overridden.relaxed_paper_discovery_enabled is True
     assert overridden.relaxed_paper_discovery_score_threshold == 0.72
     assert overridden.relaxed_paper_discovery_max_observations == 11
@@ -4593,12 +4639,14 @@ def test_load_config_from_env_parses_wide_discovery_controls(monkeypatch, tmp_pa
     monkeypatch.setenv("AI_SCREENER_MARKET_LIMIT", "300")
     monkeypatch.setenv("AI_SCREENER_DISCOVERY_LIMIT", "5000")
     monkeypatch.setenv("AI_SCREENER_BOOK_PROBE_LIMIT", "400")
+    monkeypatch.setenv("AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT", "1234")
 
     config = load_config_from_env()
 
     assert config.market_limit == 300
     assert config.discovery_limit == 5000
     assert config.book_probe_limit == 400
+    assert config.decision_journal_history_limit == 1234
 
 
 def test_load_config_from_env_parses_live_executor_credentials_and_caps(monkeypatch, tmp_path) -> None:

@@ -61,6 +61,7 @@ force_observe_only_env() {
   export AI_SCREENER_MARKET_LIMIT="${AI_SCREENER_OBSERVE_MARKET_LIMIT:-500}"
   export AI_SCREENER_DISCOVERY_LIMIT="${AI_SCREENER_OBSERVE_DISCOVERY_LIMIT:-120000}"
   export AI_SCREENER_BOOK_PROBE_LIMIT="${AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT:-500}"
+  export AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT="${AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT:-10000}"
   export AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS="${AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS:-600}"
   export AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS="$AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"
 
@@ -94,6 +95,7 @@ force_observe_only_env() {
   require_positive_int AI_SCREENER_MARKET_LIMIT
   require_positive_int AI_SCREENER_DISCOVERY_LIMIT
   require_positive_int AI_SCREENER_BOOK_PROBE_LIMIT
+  require_positive_int AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT
   require_positive_int AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS
 }
 
@@ -110,6 +112,7 @@ fields = (
     "AI_SCREENER_MARKET_LIMIT",
     "AI_SCREENER_DISCOVERY_LIMIT",
     "AI_SCREENER_BOOK_PROBE_LIMIT",
+    "AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT",
     "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS",
     "AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS",
     "AI_SCREENER_LIVE_ENABLED",
@@ -180,6 +183,7 @@ payload = {
     "market_limit": cfg.market_limit,
     "discovery_limit": cfg.discovery_limit,
     "book_probe_limit": cfg.book_probe_limit,
+    "decision_journal_history_limit": cfg.decision_journal_history_limit,
     "execution_mode": cfg.execution_mode,
     "executor_dry_run": cfg.executor_dry_run,
     "enable_live": cfg.enable_live,

@@ -61,6 +61,7 @@ def test_observe_only_script_forces_safe_mode_and_sanitizes_secret_env() -> None
             "AI_SCREENER_OBSERVE_MARKET_LIMIT": "123",
             "AI_SCREENER_OBSERVE_DISCOVERY_LIMIT": "456",
             "AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT": "78",
+            "AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT": "2345",
             "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS": "37",
             "AI_SCREENER_OBSERVE_STORAGE_DIR": "/tmp/observe-storage-test",
             "POLYMARKET_API_KEY": "must-not-survive",
@@ -89,6 +90,7 @@ def test_observe_only_script_forces_safe_mode_and_sanitizes_secret_env() -> None
     assert payload["AI_SCREENER_MARKET_LIMIT"] == "123"
     assert payload["AI_SCREENER_DISCOVERY_LIMIT"] == "456"
     assert payload["AI_SCREENER_BOOK_PROBE_LIMIT"] == "78"
+    assert payload["AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT"] == "2345"
     assert payload["AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"] == "37"
     assert payload["AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS"] == "37"
     assert payload["AI_SCREENER_STORAGE_DIR"] == "/tmp/observe-storage-test"
@@ -122,6 +124,7 @@ def test_observe_only_preflight_reports_heartbeat_interval(tmp_path: Path) -> No
     env.update(
         {
             "AI_SCREENER_OBSERVE_STORAGE_DIR": str(tmp_path / "storage"),
+            "AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT": "3456",
             "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS": "23",
         }
     )
@@ -137,6 +140,7 @@ def test_observe_only_preflight_reports_heartbeat_interval(tmp_path: Path) -> No
 
     payload = json.loads(result.stdout)
     assert payload["observe_preflight"] == "passed"
+    assert payload["decision_journal_history_limit"] == 3456
     assert payload["heartbeat_interval_seconds"] == 23
 
 
@@ -324,6 +328,7 @@ def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> Non
     assert "EnvironmentFile=-/etc/ai-screener/runner.env" in service
     assert "ExecStart=/opt/ai-screener/deploy/scripts/observe-only-cycle.sh" in service
     assert "StateDirectory=ai-screener-observe" in service
+    assert "AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT=10000" in service
     assert "ReadWritePaths=/var/lib/ai-screener-observe" in service
     assert "ai-screener-cycle.service" not in timer
     assert "Unit=ai-screener-observe.service" in timer

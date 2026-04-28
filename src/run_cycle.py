@@ -84,6 +84,7 @@ class CycleRunnerConfig:
     dynamic_allowlist_min_score: float = 0.55
     feedback_min_samples: int = 3
     feedback_fee_bps: float = 4.0
+    decision_journal_history_limit: int = 10_000
     allocation_bankroll: float = 10.0
     allocation_max_notional_per_market: float = 2.0
     allocation_max_notional_per_family: float = 4.0
@@ -340,6 +341,10 @@ def load_config_from_env() -> CycleRunnerConfig:
         dynamic_allowlist_min_score=_float_env("AI_SCREENER_DYNAMIC_ALLOWLIST_MIN_SCORE", 0.55),
         feedback_min_samples=_int_env("AI_SCREENER_FEEDBACK_MIN_SAMPLES", 3),
         feedback_fee_bps=_float_env("AI_SCREENER_FEEDBACK_FEE_BPS", 4.0),
+        decision_journal_history_limit=_strict_positive_int_env(
+            "AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT",
+            10_000,
+        ),
         allocation_bankroll=_float_env("AI_SCREENER_ALLOCATION_BANKROLL", 10.0),
         allocation_max_notional_per_market=_float_env("AI_SCREENER_ALLOCATION_MAX_NOTIONAL_PER_MARKET", 2.0),
         allocation_max_notional_per_family=_float_env("AI_SCREENER_ALLOCATION_MAX_NOTIONAL_PER_FAMILY", 4.0),
@@ -1562,7 +1567,10 @@ def _resolve_cycle_id(config: CycleRunnerConfig, storage: JsonlStorage) -> int:
         return config.cycle_id
     auto_calibration_every_n_cycles = max(0, int(_safe_float(config.auto_calibration_every_n_cycles, 0.0)))
     if auto_calibration_every_n_cycles > 0:
-        return _next_auto_calibration_cycle_id(storage.list_decision_journal(), config.artifacts_dir)
+        return _next_auto_calibration_cycle_id(
+            storage.list_decision_journal(max_rows=config.decision_journal_history_limit),
+            config.artifacts_dir,
+        )
     return int(dt.datetime.now(tz=dt.timezone.utc).timestamp())
 
 
@@ -2177,7 +2185,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         scan_kwargs["book_probe_limit"] = config.book_probe_limit
     scanned = scanner.scan(limit=config.market_limit, **scan_kwargs)
     scan_volume_summary = _build_scan_volume_summary(scanned, getattr(scanner, "last_scan_report", None))
-    journal_entries_before_cycle = storage.list_decision_journal()
+    journal_entries_before_cycle = storage.list_decision_journal(max_rows=config.decision_journal_history_limit)
     feedback_summary = summarize_feedback(
         journal_entries_before_cycle,
         scanned,
@@ -2545,9 +2553,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
 
     save_guard_state(guard_path, guard_state)
 
+    current_cycle_journal_entries = storage.list_decision_journal(cycle_id=record.cycle_id)
     report = build_daily_operator_report(
         metrics=[],
-        decision_journal_entries=storage.list_decision_journal(),
+        decision_journal_entries=current_cycle_journal_entries,
         current_cycles=(record.cycle_id,),
         previous_cycles=(),
     )
@@ -2637,7 +2646,6 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         record,
         advisory_forecast_probability_by_id=advisory_forecast_probability_by_id,
     )
-    current_cycle_journal_entries = storage.list_decision_journal(cycle_id=record.cycle_id)
     shadow_trade_observations = build_shadow_trade_observations(
         current_cycle_journal_entries,
         default_requested_notional=config.max_order_notional,
@@ -3943,6 +3951,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         dynamic_allowlist_min_score=base.dynamic_allowlist_min_score,
         feedback_min_samples=base.feedback_min_samples,
         feedback_fee_bps=base.feedback_fee_bps,
+        decision_journal_history_limit=base.decision_journal_history_limit,
         allocation_bankroll=base.allocation_bankroll,
         allocation_max_notional_per_market=base.allocation_max_notional_per_market,
         allocation_max_notional_per_family=base.allocation_max_notional_per_family,
