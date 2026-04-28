@@ -671,13 +671,64 @@ def _mapping(value: object) -> Mapping[str, object]:
     return {}
 
 
+def _candidate_distribution_row_identity(
+    row: Mapping[str, object],
+    *,
+    artifact_cycle_id: object,
+) -> tuple[object, ...]:
+    cycle_id = str(row.get("cycle_id", artifact_cycle_id)).strip() or str(artifact_cycle_id).strip()
+    candidate_key = str(row.get("candidate_key", "")).strip()
+    source_type = str(row.get("source_type", row.get("candidate_distribution_source", ""))).strip()
+    granularity = str(row.get("monetization_granularity", "")).strip()
+    if candidate_key:
+        return ("candidate_key", cycle_id, candidate_key, source_type, granularity)
+    return (
+        "fallback",
+        cycle_id,
+        str(row.get("family", "")).strip(),
+        str(row.get("market_id", "")).strip(),
+        str(row.get("token_id", "")).strip(),
+        str(row.get("trade_side", "")).strip(),
+        source_type,
+        granularity,
+    )
+
+
 def _candidate_evidence_rows(cycles: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, object], ...]:
     rows: list[Mapping[str, object]] = []
-    for payload in cycles:
-        raw_rows = payload.get("candidate_evidence", [])
+    seen_distribution_rows: set[tuple[object, ...]] = set()
+
+    def append_candidate_evidence(raw_rows: object) -> None:
         if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
-            continue
+            return
         rows.extend(row for row in raw_rows if isinstance(row, Mapping))
+
+    def append_distribution_rows(raw_rows: object, *, artifact_cycle_id: object) -> None:
+        if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
+            return
+        for row in raw_rows:
+            if not isinstance(row, Mapping):
+                continue
+            if not (_safe_bool(row.get("advisory_only")) and _safe_bool(row.get("not_for_runtime_policy"))):
+                continue
+            identity = _candidate_distribution_row_identity(row, artifact_cycle_id=artifact_cycle_id)
+            if identity in seen_distribution_rows:
+                continue
+            seen_distribution_rows.add(identity)
+            rows.append(row)
+
+    for payload in cycles:
+        artifact_cycle_id = payload.get("cycle_id", "")
+        append_candidate_evidence(payload.get("candidate_evidence", []))
+        distribution_is_advisory = _safe_bool(payload.get("monetization_candidate_distribution_advisory_only", False))
+        distribution_not_for_policy = _safe_bool(
+            payload.get("monetization_candidate_distribution_not_for_runtime_policy", False)
+        )
+        if distribution_is_advisory and distribution_not_for_policy:
+            append_distribution_rows(
+                payload.get("monetization_candidate_distribution_rows", []),
+                artifact_cycle_id=artifact_cycle_id,
+            )
     return tuple(rows)
 
 

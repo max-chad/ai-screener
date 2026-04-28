@@ -193,6 +193,7 @@ _SHADOW_MARKOUT_FIELDS_BY_HORIZON = (
     ("2h", "markout_2h_bps"),
     ("24h", "markout_24h_bps"),
 )
+_MONETIZATION_CANDIDATE_DISTRIBUTION_MAX_ROWS = 5_000
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -653,6 +654,167 @@ def _build_monetization_scorecard_summary(
         "monetization_negative_edge_segments": _segments_for("negative_edge_kill"),
         "monetization_noisy_monitor_segments": _segments_for("noisy_monitor"),
         "monetization_insufficient_evidence_segments": _segments_for("insufficient_evidence"),
+    }
+
+
+def _open_unit_probability(raw: Any) -> float | None:
+    value = _safe_float(raw, math.nan)
+    if math.isfinite(value) and 0.0 < value <= 1.0:
+        return value
+    return None
+
+
+def _shadow_distribution_probability(row: ShadowTradeObservation) -> tuple[float | None, str]:
+    for field_name in ("hybrid_probability", "predicted_probability", "model_probability", "forecast_probability"):
+        value = _open_unit_probability(getattr(row, field_name, None))
+        if value is not None:
+            return value, field_name
+    return None, "missing"
+
+
+def _shadow_distribution_reference_price(row: ShadowTradeObservation) -> float | None:
+    for raw in (row.entry_price, row.simulated_fill_price, row.mid_price):
+        value = _safe_float(raw, math.nan)
+        if math.isfinite(value) and 0.0 < value < 1.0:
+            return round(value, 6)
+    return None
+
+
+def _shadow_distribution_source_type(row: ShadowTradeObservation) -> str:
+    event_type = _candidate_evidence_text(row.event_type).lower()
+    candidate_key = _candidate_evidence_text(row.candidate_key)
+    if event_type == "relaxed_paper_discovery_selected" or candidate_key.startswith(f"{_RELAXED_PAPER_DISCOVERY_PREFIX}|"):
+        return "relaxed_paper_shadow_observation"
+    return "shadow_trade_observation"
+
+
+def _shadow_distribution_decision(row: ShadowTradeObservation) -> str:
+    source_type = _shadow_distribution_source_type(row)
+    if source_type == "relaxed_paper_shadow_observation":
+        return "relaxed_paper_discovery"
+    event_type = _candidate_evidence_text(row.event_type)
+    return event_type or "shadow_observation"
+
+
+def _shadow_distribution_markout_values(row: ShadowTradeObservation) -> dict[str, float]:
+    values: dict[str, float] = {}
+    for horizon, field_name in _SHADOW_MARKOUT_FIELDS_BY_HORIZON:
+        value = _safe_float(getattr(row, field_name), math.nan)
+        if math.isfinite(value):
+            values[horizon] = round(value, 6)
+    return values
+
+
+def _shadow_distribution_markout_statuses(row: ShadowTradeObservation) -> dict[str, str]:
+    return dict(_shadow_markout_status_by_horizon(row))
+
+
+def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dict[str, Any] | None:
+    family = _candidate_evidence_text(row.family) or "unknown"
+    candidate_key = _candidate_evidence_text(row.candidate_key)
+    market_id = _candidate_evidence_text(row.market_id)
+    token_id = _normalize_token_id(row.token_id)
+    trade_side = _candidate_evidence_text(row.trade_side).lower()
+    if row.observation_status != "observed" or not candidate_key or not family:
+        return None
+    if trade_side not in {"buy", "sell"}:
+        return None
+
+    reference_price = _shadow_distribution_reference_price(row)
+    probability, probability_source = _shadow_distribution_probability(row)
+    probability_available = probability is not None
+    positive_after_cost = bool(row.net_entry_edge_bps > 0.0) if probability_available else None
+    source_type = _shadow_distribution_source_type(row)
+    spread_cost_bps = max(0.0, _safe_float(row.spread_slippage_bps, 0.0))
+    return {
+        "candidate_key": candidate_key,
+        "cycle_id": int(row.cycle_id),
+        "family": family,
+        "segment_id": _monetization_segment_id(family),
+        "market_id": market_id,
+        "token_id": token_id,
+        "trade_side": trade_side,
+        "source_type": source_type,
+        "candidate_distribution_source": source_type,
+        "decision": _shadow_distribution_decision(row),
+        "reference_price": reference_price,
+        "entry_price": reference_price,
+        "expected_value_input_diagnostics": {
+            "price_available": reference_price is not None,
+            "probability_available": probability_available,
+            "probability_source": probability_source,
+        },
+        "expected_value_diagnostics": {
+            "status": "shadow_observation_distribution" if probability_available else "missing_probability",
+            "price": reference_price,
+            "probability": round(probability, 8) if probability_available else None,
+            "spread_cost_probability_bps": round(spread_cost_bps, 6),
+            "positive_after_cost": positive_after_cost,
+            "net_entry_edge_bps": round(_safe_float(row.net_entry_edge_bps, 0.0), 6),
+        },
+        "markout_mean_bps_by_horizon": _shadow_distribution_markout_values(row),
+        "markout_status_by_horizon": _shadow_distribution_markout_statuses(row),
+        "promotion_block_reasons": list(row.blocked_reasons),
+        "validation_overlay_reasons": [],
+        "monetization_granularity": "shadow_observation_distribution_only",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+
+
+def _limit_monetization_distribution_rows(rows: list[dict[str, Any]], *, max_rows: int) -> list[dict[str, Any]]:
+    if max_rows <= 0 or len(rows) <= max_rows:
+        return rows
+    by_family: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_family.setdefault(str(row.get("family", "unknown")), []).append(row)
+    limited: list[dict[str, Any]] = []
+    family_names = sorted(by_family)
+    while len(limited) < max_rows and family_names:
+        next_family_names: list[str] = []
+        for family in family_names:
+            bucket = by_family[family]
+            if bucket and len(limited) < max_rows:
+                limited.append(bucket.pop(0))
+            if bucket:
+                next_family_names.append(family)
+        family_names = next_family_names
+    return sorted(limited, key=_monetization_distribution_sort_key)
+
+
+def _monetization_distribution_sort_key(row: Mapping[str, Any]) -> tuple[str, str, str, str, int]:
+    return (
+        str(row.get("family", "")),
+        str(row.get("trade_side", "")),
+        str(row.get("source_type", "")),
+        str(row.get("candidate_key", "")),
+        _safe_count(row.get("cycle_id"), 0),
+    )
+
+
+def _build_monetization_candidate_distribution_summary(
+    observations: list[ShadowTradeObservation],
+    *,
+    max_rows: int = _MONETIZATION_CANDIDATE_DISTRIBUTION_MAX_ROWS,
+) -> dict[str, Any]:
+    rows = [row for observation in observations if (row := _monetization_candidate_distribution_row(observation)) is not None]
+    rows.sort(key=_monetization_distribution_sort_key)
+    family_counts: dict[str, int] = {}
+    for row in rows:
+        family = str(row.get("family", "unknown")) or "unknown"
+        family_counts[family] = family_counts.get(family, 0) + 1
+    limited_rows = _limit_monetization_distribution_rows(rows, max_rows=max(0, int(max_rows)))
+    return {
+        "monetization_candidate_distribution_version": 1,
+        "monetization_candidate_distribution_advisory_only": True,
+        "monetization_candidate_distribution_not_for_runtime_policy": True,
+        "monetization_candidate_distribution_granularity": "shadow_observation_distribution_only",
+        "monetization_candidate_distribution_count": len(rows),
+        "monetization_candidate_distribution_row_count": len(limited_rows),
+        "monetization_candidate_distribution_truncated": len(limited_rows) < len(rows),
+        "monetization_candidate_distribution_max_rows": max(0, int(max_rows)),
+        "monetization_candidate_distribution_family_counts": _sorted_count_items(family_counts),
+        "monetization_candidate_distribution_rows": limited_rows,
     }
 
 
@@ -3040,6 +3202,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         intended_live_order_size=max(0.0, min(1.0, _safe_float(config.max_order_notional, 1.0))),
         live_readiness_blockers=_monetization_live_readiness_blockers(config),
     )
+    monetization_candidate_distribution_summary = _build_monetization_candidate_distribution_summary(
+        monetization_observations,
+    )
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -3073,6 +3238,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         **relaxed_paper_discovery_summary,
         **relaxed_paper_shadow_pnl_summary,
         **monetization_scorecard_summary,
+        **monetization_candidate_distribution_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,

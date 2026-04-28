@@ -21,6 +21,7 @@ from src.run_cycle import (
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
     _build_hypotheses,
+    _build_monetization_candidate_distribution_summary,
     _build_monetization_scorecard_summary,
     _build_rejection_diagnostics_summary,
     _build_relaxed_paper_discovery_summary,
@@ -65,6 +66,11 @@ def _shadow_obs(
     entry_edge_bps: float,
     markout_5m_bps: float | None = None,
     cycle_id: int = 1,
+    trade_side: str = "buy",
+    entry_price: float = 0.50,
+    spread_slippage_bps: float = 20.0,
+    forecast_probability: float = 0.0,
+    event_type: str = "shadow_observation_snapshot",
 ) -> ShadowTradeObservation:
     return ShadowTradeObservation(
         cycle_id=cycle_id,
@@ -72,17 +78,19 @@ def _shadow_obs(
         market_id=f"market-{candidate_key}",
         token_id=f"token-{candidate_key}",
         family=family,
-        trade_side="buy",
+        trade_side=trade_side,
         observation_status="observed",
-        entry_price=0.50,
-        simulated_fill_price=0.51,
+        entry_price=entry_price,
+        simulated_fill_price=entry_price + 0.01 if trade_side == "buy" else entry_price - 0.01,
         requested_notional=2.0,
         executable_notional=1.25,
         fee_notional=0.0,
-        spread_slippage_bps=20.0,
+        spread_slippage_bps=spread_slippage_bps,
         executable_edge_bps=entry_edge_bps + 20.0,
         net_entry_edge_bps=entry_edge_bps,
         blocked_reasons=(),
+        event_type=event_type,
+        forecast_probability=forecast_probability,
         markout_5m_bps=markout_5m_bps,
         markout_status_by_horizon={"5m": "observed"} if markout_5m_bps is not None else {},
         resolution_status="resolved" if net_pnl is not None else "",
@@ -130,6 +138,60 @@ def test_monetization_scorecard_labels_segments_without_runtime_policy_effect() 
     assert good["not_for_runtime_policy"] is True
     assert good["live_readiness_blockers"] == ["kill_switch_enabled"]
     assert "live_readiness_clear" in good["gate_failures"]
+
+
+def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows() -> None:
+    observations = [
+        _shadow_obs(
+            family="momentum_exhaustion_reversal",
+            candidate_key="mom-buy",
+            net_pnl=None,
+            entry_edge_bps=42.0,
+            markout_5m_bps=55.0,
+            cycle_id=10,
+            trade_side="buy",
+            entry_price=0.43,
+            spread_slippage_bps=12.0,
+            forecast_probability=0.62,
+        ),
+        _shadow_obs(
+            family="momentum_exhaustion_reversal",
+            candidate_key="mom-sell",
+            net_pnl=None,
+            entry_edge_bps=-8.0,
+            cycle_id=10,
+            trade_side="sell",
+            entry_price=0.82,
+            spread_slippage_bps=140.0,
+            event_type="relaxed_paper_discovery_selected",
+        ),
+    ]
+
+    summary = _build_monetization_candidate_distribution_summary(observations)
+
+    assert summary["monetization_candidate_distribution_version"] == 1
+    assert summary["monetization_candidate_distribution_advisory_only"] is True
+    assert summary["monetization_candidate_distribution_not_for_runtime_policy"] is True
+    assert summary["monetization_candidate_distribution_granularity"] == "shadow_observation_distribution_only"
+    assert summary["monetization_candidate_distribution_count"] == 2
+    assert summary["monetization_candidate_distribution_family_counts"] == {"momentum_exhaustion_reversal": 2}
+
+    rows = summary["monetization_candidate_distribution_rows"]
+    assert [row["segment_id"] for row in rows] == [
+        "family:momentum_exhaustion_reversal",
+        "family:momentum_exhaustion_reversal",
+    ]
+    assert rows[0]["family"] == "momentum_exhaustion_reversal"
+    assert rows[0]["trade_side"] == "buy"
+    assert rows[0]["source_type"] == "shadow_trade_observation"
+    assert rows[0]["reference_price"] == 0.43
+    assert rows[0]["expected_value_input_diagnostics"]["probability_available"] is True
+    assert rows[0]["expected_value_diagnostics"]["positive_after_cost"] is True
+    assert rows[0]["expected_value_diagnostics"]["spread_cost_probability_bps"] == 12.0
+    assert rows[0]["advisory_only"] is True
+    assert rows[0]["not_for_runtime_policy"] is True
+    assert rows[1]["source_type"] == "relaxed_paper_shadow_observation"
+    assert rows[1]["expected_value_input_diagnostics"]["probability_available"] is False
 
 
 def test_rejection_diagnostics_rolls_up_reasons_and_counterfactuals() -> None:

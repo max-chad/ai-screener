@@ -641,6 +641,154 @@ def test_monetization_report_focused_subsegment_gaps_explain_missing_primary_foc
 
 
 
+def test_monetization_report_uses_persisted_shadow_distribution_for_primary_focus() -> None:
+    artifact = _artifact(
+        43,
+        [
+            _segment(
+                "family:momentum_exhaustion_reversal",
+                "noisy_monitor",
+                sample_count=220,
+                evidence_count=107,
+                markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                markout_count_by_horizon={"30m": 107, "2h": 107},
+            ),
+            _segment(
+                "family:spread_dislocation_mean_reversion",
+                "noisy_monitor",
+                sample_count=3000,
+                evidence_count=86,
+                markout_mean_by_horizon={"30m": 75.0, "2h": -737.0},
+                markout_count_by_horizon={"30m": 86, "2h": 86},
+            ),
+        ],
+        candidate_evidence=[
+            {
+                "family": "spread_dislocation_mean_reversion",
+                "trade_side": "buy",
+                "source_type": "official",
+                "decision": "monitor",
+                "expected_value_input_diagnostics": {"probability_available": True},
+                "expected_value_diagnostics": {
+                    "price": 0.51,
+                    "spread_cost_probability_bps": 18.0,
+                    "positive_after_cost": True,
+                },
+            }
+        ],
+    )
+    artifact["monetization_candidate_distribution_version"] = 1
+    artifact["monetization_candidate_distribution_advisory_only"] = True
+    artifact["monetization_candidate_distribution_not_for_runtime_policy"] = True
+    artifact["monetization_candidate_distribution_granularity"] = "shadow_observation_distribution_only"
+    artifact["monetization_candidate_distribution_rows"] = [
+        {
+            "candidate_key": "mom-buy",
+            "family": "momentum_exhaustion_reversal",
+            "segment_id": "family:momentum_exhaustion_reversal",
+            "trade_side": "buy",
+            "source_type": "shadow_trade_observation",
+            "decision": "shadow_observation",
+            "reference_price": 0.43,
+            "expected_value_input_diagnostics": {"price_available": True, "probability_available": True},
+            "expected_value_diagnostics": {
+                "price": 0.43,
+                "spread_cost_probability_bps": 12.0,
+                "positive_after_cost": True,
+                "status": "shadow_observation_distribution",
+            },
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        }
+    ]
+
+    payload = build_monetization_operator_report([artifact]).to_dict()
+
+    assert payload["focused_subsegment_gaps"] == []
+    assert payload["focused_subsegment_rankings"][0]["subsegment_id"] == (
+        "family:momentum_exhaustion_reversal|side:buy|source:shadow_trade_observation|"
+        "price:mid_30_70|spread:0_25bps"
+    )
+    assert payload["focused_subsegment_rankings"][0]["parent_priority_tier"] == "P1"
+    assert payload["focused_subsegment_rankings"][0]["candidate_count"] == 1
+    assert payload["focused_subsegment_rankings"][0]["probability_available_count"] == 1
+    assert payload["focused_subsegment_rankings"][0]["positive_ev_count"] == 1
+    assert payload["focused_subsegment_rankings"][0]["advisory_only"] is True
+    assert payload["focused_subsegment_rankings"][0]["not_for_runtime_policy"] is True
+
+
+
+def test_monetization_report_dedupes_cumulative_shadow_distribution_by_cycle_and_key() -> None:
+    def distribution_row(cycle_id: int, candidate_key: str, *, advisory_only: bool = True) -> dict[str, object]:
+        return {
+            "cycle_id": cycle_id,
+            "candidate_key": candidate_key,
+            "family": "momentum_exhaustion_reversal",
+            "segment_id": "family:momentum_exhaustion_reversal",
+            "trade_side": "buy",
+            "source_type": "shadow_trade_observation",
+            "decision": "relaxed_paper_discovery",
+            "reference_price": 0.43,
+            "expected_value_input_diagnostics": {"price_available": True, "probability_available": True},
+            "expected_value_diagnostics": {
+                "price": 0.43,
+                "spread_cost_probability_bps": 12.0,
+                "positive_after_cost": True,
+                "status": "shadow_observation_distribution",
+            },
+            "monetization_granularity": "shadow_observation_distribution_only",
+            "advisory_only": advisory_only,
+            "not_for_runtime_policy": advisory_only,
+        }
+
+    def artifact(cycle_id: int, rows: list[dict[str, object]]) -> dict[str, object]:
+        payload = _artifact(
+            cycle_id,
+            [
+                _segment(
+                    "family:momentum_exhaustion_reversal",
+                    "noisy_monitor",
+                    sample_count=220,
+                    evidence_count=107,
+                    markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                    markout_count_by_horizon={"30m": 107, "2h": 107},
+                )
+            ],
+        )
+        payload["monetization_candidate_distribution_version"] = 1
+        payload["monetization_candidate_distribution_advisory_only"] = True
+        payload["monetization_candidate_distribution_not_for_runtime_policy"] = True
+        payload["monetization_candidate_distribution_granularity"] = "shadow_observation_distribution_only"
+        payload["monetization_candidate_distribution_rows"] = rows
+        return payload
+
+    payload = build_monetization_operator_report(
+        [
+            artifact(44, [distribution_row(44, "mom-repeat")]),
+            artifact(
+                45,
+                [
+                    distribution_row(44, "mom-repeat"),
+                    distribution_row(45, "mom-repeat"),
+                    distribution_row(46, "mom-untrusted", advisory_only=False),
+                ],
+            ),
+        ]
+    ).to_dict()
+
+    focused = payload["focused_subsegment_rankings"][0]
+    assert focused["subsegment_id"] == (
+        "family:momentum_exhaustion_reversal|side:buy|source:shadow_trade_observation|"
+        "price:mid_30_70|spread:0_25bps"
+    )
+    assert focused["candidate_count"] == 2
+    assert focused["probability_available_count"] == 2
+    assert focused["positive_ev_count"] == 2
+    assert focused["decision_counts"] == {"relaxed_paper_discovery": 2}
+    assert payload["focused_subsegment_gaps"] == []
+
+
+
 def test_monetization_report_focused_subsegment_ranking_uses_focus_segments_before_global_top_limit() -> None:
     crowded_spread_rows = [
         {
