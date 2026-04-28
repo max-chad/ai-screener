@@ -20,6 +20,8 @@ from src.run_cycle import (
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
     _build_hypotheses,
+    _build_relaxed_paper_discovery_summary,
+    _build_relaxed_paper_shadow_observations,
     _candidate_evidence_key,
     _candidate_evidence_strings,
     _safe_float,
@@ -50,6 +52,191 @@ def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
     assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
     assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
+
+
+def _decision_entry_for_relaxed_paper(
+    *,
+    hypothesis_id: str,
+    family: str,
+    market_id: str,
+    token_id: str,
+    trade_side: str = "buy",
+    decision: str = "reject",
+    reference_price: float = 0.52,
+    best_bid: float = 0.51,
+    best_ask: float = 0.53,
+) -> DecisionJournalEntry:
+    return DecisionJournalEntry(
+        cycle_id=77,
+        hypothesis_id=hypothesis_id,
+        market_id=market_id,
+        decision=decision,
+        decision_reason="forecast/live gated",
+        validation_score=0.55,
+        adjusted_score=0.35,
+        regime_state="halt",
+        live_allowed=False,
+        live_reason="not_promoted_for_live,kill_switch_enabled",
+        family=family,
+        token_id=token_id,
+        trade_side=trade_side,
+        reference_price=reference_price,
+        best_bid=best_bid,
+        best_ask=best_ask,
+        decision_ts=1_800_000_000.0,
+    )
+
+
+def test_relaxed_paper_discovery_logs_live_blocked_score_candidates_for_learning() -> None:
+    candidate_key = _candidate_evidence_key(
+        family="spread_dislocation_mean_reversion",
+        market_id="m-relaxed",
+        token_id="tok-relaxed",
+        trade_side="buy",
+        hypothesis_id="h-relaxed",
+    )
+    journal_entries = [
+        _decision_entry_for_relaxed_paper(
+            hypothesis_id="h-relaxed",
+            family="spread_dislocation_mean_reversion",
+            market_id="m-relaxed",
+            token_id="tok-relaxed",
+            decision="reject",
+        )
+    ]
+    candidate_evidence = [
+        {
+            "candidate_key": candidate_key,
+            "hypothesis_id": "h-relaxed",
+            "family": "spread_dislocation_mean_reversion",
+            "base_validation_score": 0.83,
+            "semantic_penalty": 0.02,
+            "validation_score": 0.31,
+            "adjusted_validation_score": 0.19,
+            "decision": "reject",
+            "regime_state": "halt",
+            "promotion_block_reasons": [
+                "forecast_global_shadow_not_accepted",
+                "regime_halt",
+                "robustness_failed",
+            ],
+            "validation_overlay_reasons": ["semantic_risk_penalty"],
+            "governance_reasons": [],
+            "live_allowed": False,
+            "live_reasons": ["not_promoted_for_live", "kill_switch_enabled"],
+        }
+    ]
+
+    summary = _build_relaxed_paper_discovery_summary(
+        candidate_evidence,
+        journal_entries,
+        enabled=True,
+        score_threshold=0.60,
+        max_observations=10,
+    )
+
+    assert summary["relaxed_paper_discovery_enabled"] is True
+    assert summary["relaxed_paper_discovery_paper_only"] is True
+    assert summary["relaxed_paper_discovery_not_for_live"] is True
+    assert summary["relaxed_paper_discovery_score_threshold_candidate_count"] == 1
+    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 1
+    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 1
+    assert summary["relaxed_paper_discovery_blocked_by_live_gate_count"] == 1
+    assert summary["relaxed_paper_discovery_blocked_by_live_gate_reason_counts"] == {
+        "forecast_global_shadow_not_accepted": 1,
+        "kill_switch_enabled": 1,
+        "not_promoted_for_live": 1,
+        "regime_halt": 1,
+        "robustness_failed": 1,
+        "semantic_risk_penalty": 1,
+    }
+    assert summary["relaxed_paper_discovery_incremental_candidate_keys"] == [candidate_key]
+    assert summary["relaxed_paper_discovery_top_candidates"] == [
+        {
+            "candidate_key": candidate_key,
+            "hypothesis_id": "h-relaxed",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-relaxed",
+            "token_id": "tok-relaxed",
+            "trade_side": "buy",
+            "strict_policy_decision": "reject",
+            "relaxed_paper_discovery_tier": "score_only_even_if_live_blocked",
+            "paper_only": True,
+            "not_for_live": True,
+            "blocked_by_live_gates": True,
+            "blocked_by_live_gate_reasons": [
+                "forecast_global_shadow_not_accepted",
+                "kill_switch_enabled",
+                "not_promoted_for_live",
+                "regime_halt",
+                "robustness_failed",
+                "semantic_risk_penalty",
+            ],
+            "relaxed_validation_score": 0.81,
+            "base_validation_score": 0.83,
+            "semantic_penalty": 0.02,
+            "validation_score": 0.31,
+            "adjusted_validation_score": 0.19,
+            "reference_price": 0.52,
+            "executable_price": 0.53,
+            "promotion_block_reasons": [
+                "forecast_global_shadow_not_accepted",
+                "regime_halt",
+                "robustness_failed",
+            ],
+            "validation_overlay_reasons": ["semantic_risk_penalty"],
+            "governance_reasons": [],
+            "live_reasons": ["kill_switch_enabled", "not_promoted_for_live"],
+        }
+    ]
+
+
+def test_relaxed_paper_shadow_observations_are_tagged_not_for_live() -> None:
+    journal_entry = _decision_entry_for_relaxed_paper(
+        hypothesis_id="h-relaxed",
+        family="spread_dislocation_mean_reversion",
+        market_id="m-relaxed",
+        token_id="tok-relaxed",
+        decision="reject",
+        reference_price=0.52,
+        best_ask=0.53,
+    )
+    candidate_key = _candidate_evidence_key(
+        family="spread_dislocation_mean_reversion",
+        market_id="m-relaxed",
+        token_id="tok-relaxed",
+        trade_side="buy",
+        hypothesis_id="h-relaxed",
+    )
+
+    observations = _build_relaxed_paper_shadow_observations(
+        [candidate_key],
+        [journal_entry],
+        default_requested_notional=1.0,
+    )
+
+    assert len(observations) == 1
+    observation = observations[0]
+    assert observation.observation_status == "observed"
+    assert observation.case_id.startswith("relaxed-paper-v1|")
+    assert observation.candidate_key.startswith("relaxed-paper-v1|")
+    assert observation.candidate_key.endswith(candidate_key)
+    assert observation.event_type == "relaxed_paper_discovery_selected"
+    assert observation.entry_price == 0.53
+
+
+def test_relaxed_paper_discovery_is_disabled_by_default() -> None:
+    summary = _build_relaxed_paper_discovery_summary(
+        [],
+        [],
+        enabled=False,
+        score_threshold=0.60,
+        max_observations=10,
+    )
+
+    assert summary["relaxed_paper_discovery_enabled"] is False
+    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 0
+    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 0
 
 
 def test_forecast_gate_relaxation_summary_is_compare_only_and_counts_relaxed_ladders() -> None:
@@ -834,6 +1021,71 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert journal_rows[0].clarification_seen is True
     assert journal_rows[0].revised_data_sensitive is False
     assert journal_rows[0].late_resolution_source_exposure is True
+
+
+
+def test_run_single_cycle_relaxed_paper_discovery_persists_live_blocked_rejects(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-relaxed",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-relaxed",
+                "token_id": "tok-relaxed",
+                "trade_side": "buy",
+                "reference_price": 0.52,
+                "best_bid": 0.51,
+                "best_ask": 0.53,
+                "mid_price": 0.52,
+                "signal_strength": 1.0,
+                "semantic_risk_score": 0.8,
+                "semantic_risk_level": "high",
+                "semantic_risk_flags": ["rule_ambiguity"],
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=44,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        promote_threshold=0.99,
+        monitor_threshold=0.99,
+        relaxed_paper_discovery_enabled=True,
+        relaxed_paper_discovery_score_threshold=0.60,
+        relaxed_paper_discovery_max_observations=5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["relaxed_paper_discovery_enabled"] is True
+    assert summary["relaxed_paper_discovery_paper_only"] is True
+    assert summary["relaxed_paper_discovery_not_for_live"] is True
+    assert summary["relaxed_paper_discovery_score_threshold_candidate_count"] == 1
+    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 1
+    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 1
+    assert summary["relaxed_paper_shadow_pnl_observation_count"] == 1
+    assert summary["relaxed_paper_shadow_pnl_trade_candidate_count"] == 1
+    assert summary["shadow_pnl_observation_count"] == 0
+    assert summary["live_submit_attempts_in_cycle"] == 0
+    assert summary["executions_submitted"] == 0
+
+    stored = JsonlStorage(root_dir=config.storage_dir).list_shadow_trade_observations(cycle_id=44)
+    assert len(stored) == 1
+    assert stored[0].candidate_key.startswith("relaxed-paper-v1|")
+    assert stored[0].event_type == "relaxed_paper_discovery_selected"
+    assert stored[0].entry_price == 0.53
+
+    artifact_payload = json.loads((config.artifacts_dir / "cycle-44.json").read_text(encoding="utf-8"))
+    assert artifact_payload["relaxed_paper_discovery_selected_candidate_count"] == 1
+    assert artifact_payload["relaxed_paper_shadow_pnl_observation_count"] == 1
+
 
 
 def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch) -> None:
@@ -3843,6 +4095,9 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
         storage_dir=tmp_path / "storage",
         artifacts_dir=tmp_path / "artifacts",
         max_order_notional=2.5,
+        relaxed_paper_discovery_enabled=True,
+        relaxed_paper_discovery_score_threshold=0.72,
+        relaxed_paper_discovery_max_observations=11,
     )
     args = argparse.Namespace(
         storage_dir=None,
@@ -3860,6 +4115,9 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
     overridden = apply_cli_overrides(base, args)
 
     assert overridden.max_order_notional == 2.5
+    assert overridden.relaxed_paper_discovery_enabled is True
+    assert overridden.relaxed_paper_discovery_score_threshold == 0.72
+    assert overridden.relaxed_paper_discovery_max_observations == 11
 
 
 def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
@@ -4317,10 +4575,16 @@ def test_load_config_from_env_parses_semantic_shadow_enabled(monkeypatch, tmp_pa
     monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
     monkeypatch.setenv("AI_SCREENER_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
     monkeypatch.setenv("AI_SCREENER_SEMANTIC_SHADOW_ENABLED", "true")
+    monkeypatch.setenv("AI_SCREENER_RELAXED_PAPER_DISCOVERY_ENABLED", "true")
+    monkeypatch.setenv("AI_SCREENER_RELAXED_PAPER_DISCOVERY_SCORE_THRESHOLD", "0.73")
+    monkeypatch.setenv("AI_SCREENER_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS", "17")
 
     config = load_config_from_env()
 
     assert config.semantic_shadow_enabled is True
+    assert config.relaxed_paper_discovery_enabled is True
+    assert config.relaxed_paper_discovery_score_threshold == 0.73
+    assert config.relaxed_paper_discovery_max_observations == 17
 
 
 def test_load_config_from_env_parses_wide_discovery_controls(monkeypatch, tmp_path) -> None:
