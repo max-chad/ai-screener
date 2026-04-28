@@ -390,6 +390,328 @@ def test_monetization_report_candidate_subsegment_drilldown_is_distribution_only
     assert payload["action_plan"]["live_canary_allowed"] is False
 
 
+def test_monetization_report_priority_matrix_ranks_directions_for_monetization() -> None:
+    report = build_monetization_operator_report(
+        [
+            _artifact(
+                40,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "noisy_monitor",
+                        sample_count=220,
+                        evidence_count=107,
+                        markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                        markout_count_by_horizon={"30m": 107, "2h": 107},
+                        gate_failures=["live_readiness_clear"],
+                    ),
+                    _segment(
+                        "family:spread_dislocation_mean_reversion",
+                        "noisy_monitor",
+                        sample_count=3000,
+                        evidence_count=86,
+                        markout_mean_by_horizon={"30m": 75.0, "2h": -737.0},
+                        markout_count_by_horizon={"30m": 86, "2h": 86},
+                    ),
+                    _segment(
+                        "family:orderbook_imbalance_reversion",
+                        "noisy_monitor",
+                        sample_count=900,
+                        evidence_count=123,
+                        markout_mean_by_horizon={"30m": -46.0, "2h": -60.0},
+                        markout_count_by_horizon={"30m": 123, "2h": 123},
+                    ),
+                    _segment(
+                        "family:liquidity_vacuum_dislocation",
+                        "insufficient_evidence",
+                        sample_count=600,
+                        evidence_count=14,
+                        markout_mean_by_horizon={"30m": 111.0, "2h": -29.0},
+                        markout_count_by_horizon={"30m": 14, "2h": 10},
+                        gate_failures=["min_resolved_or_markout_samples"],
+                    ),
+                ],
+            )
+        ]
+    )
+
+    payload = report.to_dict()
+
+    assert payload["monetization_priority_matrix_version"] == 1
+    assert payload["monetization_priority_matrix_advisory_only"] is True
+    assert payload["monetization_priority_matrix_not_for_runtime_policy"] is True
+
+    matrix = payload["monetization_priority_matrix"]
+    assert [row["segment_id"] for row in matrix] == [
+        "family:momentum_exhaustion_reversal",
+        "family:spread_dislocation_mean_reversion",
+        "family:orderbook_imbalance_reversion",
+        "family:liquidity_vacuum_dislocation",
+    ]
+    assert [row["priority_tier"] for row in matrix] == ["P1", "P2", "P3", "P4"]
+
+    momentum = matrix[0]
+    assert momentum["priority_label"] == "primary_monetization_focus"
+    assert momentum["operator_next_step"] == "rank_focused_subsegments_for_paper_canary"
+    assert momentum["best_exit_horizon"] == "30m"
+    assert momentum["best_net_markout_mean_bps"] == 68.0
+    assert momentum["evidence_count"] == 107
+    assert momentum["advisory_only"] is True
+    assert momentum["not_for_runtime_policy"] is True
+
+    spread = matrix[1]
+    assert spread["priority_label"] == "short_horizon_experiment"
+    assert spread["operator_next_step"] == "test_30m_only_exit_and_latency_sensitivity"
+    assert "later_horizon_decay" in spread["rationale_flags"]
+
+    orderbook = matrix[2]
+    assert orderbook["priority_label"] == "deprioritize_or_kill"
+    assert orderbook["operator_next_step"] == "exclude_from_monetization_focus_or_use_as_negative_filter"
+
+    liquidity = matrix[3]
+    assert liquidity["priority_label"] == "evidence_backlog"
+    assert liquidity["operator_next_step"] == "collect_more_evidence_before_priority_upgrade"
+
+
+
+def test_monetization_report_focused_subsegment_ranking_is_investigation_only() -> None:
+    candidate_evidence = [
+        *[
+            {
+                "family": "momentum_exhaustion_reversal",
+                "trade_side": "buy",
+                "source_type": "official",
+                "decision": "monitor",
+                "expected_value_input_diagnostics": {"probability_available": True},
+                "expected_value_diagnostics": {
+                    "price": 0.43,
+                    "spread_cost_probability_bps": 12.0,
+                    "positive_after_cost": True,
+                },
+            }
+            for _ in range(3)
+        ],
+        *[
+            {
+                "family": "momentum_exhaustion_reversal",
+                "trade_side": "sell",
+                "source_type": "media_or_other",
+                "decision": "reject",
+                "expected_value_input_diagnostics": {"probability_available": False},
+                "expected_value_diagnostics": {
+                    "price": 0.22,
+                    "spread_cost_probability_bps": 80.0,
+                    "positive_after_cost": False,
+                },
+            }
+            for _ in range(2)
+        ],
+        *[
+            {
+                "family": "spread_dislocation_mean_reversion",
+                "trade_side": "buy",
+                "source_type": "official",
+                "decision": "monitor",
+                "expected_value_input_diagnostics": {"probability_available": True},
+                "expected_value_diagnostics": {
+                    "price": 0.51,
+                    "spread_cost_probability_bps": 18.0,
+                    "positive_after_cost": True,
+                },
+            }
+            for _ in range(2)
+        ],
+    ]
+    report = build_monetization_operator_report(
+        [
+            _artifact(
+                41,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "noisy_monitor",
+                        sample_count=220,
+                        evidence_count=107,
+                        markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                        markout_count_by_horizon={"30m": 107, "2h": 107},
+                    ),
+                    _segment(
+                        "family:spread_dislocation_mean_reversion",
+                        "noisy_monitor",
+                        sample_count=3000,
+                        evidence_count=86,
+                        markout_mean_by_horizon={"30m": 75.0, "2h": -737.0},
+                        markout_count_by_horizon={"30m": 86, "2h": 86},
+                    ),
+                ],
+                candidate_evidence=candidate_evidence,
+            )
+        ]
+    )
+
+    payload = report.to_dict()
+
+    assert payload["focused_subsegment_ranking_version"] == 1
+    assert payload["focused_subsegment_ranking_advisory_only"] is True
+    assert payload["focused_subsegment_ranking_not_for_runtime_policy"] is True
+    assert payload["focused_subsegment_ranking_granularity"] == "candidate_distribution_only"
+
+    ranking = payload["focused_subsegment_rankings"]
+    assert ranking
+    assert ranking[0]["subsegment_id"] == (
+        "family:momentum_exhaustion_reversal|side:buy|source:official|price:mid_30_70|spread:0_25bps"
+    )
+    assert ranking[0]["parent_priority_tier"] == "P1"
+    assert ranking[0]["parent_priority_label"] == "primary_monetization_focus"
+    assert ranking[0]["candidate_count"] == 3
+    assert ranking[0]["probability_available_count"] == 3
+    assert ranking[0]["positive_ev_count"] == 3
+    assert ranking[0]["ranking_basis"] == "parent_priority_then_candidate_distribution"
+    assert ranking[0]["ranking_intent"] == "investigate_first_not_runtime_policy"
+    assert ranking[0]["advisory_only"] is True
+    assert ranking[0]["not_for_runtime_policy"] is True
+
+    assert all(row["parent_priority_tier"] in {"P1", "P2"} for row in ranking)
+    assert any(
+        row["subsegment_id"].startswith("family:spread_dislocation_mean_reversion")
+        and row["parent_priority_tier"] == "P2"
+        for row in ranking
+    )
+
+
+
+def test_monetization_report_focused_subsegment_gaps_explain_missing_primary_focus_evidence() -> None:
+    report = build_monetization_operator_report(
+        [
+            _artifact(
+                42,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "noisy_monitor",
+                        sample_count=220,
+                        evidence_count=107,
+                        markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                        markout_count_by_horizon={"30m": 107, "2h": 107},
+                    ),
+                    _segment(
+                        "family:spread_dislocation_mean_reversion",
+                        "noisy_monitor",
+                        sample_count=3000,
+                        evidence_count=86,
+                        markout_mean_by_horizon={"30m": 75.0, "2h": -737.0},
+                        markout_count_by_horizon={"30m": 86, "2h": 86},
+                    ),
+                ],
+                candidate_evidence=[
+                    {
+                        "family": "spread_dislocation_mean_reversion",
+                        "trade_side": "buy",
+                        "source_type": "official",
+                        "decision": "monitor",
+                        "expected_value_input_diagnostics": {"probability_available": True},
+                        "expected_value_diagnostics": {
+                            "price": 0.51,
+                            "spread_cost_probability_bps": 18.0,
+                            "positive_after_cost": True,
+                        },
+                    }
+                ],
+            )
+        ]
+    )
+
+    payload = report.to_dict()
+
+    assert payload["focused_subsegment_gap_version"] == 1
+    assert payload["focused_subsegment_gap_advisory_only"] is True
+    assert payload["focused_subsegment_gap_not_for_runtime_policy"] is True
+    assert payload["focused_subsegment_gaps"] == [
+        {
+            "segment_id": "family:momentum_exhaustion_reversal",
+            "priority_tier": "P1",
+            "priority_label": "primary_monetization_focus",
+            "gap_label": "missing_candidate_distribution_for_priority_segment",
+            "operator_next_step": "collect_or_persist_candidate_distribution_for_priority_segment",
+            "ranking_basis": "priority_segment_without_candidate_distribution_rows",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        }
+    ]
+
+
+
+def test_monetization_report_focused_subsegment_ranking_uses_focus_segments_before_global_top_limit() -> None:
+    crowded_spread_rows = [
+        {
+            "family": "spread_dislocation_mean_reversion",
+            "trade_side": "buy",
+            "source_type": f"source_{index}",
+            "decision": "reject",
+            "expected_value_input_diagnostics": {"probability_available": False},
+            "expected_value_diagnostics": {
+                "price": 0.24,
+                "spread_cost_probability_bps": 12.0,
+                "positive_after_cost": False,
+            },
+        }
+        for index in range(25)
+        for _ in range(2)
+    ]
+    report = build_monetization_operator_report(
+        [
+            _artifact(
+                42,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "noisy_monitor",
+                        sample_count=220,
+                        evidence_count=107,
+                        markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                        markout_count_by_horizon={"30m": 107, "2h": 107},
+                    ),
+                    _segment(
+                        "family:spread_dislocation_mean_reversion",
+                        "noisy_monitor",
+                        sample_count=3000,
+                        evidence_count=86,
+                        markout_mean_by_horizon={"30m": 75.0, "2h": -737.0},
+                        markout_count_by_horizon={"30m": 86, "2h": 86},
+                    ),
+                ],
+                candidate_evidence=[
+                    *crowded_spread_rows,
+                    {
+                        "family": "momentum_exhaustion_reversal",
+                        "trade_side": "buy",
+                        "source_type": "official",
+                        "decision": "monitor",
+                        "expected_value_input_diagnostics": {"probability_available": True},
+                        "expected_value_diagnostics": {
+                            "price": 0.43,
+                            "spread_cost_probability_bps": 12.0,
+                            "positive_after_cost": True,
+                        },
+                    },
+                ],
+            )
+        ]
+    )
+
+    payload = report.to_dict()
+
+    assert all(
+        not row["subsegment_id"].startswith("family:momentum_exhaustion_reversal")
+        for row in payload["subsegment_drilldowns"]
+    )
+    assert payload["focused_subsegment_rankings"][0]["subsegment_id"] == (
+        "family:momentum_exhaustion_reversal|side:buy|source:official|price:mid_30_70|spread:0_25bps"
+    )
+    assert payload["focused_subsegment_rankings"][0]["parent_priority_tier"] == "P1"
+
+
+
 def test_monetization_report_markdown_includes_drilldowns() -> None:
     report = build_monetization_operator_report(
         [
@@ -425,6 +747,10 @@ def test_monetization_report_markdown_includes_drilldowns() -> None:
     assert "Horizon drilldown:" in markdown
     assert "best=30m" in markdown
     assert "net=68.00bps" in markdown
+    assert "Monetization priority matrix:" in markdown
+    assert "P1 family:momentum_exhaustion_reversal" in markdown
+    assert "Focused subsegment ranking:" in markdown
+    assert "investigate_first_not_runtime_policy" in markdown
     assert "Subsegment drilldown:" in markdown
     assert "price:mid_30_70" in markdown
     assert "candidate_distribution_only" in markdown

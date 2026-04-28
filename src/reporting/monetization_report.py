@@ -33,6 +33,30 @@ _HORIZON_EDGE_LABEL_PRIORITY = {
     "deprioritize_or_kill": 2,
     "insufficient_horizon_evidence": 3,
 }
+_MONETIZATION_PRIORITY_BY_HORIZON_LABEL = {
+    "positive_horizon_watch": (
+        "P1",
+        "primary_monetization_focus",
+        "rank_focused_subsegments_for_paper_canary",
+    ),
+    "short_horizon_watch": (
+        "P2",
+        "short_horizon_experiment",
+        "test_30m_only_exit_and_latency_sensitivity",
+    ),
+    "deprioritize_or_kill": (
+        "P3",
+        "deprioritize_or_kill",
+        "exclude_from_monetization_focus_or_use_as_negative_filter",
+    ),
+    "insufficient_horizon_evidence": (
+        "P4",
+        "evidence_backlog",
+        "collect_more_evidence_before_priority_upgrade",
+    ),
+}
+_MONETIZATION_PRIORITY_ORDER = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
+_FOCUSED_SUBSEGMENT_PARENT_TIERS = {"P1", "P2"}
 _SUBSEGMENT_DRILLDOWN_LIMIT = 20
 
 
@@ -116,6 +140,9 @@ class MonetizationOperatorReport:
     kill_segments: tuple[Mapping[str, object], ...]
     canary_blockers: tuple[str, ...]
     subsegment_drilldowns: tuple[Mapping[str, object], ...]
+    monetization_priority_matrix: tuple[Mapping[str, object], ...]
+    focused_subsegment_rankings: tuple[Mapping[str, object], ...]
+    focused_subsegment_gaps: tuple[Mapping[str, object], ...]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -147,6 +174,19 @@ class MonetizationOperatorReport:
             "subsegment_drilldown_not_for_runtime_policy": True,
             "subsegment_drilldown_granularity": "candidate_distribution_only",
             "subsegment_drilldowns": [dict(row) for row in self.subsegment_drilldowns],
+            "monetization_priority_matrix_version": 1,
+            "monetization_priority_matrix_advisory_only": True,
+            "monetization_priority_matrix_not_for_runtime_policy": True,
+            "monetization_priority_matrix": [dict(row) for row in self.monetization_priority_matrix],
+            "focused_subsegment_ranking_version": 1,
+            "focused_subsegment_ranking_advisory_only": True,
+            "focused_subsegment_ranking_not_for_runtime_policy": True,
+            "focused_subsegment_ranking_granularity": "candidate_distribution_only",
+            "focused_subsegment_rankings": [dict(row) for row in self.focused_subsegment_rankings],
+            "focused_subsegment_gap_version": 1,
+            "focused_subsegment_gap_advisory_only": True,
+            "focused_subsegment_gap_not_for_runtime_policy": True,
+            "focused_subsegment_gaps": [dict(row) for row in self.focused_subsegment_gaps],
         }
 
 
@@ -641,7 +681,9 @@ def _candidate_evidence_rows(cycles: Sequence[Mapping[str, Any]]) -> tuple[Mappi
     return tuple(rows)
 
 
-def _build_subsegment_drilldowns(cycles: Sequence[Mapping[str, Any]]) -> tuple[dict[str, object], ...]:
+def _build_subsegment_drilldowns(
+    cycles: Sequence[Mapping[str, Any]], *, limit: int | None = _SUBSEGMENT_DRILLDOWN_LIMIT
+) -> tuple[dict[str, object], ...]:
     grouped: dict[tuple[str, str, str, str, str, str], dict[str, object]] = {}
     for row in _candidate_evidence_rows(cycles):
         family = _text(row.get("family"))
@@ -711,7 +753,7 @@ def _build_subsegment_drilldowns(cycles: Sequence[Mapping[str, Any]]) -> tuple[d
             row[key] = _sorted_counter(counter) if isinstance(counter, Counter) else {}
         drilldowns.append(row)
 
-    return tuple(
+    sorted_drilldowns = tuple(
         sorted(
             drilldowns,
             key=lambda row: (
@@ -719,8 +761,126 @@ def _build_subsegment_drilldowns(cycles: Sequence[Mapping[str, Any]]) -> tuple[d
                 str(row.get("segment_id", "")),
                 str(row.get("subsegment_id", "")),
             ),
+        )
+    )
+    if limit is None:
+        return sorted_drilldowns
+    return sorted_drilldowns[:limit]
+
+
+def _priority_sort_key(row: Mapping[str, object]) -> tuple[int, float, int, str]:
+    priority_tier = str(row.get("priority_tier", ""))
+    best_net = _safe_float(row.get("best_net_markout_mean_bps"))
+    evidence_count = _safe_int(row.get("evidence_count"))
+    return (
+        _MONETIZATION_PRIORITY_ORDER.get(priority_tier, 99),
+        -(best_net if best_net is not None else -math.inf),
+        -evidence_count,
+        str(row.get("segment_id", "")),
+    )
+
+
+def _build_monetization_priority_matrix(
+    horizon_drilldowns: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    matrix: list[dict[str, object]] = []
+    for row in horizon_drilldowns:
+        horizon_label = str(row.get("horizon_edge_label", ""))
+        priority = _MONETIZATION_PRIORITY_BY_HORIZON_LABEL.get(horizon_label)
+        if priority is None:
+            continue
+        priority_tier, priority_label, operator_next_step = priority
+        matrix.append(
+            {
+                "segment_id": str(row.get("segment_id", "")),
+                "priority_tier": priority_tier,
+                "priority_label": priority_label,
+                "operator_next_step": operator_next_step,
+                "horizon_edge_label": horizon_label,
+                "best_exit_horizon": row.get("best_exit_horizon"),
+                "best_net_markout_mean_bps": row.get("best_net_markout_mean_bps"),
+                "evidence_count": _safe_int(row.get("best_horizon_observed_count")),
+                "rationale_flags": list(_string_list(row.get("horizon_drilldown_flags"))),
+                "canary_blockers": list(_string_list(row.get("canary_blockers"))),
+                "ranking_basis": "horizon_edge_then_net_markout_evidence",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(sorted(matrix, key=_priority_sort_key))
+
+
+def _build_focused_subsegment_rankings(
+    subsegment_drilldowns: Iterable[Mapping[str, object]],
+    monetization_priority_matrix: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    priority_by_segment = {
+        str(row.get("segment_id", "")): row
+        for row in monetization_priority_matrix
+        if str(row.get("priority_tier", "")) in _FOCUSED_SUBSEGMENT_PARENT_TIERS
+    }
+    rankings: list[dict[str, object]] = []
+    for row in subsegment_drilldowns:
+        segment_id = str(row.get("segment_id", ""))
+        parent = priority_by_segment.get(segment_id)
+        if parent is None:
+            continue
+        ranking = dict(row)
+        ranking.update(
+            {
+                "parent_priority_tier": str(parent.get("priority_tier", "")),
+                "parent_priority_label": str(parent.get("priority_label", "")),
+                "ranking_basis": "parent_priority_then_candidate_distribution",
+                "ranking_intent": "investigate_first_not_runtime_policy",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+        rankings.append(ranking)
+
+    return tuple(
+        sorted(
+            rankings,
+            key=lambda row: (
+                _MONETIZATION_PRIORITY_ORDER.get(str(row.get("parent_priority_tier", "")), 99),
+                -_safe_int(row.get("candidate_count")),
+                -_safe_int(row.get("positive_ev_count")),
+                -_safe_int(row.get("probability_available_count")),
+                str(row.get("subsegment_id", "")),
+            ),
         )[:_SUBSEGMENT_DRILLDOWN_LIMIT]
     )
+
+
+def _build_focused_subsegment_gaps(
+    subsegment_drilldowns: Iterable[Mapping[str, object]],
+    monetization_priority_matrix: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    segments_with_candidate_distribution = {
+        str(row.get("segment_id", "")) for row in subsegment_drilldowns if str(row.get("segment_id", ""))
+    }
+    gaps: list[dict[str, object]] = []
+    for row in monetization_priority_matrix:
+        priority_tier = str(row.get("priority_tier", ""))
+        segment_id = str(row.get("segment_id", ""))
+        if priority_tier not in _FOCUSED_SUBSEGMENT_PARENT_TIERS:
+            continue
+        if not segment_id or segment_id in segments_with_candidate_distribution:
+            continue
+        gaps.append(
+            {
+                "segment_id": segment_id,
+                "priority_tier": priority_tier,
+                "priority_label": str(row.get("priority_label", "")),
+                "gap_label": "missing_candidate_distribution_for_priority_segment",
+                "operator_next_step": "collect_or_persist_candidate_distribution_for_priority_segment",
+                "ranking_basis": "priority_segment_without_candidate_distribution_rows",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(sorted(gaps, key=_priority_sort_key))
+
 
 
 def build_monetization_operator_report(
@@ -744,7 +904,8 @@ def build_monetization_operator_report(
         horizon_drilldowns,
         {"deprioritize_or_kill"},
     )
-    subsegment_drilldowns = _build_subsegment_drilldowns(normalized_cycles)
+    all_subsegment_drilldowns = _build_subsegment_drilldowns(normalized_cycles, limit=None)
+    subsegment_drilldowns = all_subsegment_drilldowns[:_SUBSEGMENT_DRILLDOWN_LIMIT]
     best_segments = _horizon_segment_summaries_with_labels(horizon_drilldowns, {"positive_horizon_watch"})
     watch_segments = _horizon_segment_summaries_with_labels(
         horizon_drilldowns,
@@ -758,6 +919,15 @@ def build_monetization_operator_report(
         safety=safety,
     )
     canary_blockers = _report_canary_blockers(action_plan, horizon_drilldowns)
+    monetization_priority_matrix = _build_monetization_priority_matrix(horizon_drilldowns)
+    focused_subsegment_rankings = _build_focused_subsegment_rankings(
+        all_subsegment_drilldowns,
+        monetization_priority_matrix,
+    )
+    focused_subsegment_gaps = _build_focused_subsegment_gaps(
+        all_subsegment_drilldowns,
+        monetization_priority_matrix,
+    )
 
     return MonetizationOperatorReport(
         version=1,
@@ -780,6 +950,9 @@ def build_monetization_operator_report(
         kill_segments=kill_segments,
         canary_blockers=canary_blockers,
         subsegment_drilldowns=subsegment_drilldowns,
+        monetization_priority_matrix=monetization_priority_matrix,
+        focused_subsegment_rankings=focused_subsegment_rankings,
+        focused_subsegment_gaps=focused_subsegment_gaps,
     )
 
 
@@ -848,6 +1021,43 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"n={row['best_horizon_observed_count']}; "
             f"flags={flags}; "
             f"blockers={blockers}"
+        )
+    lines.extend(["", "Monetization priority matrix:"])
+    if not report.monetization_priority_matrix:
+        lines.append("- none")
+    for row in report.monetization_priority_matrix[:top_n]:
+        flags = ",".join(row.get("rationale_flags", ())) or "none"
+        lines.append(
+            "- "
+            f"{row['priority_tier']} {row['segment_id']}: {row['priority_label']}; "
+            f"best={row['best_exit_horizon'] or 'n/a'}; "
+            f"net={_fmt_float(_safe_float(row.get('best_net_markout_mean_bps')), 'bps')}; "
+            f"n={row['evidence_count']}; "
+            f"flags={flags}; "
+            f"next={row['operator_next_step']}"
+        )
+    lines.extend(["", "Focused subsegment ranking:"])
+    if not report.focused_subsegment_rankings:
+        lines.append("- none")
+    for row in report.focused_subsegment_rankings[:top_n]:
+        lines.append(
+            "- "
+            f"{row['parent_priority_tier']} {row['subsegment_id']}: "
+            f"candidates={row['candidate_count']}; "
+            f"probability_available={row['probability_available_count']}; "
+            f"positive_ev={row['positive_ev_count']}; "
+            f"intent={row['ranking_intent']}; "
+            f"granularity={row['monetization_granularity']}"
+        )
+    lines.extend(["", "Focused subsegment gaps:"])
+    if not report.focused_subsegment_gaps:
+        lines.append("- none")
+    for row in report.focused_subsegment_gaps[:top_n]:
+        lines.append(
+            "- "
+            f"{row['priority_tier']} {row['segment_id']}: "
+            f"gap={row['gap_label']}; "
+            f"next={row['operator_next_step']}"
         )
     lines.extend(["", "Subsegment drilldown:"])
     if not report.subsegment_drilldowns:
