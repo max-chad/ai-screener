@@ -23,6 +23,18 @@ _LABEL_PRIORITY = {
     "insufficient_evidence": 4,
 }
 
+_HORIZON_DRILLDOWN_CONFIDENCE_METHOD = "aggregate_markout_lcb_floor_stderr_v1"
+_HORIZON_MARKOUT_COST_BPS = 5.0
+_HORIZON_LCB_Z_SCORE = 1.96
+_HORIZON_LCB_STDERR_FLOOR_BPS = 5.0
+_HORIZON_EDGE_LABEL_PRIORITY = {
+    "positive_horizon_watch": 0,
+    "short_horizon_watch": 1,
+    "deprioritize_or_kill": 2,
+    "insufficient_horizon_evidence": 3,
+}
+_SUBSEGMENT_DRILLDOWN_LIMIT = 20
+
 
 @dataclass(slots=True, frozen=True)
 class MonetizationSafetySummary:
@@ -96,6 +108,14 @@ class MonetizationOperatorReport:
     noisy_monitor_segments: tuple[str, ...]
     insufficient_evidence_segments: tuple[str, ...]
     action_plan: Mapping[str, object]
+    horizon_drilldowns: tuple[Mapping[str, object], ...]
+    best_horizon_watch_segments: tuple[str, ...]
+    kill_or_deprioritize_segments: tuple[str, ...]
+    best_segments: tuple[Mapping[str, object], ...]
+    watch_segments: tuple[Mapping[str, object], ...]
+    kill_segments: tuple[Mapping[str, object], ...]
+    canary_blockers: tuple[str, ...]
+    subsegment_drilldowns: tuple[Mapping[str, object], ...]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -112,6 +132,21 @@ class MonetizationOperatorReport:
             "insufficient_evidence_segments": list(self.insufficient_evidence_segments),
             "segments": [row.to_dict() for row in self.segments],
             "action_plan": dict(self.action_plan),
+            "horizon_drilldown_version": 1,
+            "horizon_drilldown_advisory_only": True,
+            "horizon_drilldown_not_for_runtime_policy": True,
+            "horizon_drilldowns": [dict(row) for row in self.horizon_drilldowns],
+            "best_horizon_watch_segments": list(self.best_horizon_watch_segments),
+            "kill_or_deprioritize_segments": list(self.kill_or_deprioritize_segments),
+            "best_segments": [dict(row) for row in self.best_segments],
+            "watch_segments": [dict(row) for row in self.watch_segments],
+            "kill_segments": [dict(row) for row in self.kill_segments],
+            "canary_blockers": list(self.canary_blockers),
+            "subsegment_drilldown_version": 1,
+            "subsegment_drilldown_advisory_only": True,
+            "subsegment_drilldown_not_for_runtime_policy": True,
+            "subsegment_drilldown_granularity": "candidate_distribution_only",
+            "subsegment_drilldowns": [dict(row) for row in self.subsegment_drilldowns],
         }
 
 
@@ -181,6 +216,22 @@ def _int_map(value: object) -> dict[str, int]:
     for key, raw in value.items():
         result[str(key)] = max(0, _safe_int(raw))
     return dict(sorted(result.items()))
+
+
+def _sorted_counter(counter: Counter[str]) -> dict[str, int]:
+    return {key: counter[key] for key in sorted(counter) if counter[key] > 0}
+
+
+def _safe_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "y"}:
+            return True
+        if normalized in {"false", "0", "no", "n"}:
+            return False
+    return False
 
 
 def _trend_flags(markout_means: Mapping[str, float]) -> tuple[str, ...]:
@@ -335,6 +386,343 @@ def _build_action_plan(
     }
 
 
+def _horizon_sort_key(horizon: str) -> tuple[float, str]:
+    normalized = horizon.strip().lower()
+    if not normalized:
+        return (math.inf, horizon)
+    unit = normalized[-1]
+    multiplier = {"m": 60.0, "h": 3600.0, "d": 86400.0}.get(unit)
+    if multiplier is not None:
+        numeric = _safe_float(normalized[:-1])
+        if numeric is not None:
+            return (numeric * multiplier, normalized)
+    numeric = _safe_float(normalized)
+    if numeric is not None:
+        return (numeric, normalized)
+    return (math.inf, normalized)
+
+
+def _round6(value: float) -> float:
+    return round(value, 6)
+
+
+def _horizon_lcb(net_mean_bps: float, observed_count: int) -> float | None:
+    if observed_count <= 0:
+        return None
+    stderr = max(_HORIZON_LCB_STDERR_FLOOR_BPS, abs(net_mean_bps) / math.sqrt(observed_count))
+    return _round6(net_mean_bps - _HORIZON_LCB_Z_SCORE * stderr)
+
+
+def _build_horizon_drilldown(row: MonetizationSegmentRollup) -> dict[str, object]:
+    observed_horizons = tuple(
+        sorted(
+            (
+                horizon
+                for horizon, count in row.latest_markout_observed_count_by_horizon.items()
+                if count > 0 and horizon in row.latest_markout_mean_bps_by_horizon
+            ),
+            key=_horizon_sort_key,
+        )
+    )
+    gross_mean_by_horizon = {
+        horizon: row.latest_markout_mean_bps_by_horizon[horizon] for horizon in observed_horizons
+    }
+    net_mean_by_horizon = {
+        horizon: _round6(gross_mean_by_horizon[horizon] - _HORIZON_MARKOUT_COST_BPS)
+        for horizon in observed_horizons
+    }
+    lcb_by_horizon = {
+        horizon: lcb
+        for horizon in observed_horizons
+        if (
+            lcb := _horizon_lcb(
+                net_mean_by_horizon[horizon],
+                row.latest_markout_observed_count_by_horizon[horizon],
+            )
+        )
+        is not None
+    }
+
+    best_horizon = None
+    best_net_mean = None
+    best_observed_count = 0
+    if net_mean_by_horizon:
+        best_horizon = sorted(
+            net_mean_by_horizon,
+            key=lambda horizon: (
+                -net_mean_by_horizon[horizon],
+                _horizon_sort_key(horizon),
+            ),
+        )[0]
+        best_net_mean = net_mean_by_horizon[best_horizon]
+        best_observed_count = row.latest_markout_observed_count_by_horizon[best_horizon]
+
+    flags: list[str] = []
+    blockers = list(row.latest_gate_failures)
+    has_insufficient_sample_gate = any(
+        blocker in {"min_resolved_or_markout_samples", "min_shadow_trade_candidates"}
+        for blocker in blockers
+    )
+    has_insufficient_horizon_evidence = row.latest_label == "insufficient_evidence" or has_insufficient_sample_gate
+    if not observed_horizons:
+        label = "insufficient_horizon_evidence"
+        flags.append("insufficient_horizon_evidence")
+        blockers.append("insufficient_horizon_evidence")
+    elif has_insufficient_horizon_evidence:
+        label = "insufficient_horizon_evidence"
+        flags.append("insufficient_horizon_evidence")
+        blockers.append("insufficient_horizon_evidence")
+    elif best_net_mean is None or best_net_mean <= 0:
+        label = "deprioritize_or_kill"
+        flags.append("no_positive_net_horizon")
+        blockers.append("no_positive_net_horizon")
+    else:
+        best_lcb = lcb_by_horizon.get(best_horizon or "")
+        if best_lcb is None or best_lcb <= 0:
+            label = "insufficient_horizon_evidence"
+            flags.append("lower_confidence_bound_net_markout_not_positive")
+            blockers.append("lower_confidence_bound_net_markout_not_positive")
+        else:
+            best_index = observed_horizons.index(best_horizon) if best_horizon in observed_horizons else 0
+            later_decay = any(
+                net_mean_by_horizon[horizon] < 0 for horizon in observed_horizons[best_index + 1 :]
+            )
+            if later_decay:
+                label = "short_horizon_watch"
+                flags.append("later_horizon_decay")
+            else:
+                label = "positive_horizon_watch"
+
+    return {
+        "segment_id": row.segment_id,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "confidence_method": _HORIZON_DRILLDOWN_CONFIDENCE_METHOD,
+        "cost_assumption_bps": _HORIZON_MARKOUT_COST_BPS,
+        "best_exit_horizon": best_horizon,
+        "best_net_markout_mean_bps": best_net_mean,
+        "best_horizon_observed_count": best_observed_count,
+        "horizon_edge_label": label,
+        "horizon_drilldown_flags": sorted(dict.fromkeys(flags)),
+        "canary_blockers": sorted(dict.fromkeys(blockers)),
+        "observed_count_by_horizon": {
+            horizon: row.latest_markout_observed_count_by_horizon[horizon] for horizon in observed_horizons
+        },
+        "gross_markout_mean_bps_by_horizon": gross_mean_by_horizon,
+        "net_markout_mean_bps_by_horizon": net_mean_by_horizon,
+        "lower_confidence_bound_net_markout_bps_by_horizon": lcb_by_horizon,
+    }
+
+
+def _build_horizon_drilldowns(
+    segments: Sequence[MonetizationSegmentRollup],
+) -> tuple[dict[str, object], ...]:
+    drilldowns = [_build_horizon_drilldown(row) for row in segments]
+    return tuple(
+        sorted(
+            drilldowns,
+            key=lambda row: (
+                _HORIZON_EDGE_LABEL_PRIORITY.get(str(row["horizon_edge_label"]), 99),
+                str(row["segment_id"]),
+            ),
+        )
+    )
+
+
+def _segment_ids_with_horizon_labels(
+    drilldowns: Iterable[Mapping[str, object]], labels: set[str]
+) -> tuple[str, ...]:
+    rows = [
+        row
+        for row in drilldowns
+        if str(row.get("horizon_edge_label", "")) in labels
+    ]
+    return tuple(
+        str(row["segment_id"])
+        for row in sorted(
+            rows,
+            key=lambda row: (
+                _HORIZON_EDGE_LABEL_PRIORITY.get(str(row.get("horizon_edge_label")), 99),
+                str(row.get("segment_id", "")),
+            ),
+        )
+    )
+
+
+def _horizon_segment_summary(row: Mapping[str, object]) -> dict[str, object]:
+    return {
+        "segment_id": str(row.get("segment_id", "")),
+        "horizon_edge_label": str(row.get("horizon_edge_label", "")),
+        "best_exit_horizon": row.get("best_exit_horizon"),
+        "best_net_markout_mean_bps": row.get("best_net_markout_mean_bps"),
+        "best_horizon_observed_count": row.get("best_horizon_observed_count"),
+        "horizon_drilldown_flags": list(_string_list(row.get("horizon_drilldown_flags"))),
+        "canary_blockers": list(_string_list(row.get("canary_blockers"))),
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+
+
+def _horizon_segment_summaries_with_labels(
+    drilldowns: Iterable[Mapping[str, object]], labels: set[str]
+) -> tuple[dict[str, object], ...]:
+    rows = [
+        row
+        for row in drilldowns
+        if str(row.get("horizon_edge_label", "")) in labels
+    ]
+    return tuple(
+        _horizon_segment_summary(row)
+        for row in sorted(
+            rows,
+            key=lambda row: (
+                _HORIZON_EDGE_LABEL_PRIORITY.get(str(row.get("horizon_edge_label")), 99),
+                str(row.get("segment_id", "")),
+            ),
+        )
+    )
+
+
+def _report_canary_blockers(
+    action_plan: Mapping[str, object], horizon_drilldowns: Iterable[Mapping[str, object]]
+) -> tuple[str, ...]:
+    blockers: set[str] = set(_string_list(action_plan.get("blockers")))
+    for row in horizon_drilldowns:
+        blockers.update(_string_list(row.get("canary_blockers")))
+    return tuple(sorted(blockers))
+
+
+def _text(value: object, default: str = "missing") -> str:
+    text = str(value).strip() if value is not None else ""
+    return text or default
+
+
+def _segment_id_for_family(family: str) -> str:
+    return family if family.startswith("family:") else f"family:{family}"
+
+
+def _price_bucket(value: object) -> str:
+    price = _safe_float(value)
+    if price is None:
+        return "missing"
+    if price < 0.30:
+        return "low_0_30"
+    if price <= 0.70:
+        return "mid_30_70"
+    return "high_70_100"
+
+
+def _spread_bucket(value: object) -> str:
+    spread = _safe_float(value)
+    if spread is None:
+        return "missing"
+    if spread <= 25.0:
+        return "0_25bps"
+    if spread <= 50.0:
+        return "25_50bps"
+    if spread <= 100.0:
+        return "50_100bps"
+    return "100_plusbps"
+
+
+def _mapping(value: object) -> Mapping[str, object]:
+    if isinstance(value, Mapping):
+        return value
+    return {}
+
+
+def _candidate_evidence_rows(cycles: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, object], ...]:
+    rows: list[Mapping[str, object]] = []
+    for payload in cycles:
+        raw_rows = payload.get("candidate_evidence", [])
+        if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
+            continue
+        rows.extend(row for row in raw_rows if isinstance(row, Mapping))
+    return tuple(rows)
+
+
+def _build_subsegment_drilldowns(cycles: Sequence[Mapping[str, Any]]) -> tuple[dict[str, object], ...]:
+    grouped: dict[tuple[str, str, str, str, str, str], dict[str, object]] = {}
+    for row in _candidate_evidence_rows(cycles):
+        family = _text(row.get("family"))
+        side = _text(row.get("trade_side")).lower()
+        source = _text(row.get("source_type")).lower()
+        ev_diagnostics = _mapping(row.get("expected_value_diagnostics"))
+        ev_input_diagnostics = _mapping(row.get("expected_value_input_diagnostics"))
+        price_value = row.get("reference_price")
+        if price_value is None:
+            price_value = ev_diagnostics.get("price")
+        if price_value is None:
+            price_value = ev_diagnostics.get("reference_price")
+        price_bucket = _price_bucket(price_value)
+        spread_bucket = _spread_bucket(ev_diagnostics.get("spread_cost_probability_bps"))
+        segment_id = _segment_id_for_family(family)
+        subsegment_id = (
+            f"{segment_id}|side:{side}|source:{source}|price:{price_bucket}|spread:{spread_bucket}"
+        )
+        key = (segment_id, subsegment_id, side, source, price_bucket, spread_bucket)
+        bucket = grouped.setdefault(
+            key,
+            {
+                "segment_id": segment_id,
+                "subsegment_id": subsegment_id,
+                "side": side,
+                "source_type": source,
+                "price_bucket": price_bucket,
+                "spread_bucket": spread_bucket,
+                "candidate_count": 0,
+                "probability_available_count": 0,
+                "missing_probability_count": 0,
+                "positive_ev_count": 0,
+                "decision_counts": Counter(),
+                "promotion_block_reason_counts": Counter(),
+                "validation_overlay_reason_counts": Counter(),
+                "monetization_granularity": "candidate_distribution_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            },
+        )
+        bucket["candidate_count"] = _safe_int(bucket["candidate_count"]) + 1
+        if _safe_bool(ev_input_diagnostics.get("probability_available")):
+            bucket["probability_available_count"] = _safe_int(bucket["probability_available_count"]) + 1
+        else:
+            bucket["missing_probability_count"] = _safe_int(bucket["missing_probability_count"]) + 1
+        if _safe_bool(ev_diagnostics.get("positive_after_cost")):
+            bucket["positive_ev_count"] = _safe_int(bucket["positive_ev_count"]) + 1
+        decision_counter = bucket["decision_counts"]
+        if isinstance(decision_counter, Counter):
+            decision_counter[_text(row.get("decision"))] += 1
+        promotion_counter = bucket["promotion_block_reason_counts"]
+        if isinstance(promotion_counter, Counter):
+            promotion_counter.update(_string_list(row.get("promotion_block_reasons")))
+        validation_counter = bucket["validation_overlay_reason_counts"]
+        if isinstance(validation_counter, Counter):
+            validation_counter.update(_string_list(row.get("validation_overlay_reasons")))
+
+    drilldowns: list[dict[str, object]] = []
+    for bucket in grouped.values():
+        row = dict(bucket)
+        for key in (
+            "decision_counts",
+            "promotion_block_reason_counts",
+            "validation_overlay_reason_counts",
+        ):
+            counter = row[key]
+            row[key] = _sorted_counter(counter) if isinstance(counter, Counter) else {}
+        drilldowns.append(row)
+
+    return tuple(
+        sorted(
+            drilldowns,
+            key=lambda row: (
+                -_safe_int(row.get("candidate_count")),
+                str(row.get("segment_id", "")),
+                str(row.get("subsegment_id", "")),
+            ),
+        )[:_SUBSEGMENT_DRILLDOWN_LIMIT]
+    )
+
+
 def build_monetization_operator_report(
     cycles: Iterable[CycleArtifact | Mapping[str, Any]], *, latest_n: int | None = None
 ) -> MonetizationOperatorReport:
@@ -347,6 +735,29 @@ def build_monetization_operator_report(
     negative_edge_segments = _segments_with_label(segments, "negative_edge_kill")
     noisy_monitor_segments = _segments_with_label(segments, "noisy_monitor")
     insufficient_evidence_segments = _segments_with_label(segments, "insufficient_evidence")
+    horizon_drilldowns = _build_horizon_drilldowns(segments)
+    best_horizon_watch_segments = _segment_ids_with_horizon_labels(
+        horizon_drilldowns,
+        {"positive_horizon_watch", "short_horizon_watch"},
+    )
+    kill_or_deprioritize_segments = _segment_ids_with_horizon_labels(
+        horizon_drilldowns,
+        {"deprioritize_or_kill"},
+    )
+    subsegment_drilldowns = _build_subsegment_drilldowns(normalized_cycles)
+    best_segments = _horizon_segment_summaries_with_labels(horizon_drilldowns, {"positive_horizon_watch"})
+    watch_segments = _horizon_segment_summaries_with_labels(
+        horizon_drilldowns,
+        {"positive_horizon_watch", "short_horizon_watch"},
+    )
+    kill_segments = _horizon_segment_summaries_with_labels(horizon_drilldowns, {"deprioritize_or_kill"})
+    action_plan = _build_action_plan(
+        candidate_live_canary_segments=candidate_live_canary_segments,
+        positive_watch_segments=positive_watch_segments,
+        negative_edge_segments=negative_edge_segments,
+        safety=safety,
+    )
+    canary_blockers = _report_canary_blockers(action_plan, horizon_drilldowns)
 
     return MonetizationOperatorReport(
         version=1,
@@ -360,12 +771,15 @@ def build_monetization_operator_report(
         negative_edge_segments=negative_edge_segments,
         noisy_monitor_segments=noisy_monitor_segments,
         insufficient_evidence_segments=insufficient_evidence_segments,
-        action_plan=_build_action_plan(
-            candidate_live_canary_segments=candidate_live_canary_segments,
-            positive_watch_segments=positive_watch_segments,
-            negative_edge_segments=negative_edge_segments,
-            safety=safety,
-        ),
+        action_plan=action_plan,
+        horizon_drilldowns=horizon_drilldowns,
+        best_horizon_watch_segments=best_horizon_watch_segments,
+        kill_or_deprioritize_segments=kill_or_deprioritize_segments,
+        best_segments=best_segments,
+        watch_segments=watch_segments,
+        kill_segments=kill_segments,
+        canary_blockers=canary_blockers,
+        subsegment_drilldowns=subsegment_drilldowns,
     )
 
 
@@ -396,12 +810,16 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         f"- next_action: {payload['action_plan']['next_action']}",
         f"- blockers: {', '.join(payload['action_plan']['blockers'])}",
         "",
+        "Horizon lists:",
+        f"- best_segments: {', '.join(row['segment_id'] for row in payload['best_segments']) or 'none'}",
+        f"- watch_segments: {', '.join(row['segment_id'] for row in payload['watch_segments']) or 'none'}",
+        f"- kill_segments: {', '.join(row['segment_id'] for row in payload['kill_segments']) or 'none'}",
+        f"- canary_blockers: {', '.join(payload['canary_blockers'])}",
+        "",
         "Top segments:",
     ]
     if not report.segments:
         lines.append("- none")
-        return "\n".join(lines)
-
     for row in report.segments[:top_n]:
         markout_30m = row.latest_markout_mean_bps_by_horizon.get("30m")
         markout_2h = row.latest_markout_mean_bps_by_horizon.get("2h")
@@ -415,6 +833,33 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"2h={_fmt_float(markout_2h, 'bps')}; "
             f"flags={flags}; "
             f"action={row.recommended_action or 'n/a'}"
+        )
+    lines.extend(["", "Horizon drilldown:"])
+    if not report.horizon_drilldowns:
+        lines.append("- none")
+    for row in report.horizon_drilldowns[:top_n]:
+        blockers = ",".join(row.get("canary_blockers", ())) or "none"
+        flags = ",".join(row.get("horizon_drilldown_flags", ())) or "none"
+        lines.append(
+            "- "
+            f"{row['segment_id']}: {row['horizon_edge_label']}; "
+            f"best={row['best_exit_horizon'] or 'n/a'}; "
+            f"net={_fmt_float(_safe_float(row.get('best_net_markout_mean_bps')), 'bps')}; "
+            f"n={row['best_horizon_observed_count']}; "
+            f"flags={flags}; "
+            f"blockers={blockers}"
+        )
+    lines.extend(["", "Subsegment drilldown:"])
+    if not report.subsegment_drilldowns:
+        lines.append("- none")
+    for row in report.subsegment_drilldowns[:top_n]:
+        lines.append(
+            "- "
+            f"{row['subsegment_id']}: "
+            f"candidates={row['candidate_count']}; "
+            f"probability_available={row['probability_available_count']}; "
+            f"positive_ev={row['positive_ev_count']}; "
+            f"granularity={row['monetization_granularity']}"
         )
     return "\n".join(lines)
 
