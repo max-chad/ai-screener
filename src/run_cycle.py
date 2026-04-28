@@ -66,6 +66,10 @@ from src.validation.expected_value import (
 )
 from src.validation.feedback import FeedbackSummary, score_hypothesis, select_dynamic_allowlist, summarize_feedback
 from src.validation.forecast_eval import evaluate_forecast_model
+from src.validation.profitability_scorecards import (
+    ProfitabilityScorecardConfig,
+    build_family_profitability_scorecards,
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -583,6 +587,75 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
     }
 
 
+def _normalized_blockers(values: Iterable[str]) -> tuple[str, ...]:
+    blockers: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        normalized = str(value).strip()
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        blockers.append(normalized)
+    return tuple(blockers)
+
+
+def _monetization_segment_id(family: str) -> str:
+    return f"family:{family or 'unknown'}"
+
+
+def _build_monetization_scorecard_summary(
+    observations: list[ShadowTradeObservation],
+    *,
+    min_shadow_trade_candidates: int = 100,
+    min_resolved_or_markout_samples: int = 50,
+    intended_live_order_size: float = 1.0,
+    max_drawdown_risk_cap: float = 0.0,
+    live_readiness_blockers: Iterable[str] = ("live_readiness_not_evaluated",),
+) -> dict[str, Any]:
+    blockers = _normalized_blockers(live_readiness_blockers)
+    scorecards = build_family_profitability_scorecards(
+        observations,
+        config=ProfitabilityScorecardConfig(
+            min_shadow_trade_candidates=max(1, int(min_shadow_trade_candidates)),
+            min_resolved_or_markout_samples=max(1, int(min_resolved_or_markout_samples)),
+            intended_live_order_size=max(0.0, _safe_float(intended_live_order_size, 1.0)),
+            max_drawdown_risk_cap=max(0.0, _safe_float(max_drawdown_risk_cap, 0.0)),
+            live_readiness_blockers=blockers,
+        ),
+    )
+    segments: list[dict[str, Any]] = []
+    for scorecard in scorecards:
+        row = dict(scorecard.to_dict())
+        row["segment_id"] = _monetization_segment_id(scorecard.family)
+        row["segment_kind"] = "family"
+        row["live_readiness_blockers"] = list(blockers)
+        segments.append(row)
+
+    def _segments_for(label: str) -> list[str]:
+        return [str(row["segment_id"]) for row in segments if row.get("profitability_label") == label]
+
+    observed_rows = [row for row in observations if row.observation_status == "observed"]
+    return {
+        "monetization_scorecard_version": 1,
+        "monetization_scorecard_schema_version": "monetization_family_segment_scorecard_v1",
+        "monetization_advisory_only": True,
+        "monetization_not_for_runtime_policy": True,
+        "monetization_policy": "paper_shadow_scorecard_only",
+        "monetization_live_readiness_blockers": list(blockers),
+        "monetization_min_shadow_trade_candidates": max(1, int(min_shadow_trade_candidates)),
+        "monetization_min_resolved_or_markout_samples": max(1, int(min_resolved_or_markout_samples)),
+        "monetization_shadow_observation_count": len(observations),
+        "monetization_trade_candidate_count": len(observed_rows),
+        "monetization_segment_count": len(segments),
+        "monetization_candidate_segments": segments,
+        "monetization_candidate_live_canary_segments": _segments_for("candidate_live_canary"),
+        "monetization_positive_watch_segments": _segments_for("positive_watch"),
+        "monetization_negative_edge_segments": _segments_for("negative_edge_kill"),
+        "monetization_noisy_monitor_segments": _segments_for("noisy_monitor"),
+        "monetization_insufficient_evidence_segments": _segments_for("insufficient_evidence"),
+    }
+
+
 def _build_shadow_markout_enrichment_summary(
     *,
     prior_observations: list[ShadowTradeObservation],
@@ -662,6 +735,43 @@ def _shadow_observation_identity(row: ShadowTradeObservation) -> tuple[object, .
     if candidate_key:
         return (row.cycle_id, candidate_key)
     return (row.cycle_id, row.family, row.market_id, row.token_id, row.trade_side)
+
+
+def _merge_shadow_observations_for_monetization(
+    *groups: list[ShadowTradeObservation],
+) -> list[ShadowTradeObservation]:
+    by_identity: dict[tuple[object, ...], ShadowTradeObservation] = {}
+    for rows in groups:
+        for row in rows:
+            by_identity[_shadow_observation_identity(row)] = row
+    return sorted(
+        by_identity.values(),
+        key=lambda row: (
+            int(row.cycle_id),
+            str(row.candidate_key),
+            str(row.family),
+            str(row.market_id),
+            str(row.token_id),
+        ),
+    )
+
+
+def _monetization_live_readiness_blockers(config: CycleRunnerConfig) -> tuple[str, ...]:
+    blockers: list[str] = []
+    mode = str(config.execution_mode).strip().lower()
+    if mode != "live_canary":
+        blockers.append("execution_mode_not_live_canary")
+    if not bool(config.enable_live):
+        blockers.append("enable_live_false")
+    if bool(config.kill_switch):
+        blockers.append("kill_switch_enabled")
+    if bool(config.executor_dry_run):
+        blockers.append("executor_dry_run")
+    if bool(config.executor_force_block):
+        blockers.append("executor_force_block")
+    if not bool(config.resting_order_lifecycle_ready):
+        blockers.append("resting_order_lifecycle_not_ready")
+    return _normalized_blockers(blockers)
 
 
 def _shadow_markout_signature(row: ShadowTradeObservation) -> tuple[tuple[tuple[str, float | None], ...], tuple[tuple[str, str], ...]]:
@@ -2919,6 +3029,17 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         price_observations=shadow_price_observations,
         enriched_observations=enriched_shadow_trade_observations,
     )
+    monetization_observations = _merge_shadow_observations_for_monetization(
+        prior_shadow_trade_observations,
+        enriched_shadow_trade_observations,
+        shadow_trade_observations,
+        relaxed_paper_shadow_observations,
+    )
+    monetization_scorecard_summary = _build_monetization_scorecard_summary(
+        monetization_observations,
+        intended_live_order_size=max(0.0, min(1.0, _safe_float(config.max_order_notional, 1.0))),
+        live_readiness_blockers=_monetization_live_readiness_blockers(config),
+    )
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -2951,6 +3072,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         **shadow_markout_enrichment_summary,
         **relaxed_paper_discovery_summary,
         **relaxed_paper_shadow_pnl_summary,
+        **monetization_scorecard_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,

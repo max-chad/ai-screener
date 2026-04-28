@@ -13,6 +13,7 @@ from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
+from src.validation.shadow_pnl import ShadowTradeObservation
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
@@ -20,6 +21,7 @@ from src.run_cycle import (
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
     _build_hypotheses,
+    _build_monetization_scorecard_summary,
     _build_rejection_diagnostics_summary,
     _build_relaxed_paper_discovery_summary,
     _build_relaxed_paper_shadow_observations,
@@ -53,6 +55,81 @@ def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
     assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
     assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
+
+
+def _shadow_obs(
+    *,
+    family: str,
+    candidate_key: str,
+    net_pnl: float | None,
+    entry_edge_bps: float,
+    markout_5m_bps: float | None = None,
+    cycle_id: int = 1,
+) -> ShadowTradeObservation:
+    return ShadowTradeObservation(
+        cycle_id=cycle_id,
+        candidate_key=candidate_key,
+        market_id=f"market-{candidate_key}",
+        token_id=f"token-{candidate_key}",
+        family=family,
+        trade_side="buy",
+        observation_status="observed",
+        entry_price=0.50,
+        simulated_fill_price=0.51,
+        requested_notional=2.0,
+        executable_notional=1.25,
+        fee_notional=0.0,
+        spread_slippage_bps=20.0,
+        executable_edge_bps=entry_edge_bps + 20.0,
+        net_entry_edge_bps=entry_edge_bps,
+        blocked_reasons=(),
+        markout_5m_bps=markout_5m_bps,
+        markout_status_by_horizon={"5m": "observed"} if markout_5m_bps is not None else {},
+        resolution_status="resolved" if net_pnl is not None else "",
+        resolution_price=0.56 if net_pnl is not None and net_pnl >= 0 else 0.44,
+        resolved_win_loss="win" if net_pnl is not None and net_pnl >= 0 else "loss" if net_pnl is not None else "",
+        gross_resolution_pnl=net_pnl,
+        net_resolution_pnl=net_pnl,
+    )
+
+
+def test_monetization_scorecard_labels_segments_without_runtime_policy_effect() -> None:
+    observations = [
+        _shadow_obs(family="good", candidate_key=f"good-{idx}", net_pnl=0.11, entry_edge_bps=35.0, markout_5m_bps=60.0)
+        for idx in range(4)
+    ] + [
+        _shadow_obs(family="bad", candidate_key=f"bad-{idx}", net_pnl=-0.05, entry_edge_bps=-12.0, markout_5m_bps=-40.0)
+        for idx in range(3)
+    ] + [
+        _shadow_obs(family="thin", candidate_key="thin-1", net_pnl=None, entry_edge_bps=8.0, markout_5m_bps=15.0)
+    ]
+
+    summary = _build_monetization_scorecard_summary(
+        observations,
+        min_shadow_trade_candidates=2,
+        min_resolved_or_markout_samples=2,
+        intended_live_order_size=1.0,
+        max_drawdown_risk_cap=10.0,
+        live_readiness_blockers=("kill_switch_enabled",),
+    )
+
+    assert summary["monetization_scorecard_version"] == 1
+    assert summary["monetization_advisory_only"] is True
+    assert summary["monetization_not_for_runtime_policy"] is True
+    assert summary["monetization_shadow_observation_count"] == 8
+    assert summary["monetization_trade_candidate_count"] == 8
+    assert summary["monetization_segment_count"] == 3
+    assert summary["monetization_candidate_live_canary_segments"] == []
+    assert summary["monetization_positive_watch_segments"] == ["family:good"]
+    assert summary["monetization_negative_edge_segments"] == ["family:bad"]
+    assert summary["monetization_insufficient_evidence_segments"] == ["family:thin"]
+    [good] = [row for row in summary["monetization_candidate_segments"] if row["segment_id"] == "family:good"]
+    assert good["profitability_label"] == "positive_watch"
+    assert good["recommended_action"] == "advisory_positive_watch"
+    assert good["advisory_only"] is True
+    assert good["not_for_runtime_policy"] is True
+    assert good["live_readiness_blockers"] == ["kill_switch_enabled"]
+    assert "live_readiness_clear" in good["gate_failures"]
 
 
 def test_rejection_diagnostics_rolls_up_reasons_and_counterfactuals() -> None:
@@ -1240,6 +1317,14 @@ def test_run_single_cycle_relaxed_paper_discovery_persists_live_blocked_rejects(
     artifact_payload = json.loads((config.artifacts_dir / "cycle-44.json").read_text(encoding="utf-8"))
     assert artifact_payload["relaxed_paper_discovery_selected_candidate_count"] == 1
     assert artifact_payload["relaxed_paper_shadow_pnl_observation_count"] == 1
+    assert artifact_payload["monetization_scorecard_version"] == 1
+    assert artifact_payload["monetization_advisory_only"] is True
+    assert artifact_payload["monetization_not_for_runtime_policy"] is True
+    assert artifact_payload["monetization_shadow_observation_count"] == 1
+    assert artifact_payload["monetization_segment_count"] == 1
+    assert artifact_payload["monetization_candidate_live_canary_segments"] == []
+    assert artifact_payload["monetization_candidate_segments"][0]["segment_id"] == "family:spread_dislocation_mean_reversion"
+    assert artifact_payload["monetization_candidate_segments"][0]["profitability_label"] == "insufficient_evidence"
 
 
 
