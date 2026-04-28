@@ -1091,6 +1091,236 @@ def _build_forecast_gate_relaxation_summary(
     }
 
 
+_REGIME_HARD_REASONS = {
+    "extreme_volatility",
+    "extreme_spread",
+    "liquidity_breakdown",
+    "fill_rate_collapse",
+    "edge_decay_extreme",
+}
+_REGIME_SOFT_REASONS = {
+    "high_volatility",
+    "wide_spread",
+    "shallow_depth",
+    "fill_rate_drop",
+    "edge_decay_rising",
+}
+_REJECTION_REASON_SOURCE_PRIORITY = {
+    "governance_reasons": 0,
+    "promotion_block_reasons": 1,
+    "validation_overlay_reasons": 2,
+    "drift_reasons": 3,
+    "live_reasons": 4,
+    "validation_reason": 5,
+}
+
+
+def _count_text_field(rows: Iterable[Mapping[str, Any]], field: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        value = _candidate_evidence_text(row.get(field, "")) or "unknown"
+        counts[value] = counts.get(value, 0) + 1
+    return _sorted_count_items(counts)
+
+
+def _count_reason_field(rows: Iterable[Mapping[str, Any]], field: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        for reason in _candidate_evidence_strings(row.get(field)):
+            counts[reason] = counts.get(reason, 0) + 1
+    return _sorted_count_items(counts)
+
+
+def _forecast_probability_missing(row: Mapping[str, Any]) -> bool:
+    advisory = row.get("forecast_probability_advisory")
+    if not isinstance(advisory, Mapping):
+        return True
+    return not _safe_bool(advisory.get("available", False), False)
+
+
+def _rejection_reason_priority(reason: str) -> int:
+    normalized = reason.strip().lower()
+    if normalized == "regime_halt":
+        return 0
+    if normalized.startswith("forecast_"):
+        return 1
+    if normalized == "robustness_failed":
+        return 2
+    if "drift" in normalized:
+        return 3
+    return 4
+
+
+def _build_top_family_reason_counts(candidate_evidence: list[dict[str, Any]], *, limit: int = 25) -> list[dict[str, Any]]:
+    counts: dict[tuple[str, str, str], int] = {}
+    first_seen: dict[tuple[str, str, str], int] = {}
+    reason_fields = (
+        "governance_reasons",
+        "promotion_block_reasons",
+        "validation_overlay_reasons",
+        "drift_reasons",
+        "live_reasons",
+    )
+    index = 0
+    for row in candidate_evidence:
+        family = _candidate_evidence_text(row.get("family", "")) or "unknown"
+        for source in reason_fields:
+            for reason in _candidate_evidence_strings(row.get(source)):
+                key = (family, source, reason)
+                counts[key] = counts.get(key, 0) + 1
+                if key not in first_seen:
+                    first_seen[key] = index
+                    index += 1
+        validation_reason = _candidate_evidence_text(row.get("validation_reason", ""))
+        if validation_reason:
+            key = (family, "validation_reason", validation_reason)
+            counts[key] = counts.get(key, 0) + 1
+            if key not in first_seen:
+                first_seen[key] = index
+                index += 1
+
+    items = sorted(
+        counts.items(),
+        key=lambda item: (
+            -item[1],
+            _rejection_reason_priority(item[0][2]),
+            _REJECTION_REASON_SOURCE_PRIORITY.get(item[0][1], 99),
+            first_seen.get(item[0], 0),
+            item[0][0],
+            item[0][2],
+        ),
+    )[: max(0, int(limit))]
+    return [
+        {"family": family, "reason": reason, "source": source, "count": count}
+        for (family, source, reason), count in items
+        if count > 0
+    ]
+
+
+def _build_rejection_diagnostics_summary(
+    candidate_evidence: list[dict[str, Any]],
+    *,
+    regime_reasons: Iterable[Any] = (),
+    monitor_threshold: float,
+    promote_threshold: float,
+) -> dict[str, Any]:
+    """Build compare-only rejection diagnostics for cycle artifacts.
+
+    The summary is intentionally advisory: it explains why strict/live policy
+    rejected candidates and what counterfactual buckets would need more evidence,
+    but it does not feed back into validation, governance, or live execution.
+    """
+
+    rows = list(candidate_evidence)
+    rejected_rows = [
+        row
+        for row in rows
+        if (_candidate_evidence_text(row.get("decision", "")) or _candidate_evidence_text(row.get("governance_decision", ""))).lower()
+        == "reject"
+    ]
+    monitor_threshold_value = max(0.0, min(1.0, _safe_float(monitor_threshold, 0.5)))
+    promote_threshold_value = max(monitor_threshold_value, min(1.0, _safe_float(promote_threshold, 0.8)))
+    affected_by_regime_rows = [
+        row
+        for row in rejected_rows
+        if _candidate_evidence_text(row.get("regime_state", "")).lower() not in {"", "ok"}
+    ]
+    affected_by_regime_count = len(affected_by_regime_rows) or len(rejected_rows)
+    normalized_regime_reasons = tuple(
+        dict.fromkeys(
+            reason
+            for reason in (_candidate_evidence_text(reason) for reason in regime_reasons)
+            if reason
+        )
+    )
+    regime_hard_reason_counts = _sorted_count_items(
+        {reason: affected_by_regime_count for reason in normalized_regime_reasons if reason in _REGIME_HARD_REASONS}
+    )
+    regime_soft_reason_counts = _sorted_count_items(
+        {reason: affected_by_regime_count for reason in normalized_regime_reasons if reason in _REGIME_SOFT_REASONS}
+    )
+
+    def validation_score(row: Mapping[str, Any]) -> float:
+        return _safe_float(row.get("validation_score"), 0.0)
+
+    def adjusted_score(row: Mapping[str, Any]) -> float:
+        return _safe_float(row.get("adjusted_validation_score"), 0.0)
+
+    def relaxed_score(row: Mapping[str, Any]) -> float:
+        return max(
+            0.0,
+            min(
+                1.0,
+                _safe_float(row.get("base_validation_score"), 0.0)
+                - max(0.0, _safe_float(row.get("semantic_penalty"), 0.0)),
+            ),
+        )
+
+    without_drift_monitor_count = sum(
+        1
+        for row in rejected_rows
+        if validation_score(row) >= monitor_threshold_value and adjusted_score(row) < monitor_threshold_value
+    )
+    without_drift_promote_count = sum(
+        1
+        for row in rejected_rows
+        if validation_score(row) >= promote_threshold_value and adjusted_score(row) < promote_threshold_value
+    )
+    without_regime_halt_monitor_count = sum(
+        1
+        for row in rejected_rows
+        if (
+            "regime_halt" in _candidate_evidence_strings(row.get("governance_reasons"))
+            or _candidate_evidence_text(row.get("regime_state", "")).lower() == "halt"
+        )
+        and (
+            _candidate_evidence_text(row.get("validation_decision", "")).lower() in {"monitor", "promote"}
+            or validation_score(row) >= monitor_threshold_value
+        )
+    )
+    monitor_before_governance_reject_count = sum(
+        1
+        for row in rejected_rows
+        if _candidate_evidence_text(row.get("validation_decision", "")).lower() == "monitor"
+        and _candidate_evidence_text(row.get("governance_decision", "")).lower() == "reject"
+    )
+    score_positive_forecast_blocked_count = sum(
+        1 for row in rejected_rows if relaxed_score(row) >= promote_threshold_value and _candidate_has_forecast_gate_reason(row)
+    )
+
+    return {
+        "rejection_diagnostics_version": 1,
+        "rejection_diagnostics_compare_only": True,
+        "rejection_diagnostics_not_for_runtime_policy": True,
+        "rejection_diagnostics_candidate_count": len(rows),
+        "rejection_diagnostics_rejected_count": len(rejected_rows),
+        "rejection_diagnostics_monitor_threshold": round(monitor_threshold_value, 6),
+        "rejection_diagnostics_promote_threshold": round(promote_threshold_value, 6),
+        "rejection_diagnostics_decision_counts": _count_text_field(rows, "decision"),
+        "rejection_diagnostics_validation_decision_counts": _count_text_field(rows, "validation_decision"),
+        "rejection_diagnostics_governance_decision_counts": _count_text_field(rows, "governance_decision"),
+        "rejection_diagnostics_regime_state_counts": _count_text_field(rows, "regime_state"),
+        "rejection_diagnostics_governance_reason_counts": _count_reason_field(rows, "governance_reasons"),
+        "rejection_diagnostics_promotion_block_reason_counts": _count_reason_field(rows, "promotion_block_reasons"),
+        "rejection_diagnostics_validation_overlay_reason_counts": _count_reason_field(rows, "validation_overlay_reasons"),
+        "rejection_diagnostics_drift_reason_counts": _count_reason_field(rows, "drift_reasons"),
+        "rejection_diagnostics_live_reason_counts": _count_reason_field(rows, "live_reasons"),
+        "rejection_diagnostics_regime_hard_reason_counts": regime_hard_reason_counts,
+        "rejection_diagnostics_regime_soft_reason_counts": regime_soft_reason_counts,
+        "rejection_diagnostics_family_counts": _count_text_field(rows, "family"),
+        "rejection_diagnostics_rejected_family_counts": _count_text_field(rejected_rows, "family"),
+        "rejection_diagnostics_counterfactual_without_drift_monitor_count": without_drift_monitor_count,
+        "rejection_diagnostics_counterfactual_without_drift_promote_count": without_drift_promote_count,
+        "rejection_diagnostics_counterfactual_without_regime_halt_monitor_count": without_regime_halt_monitor_count,
+        "rejection_diagnostics_monitor_before_governance_reject_count": monitor_before_governance_reject_count,
+        "rejection_diagnostics_score_positive_forecast_blocked_count": score_positive_forecast_blocked_count,
+        "rejection_diagnostics_missing_forecast_probability_count": sum(
+            1 for row in rows if _forecast_probability_missing(row)
+        ),
+        "rejection_diagnostics_top_family_reason_counts": _build_top_family_reason_counts(rows),
+    }
+
+
 _RELAXED_PAPER_DISCOVERY_PREFIX = "relaxed-paper-v1"
 _RELAXED_PAPER_MIN_REFERENCE_PRICE = 0.02
 _RELAXED_PAPER_STRICT_DECISIONS = {"promote", "monitor"}
@@ -2297,6 +2527,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             _safe_float(getattr(active_validation_policy, "promote_threshold", promote_threshold), promote_threshold),
         ),
     )
+    active_monitor_threshold = max(
+        0.0,
+        min(
+            active_promote_threshold,
+            _safe_float(getattr(active_validation_policy, "monitor_threshold", monitor_threshold), monitor_threshold),
+        ),
+    )
 
     execution_config = PolymarketExecutionConfig(
         enabled=config.enable_live,
@@ -2698,6 +2935,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         "candidate_evidence_truncated": False,
         "candidate_evidence": candidate_evidence,
         **_build_advisory_forecast_probability_summary(candidate_evidence),
+        **_build_rejection_diagnostics_summary(
+            candidate_evidence,
+            regime_reasons=tuple(getattr(record.regime_decision, "reasons", ()) or ()),
+            monitor_threshold=active_monitor_threshold,
+            promote_threshold=active_promote_threshold,
+        ),
         **_build_forecast_gate_relaxation_summary(
             candidate_evidence,
             forecast_scorecard_summary,

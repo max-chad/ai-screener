@@ -20,6 +20,7 @@ from src.run_cycle import (
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
     _build_hypotheses,
+    _build_rejection_diagnostics_summary,
     _build_relaxed_paper_discovery_summary,
     _build_relaxed_paper_shadow_observations,
     _candidate_evidence_key,
@@ -52,6 +53,109 @@ def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() 
 def test_family_confidence_includes_subset_superset_monitors() -> None:
     assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
     assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
+
+
+def test_rejection_diagnostics_rolls_up_reasons_and_counterfactuals() -> None:
+    candidate_evidence = [
+        {
+            "candidate_key": "candidate-1",
+            "hypothesis_id": "h1",
+            "family": "orderbook_imbalance_reversion",
+            "decision": "reject",
+            "governance_decision": "reject",
+            "validation_decision": "reject",
+            "validation_reason": "score below monitor threshold; drift_throttle=0.35",
+            "governance_reasons": ["robustness_failed", "regime_halt"],
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+            "validation_overlay_reasons": ["forecast_shadow_mixed_penalty"],
+            "drift_reasons": ["edge_drift_high", "vol_drift_high"],
+            "live_reasons": ["not_promoted_for_live"],
+            "regime_state": "halt",
+            "base_validation_score": 0.86,
+            "semantic_penalty": 0.02,
+            "validation_score": 0.62,
+            "adjusted_validation_score": 0.217,
+            "forecast_probability_advisory": {"available": False, "source": "missing"},
+        },
+        {
+            "candidate_key": "candidate-2",
+            "hypothesis_id": "h2",
+            "family": "liquidity_vacuum_dislocation",
+            "decision": "reject",
+            "governance_decision": "reject",
+            "validation_decision": "monitor",
+            "validation_reason": "monitor_only capped to monitor; drift_throttle=0.35",
+            "governance_reasons": ["regime_halt"],
+            "promotion_block_reasons": [],
+            "validation_overlay_reasons": [],
+            "drift_reasons": ["vol_drift_high"],
+            "live_reasons": ["not_promoted_for_live"],
+            "regime_state": "halt",
+            "base_validation_score": 0.73,
+            "semantic_penalty": 0.0,
+            "validation_score": 0.54,
+            "adjusted_validation_score": 0.189,
+            "forecast_probability_advisory": {"available": False, "source": "missing"},
+        },
+    ]
+
+    summary = _build_rejection_diagnostics_summary(
+        candidate_evidence,
+        regime_reasons=("extreme_volatility", "extreme_spread", "shallow_depth"),
+        monitor_threshold=0.5,
+        promote_threshold=0.76,
+    )
+
+    assert summary["rejection_diagnostics_version"] == 1
+    assert summary["rejection_diagnostics_compare_only"] is True
+    assert summary["rejection_diagnostics_not_for_runtime_policy"] is True
+    assert summary["rejection_diagnostics_candidate_count"] == 2
+    assert summary["rejection_diagnostics_rejected_count"] == 2
+    assert summary["rejection_diagnostics_decision_counts"] == {"reject": 2}
+    assert summary["rejection_diagnostics_validation_decision_counts"] == {"monitor": 1, "reject": 1}
+    assert summary["rejection_diagnostics_governance_reason_counts"] == {
+        "regime_halt": 2,
+        "robustness_failed": 1,
+    }
+    assert summary["rejection_diagnostics_regime_state_counts"] == {"halt": 2}
+    assert summary["rejection_diagnostics_regime_hard_reason_counts"] == {
+        "extreme_spread": 2,
+        "extreme_volatility": 2,
+    }
+    assert summary["rejection_diagnostics_regime_soft_reason_counts"] == {"shallow_depth": 2}
+    assert summary["rejection_diagnostics_promotion_block_reason_counts"] == {
+        "forecast_global_shadow_not_accepted": 1,
+    }
+    assert summary["rejection_diagnostics_drift_reason_counts"] == {
+        "vol_drift_high": 2,
+        "edge_drift_high": 1,
+    }
+    assert summary["rejection_diagnostics_counterfactual_without_drift_monitor_count"] == 2
+    assert summary["rejection_diagnostics_counterfactual_without_drift_promote_count"] == 0
+    assert summary["rejection_diagnostics_counterfactual_without_regime_halt_monitor_count"] == 2
+    assert summary["rejection_diagnostics_monitor_before_governance_reject_count"] == 1
+    assert summary["rejection_diagnostics_score_positive_forecast_blocked_count"] == 1
+    assert summary["rejection_diagnostics_missing_forecast_probability_count"] == 2
+    assert summary["rejection_diagnostics_top_family_reason_counts"][:3] == [
+        {
+            "family": "orderbook_imbalance_reversion",
+            "reason": "regime_halt",
+            "source": "governance_reasons",
+            "count": 1,
+        },
+        {
+            "family": "liquidity_vacuum_dislocation",
+            "reason": "regime_halt",
+            "source": "governance_reasons",
+            "count": 1,
+        },
+        {
+            "family": "orderbook_imbalance_reversion",
+            "reason": "forecast_global_shadow_not_accepted",
+            "source": "promotion_block_reasons",
+            "count": 1,
+        },
+    ]
 
 
 def _decision_entry_for_relaxed_paper(
@@ -1000,6 +1104,13 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert payload["candidate_evidence_count"] == payload["decision_traces"] == 1
     assert payload["candidate_evidence_truncated"] is False
     assert len(payload["candidate_evidence"]) == 1
+    assert payload["rejection_diagnostics_version"] == 1
+    assert payload["rejection_diagnostics_compare_only"] is True
+    assert payload["rejection_diagnostics_not_for_runtime_policy"] is True
+    assert payload["rejection_diagnostics_candidate_count"] == payload["candidate_evidence_count"]
+    assert payload["rejection_diagnostics_rejected_count"] == payload["rejected"]
+    assert isinstance(payload["rejection_diagnostics_governance_reason_counts"], dict)
+    assert isinstance(payload["rejection_diagnostics_top_family_reason_counts"], list)
     candidate = payload["candidate_evidence"][0]
     assert candidate["hypothesis_id"] == "spread-mr:m-safe"
     assert candidate["candidate_key_stable"] is True
