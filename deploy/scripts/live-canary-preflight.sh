@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Load runner environment (required for live mode)
+if [ -f /etc/ai-screener/runner.env ]; then
+  set -a
+  source /etc/ai-screener/runner.env
+  set +a
+  echo "[preflight] Loaded /etc/ai-screener/runner.env"
+else
+  echo "[preflight] WARNING: /etc/ai-screener/runner.env not found, relying on current env" >&2
+fi
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
