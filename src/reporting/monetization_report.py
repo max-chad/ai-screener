@@ -144,6 +144,7 @@ class MonetizationOperatorReport:
     monetization_priority_matrix: tuple[Mapping[str, object], ...]
     focused_subsegment_rankings: tuple[Mapping[str, object], ...]
     focused_subsegment_gaps: tuple[Mapping[str, object], ...]
+    development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -188,6 +189,10 @@ class MonetizationOperatorReport:
             "focused_subsegment_gap_advisory_only": True,
             "focused_subsegment_gap_not_for_runtime_policy": True,
             "focused_subsegment_gaps": [dict(row) for row in self.focused_subsegment_gaps],
+            "development_status_version": 1,
+            "development_status_advisory_only": True,
+            "development_status_not_for_runtime_policy": True,
+            "development_status": dict(self.development_status),
         }
 
 
@@ -1040,6 +1045,70 @@ def _build_focused_subsegment_gaps(
 
 
 
+def _build_development_status(
+    *,
+    action_plan: Mapping[str, object],
+    monetization_priority_matrix: Sequence[Mapping[str, object]],
+    focused_subsegment_rankings: Sequence[Mapping[str, object]],
+    safety: MonetizationSafetySummary,
+) -> dict[str, object]:
+    primary_focus = tuple(
+        row
+        for row in monetization_priority_matrix
+        if str(row.get("priority_tier", "")) == "P1"
+    )
+    short_horizon = tuple(
+        row
+        for row in monetization_priority_matrix
+        if str(row.get("priority_tier", "")) == "P2"
+    )
+    kill_segments = tuple(
+        row
+        for row in monetization_priority_matrix
+        if str(row.get("priority_tier", "")) == "P3"
+    )
+    focused_top = tuple(focused_subsegment_rankings[:5])
+
+    probability_available = sum(_safe_int(row.get("probability_available_count")) for row in focused_top)
+    positive_ev = sum(_safe_int(row.get("positive_ev_count")) for row in focused_top)
+    primary_bottlenecks: list[str] = []
+    if safety.live_submit_attempts_in_cycle or safety.executions_submitted or safety.live_allowed:
+        primary_bottlenecks.append("unexpected_live_activity")
+    if not primary_focus:
+        primary_bottlenecks.append("no_primary_monetization_focus")
+    if focused_top and probability_available == 0:
+        primary_bottlenecks.append("focused_subsegments_missing_probability_ev")
+    if focused_top and positive_ev == 0:
+        primary_bottlenecks.append("focused_subsegments_no_positive_ev")
+    if _string_list(action_plan.get("blockers")):
+        primary_bottlenecks.append("live_canary_blocked_by_safety_gates")
+
+    if primary_focus and focused_top:
+        stage = "focused_paper_canary_design"
+        next_slice = "collect_markout_and_probability_evidence_for_top_focused_subsegments"
+    elif primary_focus:
+        stage = "primary_family_identified_missing_subsegment_distribution"
+        next_slice = "persist_candidate_distribution_for_primary_focus_segments"
+    else:
+        stage = "observe_only_evidence_collection"
+        next_slice = "continue_observe_only_evidence_collection"
+
+    return {
+        "stage": stage,
+        "live_canary_allowed": bool(action_plan.get("live_canary_allowed")),
+        "next_engineering_slice": next_slice,
+        "primary_focus_segments": [str(row.get("segment_id", "")) for row in primary_focus],
+        "short_horizon_experiment_segments": [str(row.get("segment_id", "")) for row in short_horizon],
+        "deprioritize_or_kill_segments": [str(row.get("segment_id", "")) for row in kill_segments],
+        "top_focused_subsegments": [str(row.get("subsegment_id", "")) for row in focused_top],
+        "primary_bottlenecks": tuple(sorted(dict.fromkeys(primary_bottlenecks))),
+        "evidence_basis": "advisory_cycle_artifacts_only",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+
+
+
 def build_monetization_operator_report(
     cycles: Iterable[CycleArtifact | Mapping[str, Any]], *, latest_n: int | None = None
 ) -> MonetizationOperatorReport:
@@ -1085,6 +1154,12 @@ def build_monetization_operator_report(
         all_subsegment_drilldowns,
         monetization_priority_matrix,
     )
+    development_status = _build_development_status(
+        action_plan=action_plan,
+        monetization_priority_matrix=monetization_priority_matrix,
+        focused_subsegment_rankings=focused_subsegment_rankings,
+        safety=safety,
+    )
 
     return MonetizationOperatorReport(
         version=1,
@@ -1110,6 +1185,7 @@ def build_monetization_operator_report(
         monetization_priority_matrix=monetization_priority_matrix,
         focused_subsegment_rankings=focused_subsegment_rankings,
         focused_subsegment_gaps=focused_subsegment_gaps,
+        development_status=development_status,
     )
 
 
@@ -1139,6 +1215,12 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         f"- live_canary_allowed: {str(payload['action_plan']['live_canary_allowed']).lower()}",
         f"- next_action: {payload['action_plan']['next_action']}",
         f"- blockers: {', '.join(payload['action_plan']['blockers'])}",
+        "",
+        "Development status:",
+        f"- stage: {payload['development_status']['stage']}",
+        f"- next_engineering_slice: {payload['development_status']['next_engineering_slice']}",
+        f"- primary_focus_segments: {', '.join(payload['development_status']['primary_focus_segments']) or 'none'}",
+        f"- primary_bottlenecks: {', '.join(payload['development_status']['primary_bottlenecks']) or 'none'}",
         "",
         "Horizon lists:",
         f"- best_segments: {', '.join(row['segment_id'] for row in payload['best_segments']) or 'none'}",

@@ -951,6 +951,59 @@ def test_monetization_report_focused_subsegment_ranking_uses_focus_segments_befo
     assert payload["focused_subsegment_rankings"][0]["parent_priority_tier"] == "P1"
 
 
+def test_monetization_report_development_status_points_to_focused_paper_canary_slice() -> None:
+    report = build_monetization_operator_report(
+        [
+            _artifact(
+                31,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "noisy_monitor",
+                        sample_count=220,
+                        evidence_count=107,
+                        markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                        markout_count_by_horizon={"30m": 107, "2h": 107},
+                    ),
+                    _segment(
+                        "family:orderbook_imbalance_reversion",
+                        "noisy_monitor",
+                        sample_count=260,
+                        evidence_count=130,
+                        markout_mean_by_horizon={"30m": -40.0, "2h": -80.0},
+                        markout_count_by_horizon={"30m": 130, "2h": 130},
+                    ),
+                ],
+                candidate_evidence=[
+                    {
+                        "family": "momentum_exhaustion_reversal",
+                        "trade_side": "buy",
+                        "source_type": "shadow_trade_observation",
+                        "reference_price": 0.22,
+                        "decision": "monitor",
+                        "expected_value_input_diagnostics": {"probability_available": False},
+                        "expected_value_diagnostics": {"positive_after_cost": False},
+                    }
+                ],
+            )
+        ]
+    )
+
+    payload = report.to_dict()
+
+    assert payload["development_status"]["stage"] == "focused_paper_canary_design"
+    assert payload["development_status"]["primary_focus_segments"] == [
+        "family:momentum_exhaustion_reversal"
+    ]
+    assert payload["development_status"]["next_engineering_slice"] == (
+        "collect_markout_and_probability_evidence_for_top_focused_subsegments"
+    )
+    assert "focused_subsegments_missing_probability_ev" in payload["development_status"]["primary_bottlenecks"]
+    assert "focused_subsegments_no_positive_ev" in payload["development_status"]["primary_bottlenecks"]
+    assert payload["development_status_advisory_only"] is True
+    assert payload["development_status_not_for_runtime_policy"] is True
+
+
 
 def test_monetization_report_markdown_includes_drilldowns() -> None:
     report = build_monetization_operator_report(
@@ -989,6 +1042,9 @@ def test_monetization_report_markdown_includes_drilldowns() -> None:
     assert "net=68.00bps" in markdown
     assert "Monetization priority matrix:" in markdown
     assert "P1 family:momentum_exhaustion_reversal" in markdown
+    assert "Development status:" in markdown
+    assert "stage: focused_paper_canary_design" in markdown
+    assert "next_engineering_slice: collect_markout_and_probability_evidence_for_top_focused_subsegments" in markdown
     assert "Focused subsegment ranking:" in markdown
     assert "investigate_first_not_runtime_policy" in markdown
     assert "Subsegment drilldown:" in markdown
