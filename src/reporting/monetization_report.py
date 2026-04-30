@@ -59,6 +59,12 @@ _MONETIZATION_PRIORITY_ORDER = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
 _FOCUSED_SUBSEGMENT_PARENT_TIERS = {"P1", "P2"}
 _SUBSEGMENT_DRILLDOWN_LIMIT = 20
 _SHADOW_OUTCOME_HORIZON_ORDER = ("5m", "30m", "2h", "24h")
+_FOCUSED_EVIDENCE_PROBABILITY_SOURCES = (
+    "model_probability",
+    "predicted_probability",
+    "forecast_probability",
+    "hybrid_probability",
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -144,6 +150,7 @@ class MonetizationOperatorReport:
     monetization_priority_matrix: tuple[Mapping[str, object], ...]
     focused_subsegment_rankings: tuple[Mapping[str, object], ...]
     focused_subsegment_gaps: tuple[Mapping[str, object], ...]
+    focused_subsegment_evidence_plan: tuple[Mapping[str, object], ...]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -189,6 +196,12 @@ class MonetizationOperatorReport:
             "focused_subsegment_gap_advisory_only": True,
             "focused_subsegment_gap_not_for_runtime_policy": True,
             "focused_subsegment_gaps": [dict(row) for row in self.focused_subsegment_gaps],
+            "focused_subsegment_evidence_plan_version": 1,
+            "focused_subsegment_evidence_plan_advisory_only": True,
+            "focused_subsegment_evidence_plan_not_for_runtime_policy": True,
+            "focused_subsegment_evidence_plan": [
+                dict(row) for row in self.focused_subsegment_evidence_plan
+            ],
             "development_status_version": 1,
             "development_status_advisory_only": True,
             "development_status_not_for_runtime_policy": True,
@@ -1044,6 +1057,71 @@ def _build_focused_subsegment_gaps(
     return tuple(sorted(gaps, key=_priority_sort_key))
 
 
+def _focused_probability_gap_count(row: Mapping[str, object]) -> int:
+    explicit_gap = _safe_int(row.get("missing_probability_count"), default=-1)
+    if explicit_gap >= 0:
+        return explicit_gap
+    candidate_count = _safe_int(row.get("candidate_count"))
+    probability_available = _safe_int(row.get("probability_available_count"))
+    return max(0, candidate_count - probability_available)
+
+
+def _best_shadow_outcome_observed_count(row: Mapping[str, object], best_horizon: object) -> int:
+    if best_horizon is None:
+        return 0
+    observed_by_horizon = _mapping(row.get("shadow_outcome_observed_count_by_horizon"))
+    return _safe_int(observed_by_horizon.get(str(best_horizon)))
+
+
+def _focused_evidence_action(
+    *,
+    best_shadow_outcome_horizon: object,
+    best_shadow_outcome_observed_count: int,
+    probability_gap_count: int,
+    positive_ev_count: int,
+) -> str:
+    if not best_shadow_outcome_horizon or best_shadow_outcome_observed_count <= 0:
+        return "collect_markout_first"
+    if probability_gap_count > 0:
+        return "derive_or_attach_explicit_forecast_probability"
+    if positive_ev_count <= 0:
+        return "verify_positive_ev_after_costs"
+    return "ready_for_paper_canary_review"
+
+
+def _build_focused_subsegment_evidence_plan(
+    focused_subsegment_rankings: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    plan: list[dict[str, object]] = []
+    for row in focused_subsegment_rankings:
+        best_horizon = row.get("best_shadow_outcome_horizon")
+        best_observed_count = _best_shadow_outcome_observed_count(row, best_horizon)
+        probability_gap_count = _focused_probability_gap_count(row)
+        positive_ev_count = _safe_int(row.get("positive_ev_count"))
+        plan.append(
+            {
+                "subsegment_id": str(row.get("subsegment_id", "")),
+                "parent_priority_tier": str(row.get("parent_priority_tier", "")),
+                "segment_id": str(row.get("segment_id", "")),
+                "evidence_action": _focused_evidence_action(
+                    best_shadow_outcome_horizon=best_horizon,
+                    best_shadow_outcome_observed_count=best_observed_count,
+                    probability_gap_count=probability_gap_count,
+                    positive_ev_count=positive_ev_count,
+                ),
+                "probability_gap_count": probability_gap_count,
+                "positive_ev_count": positive_ev_count,
+                "best_shadow_outcome_horizon": best_horizon,
+                "best_shadow_outcome_net_markout_bps": row.get("best_shadow_outcome_net_markout_bps"),
+                "best_shadow_outcome_observed_count": best_observed_count,
+                "required_probability_sources": list(_FOCUSED_EVIDENCE_PROBABILITY_SOURCES),
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(plan)
+
+
 
 def _build_development_status(
     *,
@@ -1154,6 +1232,9 @@ def build_monetization_operator_report(
         all_subsegment_drilldowns,
         monetization_priority_matrix,
     )
+    focused_subsegment_evidence_plan = _build_focused_subsegment_evidence_plan(
+        focused_subsegment_rankings
+    )
     development_status = _build_development_status(
         action_plan=action_plan,
         monetization_priority_matrix=monetization_priority_matrix,
@@ -1185,6 +1266,7 @@ def build_monetization_operator_report(
         monetization_priority_matrix=monetization_priority_matrix,
         focused_subsegment_rankings=focused_subsegment_rankings,
         focused_subsegment_gaps=focused_subsegment_gaps,
+        focused_subsegment_evidence_plan=focused_subsegment_evidence_plan,
         development_status=development_status,
     )
 
@@ -1291,6 +1373,19 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"shadow_net={shadow_net}; "
             f"intent={row['ranking_intent']}; "
             f"granularity={row['monetization_granularity']}"
+        )
+    lines.extend(["", "Focused evidence plan:"])
+    if not report.focused_subsegment_evidence_plan:
+        lines.append("- none")
+    for row in report.focused_subsegment_evidence_plan[:top_n]:
+        lines.append(
+            "- "
+            f"{row['parent_priority_tier']} {row['subsegment_id']}: "
+            f"action={row['evidence_action']}; "
+            f"probability_gap={row['probability_gap_count']}; "
+            f"positive_ev={row['positive_ev_count']}; "
+            f"shadow_best={row['best_shadow_outcome_horizon'] or 'n/a'}; "
+            f"shadow_n={row['best_shadow_outcome_observed_count']}"
         )
     lines.extend(["", "Focused subsegment gaps:"])
     if not report.focused_subsegment_gaps:
