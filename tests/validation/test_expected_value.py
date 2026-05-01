@@ -29,6 +29,11 @@ def test_buy_side_probability_ev_subtracts_fee_and_half_spread() -> None:
     assert diagnostic["spread_cost_bps"] == 5.0
     assert diagnostic["spread_cost_probability_bps"] == 2.0
     assert diagnostic["execution_cost_bps"] == 6.8
+    assert diagnostic["adverse_selection_bps"] == 0.0
+    assert diagnostic["adverse_selection_cost_bps"] == 0.0
+    assert diagnostic["total_probability_cost_bps"] == 6.8
+    assert diagnostic["break_even_probability"] == 0.40068
+    assert diagnostic["probability_margin_bps"] == 1493.2
     assert diagnostic["gross_edge_bps"] == 1500.0
     assert diagnostic["net_ev_bps"] == 1493.2
     assert diagnostic["net_ev_per_share"] == 0.14932
@@ -58,8 +63,40 @@ def test_sell_side_probability_ev_uses_price_minus_probability() -> None:
     assert diagnostic["spread_cost_bps"] == 10.0
     assert diagnostic["spread_cost_probability_bps"] == 7.0
     assert diagnostic["execution_cost_bps"] == 9.1
+    assert diagnostic["total_probability_cost_bps"] == 9.1
+    assert diagnostic["break_even_probability"] == 0.69909
+    assert diagnostic["probability_margin_bps"] == 1490.9
     assert diagnostic["net_ev_bps"] == 1490.9
     assert diagnostic["positive_after_cost"] is True
+
+
+def test_adverse_selection_allowance_raises_break_even_and_reduces_net_ev() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "buy",
+            "reference_price": "0.50",
+            "model_probability": "0.505",
+            "taker_base_fee": "0",
+            "spread_bps": "10",
+            "adverse_selection_bps": "20",
+        },
+        fallback_fee_bps=0.0,
+    )
+
+    assert diagnostic["probability_ev_available"] is True
+    assert diagnostic["spread_cost_probability_bps"] == 2.5
+    assert diagnostic["adverse_selection_bps"] == 20.0
+    assert diagnostic["adverse_selection_cost_bps"] == 10.0
+    assert diagnostic["adverse_selection_source"] == "adverse_selection_bps"
+    assert diagnostic["total_probability_cost_bps"] == 12.5
+    assert diagnostic["break_even_probability"] == 0.50125
+    assert diagnostic["gross_edge_bps"] == 50.0
+    assert diagnostic["probability_margin_bps"] == 37.5
+    assert diagnostic["net_ev_bps"] == 37.5
+    assert diagnostic["positive_after_cost"] is True
+    assert diagnostic["not_for_runtime_policy"] is True
 
 
 def test_missing_probability_is_unavailable_without_using_confidence_or_signal_strength() -> None:

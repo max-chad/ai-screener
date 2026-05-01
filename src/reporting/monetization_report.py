@@ -951,6 +951,10 @@ def _build_subsegment_drilldowns(
                 "probability_available_count": 0,
                 "missing_probability_count": 0,
                 "positive_ev_count": 0,
+                "after_cost_ev_available_count": 0,
+                "_after_cost_total_probability_cost_sum_bps": 0.0,
+                "_after_cost_probability_margin_sum_bps": 0.0,
+                "_after_cost_break_even_probability_sum": 0.0,
                 "decision_counts": Counter(),
                 "promotion_block_reason_counts": Counter(),
                 "validation_overlay_reason_counts": Counter(),
@@ -1000,7 +1004,25 @@ def _build_subsegment_drilldowns(
         else:
             bucket["condition_id_missing_count"] = _safe_int(bucket["condition_id_missing_count"]) + 1
         if _safe_bool(ev_diagnostics.get("positive_after_cost")):
-            bucket["positive_ev_count"] = _safe_int(bucket["positive_ev_count"]) + 1
+            bucket["positive_ev_count"] = _safe_int(bucket.get("positive_ev_count")) + 1
+        total_probability_cost = _safe_float(ev_diagnostics.get("total_probability_cost_bps"))
+        probability_margin = _safe_float(ev_diagnostics.get("probability_margin_bps"))
+        break_even_probability = _safe_float(ev_diagnostics.get("break_even_probability"))
+        if (
+            total_probability_cost is not None
+            and probability_margin is not None
+            and break_even_probability is not None
+        ):
+            bucket["after_cost_ev_available_count"] = _safe_int(bucket.get("after_cost_ev_available_count")) + 1
+            bucket["_after_cost_total_probability_cost_sum_bps"] = (
+                _safe_float(bucket.get("_after_cost_total_probability_cost_sum_bps")) or 0.0
+            ) + total_probability_cost
+            bucket["_after_cost_probability_margin_sum_bps"] = (
+                _safe_float(bucket.get("_after_cost_probability_margin_sum_bps")) or 0.0
+            ) + probability_margin
+            bucket["_after_cost_break_even_probability_sum"] = (
+                _safe_float(bucket.get("_after_cost_break_even_probability_sum")) or 0.0
+            ) + break_even_probability
         decision_counter = bucket["decision_counts"]
         if isinstance(decision_counter, Counter):
             decision_counter[_text(row.get("decision"))] += 1
@@ -1042,6 +1064,10 @@ def _build_subsegment_drilldowns(
         positive_counter = row.pop("_shadow_outcome_positive_count_by_horizon", Counter())
         markout_sums = row.pop("_shadow_outcome_markout_sum_bps_by_horizon", {})
         net_sums = row.pop("_shadow_outcome_net_sum_bps_by_horizon", {})
+        after_cost_count = _safe_int(row.get("after_cost_ev_available_count"))
+        after_cost_total_cost_sum = _safe_float(row.pop("_after_cost_total_probability_cost_sum_bps", 0.0)) or 0.0
+        after_cost_probability_margin_sum = _safe_float(row.pop("_after_cost_probability_margin_sum_bps", 0.0)) or 0.0
+        after_cost_break_even_sum = _safe_float(row.pop("_after_cost_break_even_probability_sum", 0.0)) or 0.0
         token_ids = _sorted_texts(row.pop("_token_ids", set()))
         condition_ids = _sorted_texts(row.pop("_condition_ids", set()))
         observed_counts = _sorted_counter(observed_counter) if isinstance(observed_counter, Counter) else {}
@@ -1100,6 +1126,18 @@ def _build_subsegment_drilldowns(
                     "max_price_history_batch_size": _POLYMARKET_PRICE_HISTORY_MAX_BATCH_SIZE,
                     "readiness_label": readiness_label,
                 },
+                "after_cost_ev_available_count": after_cost_count,
+                "after_cost_ev_mean_total_probability_cost_bps": (
+                    round(after_cost_total_cost_sum / after_cost_count, 6) if after_cost_count > 0 else None
+                ),
+                "after_cost_ev_mean_probability_margin_bps": (
+                    round(after_cost_probability_margin_sum / after_cost_count, 6) if after_cost_count > 0 else None
+                ),
+                "after_cost_ev_mean_break_even_probability": (
+                    round(after_cost_break_even_sum / after_cost_count, 8) if after_cost_count > 0 else None
+                ),
+                "after_cost_ev_basis": "probability_margin_after_fee_spread_and_adverse_selection_allowance",
+                "after_cost_ev_not_for_runtime_policy": True,
                 "probability_feature_missing_requirements": missing_requirements,
                 "probability_feature_endpoint_sequence": list(_POLYMARKET_PROBABILITY_FEATURE_ENDPOINT_SEQUENCE),
                 "shadow_outcome_ev_proxy_available": bool(observed_counts),

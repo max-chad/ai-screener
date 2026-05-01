@@ -235,6 +235,10 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
     assert rows[0]["expected_value_input_diagnostics"]["probability_available"] is True
     assert rows[0]["expected_value_diagnostics"]["positive_after_cost"] is True
     assert rows[0]["expected_value_diagnostics"]["spread_cost_probability_bps"] == 12.0
+    assert rows[0]["expected_value_diagnostics"]["total_probability_cost_bps"] == 12.0
+    assert rows[0]["expected_value_diagnostics"]["break_even_probability"] == 0.4312
+    assert rows[0]["expected_value_diagnostics"]["probability_margin_bps"] == 1888.0
+    assert rows[0]["expected_value_diagnostics"]["not_for_runtime_policy"] is True
     assert rows[0]["shadow_outcome_ev_diagnostics"] == {
         "version": 1,
         "advisory_only": True,

@@ -697,6 +697,9 @@ def test_monetization_report_uses_persisted_shadow_distribution_for_primary_focu
             "expected_value_diagnostics": {
                 "price": 0.43,
                 "spread_cost_probability_bps": 12.0,
+                "total_probability_cost_bps": 18.0,
+                "break_even_probability": 0.4318,
+                "probability_margin_bps": 1882.0,
                 "positive_after_cost": True,
                 "status": "shadow_observation_distribution",
             },
@@ -716,6 +719,11 @@ def test_monetization_report_uses_persisted_shadow_distribution_for_primary_focu
     assert payload["focused_subsegment_rankings"][0]["candidate_count"] == 1
     assert payload["focused_subsegment_rankings"][0]["probability_available_count"] == 1
     assert payload["focused_subsegment_rankings"][0]["positive_ev_count"] == 1
+    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_available_count"] == 1
+    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_mean_total_probability_cost_bps"] == 18.0
+    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_mean_probability_margin_bps"] == 1882.0
+    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_mean_break_even_probability"] == 0.4318
+    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_not_for_runtime_policy"] is True
     assert payload["focused_subsegment_rankings"][0]["advisory_only"] is True
     assert payload["focused_subsegment_rankings"][0]["not_for_runtime_policy"] is True
 
