@@ -445,10 +445,17 @@ def test_monetization_report_priority_matrix_ranks_directions_for_monetization()
     assert [row["segment_id"] for row in matrix] == [
         "family:momentum_exhaustion_reversal",
         "family:spread_dislocation_mean_reversion",
-        "family:orderbook_imbalance_reversion",
         "family:liquidity_vacuum_dislocation",
     ]
-    assert [row["priority_tier"] for row in matrix] == ["P1", "P2", "P3", "P4"]
+    assert [row["priority_tier"] for row in matrix] == ["P1", "P2", "P4"]
+
+    low_priority_sink = payload["low_priority_sink_segments"]
+    assert [row["segment_id"] for row in low_priority_sink] == ["family:orderbook_imbalance_reversion"]
+    assert low_priority_sink[0]["sink_label"] == "low_priority_negative_edge_sink"
+    assert low_priority_sink[0]["collection_policy"] == "suppress_from_focus_evidence_collection"
+    assert low_priority_sink[0]["operator_next_step"] == "exclude_from_monetization_focus_or_use_as_negative_filter"
+    assert low_priority_sink[0]["advisory_only"] is True
+    assert low_priority_sink[0]["not_for_runtime_policy"] is True
 
     momentum = matrix[0]
     assert momentum["priority_label"] == "primary_monetization_focus"
@@ -464,11 +471,7 @@ def test_monetization_report_priority_matrix_ranks_directions_for_monetization()
     assert spread["operator_next_step"] == "test_30m_only_exit_and_latency_sensitivity"
     assert "later_horizon_decay" in spread["rationale_flags"]
 
-    orderbook = matrix[2]
-    assert orderbook["priority_label"] == "deprioritize_or_kill"
-    assert orderbook["operator_next_step"] == "exclude_from_monetization_focus_or_use_as_negative_filter"
-
-    liquidity = matrix[3]
+    liquidity = matrix[2]
     assert liquidity["priority_label"] == "evidence_backlog"
     assert liquidity["operator_next_step"] == "collect_more_evidence_before_priority_upgrade"
 
@@ -1165,6 +1168,13 @@ def test_monetization_report_development_status_points_to_focused_paper_canary_s
     assert payload["development_status"]["primary_focus_segments"] == [
         "family:momentum_exhaustion_reversal"
     ]
+    assert payload["development_status"]["deprioritize_or_kill_segments"] == [
+        "family:orderbook_imbalance_reversion"
+    ]
+    assert payload["development_status"]["low_priority_sink_segments"] == [
+        "family:orderbook_imbalance_reversion"
+    ]
+    assert "deprioritized_segments_suppressed_from_focus_collection" in payload["development_status"]["operator_todos"]
     assert payload["development_status"]["next_engineering_slice"] == (
         "collect_markout_and_probability_evidence_for_top_focused_subsegments"
     )

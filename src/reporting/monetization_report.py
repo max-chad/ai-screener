@@ -148,6 +148,7 @@ class MonetizationOperatorReport:
     canary_blockers: tuple[str, ...]
     subsegment_drilldowns: tuple[Mapping[str, object], ...]
     monetization_priority_matrix: tuple[Mapping[str, object], ...]
+    low_priority_sink_segments: tuple[Mapping[str, object], ...]
     focused_subsegment_rankings: tuple[Mapping[str, object], ...]
     focused_subsegment_gaps: tuple[Mapping[str, object], ...]
     focused_subsegment_evidence_plan: tuple[Mapping[str, object], ...]
@@ -187,6 +188,10 @@ class MonetizationOperatorReport:
             "monetization_priority_matrix_advisory_only": True,
             "monetization_priority_matrix_not_for_runtime_policy": True,
             "monetization_priority_matrix": [dict(row) for row in self.monetization_priority_matrix],
+            "low_priority_sink_version": 1,
+            "low_priority_sink_advisory_only": True,
+            "low_priority_sink_not_for_runtime_policy": True,
+            "low_priority_sink_segments": [dict(row) for row in self.low_priority_sink_segments],
             "focused_subsegment_ranking_version": 1,
             "focused_subsegment_ranking_advisory_only": True,
             "focused_subsegment_ranking_not_for_runtime_policy": True,
@@ -965,6 +970,8 @@ def _build_monetization_priority_matrix(
         if priority is None:
             continue
         priority_tier, priority_label, operator_next_step = priority
+        if priority_tier == "P3":
+            continue
         matrix.append(
             {
                 "segment_id": str(row.get("segment_id", "")),
@@ -983,6 +990,40 @@ def _build_monetization_priority_matrix(
             }
         )
     return tuple(sorted(matrix, key=_priority_sort_key))
+
+
+def _build_low_priority_sink_segments(
+    horizon_drilldowns: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    sink: list[dict[str, object]] = []
+    for row in horizon_drilldowns:
+        horizon_label = str(row.get("horizon_edge_label", ""))
+        priority = _MONETIZATION_PRIORITY_BY_HORIZON_LABEL.get(horizon_label)
+        if priority is None:
+            continue
+        priority_tier, priority_label, operator_next_step = priority
+        if priority_tier != "P3":
+            continue
+        sink.append(
+            {
+                "segment_id": str(row.get("segment_id", "")),
+                "priority_tier": priority_tier,
+                "priority_label": priority_label,
+                "sink_label": "low_priority_negative_edge_sink",
+                "collection_policy": "suppress_from_focus_evidence_collection",
+                "operator_next_step": operator_next_step,
+                "horizon_edge_label": horizon_label,
+                "best_exit_horizon": row.get("best_exit_horizon"),
+                "best_net_markout_mean_bps": row.get("best_net_markout_mean_bps"),
+                "evidence_count": _safe_int(row.get("best_horizon_observed_count")),
+                "rationale_flags": list(_string_list(row.get("horizon_drilldown_flags"))),
+                "canary_blockers": list(_string_list(row.get("canary_blockers"))),
+                "ranking_basis": "negative_horizon_edge_low_priority_sink",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(sorted(sink, key=_priority_sort_key))
 
 
 def _build_focused_subsegment_rankings(
@@ -1127,6 +1168,7 @@ def _build_development_status(
     *,
     action_plan: Mapping[str, object],
     monetization_priority_matrix: Sequence[Mapping[str, object]],
+    low_priority_sink_segments: Sequence[Mapping[str, object]],
     focused_subsegment_rankings: Sequence[Mapping[str, object]],
     safety: MonetizationSafetySummary,
 ) -> dict[str, object]:
@@ -1140,11 +1182,7 @@ def _build_development_status(
         for row in monetization_priority_matrix
         if str(row.get("priority_tier", "")) == "P2"
     )
-    kill_segments = tuple(
-        row
-        for row in monetization_priority_matrix
-        if str(row.get("priority_tier", "")) == "P3"
-    )
+    kill_segments = tuple(low_priority_sink_segments)
     focused_top = tuple(focused_subsegment_rankings[:5])
 
     probability_available = sum(_safe_int(row.get("probability_available_count")) for row in focused_top)
@@ -1160,6 +1198,15 @@ def _build_development_status(
         primary_bottlenecks.append("focused_subsegments_no_positive_ev")
     if _string_list(action_plan.get("blockers")):
         primary_bottlenecks.append("live_canary_blocked_by_safety_gates")
+
+    operator_todos = [
+        "deepen_probability_and_ev_evidence_for_primary_focus_segments",
+        "rank_subsegments_by_markout_probability_and_positive_ev",
+    ]
+    if kill_segments:
+        operator_todos.append("deprioritized_segments_suppressed_from_focus_collection")
+    if short_horizon:
+        operator_todos.append("validate_short_horizon_decay_before_any_canary")
 
     if primary_focus and focused_top:
         stage = "focused_paper_canary_design"
@@ -1178,7 +1225,9 @@ def _build_development_status(
         "primary_focus_segments": [str(row.get("segment_id", "")) for row in primary_focus],
         "short_horizon_experiment_segments": [str(row.get("segment_id", "")) for row in short_horizon],
         "deprioritize_or_kill_segments": [str(row.get("segment_id", "")) for row in kill_segments],
+        "low_priority_sink_segments": [str(row.get("segment_id", "")) for row in kill_segments],
         "top_focused_subsegments": [str(row.get("subsegment_id", "")) for row in focused_top],
+        "operator_todos": tuple(operator_todos),
         "primary_bottlenecks": tuple(sorted(dict.fromkeys(primary_bottlenecks))),
         "evidence_basis": "advisory_cycle_artifacts_only",
         "advisory_only": True,
@@ -1224,6 +1273,7 @@ def build_monetization_operator_report(
     )
     canary_blockers = _report_canary_blockers(action_plan, horizon_drilldowns)
     monetization_priority_matrix = _build_monetization_priority_matrix(horizon_drilldowns)
+    low_priority_sink_segments = _build_low_priority_sink_segments(horizon_drilldowns)
     focused_subsegment_rankings = _build_focused_subsegment_rankings(
         all_subsegment_drilldowns,
         monetization_priority_matrix,
@@ -1238,6 +1288,7 @@ def build_monetization_operator_report(
     development_status = _build_development_status(
         action_plan=action_plan,
         monetization_priority_matrix=monetization_priority_matrix,
+        low_priority_sink_segments=low_priority_sink_segments,
         focused_subsegment_rankings=focused_subsegment_rankings,
         safety=safety,
     )
@@ -1264,6 +1315,7 @@ def build_monetization_operator_report(
         canary_blockers=canary_blockers,
         subsegment_drilldowns=subsegment_drilldowns,
         monetization_priority_matrix=monetization_priority_matrix,
+        low_priority_sink_segments=low_priority_sink_segments,
         focused_subsegment_rankings=focused_subsegment_rankings,
         focused_subsegment_gaps=focused_subsegment_gaps,
         focused_subsegment_evidence_plan=focused_subsegment_evidence_plan,
@@ -1303,6 +1355,7 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         f"- next_engineering_slice: {payload['development_status']['next_engineering_slice']}",
         f"- primary_focus_segments: {', '.join(payload['development_status']['primary_focus_segments']) or 'none'}",
         f"- primary_bottlenecks: {', '.join(payload['development_status']['primary_bottlenecks']) or 'none'}",
+        f"- operator_todos: {', '.join(payload['development_status'].get('operator_todos', ())) or 'none'}",
         "",
         "Horizon lists:",
         f"- best_segments: {', '.join(row['segment_id'] for row in payload['best_segments']) or 'none'}",
@@ -1351,6 +1404,21 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         lines.append(
             "- "
             f"{row['priority_tier']} {row['segment_id']}: {row['priority_label']}; "
+            f"best={row['best_exit_horizon'] or 'n/a'}; "
+            f"net={_fmt_float(_safe_float(row.get('best_net_markout_mean_bps')), 'bps')}; "
+            f"n={row['evidence_count']}; "
+            f"flags={flags}; "
+            f"next={row['operator_next_step']}"
+        )
+    lines.extend(["", "Low-priority sink:"])
+    if not report.low_priority_sink_segments:
+        lines.append("- none")
+    for row in report.low_priority_sink_segments[:top_n]:
+        flags = ",".join(row.get("rationale_flags", ())) or "none"
+        lines.append(
+            "- "
+            f"{row['priority_tier']} {row['segment_id']}: {row['sink_label']}; "
+            f"collection={row['collection_policy']}; "
             f"best={row['best_exit_horizon'] or 'n/a'}; "
             f"net={_fmt_float(_safe_float(row.get('best_net_markout_mean_bps')), 'bps')}; "
             f"n={row['evidence_count']}; "
