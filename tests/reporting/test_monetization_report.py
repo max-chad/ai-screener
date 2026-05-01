@@ -922,6 +922,7 @@ def test_monetization_report_focus_plan_requests_explicit_probability_after_mark
         "token_id_missing_count": 0,
         "condition_id_available_count": 2,
         "condition_id_missing_count": 0,
+        "condition_id_inferred_from_token_count": 0,
         "candidate_count": 2,
         "price_history_batch_request_count": 1,
         "max_price_history_batch_size": 20,
@@ -965,6 +966,68 @@ def test_monetization_report_focus_plan_requests_explicit_probability_after_mark
     } in requirements
     assert row["advisory_only"] is True
     assert row["not_for_runtime_policy"] is True
+
+
+def test_monetization_report_infers_focused_condition_ids_from_same_token_distribution_rows() -> None:
+    artifact = _artifact(
+        461,
+        [
+            _segment(
+                "family:momentum_exhaustion_reversal",
+                "noisy_monitor",
+                sample_count=220,
+                evidence_count=107,
+                markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                markout_count_by_horizon={"30m": 107, "2h": 107},
+            )
+        ],
+        candidate_evidence=[
+            {
+                "family": "momentum_exhaustion_reversal",
+                "trade_side": "buy",
+                "source_type": "shadow_trade_observation",
+                "reference_price": 0.22,
+                "token_id": "tok-shared-a",
+                "decision": "monitor",
+                "expected_value_input_diagnostics": {"probability_available": False},
+                "expected_value_diagnostics": {
+                    "positive_after_cost": False,
+                    "spread_cost_probability_bps": 12.0,
+                    "shadow_outcome_markout_bps_by_horizon": {"30m": 70.0},
+                    "shadow_outcome_net_markout_bps_by_horizon": {"30m": 58.0},
+                },
+            },
+            {
+                "family": "momentum_exhaustion_reversal",
+                "trade_side": "buy",
+                "source_type": "relaxed_paper_shadow_observation",
+                "reference_price": 0.22,
+                "token_id": "tok-shared-a",
+                "condition_id": "cond-shared-a",
+                "decision": "relaxed_paper_discovery",
+                "expected_value_input_diagnostics": {"probability_available": False},
+                "expected_value_diagnostics": {"positive_after_cost": False, "spread_cost_probability_bps": 12.0},
+            },
+        ],
+    )
+
+    payload = build_monetization_operator_report([artifact]).to_dict()
+    strict_row = next(
+        row
+        for row in payload["focused_subsegment_evidence_plan"]
+        if row["subsegment_id"]
+        == "family:momentum_exhaustion_reversal|side:buy|source:shadow_trade_observation|price:low_0_30|spread:0_25bps"
+    )
+
+    assert strict_row["trade_condition_ids"] == ["cond-shared-a"]
+    assert strict_row["clob_market_condition_ids"] == ["cond-shared-a"]
+    assert strict_row["probability_feature_input_coverage"]["condition_id_available_count"] == 1
+    assert strict_row["probability_feature_input_coverage"]["condition_id_missing_count"] == 0
+    assert strict_row["probability_feature_input_coverage"]["condition_id_inferred_from_token_count"] == 1
+    assert strict_row["probability_feature_input_coverage"]["readiness_label"] == "token_and_condition_ready"
+    assert strict_row["probability_feature_missing_requirements"] == []
+    assert strict_row["advisory_only"] is True
+    assert strict_row["not_for_runtime_policy"] is True
 
 
 def test_monetization_report_focus_plan_collects_markout_before_probability_ev() -> None:

@@ -754,6 +754,21 @@ def _candidate_condition_id(row: Mapping[str, object]) -> str:
     return _first_optional_text(row.get("condition_id"), row.get("conditionId"))
 
 
+def _condition_id_by_token(rows: Iterable[Mapping[str, object]]) -> dict[str, str]:
+    conditions_by_token: dict[str, set[str]] = {}
+    for row in rows:
+        token_id = _candidate_token_id(row)
+        condition_id = _candidate_condition_id(row)
+        if not token_id or not condition_id:
+            continue
+        conditions_by_token.setdefault(token_id, set()).add(condition_id)
+    return {
+        token_id: next(iter(condition_ids))
+        for token_id, condition_ids in conditions_by_token.items()
+        if len(condition_ids) == 1
+    }
+
+
 def _segment_id_for_family(family: str) -> str:
     return family if family.startswith("family:") else f"family:{family}"
 
@@ -896,7 +911,9 @@ def _build_subsegment_drilldowns(
     cycles: Sequence[Mapping[str, Any]], *, limit: int | None = _SUBSEGMENT_DRILLDOWN_LIMIT
 ) -> tuple[dict[str, object], ...]:
     grouped: dict[tuple[str, str, str, str, str, str], dict[str, object]] = {}
-    for row in _candidate_evidence_rows(cycles):
+    candidate_rows = tuple(_candidate_evidence_rows(cycles))
+    condition_id_by_token = _condition_id_by_token(candidate_rows)
+    for row in candidate_rows:
         family = _text(row.get("family"))
         side = _text(row.get("trade_side")).lower()
         source = _text(row.get("source_type")).lower()
@@ -940,6 +957,7 @@ def _build_subsegment_drilldowns(
                 "token_id_missing_count": 0,
                 "condition_id_available_count": 0,
                 "condition_id_missing_count": 0,
+                "condition_id_inferred_from_token_count": 0,
                 "monetization_granularity": "candidate_distribution_only",
                 "advisory_only": True,
                 "not_for_runtime_policy": True,
@@ -959,9 +977,17 @@ def _build_subsegment_drilldowns(
         else:
             bucket["token_id_missing_count"] = _safe_int(bucket["token_id_missing_count"]) + 1
         condition_id = _candidate_condition_id(row)
+        condition_inferred_from_token = False
+        if not condition_id and token_id:
+            condition_id = condition_id_by_token.get(token_id, "")
+            condition_inferred_from_token = bool(condition_id)
         condition_ids = bucket.get("_condition_ids")
         if condition_id:
             bucket["condition_id_available_count"] = _safe_int(bucket["condition_id_available_count"]) + 1
+            if condition_inferred_from_token:
+                bucket["condition_id_inferred_from_token_count"] = (
+                    _safe_int(bucket["condition_id_inferred_from_token_count"]) + 1
+                )
             if isinstance(condition_ids, set):
                 condition_ids.add(condition_id)
         else:
@@ -1059,6 +1085,9 @@ def _build_subsegment_drilldowns(
                     "token_id_missing_count": _safe_int(row.get("token_id_missing_count")),
                     "condition_id_available_count": _safe_int(row.get("condition_id_available_count")),
                     "condition_id_missing_count": _safe_int(row.get("condition_id_missing_count")),
+                    "condition_id_inferred_from_token_count": _safe_int(
+                        row.get("condition_id_inferred_from_token_count")
+                    ),
                     "candidate_count": _safe_int(row.get("candidate_count")),
                     "price_history_batch_request_count": price_history_batch_request_count,
                     "max_price_history_batch_size": _POLYMARKET_PRICE_HISTORY_MAX_BATCH_SIZE,
