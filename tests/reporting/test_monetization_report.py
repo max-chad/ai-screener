@@ -836,6 +836,9 @@ def test_monetization_report_focus_plan_requests_explicit_probability_after_mark
             "candidate_key": "mom-buy-a",
             "family": "momentum_exhaustion_reversal",
             "segment_id": "family:momentum_exhaustion_reversal",
+            "market_id": "market-a",
+            "condition_id": "cond-a",
+            "token_id": "tok-a",
             "trade_side": "buy",
             "source_type": "shadow_trade_observation",
             "decision": "shadow_observation",
@@ -856,6 +859,9 @@ def test_monetization_report_focus_plan_requests_explicit_probability_after_mark
             "candidate_key": "mom-buy-b",
             "family": "momentum_exhaustion_reversal",
             "segment_id": "family:momentum_exhaustion_reversal",
+            "market_id": "market-b",
+            "condition_id": "cond-b",
+            "token_id": "tok-b",
             "trade_side": "buy",
             "source_type": "shadow_trade_observation",
             "decision": "shadow_observation",
@@ -907,6 +913,31 @@ def test_monetization_report_focus_plan_requests_explicit_probability_after_mark
     assert row["probability_feature_next_step"] == (
         "build_doc_aligned_momentum_probability_features_from_token_history_book_and_trade_flow"
     )
+    assert row["probability_feature_layer_version"] == 1
+    assert row["probability_feature_layer_advisory_only"] is True
+    assert row["probability_feature_layer_not_for_runtime_policy"] is True
+    assert row["probability_feature_source"] == "doc_aligned_polymarket_market_microstructure_v1"
+    assert row["probability_feature_input_coverage"] == {
+        "token_id_available_count": 2,
+        "token_id_missing_count": 0,
+        "condition_id_available_count": 2,
+        "condition_id_missing_count": 0,
+        "candidate_count": 2,
+        "price_history_batch_request_count": 1,
+        "max_price_history_batch_size": 20,
+        "readiness_label": "token_and_condition_ready",
+    }
+    assert row["price_history_token_ids"] == ["tok-a", "tok-b"]
+    assert row["book_token_ids"] == ["tok-a", "tok-b"]
+    assert row["trade_condition_ids"] == ["cond-a", "cond-b"]
+    assert row["clob_market_condition_ids"] == ["cond-a", "cond-b"]
+    assert row["probability_feature_missing_requirements"] == []
+    assert row["probability_feature_endpoint_sequence"] == [
+        "GET /prices-history?market=<token_id_asset_id>",
+        "GET /book?token_id=<token_id_asset_id>",
+        "GET /clob-markets/{condition_id}",
+        "GET data-api /trades?market=<condition_id>",
+    ]
     requirements = row["polymarket_market_data_requirements"]
     assert requirements[0] == {
         "endpoint": "GET /prices-history",
@@ -1011,6 +1042,8 @@ def test_monetization_report_markdown_includes_focused_evidence_plan() -> None:
     assert "Focused evidence plan:" in markdown
     assert "collect_markout_first" in markdown
     assert "poly_data=prices_history_token,book_token,clob_market_info,trades_condition" in markdown
+    assert "feature_ready=missing_token_and_condition" in markdown
+    assert "feature_missing=condition_id,token_id_asset_id" in markdown
 
 
 

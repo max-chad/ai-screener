@@ -186,6 +186,25 @@ def test_client_endpoints_and_retry() -> None:
     assert client.get_trades("c1") == []
 
 
+def test_get_price_history_uses_token_asset_id_as_market_query_parameter() -> None:
+    requested_urls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_urls.append(url)
+        return {"history": [{"t": 1, "p": 0.42}]}
+
+    client = PolymarketClient(requester=requester)
+
+    assert client.get_price_history("tok-yes", interval="max", fidelity=60) == [
+        {"t": 1, "p": 0.42}
+    ]
+
+    assert "/prices-history" in requested_urls[0]
+    assert "market=tok-yes" in requested_urls[0]
+    assert "interval=max" in requested_urls[0]
+    assert "fidelity=60" in requested_urls[0]
+
+
 def test_get_markets_and_events_include_optional_offset() -> None:
     requested_urls: list[str] = []
 

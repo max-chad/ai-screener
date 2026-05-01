@@ -110,6 +110,14 @@ _POLYMARKET_FOCUSED_MARKET_DATA_REQUIREMENTS = (
     },
 )
 _POLYMARKET_FOCUSED_MARKET_DATA_MARKDOWN = "prices_history_token,book_token,clob_market_info,trades_condition"
+_POLYMARKET_PROBABILITY_FEATURE_SOURCE = "doc_aligned_polymarket_market_microstructure_v1"
+_POLYMARKET_PRICE_HISTORY_MAX_BATCH_SIZE = 20
+_POLYMARKET_PROBABILITY_FEATURE_ENDPOINT_SEQUENCE = (
+    "GET /prices-history?market=<token_id_asset_id>",
+    "GET /book?token_id=<token_id_asset_id>",
+    "GET /clob-markets/{condition_id}",
+    "GET data-api /trades?market=<condition_id>",
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -706,6 +714,46 @@ def _text(value: object, default: str = "missing") -> str:
     return text or default
 
 
+def _optional_text(value: object) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if text.lower() in {"", "missing", "none", "null", "nan"}:
+        return ""
+    return text
+
+
+def _first_optional_text(*values: object) -> str:
+    for value in values:
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            for item in value:
+                if text := _optional_text(item):
+                    return text
+            continue
+        if text := _optional_text(value):
+            return text
+    return ""
+
+
+def _sorted_texts(values: Iterable[object]) -> list[str]:
+    return sorted(dict.fromkeys(text for value in values if (text := _optional_text(value))))
+
+
+def _candidate_token_id(row: Mapping[str, object]) -> str:
+    return _first_optional_text(
+        row.get("token_id"),
+        row.get("clob_token_id"),
+        row.get("asset_id"),
+        row.get("clobTokenId"),
+        row.get("clob_token_ids"),
+        row.get("clobTokenIds"),
+    )
+
+
+def _candidate_condition_id(row: Mapping[str, object]) -> str:
+    return _first_optional_text(row.get("condition_id"), row.get("conditionId"))
+
+
 def _segment_id_for_family(family: str) -> str:
     return family if family.startswith("family:") else f"family:{family}"
 
@@ -886,6 +934,12 @@ def _build_subsegment_drilldowns(
                 "_shadow_outcome_positive_count_by_horizon": Counter(),
                 "_shadow_outcome_markout_sum_bps_by_horizon": {},
                 "_shadow_outcome_net_sum_bps_by_horizon": {},
+                "_token_ids": set(),
+                "_condition_ids": set(),
+                "token_id_available_count": 0,
+                "token_id_missing_count": 0,
+                "condition_id_available_count": 0,
+                "condition_id_missing_count": 0,
                 "monetization_granularity": "candidate_distribution_only",
                 "advisory_only": True,
                 "not_for_runtime_policy": True,
@@ -896,6 +950,22 @@ def _build_subsegment_drilldowns(
             bucket["probability_available_count"] = _safe_int(bucket["probability_available_count"]) + 1
         else:
             bucket["missing_probability_count"] = _safe_int(bucket["missing_probability_count"]) + 1
+        token_id = _candidate_token_id(row)
+        token_ids = bucket.get("_token_ids")
+        if token_id:
+            bucket["token_id_available_count"] = _safe_int(bucket["token_id_available_count"]) + 1
+            if isinstance(token_ids, set):
+                token_ids.add(token_id)
+        else:
+            bucket["token_id_missing_count"] = _safe_int(bucket["token_id_missing_count"]) + 1
+        condition_id = _candidate_condition_id(row)
+        condition_ids = bucket.get("_condition_ids")
+        if condition_id:
+            bucket["condition_id_available_count"] = _safe_int(bucket["condition_id_available_count"]) + 1
+            if isinstance(condition_ids, set):
+                condition_ids.add(condition_id)
+        else:
+            bucket["condition_id_missing_count"] = _safe_int(bucket["condition_id_missing_count"]) + 1
         if _safe_bool(ev_diagnostics.get("positive_after_cost")):
             bucket["positive_ev_count"] = _safe_int(bucket["positive_ev_count"]) + 1
         decision_counter = bucket["decision_counts"]
@@ -939,6 +1009,8 @@ def _build_subsegment_drilldowns(
         positive_counter = row.pop("_shadow_outcome_positive_count_by_horizon", Counter())
         markout_sums = row.pop("_shadow_outcome_markout_sum_bps_by_horizon", {})
         net_sums = row.pop("_shadow_outcome_net_sum_bps_by_horizon", {})
+        token_ids = _sorted_texts(row.pop("_token_ids", set()))
+        condition_ids = _sorted_texts(row.pop("_condition_ids", set()))
         observed_counts = _sorted_counter(observed_counter) if isinstance(observed_counter, Counter) else {}
         positive_counts = _sorted_counter(positive_counter) if isinstance(positive_counter, Counter) else {}
         mean_markouts: dict[str, float] = {}
@@ -957,8 +1029,43 @@ def _build_subsegment_drilldowns(
                     mean_nets[horizon] = round(net_sum / count, 6)
                 positive_rates[horizon] = round(positive_counts.get(horizon, 0) / count, 6)
         best_horizon = max(mean_nets, key=lambda horizon: mean_nets[horizon]) if mean_nets else None
+        missing_requirements: list[str] = []
+        if _safe_int(row.get("token_id_missing_count")) > 0 or not token_ids:
+            missing_requirements.append("token_id_asset_id")
+        if _safe_int(row.get("condition_id_missing_count")) > 0 or not condition_ids:
+            missing_requirements.append("condition_id")
+        if not token_ids and not condition_ids:
+            readiness_label = "missing_token_and_condition"
+        elif not token_ids:
+            readiness_label = "missing_token_id_asset_id"
+        elif not condition_ids:
+            readiness_label = "missing_condition_id"
+        elif missing_requirements:
+            readiness_label = "partial_identifier_coverage"
+        else:
+            readiness_label = "token_and_condition_ready"
+        price_history_batch_request_count = (
+            math.ceil(len(token_ids) / _POLYMARKET_PRICE_HISTORY_MAX_BATCH_SIZE) if token_ids else 0
+        )
         row.update(
             {
+                "price_history_token_ids": token_ids,
+                "book_token_ids": token_ids,
+                "trade_condition_ids": condition_ids,
+                "clob_market_condition_ids": condition_ids,
+                "probability_feature_source": _POLYMARKET_PROBABILITY_FEATURE_SOURCE,
+                "probability_feature_input_coverage": {
+                    "token_id_available_count": _safe_int(row.get("token_id_available_count")),
+                    "token_id_missing_count": _safe_int(row.get("token_id_missing_count")),
+                    "condition_id_available_count": _safe_int(row.get("condition_id_available_count")),
+                    "condition_id_missing_count": _safe_int(row.get("condition_id_missing_count")),
+                    "candidate_count": _safe_int(row.get("candidate_count")),
+                    "price_history_batch_request_count": price_history_batch_request_count,
+                    "max_price_history_batch_size": _POLYMARKET_PRICE_HISTORY_MAX_BATCH_SIZE,
+                    "readiness_label": readiness_label,
+                },
+                "probability_feature_missing_requirements": missing_requirements,
+                "probability_feature_endpoint_sequence": list(_POLYMARKET_PROBABILITY_FEATURE_ENDPOINT_SEQUENCE),
                 "shadow_outcome_ev_proxy_available": bool(observed_counts),
                 "shadow_outcome_ev_proxy_label": _shadow_outcome_proxy_label(
                     observed_count_by_horizon=observed_counts,
@@ -1208,6 +1315,27 @@ def _build_focused_subsegment_evidence_plan(
                 ],
                 "probability_feature_next_step": (
                     "build_doc_aligned_momentum_probability_features_from_token_history_book_and_trade_flow"
+                ),
+                "probability_feature_layer_version": 1,
+                "probability_feature_layer_advisory_only": True,
+                "probability_feature_layer_not_for_runtime_policy": True,
+                "probability_feature_source": str(
+                    row.get("probability_feature_source", _POLYMARKET_PROBABILITY_FEATURE_SOURCE)
+                ),
+                "probability_feature_input_coverage": dict(
+                    _mapping(row.get("probability_feature_input_coverage"))
+                ),
+                "price_history_token_ids": list(_string_list(row.get("price_history_token_ids"))),
+                "book_token_ids": list(_string_list(row.get("book_token_ids"))),
+                "trade_condition_ids": list(_string_list(row.get("trade_condition_ids"))),
+                "clob_market_condition_ids": list(_string_list(row.get("clob_market_condition_ids"))),
+                "probability_feature_missing_requirements": list(
+                    _string_list(row.get("probability_feature_missing_requirements"))
+                ),
+                "probability_feature_endpoint_sequence": (
+                    list(row.get("probability_feature_endpoint_sequence", ()))
+                    if isinstance(row.get("probability_feature_endpoint_sequence"), (list, tuple))
+                    else []
                 ),
                 "advisory_only": True,
                 "not_for_runtime_policy": True,
@@ -1499,6 +1627,9 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
     if not report.focused_subsegment_evidence_plan:
         lines.append("- none")
     for row in report.focused_subsegment_evidence_plan[:top_n]:
+        feature_coverage = _mapping(row.get("probability_feature_input_coverage"))
+        feature_ready = str(feature_coverage.get("readiness_label", "missing"))
+        feature_missing = ",".join(_string_list(row.get("probability_feature_missing_requirements"))) or "none"
         lines.append(
             "- "
             f"{row['parent_priority_tier']} {row['subsegment_id']}: "
@@ -1507,6 +1638,8 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"positive_ev={row['positive_ev_count']}; "
             f"shadow_best={row['best_shadow_outcome_horizon'] or 'n/a'}; "
             f"shadow_n={row['best_shadow_outcome_observed_count']}; "
+            f"feature_ready={feature_ready}; "
+            f"feature_missing={feature_missing}; "
             f"poly_data={_POLYMARKET_FOCUSED_MARKET_DATA_MARKDOWN}"
         )
     lines.extend(["", "Focused subsegment gaps:"])
