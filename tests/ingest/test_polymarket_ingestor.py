@@ -57,7 +57,7 @@ def test_normal_ingest_reports_full_collection_endpoint_counts() -> None:
             return []
         if url.startswith("https://data-api.polymarket.com/trades"):
             return {"trades": []}
-        if url.startswith("https://clob.polymarket.com/markets/c-full"):
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-full"):
             return {"condition_id": "c-full", "minimum_tick_size": "0.001"}
         if url.startswith("https://clob.polymarket.com/book"):
             return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}]}
@@ -84,7 +84,7 @@ def test_normal_ingest_reports_full_collection_endpoint_counts() -> None:
         "get_trades": 1,
     }
     assert any(url.startswith("https://data-api.polymarket.com/trades") for url in calls)
-    assert any(url.startswith("https://clob.polymarket.com/markets/c-full") for url in calls)
+    assert any(url.startswith("https://clob.polymarket.com/clob-markets/c-full") for url in calls)
     assert any(url.startswith("https://clob.polymarket.com/midpoint") for url in calls)
     assert any(url.startswith("https://clob.polymarket.com/price") for url in calls)
     assert any(url.startswith("https://clob.polymarket.com/spread") for url in calls)
@@ -112,7 +112,7 @@ def test_wide_base_ingest_uses_book_only_collection_and_reports_endpoint_counts(
             return {"bids": [{"price": "0.60", "size": "5"}], "asks": [{"price": "0.62", "size": "2"}]}
         if url.startswith("https://data-api.polymarket.com/trades"):
             return {"trades": [{"price": "0.41"}]}
-        if url.startswith("https://clob.polymarket.com/markets/c-wide"):
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-wide"):
             return {"condition_id": "c-wide", "minimum_tick_size": "0.001"}
         if url.startswith("https://clob.polymarket.com/midpoint"):
             return {"mid": "0.50"}
@@ -139,7 +139,7 @@ def test_wide_base_ingest_uses_book_only_collection_and_reports_endpoint_counts(
     assert report.collection_mode == "book_only"
     assert report.endpoint_call_counts == {"get_book": 2}
     assert not any(url.startswith("https://data-api.polymarket.com/trades") for url in calls)
-    assert not any(url.startswith("https://clob.polymarket.com/markets/c-wide") for url in calls)
+    assert not any(url.startswith("https://clob.polymarket.com/clob-markets/c-wide") for url in calls)
     assert not any(url.startswith("https://clob.polymarket.com/midpoint") for url in calls)
     assert not any(url.startswith("https://clob.polymarket.com/price") for url in calls)
     assert not any(url.startswith("https://clob.polymarket.com/spread") for url in calls)
@@ -189,7 +189,7 @@ def test_collect_market_bundle_attaches_clob_market_info_once_per_market() -> No
 
     def requester(url: str, _timeout: float):
         calls.append(url)
-        if "/markets/c1" in url:
+        if "/clob-markets/c1" in url:
             return {
                 "condition_id": "c1",
                 "minimum_tick_size": "0.001",
@@ -230,7 +230,7 @@ def test_collect_market_bundle_attaches_clob_market_info_once_per_market() -> No
     assert bundle["market_info"]["rewards_max_spread"] == 3.0
     assert bundle["market_info"]["market_tags"] == ("finance",)
     assert bundle["token_data"]["tok-a"]["market_info"] == bundle["market_info"]
-    assert len([url for url in calls if "/markets/c1" in url]) == 1
+    assert len([url for url in calls if "/clob-markets/c1" in url]) == 1
 
 
 def test_ingest_skips_markets_that_fail_bundle_collection() -> None:

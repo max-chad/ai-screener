@@ -335,7 +335,12 @@ class PolymarketClient:
         condition = str(condition_id or "").strip()
         if not condition:
             return {}
-        payload = self._request_json(f"{self.clob_base}/markets/{condition}")
+        try:
+            payload = self._request_json(f"{self.clob_base}/clob-markets/{condition}")
+        except HTTPError as exc:
+            if exc.code not in {404, 410}:
+                raise
+            payload = self._request_json(f"{self.clob_base}/markets/{condition}")
         if isinstance(payload, dict):
             market_info = dict(payload)
         elif isinstance(payload, list):
