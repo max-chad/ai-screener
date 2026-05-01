@@ -8,7 +8,7 @@ import os
 import statistics
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import quote
 
 from src.agents.coordinator import Coordinator
@@ -761,6 +761,7 @@ def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dic
         return None
 
     reference_price = _shadow_distribution_reference_price(row)
+    condition_id = _candidate_evidence_text(row.condition_id)
     probability, probability_source = _shadow_distribution_probability(row)
     probability_available = probability is not None
     positive_after_cost = bool(row.net_entry_edge_bps > 0.0) if probability_available else None
@@ -773,6 +774,7 @@ def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dic
         "segment_id": _monetization_segment_id(family),
         "market_id": market_id,
         "token_id": token_id,
+        "condition_id": condition_id,
         "trade_side": trade_side,
         "source_type": source_type,
         "candidate_distribution_source": source_type,
@@ -833,6 +835,32 @@ def _monetization_distribution_sort_key(row: Mapping[str, Any]) -> tuple[str, st
     )
 
 
+def _monetization_distribution_identifier_coverage(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    candidate_count = len(rows)
+    token_available = sum(1 for row in rows if _normalize_token_id(row.get("token_id", "")))
+    condition_available = sum(1 for row in rows if _candidate_evidence_text(row.get("condition_id", "")))
+    token_missing = max(0, candidate_count - token_available)
+    condition_missing = max(0, candidate_count - condition_available)
+    if token_available <= 0 and condition_available <= 0:
+        readiness_label = "missing_token_and_condition"
+    elif token_available <= 0:
+        readiness_label = "missing_token_id_asset_id"
+    elif condition_available <= 0:
+        readiness_label = "missing_condition_id"
+    elif token_missing > 0 or condition_missing > 0:
+        readiness_label = "partial_identifier_coverage"
+    else:
+        readiness_label = "token_and_condition_ready"
+    return {
+        "candidate_count": candidate_count,
+        "token_id_available_count": token_available,
+        "token_id_missing_count": token_missing,
+        "condition_id_available_count": condition_available,
+        "condition_id_missing_count": condition_missing,
+        "readiness_label": readiness_label,
+    }
+
+
 def _build_monetization_candidate_distribution_summary(
     observations: list[ShadowTradeObservation],
     *,
@@ -855,6 +883,10 @@ def _build_monetization_candidate_distribution_summary(
         "monetization_candidate_distribution_truncated": len(limited_rows) < len(rows),
         "monetization_candidate_distribution_max_rows": max(0, int(max_rows)),
         "monetization_candidate_distribution_family_counts": _sorted_count_items(family_counts),
+        "monetization_candidate_distribution_identifier_coverage": _monetization_distribution_identifier_coverage(rows),
+        "monetization_candidate_distribution_limited_identifier_coverage": _monetization_distribution_identifier_coverage(
+            limited_rows
+        ),
         "monetization_candidate_distribution_rows": limited_rows,
     }
 

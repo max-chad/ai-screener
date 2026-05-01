@@ -71,6 +71,7 @@ def _shadow_obs(
     spread_slippage_bps: float = 20.0,
     forecast_probability: float = 0.0,
     event_type: str = "shadow_observation_snapshot",
+    condition_id: str = "",
 ) -> ShadowTradeObservation:
     return ShadowTradeObservation(
         cycle_id=cycle_id,
@@ -90,6 +91,7 @@ def _shadow_obs(
         net_entry_edge_bps=entry_edge_bps,
         blocked_reasons=(),
         event_type=event_type,
+        condition_id=condition_id,
         forecast_probability=forecast_probability,
         markout_5m_bps=markout_5m_bps,
         markout_status_by_horizon={"5m": "observed"} if markout_5m_bps is not None else {},
@@ -153,6 +155,7 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
             entry_price=0.43,
             spread_slippage_bps=12.0,
             forecast_probability=0.62,
+            condition_id="cond-mom-buy",
         ),
         _shadow_obs(
             family="momentum_exhaustion_reversal",
@@ -164,6 +167,7 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
             entry_price=0.82,
             spread_slippage_bps=140.0,
             event_type="relaxed_paper_discovery_selected",
+            condition_id="cond-mom-sell",
         ),
     ]
 
@@ -175,6 +179,14 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
     assert summary["monetization_candidate_distribution_granularity"] == "shadow_observation_distribution_only"
     assert summary["monetization_candidate_distribution_count"] == 2
     assert summary["monetization_candidate_distribution_family_counts"] == {"momentum_exhaustion_reversal": 2}
+    assert summary["monetization_candidate_distribution_identifier_coverage"] == {
+        "candidate_count": 2,
+        "token_id_available_count": 2,
+        "token_id_missing_count": 0,
+        "condition_id_available_count": 2,
+        "condition_id_missing_count": 0,
+        "readiness_label": "token_and_condition_ready",
+    }
 
     rows = summary["monetization_candidate_distribution_rows"]
     assert [row["segment_id"] for row in rows] == [
@@ -182,6 +194,9 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
         "family:momentum_exhaustion_reversal",
     ]
     assert rows[0]["family"] == "momentum_exhaustion_reversal"
+    assert rows[0]["market_id"] == "market-mom-buy"
+    assert rows[0]["token_id"] == "token-mom-buy"
+    assert rows[0]["condition_id"] == "cond-mom-buy"
     assert rows[0]["trade_side"] == "buy"
     assert rows[0]["source_type"] == "shadow_trade_observation"
     assert rows[0]["reference_price"] == 0.43
@@ -205,6 +220,7 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
     }
     assert rows[0]["advisory_only"] is True
     assert rows[0]["not_for_runtime_policy"] is True
+    assert rows[1]["condition_id"] == "cond-mom-sell"
     assert rows[1]["source_type"] == "relaxed_paper_shadow_observation"
     assert rows[1]["expected_value_input_diagnostics"]["probability_available"] is False
     assert rows[1]["shadow_outcome_ev_diagnostics"]["status"] == "missing_observed_markout"
