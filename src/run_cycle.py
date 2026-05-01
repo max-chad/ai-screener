@@ -839,6 +839,15 @@ def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dic
     probability_available = probability is not None
     source_type = _shadow_distribution_source_type(row)
     spread_cost_bps = max(0.0, _safe_float(row.spread_slippage_bps, 0.0))
+    requested_notional = max(0.0, _safe_float(row.requested_notional, 0.0))
+    executable_notional = max(0.0, _safe_float(row.executable_notional, 0.0))
+    capacity_notional = max(0.0, _safe_float(row.capacity_notional, 0.0))
+    if capacity_notional <= 0.0:
+        capacity_notional = max(0.0, _safe_float(row.ask_depth_notional if trade_side == "buy" else row.bid_depth_notional, 0.0))
+    if capacity_notional <= 0.0:
+        capacity_notional = max(0.0, _safe_float(row.book_depth_notional, 0.0))
+    executable_fill_ratio = round(executable_notional / requested_notional, 6) if requested_notional > 0.0 else None
+    depth_utilization = round(requested_notional / capacity_notional, 6) if capacity_notional > 0.0 else None
     expected_value_diagnostics = _shadow_distribution_expected_value_diagnostics(
         row,
         trade_side=trade_side,
@@ -860,6 +869,17 @@ def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dic
         "decision": _shadow_distribution_decision(row),
         "reference_price": reference_price,
         "entry_price": reference_price,
+        "requested_notional": round(requested_notional, 6),
+        "executable_notional": round(executable_notional, 6),
+        "executable_fill_ratio": executable_fill_ratio,
+        "capacity_notional": round(capacity_notional, 6),
+        "depth_utilization": depth_utilization,
+        "spread_bps": round(max(0.0, _safe_float(row.spread_bps, 0.0)), 6),
+        "bid_depth_notional": round(max(0.0, _safe_float(row.bid_depth_notional, 0.0)), 6),
+        "ask_depth_notional": round(max(0.0, _safe_float(row.ask_depth_notional, 0.0)), 6),
+        "book_depth_notional": round(max(0.0, _safe_float(row.book_depth_notional, 0.0)), 6),
+        "fill_capacity_advisory_only": True,
+        "fill_capacity_not_for_runtime_policy": True,
         "expected_value_input_diagnostics": {
             "price_available": reference_price is not None,
             "probability_available": probability_available,

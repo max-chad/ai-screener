@@ -701,6 +701,101 @@ def test_monetization_report_focused_subsegment_ranking_is_investigation_only() 
 
 
 
+def test_monetization_report_adds_advisory_fill_capacity_diagnostics_for_focused_rows() -> None:
+    artifact = _artifact(
+        42,
+        [
+            _segment(
+                "family:momentum_exhaustion_reversal",
+                "noisy_monitor",
+                sample_count=220,
+                evidence_count=107,
+                markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                markout_count_by_horizon={"30m": 107, "2h": 107},
+            )
+        ],
+    )
+    artifact["monetization_candidate_distribution_version"] = 1
+    artifact["monetization_candidate_distribution_advisory_only"] = True
+    artifact["monetization_candidate_distribution_not_for_runtime_policy"] = True
+    artifact["monetization_candidate_distribution_rows"] = [
+        {
+            "candidate_key": "mom-supported",
+            "family": "momentum_exhaustion_reversal",
+            "segment_id": "family:momentum_exhaustion_reversal",
+            "trade_side": "buy",
+            "source_type": "shadow_trade_observation",
+            "decision": "shadow_observation",
+            "reference_price": 0.43,
+            "requested_notional": 5.0,
+            "executable_notional": 5.0,
+            "capacity_notional": 40.0,
+            "spread_bps": 18.0,
+            "expected_value_input_diagnostics": {"probability_available": True},
+            "expected_value_diagnostics": {
+                "price": 0.43,
+                "spread_cost_probability_bps": 12.0,
+                "positive_after_cost": True,
+            },
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        },
+        {
+            "candidate_key": "mom-weak-liquidity",
+            "family": "momentum_exhaustion_reversal",
+            "segment_id": "family:momentum_exhaustion_reversal",
+            "trade_side": "buy",
+            "source_type": "shadow_trade_observation",
+            "decision": "shadow_observation",
+            "reference_price": 0.44,
+            "requested_notional": 5.0,
+            "executable_notional": 2.0,
+            "capacity_notional": 10.0,
+            "spread_bps": 75.0,
+            "expected_value_input_diagnostics": {"probability_available": True},
+            "expected_value_diagnostics": {
+                "price": 0.44,
+                "spread_cost_probability_bps": 75.0,
+                "positive_after_cost": False,
+            },
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        },
+    ]
+
+    report = build_monetization_operator_report([artifact])
+    payload = report.to_dict()
+
+    assert payload["fill_capacity_diagnostic_version"] == 1
+    assert payload["fill_capacity_diagnostic_advisory_only"] is True
+    assert payload["fill_capacity_diagnostic_not_for_runtime_policy"] is True
+    diagnostics = payload["fill_capacity_diagnostics"]
+    constrained = [
+        row for row in diagnostics if row["fill_capacity_label"] == "capacity_constrained"
+    ]
+    assert constrained
+    diagnostic = constrained[0]
+    assert diagnostic["segment_id"] == "family:momentum_exhaustion_reversal"
+    assert diagnostic["fill_input_available_count"] == 1
+    assert diagnostic["weak_liquidity_count"] == 1
+    assert diagnostic["executable_fill_ratio_mean"] == 0.4
+    assert diagnostic["depth_utilization_mean"] == 0.5
+    assert diagnostic["spread_bps_mean"] == 75.0
+    assert diagnostic["fill_capacity_blockers"] == [
+        "high_depth_utilization",
+        "insufficient_executable_fill_ratio",
+        "wide_spread",
+    ]
+    assert diagnostic["advisory_only"] is True
+    assert diagnostic["not_for_runtime_policy"] is True
+    assert any(row["fill_capacity_label"] == "capacity_supported" for row in diagnostics)
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "Fill/capacity diagnostics:" in markdown
+    assert "family:momentum_exhaustion_reversal: capacity_constrained" in markdown
+
+
+
 def test_monetization_report_focused_subsegment_gaps_explain_missing_primary_focus_evidence() -> None:
     report = build_monetization_operator_report(
         [

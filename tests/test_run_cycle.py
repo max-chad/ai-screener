@@ -104,6 +104,13 @@ def _shadow_obs(
     forecast_probability: float = 0.0,
     event_type: str = "shadow_observation_snapshot",
     condition_id: str = "",
+    requested_notional: float = 2.0,
+    executable_notional: float = 1.25,
+    capacity_notional: float = 0.0,
+    spread_bps: float = 0.0,
+    bid_depth_notional: float = 0.0,
+    ask_depth_notional: float = 0.0,
+    book_depth_notional: float = 0.0,
 ) -> ShadowTradeObservation:
     return ShadowTradeObservation(
         cycle_id=cycle_id,
@@ -115,8 +122,8 @@ def _shadow_obs(
         observation_status="observed",
         entry_price=entry_price,
         simulated_fill_price=entry_price + 0.01 if trade_side == "buy" else entry_price - 0.01,
-        requested_notional=2.0,
-        executable_notional=1.25,
+        requested_notional=requested_notional,
+        executable_notional=executable_notional,
         fee_notional=0.0,
         spread_slippage_bps=spread_slippage_bps,
         executable_edge_bps=entry_edge_bps + 20.0,
@@ -124,6 +131,11 @@ def _shadow_obs(
         blocked_reasons=(),
         event_type=event_type,
         condition_id=condition_id,
+        spread_bps=spread_bps,
+        bid_depth_notional=bid_depth_notional,
+        ask_depth_notional=ask_depth_notional,
+        book_depth_notional=book_depth_notional,
+        capacity_notional=capacity_notional,
         forecast_probability=forecast_probability,
         markout_5m_bps=markout_5m_bps,
         markout_status_by_horizon={"5m": "observed"} if markout_5m_bps is not None else {},
@@ -188,6 +200,12 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
             spread_slippage_bps=12.0,
             forecast_probability=0.62,
             condition_id="cond-mom-buy",
+            requested_notional=5.0,
+            executable_notional=5.0,
+            capacity_notional=40.0,
+            spread_bps=18.0,
+            ask_depth_notional=42.0,
+            book_depth_notional=80.0,
         ),
         _shadow_obs(
             family="momentum_exhaustion_reversal",
@@ -239,6 +257,16 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
     assert rows[0]["expected_value_diagnostics"]["break_even_probability"] == 0.4312
     assert rows[0]["expected_value_diagnostics"]["probability_margin_bps"] == 1888.0
     assert rows[0]["expected_value_diagnostics"]["not_for_runtime_policy"] is True
+    assert rows[0]["requested_notional"] == 5.0
+    assert rows[0]["executable_notional"] == 5.0
+    assert rows[0]["executable_fill_ratio"] == 1.0
+    assert rows[0]["capacity_notional"] == 40.0
+    assert rows[0]["depth_utilization"] == 0.125
+    assert rows[0]["spread_bps"] == 18.0
+    assert rows[0]["ask_depth_notional"] == 42.0
+    assert rows[0]["book_depth_notional"] == 80.0
+    assert rows[0]["fill_capacity_advisory_only"] is True
+    assert rows[0]["fill_capacity_not_for_runtime_policy"] is True
     assert rows[0]["shadow_outcome_ev_diagnostics"] == {
         "version": 1,
         "advisory_only": True,

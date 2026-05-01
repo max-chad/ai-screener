@@ -92,9 +92,9 @@ Everything below is ordered to build that proof chain without changing live beha
 5. **Require out-of-sample stability.** A paper segment cannot advance unless positive net EV survives repeated windows, cost assumptions, drawdown proxy, and capacity checks.
 6. **Tiny live canary remains blocked.** No live-submit, threshold relaxation, adapter/risk/readiness changes, or allowlist promotion until the gates in Phase 7 are satisfied from artifacts.
 
-**Current coding checkpoint:** PR #18 now has both of the first evidence gates implemented in reporting-only form: focused expected-value diagnostics expose explicit fee/spread/adverse-selection costs, total probability cost, break-even probability, probability margin, and not-for-runtime-policy flags; the operator report also emits advisory out-of-sample/window stability diagnostics so a family cannot advance from one good latest window alone.
+**Current coding checkpoint:** PR #18 now has the first three evidence gates implemented in reporting-only form: focused expected-value diagnostics expose explicit fee/spread/adverse-selection costs, total probability cost, break-even probability, probability margin, and not-for-runtime-policy flags; the operator report emits advisory out-of-sample/window stability diagnostics so a family cannot advance from one good latest window alone; and focused fill/capacity diagnostics now surface requested-vs-executable notional, depth utilization, spread, weak-liquidity blockers, and missing-input labels without touching runtime policy.
 
-**Next coding slice:** add fill-realism/capacity diagnostics for P1/P2 focused segments: executable depth, spread persistence, partial-fill assumptions, and adverse-selection stress. Keep this report/offline-only until stability, probability, EV, and capacity gates all pass.
+**Next coding slice:** deepen fill realism from aggregate diagnostics into repeated-window capacity evidence: spread persistence by window, capacity p10/notional floors for intended tiny canary sizing, and adverse-selection stress. Keep this report/offline-only until stability, probability, EV, and capacity gates all pass.
 
 ---
 

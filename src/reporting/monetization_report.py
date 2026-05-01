@@ -63,6 +63,9 @@ _STABILITY_LABEL_PRIORITY = {
     "insufficient_window_evidence": 3,
 }
 _FOCUSED_SUBSEGMENT_PARENT_TIERS = {"P1", "P2"}
+_FILL_CAPACITY_MIN_EXECUTABLE_FILL_RATIO = 0.90
+_FILL_CAPACITY_MAX_DEPTH_UTILIZATION = 0.25
+_FILL_CAPACITY_MAX_SPREAD_BPS = 50.0
 _SUBSEGMENT_DRILLDOWN_LIMIT = 20
 _SHADOW_OUTCOME_HORIZON_ORDER = ("5m", "30m", "2h", "24h")
 _FOCUSED_EVIDENCE_PROBABILITY_SOURCES = (
@@ -213,6 +216,7 @@ class MonetizationOperatorReport:
     focused_subsegment_evidence_plan: tuple[Mapping[str, object], ...]
     probability_feature_collection_queue: tuple[Mapping[str, object], ...]
     out_of_sample_stability: tuple[Mapping[str, object], ...]
+    fill_capacity_diagnostics: tuple[Mapping[str, object], ...]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -278,6 +282,10 @@ class MonetizationOperatorReport:
             "out_of_sample_stability_advisory_only": True,
             "out_of_sample_stability_not_for_runtime_policy": True,
             "out_of_sample_stability": [dict(row) for row in self.out_of_sample_stability],
+            "fill_capacity_diagnostic_version": 1,
+            "fill_capacity_diagnostic_advisory_only": True,
+            "fill_capacity_diagnostic_not_for_runtime_policy": True,
+            "fill_capacity_diagnostics": [dict(row) for row in self.fill_capacity_diagnostics],
             "development_status_version": 1,
             "development_status_advisory_only": True,
             "development_status_not_for_runtime_policy": True,
@@ -925,6 +933,57 @@ def _candidate_evidence_rows(cycles: Sequence[Mapping[str, Any]]) -> tuple[Mappi
     return tuple(rows)
 
 
+def _first_numeric_value(row: Mapping[str, object], keys: Sequence[str]) -> float | None:
+    for key in keys:
+        numeric = _safe_float(row.get(key))
+        if numeric is not None:
+            return max(0.0, numeric)
+    return None
+
+
+def _fill_capacity_notional(row: Mapping[str, object], side: str) -> float | None:
+    side_depth_key = "ask_depth_notional" if side == "buy" else "bid_depth_notional" if side == "sell" else ""
+    keys = ["capacity_notional", "available_depth_notional", "depth_capacity_notional"]
+    if side_depth_key:
+        keys.append(side_depth_key)
+    keys.append("book_depth_notional")
+    return _first_numeric_value(row, keys)
+
+
+def _fill_capacity_metrics(row: Mapping[str, object], side: str) -> dict[str, object] | None:
+    requested = _first_numeric_value(row, ("requested_notional", "target_notional", "structural_pair_target_notional"))
+    executable = _first_numeric_value(
+        row,
+        ("executable_notional", "structural_pair_executable_notional", "filled_notional"),
+    )
+    capacity = _fill_capacity_notional(row, side)
+    spread = _first_numeric_value(row, ("spread_bps", "effective_spread_bps", "structural_pair_effective_spread_bps"))
+    if spread is None:
+        diagnostics = _mapping(row.get("expected_value_diagnostics"))
+        spread = _first_numeric_value(diagnostics, ("spread_cost_probability_bps",))
+    if requested is None or requested <= 0.0 or executable is None or capacity is None:
+        return None
+
+    fill_ratio = executable / requested
+    depth_utilization = requested / capacity if capacity > 0.0 else math.inf
+    blockers: list[str] = []
+    if fill_ratio < _FILL_CAPACITY_MIN_EXECUTABLE_FILL_RATIO:
+        blockers.append("insufficient_executable_fill_ratio")
+    if not math.isfinite(depth_utilization) or depth_utilization > _FILL_CAPACITY_MAX_DEPTH_UTILIZATION:
+        blockers.append("high_depth_utilization")
+    if spread is not None and spread > _FILL_CAPACITY_MAX_SPREAD_BPS:
+        blockers.append("wide_spread")
+    return {
+        "requested_notional": requested,
+        "executable_notional": executable,
+        "capacity_notional": capacity,
+        "executable_fill_ratio": fill_ratio,
+        "depth_utilization": depth_utilization,
+        "spread_bps": spread,
+        "blockers": tuple(blockers),
+    }
+
+
 def _build_subsegment_drilldowns(
     cycles: Sequence[Mapping[str, Any]], *, limit: int | None = _SUBSEGMENT_DRILLDOWN_LIMIT
 ) -> tuple[dict[str, object], ...]:
@@ -966,6 +1025,17 @@ def _build_subsegment_drilldowns(
                 "_after_cost_total_probability_cost_sum_bps": 0.0,
                 "_after_cost_probability_margin_sum_bps": 0.0,
                 "_after_cost_break_even_probability_sum": 0.0,
+                "fill_input_available_count": 0,
+                "fill_input_missing_count": 0,
+                "weak_liquidity_count": 0,
+                "fill_capacity_blocker_counts": Counter(),
+                "_fill_requested_notional_sum": 0.0,
+                "_fill_executable_notional_sum": 0.0,
+                "_fill_capacity_notional_sum": 0.0,
+                "_fill_executable_fill_ratio_sum": 0.0,
+                "_fill_depth_utilization_sum": 0.0,
+                "_fill_spread_bps_sum": 0.0,
+                "_fill_spread_bps_count": 0,
                 "decision_counts": Counter(),
                 "promotion_block_reason_counts": Counter(),
                 "validation_overlay_reason_counts": Counter(),
@@ -1034,6 +1104,40 @@ def _build_subsegment_drilldowns(
             bucket["_after_cost_break_even_probability_sum"] = (
                 _safe_float(bucket.get("_after_cost_break_even_probability_sum")) or 0.0
             ) + break_even_probability
+        fill_metrics = _fill_capacity_metrics(row, side)
+        if fill_metrics is None:
+            bucket["fill_input_missing_count"] = _safe_int(bucket.get("fill_input_missing_count")) + 1
+        else:
+            bucket["fill_input_available_count"] = _safe_int(bucket.get("fill_input_available_count")) + 1
+            bucket["_fill_requested_notional_sum"] = (
+                _safe_float(bucket.get("_fill_requested_notional_sum")) or 0.0
+            ) + float(fill_metrics["requested_notional"])
+            bucket["_fill_executable_notional_sum"] = (
+                _safe_float(bucket.get("_fill_executable_notional_sum")) or 0.0
+            ) + float(fill_metrics["executable_notional"])
+            bucket["_fill_capacity_notional_sum"] = (
+                _safe_float(bucket.get("_fill_capacity_notional_sum")) or 0.0
+            ) + float(fill_metrics["capacity_notional"])
+            bucket["_fill_executable_fill_ratio_sum"] = (
+                _safe_float(bucket.get("_fill_executable_fill_ratio_sum")) or 0.0
+            ) + float(fill_metrics["executable_fill_ratio"])
+            depth_utilization = float(fill_metrics["depth_utilization"])
+            if math.isfinite(depth_utilization):
+                bucket["_fill_depth_utilization_sum"] = (
+                    _safe_float(bucket.get("_fill_depth_utilization_sum")) or 0.0
+                ) + depth_utilization
+            spread_bps = fill_metrics.get("spread_bps")
+            if spread_bps is not None:
+                bucket["_fill_spread_bps_sum"] = (_safe_float(bucket.get("_fill_spread_bps_sum")) or 0.0) + float(
+                    spread_bps
+                )
+                bucket["_fill_spread_bps_count"] = _safe_int(bucket.get("_fill_spread_bps_count")) + 1
+            blockers = _string_list(fill_metrics.get("blockers"))
+            if blockers:
+                bucket["weak_liquidity_count"] = _safe_int(bucket.get("weak_liquidity_count")) + 1
+                blocker_counter = bucket.get("fill_capacity_blocker_counts")
+                if isinstance(blocker_counter, Counter):
+                    blocker_counter.update(blockers)
         decision_counter = bucket["decision_counts"]
         if isinstance(decision_counter, Counter):
             decision_counter[_text(row.get("decision"))] += 1
@@ -1079,6 +1183,15 @@ def _build_subsegment_drilldowns(
         after_cost_total_cost_sum = _safe_float(row.pop("_after_cost_total_probability_cost_sum_bps", 0.0)) or 0.0
         after_cost_probability_margin_sum = _safe_float(row.pop("_after_cost_probability_margin_sum_bps", 0.0)) or 0.0
         after_cost_break_even_sum = _safe_float(row.pop("_after_cost_break_even_probability_sum", 0.0)) or 0.0
+        fill_available_count = _safe_int(row.get("fill_input_available_count"))
+        fill_blocker_counter = row.pop("fill_capacity_blocker_counts", Counter())
+        fill_requested_sum = _safe_float(row.pop("_fill_requested_notional_sum", 0.0)) or 0.0
+        fill_executable_sum = _safe_float(row.pop("_fill_executable_notional_sum", 0.0)) or 0.0
+        fill_capacity_sum = _safe_float(row.pop("_fill_capacity_notional_sum", 0.0)) or 0.0
+        fill_ratio_sum = _safe_float(row.pop("_fill_executable_fill_ratio_sum", 0.0)) or 0.0
+        fill_depth_utilization_sum = _safe_float(row.pop("_fill_depth_utilization_sum", 0.0)) or 0.0
+        fill_spread_sum = _safe_float(row.pop("_fill_spread_bps_sum", 0.0)) or 0.0
+        fill_spread_count = _safe_int(row.pop("_fill_spread_bps_count", 0))
         token_ids = _sorted_texts(row.pop("_token_ids", set()))
         condition_ids = _sorted_texts(row.pop("_condition_ids", set()))
         observed_counts = _sorted_counter(observed_counter) if isinstance(observed_counter, Counter) else {}
@@ -1149,6 +1262,35 @@ def _build_subsegment_drilldowns(
                 ),
                 "after_cost_ev_basis": "probability_margin_after_fee_spread_and_adverse_selection_allowance",
                 "after_cost_ev_not_for_runtime_policy": True,
+                "fill_capacity_requested_notional_mean": (
+                    round(fill_requested_sum / fill_available_count, 6) if fill_available_count > 0 else None
+                ),
+                "fill_capacity_executable_notional_mean": (
+                    round(fill_executable_sum / fill_available_count, 6) if fill_available_count > 0 else None
+                ),
+                "fill_capacity_notional_mean": (
+                    round(fill_capacity_sum / fill_available_count, 6) if fill_available_count > 0 else None
+                ),
+                "fill_capacity_executable_fill_ratio_mean": (
+                    round(fill_ratio_sum / fill_available_count, 6) if fill_available_count > 0 else None
+                ),
+                "fill_capacity_depth_utilization_mean": (
+                    round(fill_depth_utilization_sum / fill_available_count, 6) if fill_available_count > 0 else None
+                ),
+                "fill_capacity_spread_bps_mean": (
+                    round(fill_spread_sum / fill_spread_count, 6) if fill_spread_count > 0 else None
+                ),
+                "fill_capacity_weak_liquidity_rate": (
+                    round(_safe_int(row.get("weak_liquidity_count")) / fill_available_count, 6)
+                    if fill_available_count > 0
+                    else None
+                ),
+                "fill_capacity_blocker_counts": (
+                    _sorted_counter(fill_blocker_counter) if isinstance(fill_blocker_counter, Counter) else {}
+                ),
+                "fill_capacity_basis": "requested_vs_executable_notional_depth_utilization_and_spread",
+                "fill_capacity_advisory_only": True,
+                "fill_capacity_not_for_runtime_policy": True,
                 "probability_feature_missing_requirements": missing_requirements,
                 "probability_feature_endpoint_sequence": list(_POLYMARKET_PROBABILITY_FEATURE_ENDPOINT_SEQUENCE),
                 "shadow_outcome_ev_proxy_available": bool(observed_counts),
@@ -1400,6 +1542,68 @@ def _build_focused_subsegment_rankings(
                 str(row.get("subsegment_id", "")),
             ),
         )[:_SUBSEGMENT_DRILLDOWN_LIMIT]
+    )
+
+
+def _build_fill_capacity_diagnostics(
+    focused_subsegment_rankings: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    diagnostics: list[dict[str, object]] = []
+    for row in focused_subsegment_rankings:
+        candidate_count = _safe_int(row.get("candidate_count"))
+        available_count = _safe_int(row.get("fill_input_available_count"))
+        missing_count = _safe_int(row.get("fill_input_missing_count"))
+        weak_count = _safe_int(row.get("weak_liquidity_count"))
+        blocker_counts = _string_counter(row.get("fill_capacity_blocker_counts"))
+        blockers = tuple(sorted(blocker_counts))
+        if available_count <= 0:
+            label = "missing_fill_capacity_inputs"
+            blockers = ("missing_fill_capacity_inputs",)
+        elif weak_count > 0:
+            label = "capacity_constrained"
+        else:
+            label = "capacity_supported"
+        diagnostics.append(
+            {
+                "segment_id": str(row.get("segment_id", "")),
+                "subsegment_id": str(row.get("subsegment_id", "")),
+                "parent_priority_tier": str(row.get("parent_priority_tier", "")),
+                "parent_priority_label": str(row.get("parent_priority_label", "")),
+                "fill_capacity_label": label,
+                "candidate_count": candidate_count,
+                "fill_input_available_count": available_count,
+                "fill_input_missing_count": missing_count,
+                "weak_liquidity_count": weak_count,
+                "weak_liquidity_rate": (
+                    round(weak_count / available_count, 6) if available_count > 0 else None
+                ),
+                "requested_notional_mean": row.get("fill_capacity_requested_notional_mean"),
+                "executable_notional_mean": row.get("fill_capacity_executable_notional_mean"),
+                "capacity_notional_mean": row.get("fill_capacity_notional_mean"),
+                "executable_fill_ratio_mean": row.get("fill_capacity_executable_fill_ratio_mean"),
+                "depth_utilization_mean": row.get("fill_capacity_depth_utilization_mean"),
+                "spread_bps_mean": row.get("fill_capacity_spread_bps_mean"),
+                "fill_capacity_blockers": list(blockers),
+                "fill_capacity_blocker_counts": dict(blocker_counts),
+                "min_executable_fill_ratio": _FILL_CAPACITY_MIN_EXECUTABLE_FILL_RATIO,
+                "max_depth_utilization": _FILL_CAPACITY_MAX_DEPTH_UTILIZATION,
+                "max_spread_bps": _FILL_CAPACITY_MAX_SPREAD_BPS,
+                "fill_capacity_basis": "focused_subsegment_requested_vs_executable_depth_and_spread",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(
+        sorted(
+            diagnostics,
+            key=lambda row: (
+                {"capacity_constrained": 0, "missing_fill_capacity_inputs": 1, "capacity_supported": 2}.get(
+                    str(row.get("fill_capacity_label", "")), 99
+                ),
+                str(row.get("parent_priority_tier", "")),
+                str(row.get("subsegment_id", "")),
+            ),
+        )
     )
 
 
@@ -1775,6 +1979,7 @@ def build_monetization_operator_report(
         focused_subsegment_rankings,
     )
     out_of_sample_stability = _build_out_of_sample_stability(normalized_cycles, horizon_drilldowns)
+    fill_capacity_diagnostics = _build_fill_capacity_diagnostics(focused_subsegment_rankings)
     development_status = _build_development_status(
         action_plan=action_plan,
         monetization_priority_matrix=monetization_priority_matrix,
@@ -1811,6 +2016,7 @@ def build_monetization_operator_report(
         focused_subsegment_evidence_plan=focused_subsegment_evidence_plan,
         probability_feature_collection_queue=probability_feature_collection_queue,
         out_of_sample_stability=out_of_sample_stability,
+        fill_capacity_diagnostics=fill_capacity_diagnostics,
         development_status=development_status,
     )
 
@@ -1914,6 +2120,22 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"windows={row['material_window_count']}/{row['min_material_windows']}; "
             f"positive={row['positive_window_count']}; "
             f"not_decaying={str(row['windows_not_decaying']).lower()}; "
+            f"blockers={blockers}"
+        )
+    lines.extend(["", "Fill/capacity diagnostics:"])
+    if not report.fill_capacity_diagnostics:
+        lines.append("- none")
+    for row in report.fill_capacity_diagnostics[:top_n]:
+        blockers = ",".join(_string_list(row.get("fill_capacity_blockers"))) or "none"
+        lines.append(
+            "- "
+            f"{row['segment_id']}: {row['fill_capacity_label']}; "
+            f"subsegment={row['subsegment_id']}; "
+            f"available={row['fill_input_available_count']}; "
+            f"weak={row['weak_liquidity_count']}; "
+            f"fill_ratio={_fmt_float(_safe_float(row.get('executable_fill_ratio_mean')))}; "
+            f"depth_util={_fmt_float(_safe_float(row.get('depth_utilization_mean')))}; "
+            f"spread={_fmt_float(_safe_float(row.get('spread_bps_mean')), 'bps')}; "
             f"blockers={blockers}"
         )
     lines.extend(["", "Low-priority sink:"])
