@@ -205,6 +205,7 @@ class MonetizationOperatorReport:
     focused_subsegment_rankings: tuple[Mapping[str, object], ...]
     focused_subsegment_gaps: tuple[Mapping[str, object], ...]
     focused_subsegment_evidence_plan: tuple[Mapping[str, object], ...]
+    probability_feature_collection_queue: tuple[Mapping[str, object], ...]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -259,6 +260,12 @@ class MonetizationOperatorReport:
             "focused_subsegment_evidence_plan_not_for_runtime_policy": True,
             "focused_subsegment_evidence_plan": [
                 dict(row) for row in self.focused_subsegment_evidence_plan
+            ],
+            "probability_feature_collection_queue_version": 1,
+            "probability_feature_collection_queue_advisory_only": True,
+            "probability_feature_collection_queue_not_for_runtime_policy": True,
+            "probability_feature_collection_queue": [
+                dict(row) for row in self.probability_feature_collection_queue
             ],
             "development_status_version": 1,
             "development_status_advisory_only": True,
@@ -1373,6 +1380,127 @@ def _build_focused_subsegment_evidence_plan(
     return tuple(plan)
 
 
+def _candidate_subsegment_id(row: Mapping[str, object]) -> tuple[str, str, str, str, str, str]:
+    family = _text(row.get("family"))
+    side = _text(row.get("trade_side")).lower()
+    source = _text(row.get("source_type", row.get("candidate_distribution_source"))).lower()
+    ev_diagnostics = _mapping(row.get("expected_value_diagnostics"))
+    price_value = row.get("reference_price")
+    if price_value is None:
+        price_value = ev_diagnostics.get("price")
+    if price_value is None:
+        price_value = ev_diagnostics.get("reference_price")
+    price_bucket = _price_bucket(price_value)
+    spread_bucket = _spread_bucket(ev_diagnostics.get("spread_cost_probability_bps"))
+    segment_id = _segment_id_for_family(family)
+    subsegment_id = f"{segment_id}|side:{side}|source:{source}|price:{price_bucket}|spread:{spread_bucket}"
+    return segment_id, subsegment_id, side, source, price_bucket, spread_bucket
+
+
+def _best_row_shadow_outcome(
+    row: Mapping[str, object], ev_diagnostics: Mapping[str, object]
+) -> tuple[str | None, float | None]:
+    _markouts, net_markouts, _positives = _shadow_outcome_row_values(row, ev_diagnostics)
+    if not net_markouts:
+        return None, None
+    horizon = max(net_markouts, key=lambda item: net_markouts[item])
+    return horizon, net_markouts[horizon]
+
+
+def _build_probability_feature_collection_queue(
+    cycles: Sequence[Mapping[str, Any]],
+    focused_subsegment_rankings: Iterable[Mapping[str, object]],
+    *,
+    limit: int = 20,
+) -> tuple[dict[str, object], ...]:
+    focus_by_subsegment = {
+        str(row.get("subsegment_id", "")): row
+        for row in focused_subsegment_rankings
+        if str(row.get("parent_priority_tier", "")) in _FOCUSED_SUBSEGMENT_PARENT_TIERS
+    }
+    if not focus_by_subsegment:
+        return ()
+
+    candidate_rows = tuple(_candidate_evidence_rows(cycles))
+    condition_id_by_token = _condition_id_by_token(candidate_rows)
+    queue_by_key: dict[tuple[str, str, str], dict[str, object]] = {}
+    for row in candidate_rows:
+        segment_id, subsegment_id, side, source, price_bucket, spread_bucket = _candidate_subsegment_id(row)
+        focus_row = focus_by_subsegment.get(subsegment_id)
+        if focus_row is None:
+            continue
+        ev_diagnostics = _mapping(row.get("expected_value_diagnostics"))
+        ev_input_diagnostics = _mapping(row.get("expected_value_input_diagnostics"))
+        if _safe_bool(ev_input_diagnostics.get("probability_available")):
+            continue
+        token_id = _candidate_token_id(row)
+        condition_id = _candidate_condition_id(row)
+        inferred_condition = False
+        if not condition_id and token_id:
+            condition_id = condition_id_by_token.get(token_id, "")
+            inferred_condition = bool(condition_id)
+        if not token_id or not condition_id:
+            continue
+        best_horizon, best_net = _best_row_shadow_outcome(row, ev_diagnostics)
+        if not best_horizon:
+            continue
+        key = (subsegment_id, token_id, condition_id)
+        existing = queue_by_key.get(key)
+        if existing is None:
+            queue_by_key[key] = {
+                "segment_id": segment_id,
+                "subsegment_id": subsegment_id,
+                "parent_priority_tier": str(focus_row.get("parent_priority_tier", "")),
+                "side": side,
+                "source_type": source,
+                "price_bucket": price_bucket,
+                "spread_bucket": spread_bucket,
+                "token_id_asset_id": token_id,
+                "condition_id": condition_id,
+                "condition_id_inferred_from_token": inferred_condition,
+                "market_id": _optional_text(row.get("market_id")),
+                "collection_action": "collect_doc_aligned_probability_features",
+                "probability_gap_count": 1,
+                "candidate_count": 1,
+                "best_shadow_outcome_horizon": best_horizon,
+                "best_shadow_outcome_net_markout_bps": best_net,
+                "required_probability_sources": list(_FOCUSED_EVIDENCE_PROBABILITY_SOURCES),
+                "polymarket_docs_basis": _POLYMARKET_DOCS_BASIS,
+                "probability_feature_source": _POLYMARKET_PROBABILITY_FEATURE_SOURCE,
+                "endpoint_sequence": list(_POLYMARKET_PROBABILITY_FEATURE_ENDPOINT_SEQUENCE),
+                "price_history_token_id": token_id,
+                "book_token_id": token_id,
+                "trade_condition_id": condition_id,
+                "clob_market_condition_id": condition_id,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+            continue
+        existing["candidate_count"] = _safe_int(existing.get("candidate_count")) + 1
+        existing["probability_gap_count"] = _safe_int(existing.get("probability_gap_count")) + 1
+        existing_best = _safe_float(existing.get("best_shadow_outcome_net_markout_bps"))
+        if best_net is not None and (existing_best is None or best_net > existing_best):
+            existing["best_shadow_outcome_horizon"] = best_horizon
+            existing["best_shadow_outcome_net_markout_bps"] = best_net
+        if not existing.get("market_id"):
+            existing["market_id"] = _optional_text(row.get("market_id"))
+        existing["condition_id_inferred_from_token"] = bool(
+            existing.get("condition_id_inferred_from_token")
+        ) or inferred_condition
+
+    return tuple(
+        sorted(
+            queue_by_key.values(),
+            key=lambda row: (
+                _MONETIZATION_PRIORITY_ORDER.get(str(row.get("parent_priority_tier", "")), 99),
+                -(_safe_float(row.get("best_shadow_outcome_net_markout_bps")) or -math.inf),
+                -_safe_int(row.get("candidate_count")),
+                str(row.get("subsegment_id", "")),
+                str(row.get("token_id_asset_id", "")),
+            ),
+        )[:limit]
+    )
+
 
 def _build_development_status(
     *,
@@ -1495,6 +1623,10 @@ def build_monetization_operator_report(
     focused_subsegment_evidence_plan = _build_focused_subsegment_evidence_plan(
         focused_subsegment_rankings
     )
+    probability_feature_collection_queue = _build_probability_feature_collection_queue(
+        normalized_cycles,
+        focused_subsegment_rankings,
+    )
     development_status = _build_development_status(
         action_plan=action_plan,
         monetization_priority_matrix=monetization_priority_matrix,
@@ -1529,6 +1661,7 @@ def build_monetization_operator_report(
         focused_subsegment_rankings=focused_subsegment_rankings,
         focused_subsegment_gaps=focused_subsegment_gaps,
         focused_subsegment_evidence_plan=focused_subsegment_evidence_plan,
+        probability_feature_collection_queue=probability_feature_collection_queue,
         development_status=development_status,
     )
 
@@ -1669,6 +1802,21 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"shadow_n={row['best_shadow_outcome_observed_count']}; "
             f"feature_ready={feature_ready}; "
             f"feature_missing={feature_missing}; "
+            f"poly_data={_POLYMARKET_FOCUSED_MARKET_DATA_MARKDOWN}"
+        )
+    lines.extend(["", "Probability feature collection queue:"])
+    if not report.probability_feature_collection_queue:
+        lines.append("- none")
+    for row in report.probability_feature_collection_queue[:top_n]:
+        lines.append(
+            "- "
+            f"{row['parent_priority_tier']} {row['subsegment_id']}: "
+            f"action={row['collection_action']}; "
+            f"token={row['token_id_asset_id']}; "
+            f"condition={row['condition_id']}; "
+            f"shadow_best={row['best_shadow_outcome_horizon'] or 'n/a'}; "
+            f"shadow_net={_fmt_float(_safe_float(row.get('best_shadow_outcome_net_markout_bps')), 'bps')}; "
+            f"probability_gap={row['probability_gap_count']}; "
             f"poly_data={_POLYMARKET_FOCUSED_MARKET_DATA_MARKDOWN}"
         )
     lines.extend(["", "Focused subsegment gaps:"])

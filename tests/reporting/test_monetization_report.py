@@ -1030,6 +1030,118 @@ def test_monetization_report_infers_focused_condition_ids_from_same_token_distri
     assert strict_row["not_for_runtime_policy"] is True
 
 
+def test_monetization_report_builds_probability_feature_collection_queue_for_ready_focused_candidates() -> None:
+    artifact = _artifact(
+        462,
+        [
+            _segment(
+                "family:momentum_exhaustion_reversal",
+                "noisy_monitor",
+                sample_count=220,
+                evidence_count=107,
+                markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                markout_count_by_horizon={"30m": 107, "2h": 107},
+            ),
+            _segment(
+                "family:orderbook_imbalance_reversion",
+                "negative_edge_kill",
+                sample_count=250,
+                evidence_count=140,
+                markout_mean_by_horizon={"30m": -40.0, "2h": -60.0},
+                markout_count_by_horizon={"30m": 140, "2h": 140},
+            ),
+        ],
+        candidate_evidence=[
+            {
+                "family": "momentum_exhaustion_reversal",
+                "trade_side": "buy",
+                "source_type": "shadow_trade_observation",
+                "reference_price": 0.22,
+                "token_id": "tok-ready-a",
+                "condition_id": "cond-ready-a",
+                "market_id": "market-ready-a",
+                "decision": "monitor",
+                "expected_value_input_diagnostics": {"probability_available": False},
+                "expected_value_diagnostics": {
+                    "positive_after_cost": False,
+                    "spread_cost_probability_bps": 12.0,
+                },
+                "shadow_outcome_ev_diagnostics": {
+                    "entry_cost_bps": 12.0,
+                    "markout_bps_by_horizon": {"30m": 70.0},
+                    "net_markout_after_entry_cost_bps_by_horizon": {"30m": 58.0},
+                },
+            },
+            {
+                "family": "momentum_exhaustion_reversal",
+                "trade_side": "buy",
+                "source_type": "shadow_trade_observation",
+                "reference_price": 0.23,
+                "token_id": "tok-missing-condition",
+                "decision": "monitor",
+                "expected_value_input_diagnostics": {"probability_available": False},
+                "expected_value_diagnostics": {
+                    "positive_after_cost": False,
+                    "spread_cost_probability_bps": 9.0,
+                    "shadow_outcome_markout_bps_by_horizon": {"30m": 65.0},
+                    "shadow_outcome_net_markout_bps_by_horizon": {"30m": 56.0},
+                },
+            },
+            {
+                "family": "orderbook_imbalance_reversion",
+                "trade_side": "buy",
+                "source_type": "shadow_trade_observation",
+                "reference_price": 0.40,
+                "token_id": "tok-p3",
+                "condition_id": "cond-p3",
+                "decision": "monitor",
+                "expected_value_input_diagnostics": {"probability_available": False},
+                "expected_value_diagnostics": {
+                    "positive_after_cost": False,
+                    "spread_cost_probability_bps": 7.0,
+                    "shadow_outcome_markout_bps_by_horizon": {"30m": -30.0},
+                    "shadow_outcome_net_markout_bps_by_horizon": {"30m": -37.0},
+                },
+            },
+        ],
+    )
+
+    report = build_monetization_operator_report([artifact])
+    payload = report.to_dict()
+
+    assert payload["probability_feature_collection_queue_version"] == 1
+    assert payload["probability_feature_collection_queue_advisory_only"] is True
+    assert payload["probability_feature_collection_queue_not_for_runtime_policy"] is True
+    queue = payload["probability_feature_collection_queue"]
+    assert len(queue) == 1
+    row = queue[0]
+    assert row["segment_id"] == "family:momentum_exhaustion_reversal"
+    assert row["subsegment_id"] == (
+        "family:momentum_exhaustion_reversal|side:buy|source:shadow_trade_observation|price:low_0_30|spread:0_25bps"
+    )
+    assert row["token_id_asset_id"] == "tok-ready-a"
+    assert row["condition_id"] == "cond-ready-a"
+    assert row["market_id"] == "market-ready-a"
+    assert row["collection_action"] == "collect_doc_aligned_probability_features"
+    assert row["probability_gap_count"] == 1
+    assert row["best_shadow_outcome_horizon"] == "30m"
+    assert row["best_shadow_outcome_net_markout_bps"] == 58.0
+    assert row["endpoint_sequence"] == [
+        "GET /prices-history?market=<token_id_asset_id>",
+        "GET /book?token_id=<token_id_asset_id>",
+        "GET /clob-markets/{condition_id}",
+        "GET data-api /trades?market=<condition_id>",
+    ]
+    assert row["advisory_only"] is True
+    assert row["not_for_runtime_policy"] is True
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "Probability feature collection queue:" in markdown
+    assert "collect_doc_aligned_probability_features" in markdown
+    assert "token=tok-ready-a" in markdown
+    assert "condition=cond-ready-a" in markdown
+
+
 def test_monetization_report_focus_plan_collects_markout_before_probability_ev() -> None:
     report = build_monetization_operator_report(
         [
