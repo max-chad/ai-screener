@@ -1960,6 +1960,7 @@ def _build_candidate_evidence(
         )
         family = _candidate_evidence_text(metadata.get("family", ""))
         token_id = _normalize_token_id(metadata.get("token_id", ""))
+        condition_id = _candidate_evidence_text(metadata.get("condition_id", ""))
         trade_side = _candidate_evidence_text(metadata.get("trade_side", "")).lower()
         source_type = _candidate_evidence_text(metadata.get("source_type", "missing")) or "missing"
         validation_reason = _candidate_evidence_text(getattr(trace, "validation_reason", ""))
@@ -1977,9 +1978,12 @@ def _build_candidate_evidence(
                 "hypothesis_id": hypothesis_id,
                 "market_id": market_id,
                 "token_id": token_id,
+                "condition_id": condition_id,
                 "family": family,
                 "trade_side": trade_side,
                 "source_type": source_type,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
                 "decision": _candidate_evidence_text(getattr(trace, "governance_decision", "")),
                 "validation_decision": _candidate_evidence_text(getattr(trace, "validation_decision", "")),
                 "governance_decision": _candidate_evidence_text(getattr(trace, "governance_decision", "")),

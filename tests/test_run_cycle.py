@@ -53,6 +53,38 @@ def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() 
     )
 
 
+def test_candidate_evidence_preserves_condition_id_for_probability_features() -> None:
+    record = SimpleNamespace(
+        proposed=(
+            SimpleNamespace(
+                hypothesis_id="h-condition",
+                metadata={
+                    "market_id": "market-condition",
+                    "token_id": "token-condition",
+                    "condition_id": "cond-condition",
+                    "family": "momentum_exhaustion_reversal",
+                    "trade_side": "buy",
+                    "source_type": "shadow_trade_observation",
+                },
+            ),
+        ),
+        decision_traces=(
+            SimpleNamespace(
+                hypothesis_id="h-condition",
+                market_id="market-condition",
+                governance_decision="monitor",
+                validation_decision="monitor",
+            ),
+        ),
+    )
+
+    [row] = _build_candidate_evidence(record)
+
+    assert row["condition_id"] == "cond-condition"
+    assert row["advisory_only"] is True
+    assert row["not_for_runtime_policy"] is True
+
+
 def test_family_confidence_includes_subset_superset_monitors() -> None:
     assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
     assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
