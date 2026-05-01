@@ -65,6 +65,51 @@ _FOCUSED_EVIDENCE_PROBABILITY_SOURCES = (
     "forecast_probability",
     "hybrid_probability",
 )
+_POLYMARKET_DOCS_BASIS = "polymarket_docs_llms_clob_openapi_data_api_2026_05"
+_POLYMARKET_IDENTIFIER_REQUIREMENTS = ("token_id_asset_id", "condition_id")
+_POLYMARKET_FOCUSED_MARKET_DATA_REQUIREMENTS = (
+    {
+        "endpoint": "GET /prices-history",
+        "identifier": "token_id_asset_id",
+        "purpose": "momentum_price_path_and_30m_markout_cross_check",
+        "doc_note": "market_query_parameter_is_asset_id_token_id_not_condition_id",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    },
+    {
+        "endpoint": "POST /batch-prices-history",
+        "identifier": "token_id_asset_id",
+        "purpose": "bulk_price_path_for_top_focused_tokens",
+        "doc_note": "maximum_20_asset_ids_per_request",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    },
+    {
+        "endpoint": "GET /book",
+        "identifier": "token_id_asset_id",
+        "purpose": "entry_spread_depth_tick_min_order_snapshot",
+        "doc_note": "token_id_query_parameter_is_asset_id",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    },
+    {
+        "endpoint": "GET /clob-markets/{condition_id}",
+        "identifier": "condition_id",
+        "purpose": "fee_tick_reward_rfq_market_constraints",
+        "doc_note": "condition_id_path_parameter_for_market_level_constraints",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    },
+    {
+        "endpoint": "GET data-api /trades",
+        "identifier": "condition_id",
+        "purpose": "trade_flow_side_timestamp_sanity_check",
+        "doc_note": "market_filter_uses_condition_ids",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    },
+)
+_POLYMARKET_FOCUSED_MARKET_DATA_MARKDOWN = "prices_history_token,book_token,clob_market_info,trades_condition"
 
 
 @dataclass(slots=True, frozen=True)
@@ -1156,6 +1201,14 @@ def _build_focused_subsegment_evidence_plan(
                 "best_shadow_outcome_net_markout_bps": row.get("best_shadow_outcome_net_markout_bps"),
                 "best_shadow_outcome_observed_count": best_observed_count,
                 "required_probability_sources": list(_FOCUSED_EVIDENCE_PROBABILITY_SOURCES),
+                "polymarket_docs_basis": _POLYMARKET_DOCS_BASIS,
+                "polymarket_identifier_requirements": list(_POLYMARKET_IDENTIFIER_REQUIREMENTS),
+                "polymarket_market_data_requirements": [
+                    dict(requirement) for requirement in _POLYMARKET_FOCUSED_MARKET_DATA_REQUIREMENTS
+                ],
+                "probability_feature_next_step": (
+                    "build_doc_aligned_momentum_probability_features_from_token_history_book_and_trade_flow"
+                ),
                 "advisory_only": True,
                 "not_for_runtime_policy": True,
             }
@@ -1453,7 +1506,8 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"probability_gap={row['probability_gap_count']}; "
             f"positive_ev={row['positive_ev_count']}; "
             f"shadow_best={row['best_shadow_outcome_horizon'] or 'n/a'}; "
-            f"shadow_n={row['best_shadow_outcome_observed_count']}"
+            f"shadow_n={row['best_shadow_outcome_observed_count']}; "
+            f"poly_data={_POLYMARKET_FOCUSED_MARKET_DATA_MARKDOWN}"
         )
     lines.extend(["", "Focused subsegment gaps:"])
     if not report.focused_subsegment_gaps:

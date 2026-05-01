@@ -902,6 +902,36 @@ def test_monetization_report_focus_plan_requests_explicit_probability_after_mark
     ]
     assert "confidence" not in row["required_probability_sources"]
     assert "probability" not in row["required_probability_sources"]
+    assert row["polymarket_docs_basis"] == "polymarket_docs_llms_clob_openapi_data_api_2026_05"
+    assert row["polymarket_identifier_requirements"] == ["token_id_asset_id", "condition_id"]
+    assert row["probability_feature_next_step"] == (
+        "build_doc_aligned_momentum_probability_features_from_token_history_book_and_trade_flow"
+    )
+    requirements = row["polymarket_market_data_requirements"]
+    assert requirements[0] == {
+        "endpoint": "GET /prices-history",
+        "identifier": "token_id_asset_id",
+        "purpose": "momentum_price_path_and_30m_markout_cross_check",
+        "doc_note": "market_query_parameter_is_asset_id_token_id_not_condition_id",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+    assert {
+        "endpoint": "POST /batch-prices-history",
+        "identifier": "token_id_asset_id",
+        "purpose": "bulk_price_path_for_top_focused_tokens",
+        "doc_note": "maximum_20_asset_ids_per_request",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    } in requirements
+    assert {
+        "endpoint": "GET data-api /trades",
+        "identifier": "condition_id",
+        "purpose": "trade_flow_side_timestamp_sanity_check",
+        "doc_note": "market_filter_uses_condition_ids",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    } in requirements
     assert row["advisory_only"] is True
     assert row["not_for_runtime_policy"] is True
 
@@ -980,6 +1010,7 @@ def test_monetization_report_markdown_includes_focused_evidence_plan() -> None:
 
     assert "Focused evidence plan:" in markdown
     assert "collect_markout_first" in markdown
+    assert "poly_data=prices_history_token,book_token,clob_market_info,trades_condition" in markdown
 
 
 
