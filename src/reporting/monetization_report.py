@@ -56,6 +56,12 @@ _MONETIZATION_PRIORITY_BY_HORIZON_LABEL = {
     ),
 }
 _MONETIZATION_PRIORITY_ORDER = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
+_STABILITY_LABEL_PRIORITY = {
+    "stable_positive": 0,
+    "unstable_positive": 1,
+    "negative_or_decaying": 2,
+    "insufficient_window_evidence": 3,
+}
 _FOCUSED_SUBSEGMENT_PARENT_TIERS = {"P1", "P2"}
 _SUBSEGMENT_DRILLDOWN_LIMIT = 20
 _SHADOW_OUTCOME_HORIZON_ORDER = ("5m", "30m", "2h", "24h")
@@ -206,6 +212,7 @@ class MonetizationOperatorReport:
     focused_subsegment_gaps: tuple[Mapping[str, object], ...]
     focused_subsegment_evidence_plan: tuple[Mapping[str, object], ...]
     probability_feature_collection_queue: tuple[Mapping[str, object], ...]
+    out_of_sample_stability: tuple[Mapping[str, object], ...]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -267,6 +274,10 @@ class MonetizationOperatorReport:
             "probability_feature_collection_queue": [
                 dict(row) for row in self.probability_feature_collection_queue
             ],
+            "out_of_sample_stability_version": 1,
+            "out_of_sample_stability_advisory_only": True,
+            "out_of_sample_stability_not_for_runtime_policy": True,
+            "out_of_sample_stability": [dict(row) for row in self.out_of_sample_stability],
             "development_status_version": 1,
             "development_status_advisory_only": True,
             "development_status_not_for_runtime_policy": True,
@@ -1252,6 +1263,104 @@ def _build_low_priority_sink_segments(
     return tuple(sorted(sink, key=_priority_sort_key))
 
 
+def _build_out_of_sample_stability(
+    cycles: Sequence[Mapping[str, Any]],
+    horizon_drilldowns: Iterable[Mapping[str, object]],
+    *,
+    min_material_windows: int = 3,
+) -> tuple[dict[str, object], ...]:
+    prioritized = tuple(
+        row
+        for row in horizon_drilldowns
+        if str(row.get("horizon_edge_label", "")) in {"positive_horizon_watch", "short_horizon_watch"}
+        and _optional_text(row.get("segment_id"))
+        and _optional_text(row.get("best_exit_horizon"))
+    )
+    rows: list[dict[str, object]] = []
+    for priority_row in prioritized:
+        segment_id = _optional_text(priority_row.get("segment_id"))
+        horizon = _optional_text(priority_row.get("best_exit_horizon"))
+        window_cycle_ids: list[int] = []
+        window_net_markout_bps: list[float] = []
+        window_observed_counts: list[int] = []
+        for index, payload in enumerate(cycles):
+            raw_segments = payload.get("monetization_candidate_segments", [])
+            if not isinstance(raw_segments, Sequence) or isinstance(raw_segments, (str, bytes)):
+                continue
+            for raw_segment in raw_segments:
+                if not isinstance(raw_segment, Mapping):
+                    continue
+                if _optional_text(raw_segment.get("segment_id")) != segment_id:
+                    continue
+                means = _numeric_map(raw_segment.get("markout_mean_bps_by_horizon"))
+                counts = _int_map(raw_segment.get("markout_observed_count_by_horizon"))
+                observed_count = counts.get(horizon, 0)
+                if observed_count <= 0 or horizon not in means:
+                    break
+                window_cycle_ids.append(_cycle_id(payload, index))
+                window_net_markout_bps.append(_round6(means[horizon] - _HORIZON_MARKOUT_COST_BPS))
+                window_observed_counts.append(observed_count)
+                break
+
+        material_window_count = len(window_net_markout_bps)
+        positive_window_count = sum(1 for value in window_net_markout_bps if value > 0)
+        windows_not_decaying = (
+            material_window_count < 2 or window_net_markout_bps[-1] >= window_net_markout_bps[0]
+        )
+        blockers: list[str] = []
+        if material_window_count < min_material_windows:
+            blockers.append("insufficient_material_windows")
+        if positive_window_count < material_window_count:
+            blockers.append("non_positive_window_detected")
+        if not windows_not_decaying:
+            blockers.append("decaying_positive_windows")
+
+        if material_window_count < min_material_windows:
+            stability_label = "insufficient_window_evidence"
+        elif positive_window_count == material_window_count and windows_not_decaying:
+            stability_label = "stable_positive"
+        elif positive_window_count > 0:
+            stability_label = "negative_or_decaying"
+        else:
+            stability_label = "negative_or_decaying"
+
+        rows.append(
+            {
+                "segment_id": segment_id,
+                "stability_label": stability_label,
+                "best_exit_horizon": horizon,
+                "window_cycle_ids": window_cycle_ids,
+                "window_count": material_window_count,
+                "material_window_count": material_window_count,
+                "min_material_windows": min_material_windows,
+                "window_net_markout_bps": window_net_markout_bps,
+                "window_observed_counts": window_observed_counts,
+                "positive_window_count": positive_window_count,
+                "positive_window_rate": (
+                    round(positive_window_count / material_window_count, 6)
+                    if material_window_count > 0
+                    else None
+                ),
+                "windows_not_decaying": windows_not_decaying,
+                "stability_blockers": tuple(sorted(dict.fromkeys(blockers))),
+                "stability_basis": "cycle_segment_best_exit_horizon_net_markout_after_cost_bps",
+                "cost_assumption_bps": _HORIZON_MARKOUT_COST_BPS,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+
+    return tuple(
+        sorted(
+            rows,
+            key=lambda row: (
+                _STABILITY_LABEL_PRIORITY.get(str(row.get("stability_label", "")), 99),
+                str(row.get("segment_id", "")),
+            ),
+        )
+    )
+
+
 def _build_focused_subsegment_rankings(
     subsegment_drilldowns: Iterable[Mapping[str, object]],
     monetization_priority_matrix: Iterable[Mapping[str, object]],
@@ -1665,6 +1774,7 @@ def build_monetization_operator_report(
         normalized_cycles,
         focused_subsegment_rankings,
     )
+    out_of_sample_stability = _build_out_of_sample_stability(normalized_cycles, horizon_drilldowns)
     development_status = _build_development_status(
         action_plan=action_plan,
         monetization_priority_matrix=monetization_priority_matrix,
@@ -1700,6 +1810,7 @@ def build_monetization_operator_report(
         focused_subsegment_gaps=focused_subsegment_gaps,
         focused_subsegment_evidence_plan=focused_subsegment_evidence_plan,
         probability_feature_collection_queue=probability_feature_collection_queue,
+        out_of_sample_stability=out_of_sample_stability,
         development_status=development_status,
     )
 
@@ -1790,6 +1901,20 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"n={row['evidence_count']}; "
             f"flags={flags}; "
             f"next={row['operator_next_step']}"
+        )
+    lines.extend(["", "Out-of-sample stability:"])
+    if not report.out_of_sample_stability:
+        lines.append("- none")
+    for row in report.out_of_sample_stability[:top_n]:
+        blockers = ",".join(_string_list(row.get("stability_blockers"))) or "none"
+        lines.append(
+            "- "
+            f"{row['segment_id']}: {row['stability_label']}; "
+            f"horizon={row['best_exit_horizon'] or 'n/a'}; "
+            f"windows={row['material_window_count']}/{row['min_material_windows']}; "
+            f"positive={row['positive_window_count']}; "
+            f"not_decaying={str(row['windows_not_decaying']).lower()}; "
+            f"blockers={blockers}"
         )
     lines.extend(["", "Low-priority sink:"])
     if not report.low_priority_sink_segments:

@@ -92,7 +92,9 @@ Everything below is ordered to build that proof chain without changing live beha
 5. **Require out-of-sample stability.** A paper segment cannot advance unless positive net EV survives repeated windows, cost assumptions, drawdown proxy, and capacity checks.
 6. **Tiny live canary remains blocked.** No live-submit, threshold relaxation, adapter/risk/readiness changes, or allowlist promotion until the gates in Phase 7 are satisfied from artifacts.
 
-**Next coding slice:** implement the first item above by extending expected-value diagnostics with explicit break-even and adverse-selection fields, then surface those rows through existing candidate evidence and reporting without changing runtime decisions.
+**Current coding checkpoint:** PR #18 now has both of the first evidence gates implemented in reporting-only form: focused expected-value diagnostics expose explicit fee/spread/adverse-selection costs, total probability cost, break-even probability, probability margin, and not-for-runtime-policy flags; the operator report also emits advisory out-of-sample/window stability diagnostics so a family cannot advance from one good latest window alone.
+
+**Next coding slice:** add fill-realism/capacity diagnostics for P1/P2 focused segments: executable depth, spread persistence, partial-fill assumptions, and adverse-selection stress. Keep this report/offline-only until stability, probability, EV, and capacity gates all pass.
 
 ---
 

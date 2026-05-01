@@ -177,6 +177,124 @@ def test_monetization_report_markdown_is_operator_readable() -> None:
     assert "do_not_enable_live_from_report" in markdown
 
 
+def test_monetization_report_adds_advisory_out_of_sample_stability() -> None:
+    report = build_monetization_operator_report(
+        [
+            _artifact(
+                13,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "positive_watch",
+                        evidence_count=80,
+                        markout_mean_by_horizon={"30m": 20.0, "2h": 10.0},
+                        markout_count_by_horizon={"30m": 80, "2h": 80},
+                        gate_failures=["live_readiness_clear"],
+                    )
+                ],
+            ),
+            _artifact(
+                14,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "positive_watch",
+                        evidence_count=90,
+                        markout_mean_by_horizon={"30m": 25.0, "2h": 12.0},
+                        markout_count_by_horizon={"30m": 90, "2h": 90},
+                        gate_failures=["live_readiness_clear"],
+                    )
+                ],
+            ),
+            _artifact(
+                15,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "positive_watch",
+                        evidence_count=100,
+                        markout_mean_by_horizon={"30m": 30.0, "2h": 15.0},
+                        markout_count_by_horizon={"30m": 100, "2h": 100},
+                        gate_failures=["live_readiness_clear"],
+                    )
+                ],
+            ),
+        ]
+    )
+
+    payload = report.to_dict()
+    [stability] = payload["out_of_sample_stability"]
+
+    assert payload["out_of_sample_stability_version"] == 1
+    assert payload["out_of_sample_stability_advisory_only"] is True
+    assert payload["out_of_sample_stability_not_for_runtime_policy"] is True
+    assert stability["segment_id"] == "family:momentum_exhaustion_reversal"
+    assert stability["stability_label"] == "stable_positive"
+    assert stability["best_exit_horizon"] == "30m"
+    assert stability["window_cycle_ids"] == [13, 14, 15]
+    assert stability["window_net_markout_bps"] == [15.0, 20.0, 25.0]
+    assert stability["positive_window_count"] == 3
+    assert stability["windows_not_decaying"] is True
+    assert stability["advisory_only"] is True
+    assert stability["not_for_runtime_policy"] is True
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "Out-of-sample stability:" in markdown
+    assert "family:momentum_exhaustion_reversal: stable_positive" in markdown
+
+
+def test_monetization_report_blocks_decaying_positive_out_of_sample_windows() -> None:
+    report = build_monetization_operator_report(
+        [
+            _artifact(
+                16,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "positive_watch",
+                        markout_mean_by_horizon={"30m": 50.0},
+                        markout_count_by_horizon={"30m": 80},
+                        gate_failures=["live_readiness_clear"],
+                    )
+                ],
+            ),
+            _artifact(
+                17,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "positive_watch",
+                        markout_mean_by_horizon={"30m": 40.0},
+                        markout_count_by_horizon={"30m": 80},
+                        gate_failures=["live_readiness_clear"],
+                    )
+                ],
+            ),
+            _artifact(
+                18,
+                [
+                    _segment(
+                        "family:momentum_exhaustion_reversal",
+                        "positive_watch",
+                        markout_mean_by_horizon={"30m": 30.0},
+                        markout_count_by_horizon={"30m": 80},
+                        gate_failures=["live_readiness_clear"],
+                    )
+                ],
+            ),
+        ]
+    )
+
+    [stability] = report.to_dict()["out_of_sample_stability"]
+
+    assert stability["window_net_markout_bps"] == [45.0, 35.0, 25.0]
+    assert stability["positive_window_count"] == 3
+    assert stability["windows_not_decaying"] is False
+    assert stability["stability_label"] == "negative_or_decaying"
+    assert "decaying_positive_windows" in stability["stability_blockers"]
+    assert stability["not_for_runtime_policy"] is True
+
+
 def test_monetization_report_flags_unexpected_live_activity() -> None:
     bad_artifact = _artifact(
         13,
