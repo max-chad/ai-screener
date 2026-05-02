@@ -18,6 +18,9 @@ class HypothesisRule:
     condition_id: str
     outcomes: tuple[str, ...]
     outcome_prices: tuple[float, ...]
+    outcome: str
+    outcome_index: int
+    outcome_side: str
     clob_token_ids: tuple[str, ...]
     event_title: str
     end_date: str
@@ -180,6 +183,9 @@ def _append_rule(
             condition_id=feature.condition_id,
             outcomes=feature.outcomes,
             outcome_prices=feature.outcome_prices,
+            outcome=feature.outcome,
+            outcome_index=feature.outcome_index,
+            outcome_side=feature.outcome_side,
             clob_token_ids=feature.clob_token_ids,
             event_title=feature.event_title,
             end_date=feature.end_date,
@@ -374,6 +380,9 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "condition_id": h.condition_id,
             "outcomes": list(h.outcomes),
             "outcome_prices": list(h.outcome_prices),
+            "outcome": h.outcome,
+            "outcome_index": h.outcome_index,
+            "outcome_side": h.outcome_side,
             "clob_token_ids": list(h.clob_token_ids),
             "event_title": h.event_title,
             "end_date": h.end_date,

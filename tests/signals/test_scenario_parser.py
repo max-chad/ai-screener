@@ -183,6 +183,42 @@ def test_parse_scenario_snapshot_sanitizes_non_finite_numeric_values() -> None:
     assert snap.short_term_momentum_bps == 0
 
 
+def test_parse_market_features_expands_yes_no_token_outcome_rows() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-yn",
+                    "condition_id": "cond-yn",
+                    "outcomes": ["Yes", "No"],
+                    "outcome_prices": ["0.62", "0.40"],
+                    "clob_token_ids": ["tok-yes", "tok-no"],
+                },
+                "token_data": {
+                    "tok-yes": {
+                        "midpoint": 0.62,
+                        "spread": 0.01,
+                        "book": {"bids": [[0.61, 100]], "asks": [[0.63, 80]]},
+                    },
+                    "tok-no": {
+                        "midpoint": 0.40,
+                        "spread": 0.02,
+                        "book": {"bids": [[0.39, 50]], "asks": [[0.41, 40]]},
+                    },
+                },
+            }
+        ]
+    )
+
+    assert [(feature.token_id, feature.outcome, feature.outcome_index, feature.outcome_side) for feature in features] == [
+        ("tok-yes", "Yes", 0, "yes"),
+        ("tok-no", "No", 1, "no"),
+    ]
+    assert [feature.reference_price for feature in features] == [pytest.approx(0.62), pytest.approx(0.40)]
+    assert features[0].bid_book_levels == ((0.61, 100.0),)
+    assert features[1].ask_book_levels == ((0.41, 40.0),)
+
+
 def test_parse_market_features_skips_empty_market_ids() -> None:
     bundles = [
         {"market": {"id": "m-good", "outcome_prices": ["0.5", "0.5"]}, "midpoint": 0.5, "spread": 0.01},

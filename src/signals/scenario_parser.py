@@ -34,6 +34,16 @@ class ScenarioSnapshot:
     outcome_parity_gap_bps: float
 
 
+@dataclass(slots=True, frozen=True)
+class TokenOutcomeContext:
+    token_id: str
+    outcome: str
+    outcome_index: int
+    outcome_side: str
+    outcome_price: float
+    bundle: dict[str, Any]
+
+
 def _to_float(value: Any, default: float = 0.0) -> float:
     try:
         parsed = float(value)
@@ -75,6 +85,64 @@ def _float_tuple(raw: Any) -> tuple[float, ...]:
         if math.isfinite(value):
             values.append(value)
     return tuple(values)
+
+
+def _outcome_side(outcome: str, index: int) -> str:
+    normalized = str(outcome or "").strip().lower()
+    if normalized in {"yes", "no"}:
+        return normalized
+    if index == 0:
+        return "yes"
+    if index == 1:
+        return "no"
+    return f"outcome_{index}"
+
+
+def _token_data_entry(token_data: Any, *, token_id: str, outcome: str, index: int) -> dict[str, Any]:
+    if not isinstance(token_data, dict):
+        return {}
+    candidates = [token_id, outcome, outcome.lower(), outcome.upper(), str(index)]
+    for key in candidates:
+        entry = token_data.get(key)
+        if isinstance(entry, dict):
+            return entry
+    values = [entry for entry in token_data.values() if isinstance(entry, dict)]
+    if 0 <= index < len(values):
+        return values[index]
+    return {}
+
+
+def _token_outcome_contexts(bundle: dict[str, Any], market: dict[str, Any]) -> list[TokenOutcomeContext]:
+    outcomes = _text_tuple(market.get("outcomes", market.get("outcome_names", ())))
+    outcome_prices = _float_tuple(market.get("outcome_prices", market.get("outcomePrices", ())))
+    clob_token_ids = _text_tuple(market.get("clob_token_ids", market.get("clobTokenIds", ())))
+    if len(clob_token_ids) < 2 or len(outcomes) != len(clob_token_ids):
+        return []
+    contexts: list[TokenOutcomeContext] = []
+    token_data = bundle.get("token_data")
+    for index, token_id in enumerate(clob_token_ids):
+        outcome = outcomes[index]
+        outcome_price = outcome_prices[index] if index < len(outcome_prices) else 0.0
+        entry = _token_data_entry(token_data, token_id=token_id, outcome=outcome, index=index)
+        context_bundle = dict(bundle)
+        context_bundle["token_id"] = token_id
+        context_bundle["token_data"] = {token_id: entry} if entry else {}
+        if outcome_price > 0.0:
+            context_bundle["midpoint"] = entry.get("midpoint", outcome_price) if entry else outcome_price
+        for key in ("spread", "book", "trades", "market_info"):
+            if entry and key in entry:
+                context_bundle[key] = entry[key]
+        contexts.append(
+            TokenOutcomeContext(
+                token_id=token_id,
+                outcome=outcome,
+                outcome_index=index,
+                outcome_side=_outcome_side(outcome, index),
+                outcome_price=outcome_price,
+                bundle=context_bundle,
+            )
+        )
+    return contexts
 
 
 def _extract_token_entries(bundle: dict[str, Any]) -> list[dict[str, Any]]:
@@ -449,76 +517,92 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
 def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
     features: list[MarketFeature] = []
     for bundle in bundles:
-        snap = parse_scenario_snapshot(bundle)
-        if not snap.market_id:
-            continue
         market = bundle.get("market") if isinstance(bundle.get("market"), dict) else {}
-        question = str(market.get("question", "") or "").strip()
-        rules_text = str(market.get("rules_text", "") or "").strip()
-        resolution_source = str(market.get("resolution_source", "") or "").strip()
-        end_date = str(market.get("end_date", "") or "").strip()
-        market_info = bundle.get("market_info") if isinstance(bundle.get("market_info"), dict) else {}
-        constraints = normalize_market_constraints(market_info, bundle.get("book", {}))
-        market_snapshot_ts = str(bundle.get("snapshot_ts", "") or market.get("updated_at", "") or "").strip()
-        snapshot = build_rules_snapshot(
-            question=question,
-            rules_text=rules_text,
-            resolution_source=resolution_source,
-            end_date=end_date,
-            snapshot_ts=market_snapshot_ts,
-        )
-        features.append(
-            MarketFeature(
-                market_id=snap.market_id,
-                token_id=snap.token_id,
-                market_slug=str(market.get("slug", "") or "").strip(),
+        contexts = _token_outcome_contexts(bundle, market)
+        if not contexts:
+            contexts = [
+                TokenOutcomeContext(
+                    token_id="",
+                    outcome="",
+                    outcome_index=-1,
+                    outcome_side="",
+                    outcome_price=0.0,
+                    bundle=bundle,
+                )
+            ]
+        for context in contexts:
+            snap = parse_scenario_snapshot(context.bundle)
+            if not snap.market_id:
+                continue
+            question = str(market.get("question", "") or "").strip()
+            rules_text = str(market.get("rules_text", "") or "").strip()
+            resolution_source = str(market.get("resolution_source", "") or "").strip()
+            end_date = str(market.get("end_date", "") or "").strip()
+            market_info = context.bundle.get("market_info") if isinstance(context.bundle.get("market_info"), dict) else {}
+            constraints = normalize_market_constraints(market_info, context.bundle.get("book", {}))
+            market_snapshot_ts = str(context.bundle.get("snapshot_ts", "") or market.get("updated_at", "") or "").strip()
+            snapshot = build_rules_snapshot(
                 question=question,
                 rules_text=rules_text,
-                condition_id=str(market.get("condition_id", market.get("conditionId", "")) or "").strip(),
-                outcomes=_text_tuple(market.get("outcomes", market.get("outcome_names", ()))),
-                outcome_prices=_float_tuple(market.get("outcome_prices", market.get("outcomePrices", ()))),
-                clob_token_ids=_text_tuple(market.get("clob_token_ids", market.get("clobTokenIds", ()))),
                 resolution_source=resolution_source,
                 end_date=end_date,
-                event_id=str(market.get("event_id", "") or "").strip(),
-                event_slug=str(market.get("event_slug", "") or "").strip(),
-                event_title=str(market.get("event_title", "") or "").strip(),
-                neg_risk=_to_bool(market.get("neg_risk", False)),
-                neg_risk_augmented=_to_bool(market.get("neg_risk_augmented", False)),
-                rules_hash=snapshot.rules_hash,
-                market_snapshot_ts=market_snapshot_ts,
-                rules_snapshot_ts=snapshot.rules_snapshot_ts,
-                source_type=snapshot.source_type,
-                clarification_seen=snapshot.clarification_seen,
-                revised_data_sensitive=snapshot.revised_data_sensitive,
-                late_resolution_source_exposure=snapshot.late_resolution_source_exposure,
-                reference_price=snap.reference_price,
-                volume=snap.volume,
-                bid_depth_notional=snap.bid_depth_notional,
-                ask_depth_notional=snap.ask_depth_notional,
-                book_depth_notional=snap.book_depth_notional,
-                bid_book_levels=snap.bid_book_levels,
-                ask_book_levels=snap.ask_book_levels,
-                minimum_tick_size=constraints["minimum_tick_size"],
-                minimum_order_size=constraints["minimum_order_size"],
-                seconds_delay=constraints["seconds_delay"],
-                maker_base_fee=constraints["maker_base_fee"],
-                taker_base_fee=constraints["taker_base_fee"],
-                rewards_min_size=constraints["rewards_min_size"],
-                rewards_max_spread=constraints["rewards_max_spread"],
-                clear_book_on_start=constraints["clear_book_on_start"],
-                market_tags=constraints["market_tags"],
-                oracle_lag_seconds=snap.oracle_lag_seconds,
-                spread_bps=snap.spread_bps,
-                dislocation_bps=snap.dislocation_bps,
-                cross_market_gap_bps=snap.cross_market_gap_bps,
-                catalyst_lag_seconds=snap.catalyst_lag_seconds,
-                catalyst_price_move_bps=snap.catalyst_price_move_bps,
-                orderbook_imbalance_ratio=snap.orderbook_imbalance_ratio,
-                liquidity_score=snap.liquidity_score,
-                trade_pressure_ratio=snap.trade_pressure_ratio,
-                short_term_momentum_bps=snap.short_term_momentum_bps,
-                outcome_parity_gap_bps=snap.outcome_parity_gap_bps,
+                snapshot_ts=market_snapshot_ts,
             )
-        )
+            features.append(
+                MarketFeature(
+                    market_id=snap.market_id,
+                    token_id=snap.token_id,
+                    market_slug=str(market.get("slug", "") or "").strip(),
+                    question=question,
+                    rules_text=rules_text,
+                    condition_id=str(market.get("condition_id", market.get("conditionId", "")) or "").strip(),
+                    outcomes=_text_tuple(market.get("outcomes", market.get("outcome_names", ()))),
+                    outcome_prices=_float_tuple(market.get("outcome_prices", market.get("outcomePrices", ()))),
+                    outcome=context.outcome,
+                    outcome_index=context.outcome_index,
+                    outcome_side=context.outcome_side,
+                    clob_token_ids=_text_tuple(market.get("clob_token_ids", market.get("clobTokenIds", ()))),
+                    resolution_source=resolution_source,
+                    end_date=end_date,
+                    event_id=str(market.get("event_id", "") or "").strip(),
+                    event_slug=str(market.get("event_slug", "") or "").strip(),
+                    event_title=str(market.get("event_title", "") or "").strip(),
+                    neg_risk=_to_bool(market.get("neg_risk", False)),
+                    neg_risk_augmented=_to_bool(market.get("neg_risk_augmented", False)),
+                    rules_hash=snapshot.rules_hash,
+                    market_snapshot_ts=market_snapshot_ts,
+                    rules_snapshot_ts=snapshot.rules_snapshot_ts,
+                    source_type=snapshot.source_type,
+                    clarification_seen=snapshot.clarification_seen,
+                    revised_data_sensitive=snapshot.revised_data_sensitive,
+                    late_resolution_source_exposure=snapshot.late_resolution_source_exposure,
+                    reference_price=snap.reference_price,
+                    volume=snap.volume,
+                    bid_depth_notional=snap.bid_depth_notional,
+                    ask_depth_notional=snap.ask_depth_notional,
+                    book_depth_notional=snap.book_depth_notional,
+                    bid_book_levels=snap.bid_book_levels,
+                    ask_book_levels=snap.ask_book_levels,
+                    minimum_tick_size=constraints["minimum_tick_size"],
+                    minimum_order_size=constraints["minimum_order_size"],
+                    seconds_delay=constraints["seconds_delay"],
+                    maker_base_fee=constraints["maker_base_fee"],
+                    taker_base_fee=constraints["taker_base_fee"],
+                    rewards_min_size=constraints["rewards_min_size"],
+                    rewards_max_spread=constraints["rewards_max_spread"],
+                    clear_book_on_start=constraints["clear_book_on_start"],
+                    market_tags=constraints["market_tags"],
+                    oracle_lag_seconds=snap.oracle_lag_seconds,
+                    spread_bps=snap.spread_bps,
+                    dislocation_bps=snap.dislocation_bps,
+                    cross_market_gap_bps=snap.cross_market_gap_bps,
+                    catalyst_lag_seconds=snap.catalyst_lag_seconds,
+                    catalyst_price_move_bps=snap.catalyst_price_move_bps,
+                    orderbook_imbalance_ratio=snap.orderbook_imbalance_ratio,
+                    liquidity_score=snap.liquidity_score,
+                    trade_pressure_ratio=snap.trade_pressure_ratio,
+                    short_term_momentum_bps=snap.short_term_momentum_bps,
+                    outcome_parity_gap_bps=snap.outcome_parity_gap_bps,
+                )
+            )
     return features

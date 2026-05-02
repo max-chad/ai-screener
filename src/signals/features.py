@@ -12,6 +12,9 @@ class MarketFeature:
     condition_id: str = ""
     outcomes: tuple[str, ...] = ()
     outcome_prices: tuple[float, ...] = ()
+    outcome: str = ""
+    outcome_index: int = -1
+    outcome_side: str = ""
     clob_token_ids: tuple[str, ...] = ()
     resolution_source: str = ""
     end_date: str = ""
