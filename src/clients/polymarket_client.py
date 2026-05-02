@@ -307,11 +307,40 @@ class PolymarketClient:
     def get_book(self, token_id: str) -> dict[str, Any]:
         return dict(self._request_json(f"{self.clob_base}/book?{urlencode({'token_id': token_id})}"))
 
+    def get_price_history(
+        self,
+        token_id: str,
+        *,
+        interval: str | None = None,
+        fidelity: int | None = None,
+        start_ts: int | None = None,
+        end_ts: int | None = None,
+    ) -> list[dict[str, Any]]:
+        token = _clean_text(token_id)
+        if not token:
+            return []
+        params: dict[str, Any] = {"market": token}
+        if interval:
+            params["interval"] = interval
+        if fidelity is not None:
+            params["fidelity"] = fidelity
+        if start_ts is not None:
+            params["startTs"] = start_ts
+        if end_ts is not None:
+            params["endTs"] = end_ts
+        payload = self._request_json(f"{self.clob_base}/prices-history?{urlencode(params)}")
+        return self._extract_items(payload, ("history", "prices", "data", "items"))
+
     def get_clob_market_info(self, condition_id: str) -> dict[str, Any]:
         condition = str(condition_id or "").strip()
         if not condition:
             return {}
-        payload = self._request_json(f"{self.clob_base}/markets/{condition}")
+        try:
+            payload = self._request_json(f"{self.clob_base}/clob-markets/{condition}")
+        except HTTPError as exc:
+            if exc.code not in {404, 410}:
+                raise
+            payload = self._request_json(f"{self.clob_base}/markets/{condition}")
         if isinstance(payload, dict):
             market_info = dict(payload)
         elif isinstance(payload, list):

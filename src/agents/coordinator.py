@@ -156,7 +156,12 @@ class DecisionJournalStorageProtocol(Protocol):
     def save_decision_journal(self, entries: list[DecisionJournalEntry]) -> None:
         ...
 
-    def list_decision_journal(self, cycle_id: int | None = None) -> list[DecisionJournalEntry]:
+    def list_decision_journal(
+        self,
+        cycle_id: int | None = None,
+        *,
+        max_rows: int | None = None,
+    ) -> list[DecisionJournalEntry]:
         ...
 
 

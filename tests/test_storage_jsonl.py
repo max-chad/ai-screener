@@ -240,3 +240,68 @@ def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None
     assert restored_cycle[0].structural_leg_fill_assumptions == '[{"action":"sell","assumed_fill_price":0.61,"available_depth_notional":95.0,"depth_penalty_bps":1.0,"depth_utilization":0.263,"effective_spread_bps":6.0,"half_spread_bps":6.0,"market_id":"m1","reference_price":0.62,"slippage_bps":4.0,"target_notional":25.0},{"action":"buy","assumed_fill_price":0.50,"available_depth_notional":80.0,"depth_penalty_bps":0.5,"depth_utilization":0.312,"effective_spread_bps":5.0,"half_spread_bps":5.0,"market_id":"m2","reference_price":0.49,"slippage_bps":3.5,"target_notional":25.0}]'
     assert restored_cycle[0].structural_pair_fill_confidence == 0.71
     assert restored_cycle[0].structural_pair_simulated_edge_bps == 910.0
+
+
+def test_jsonl_storage_can_return_bounded_decision_journal_tail(tmp_path) -> None:
+    storage = JsonlStorage(root_dir=tmp_path)
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(
+                cycle_id=cycle_id,
+                hypothesis_id=f"h-{cycle_id}",
+                market_id=f"m-{cycle_id}",
+                decision="reject",
+                decision_reason="fixture",
+                validation_score=0.1,
+                adjusted_score=0.1,
+                regime_state="ok",
+                live_allowed=False,
+            )
+            for cycle_id in range(1, 6)
+        ]
+    )
+
+    bounded = storage.list_decision_journal(max_rows=2)
+
+    assert [entry.cycle_id for entry in bounded] == [4, 5]
+    assert [entry.hypothesis_id for entry in bounded] == ["h-4", "h-5"]
+
+
+def test_jsonl_storage_filters_decision_journal_by_cycle_without_full_materialization(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path)
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(
+                cycle_id=1,
+                hypothesis_id="h-old",
+                market_id="m-old",
+                decision="reject",
+                decision_reason="fixture",
+                validation_score=0.1,
+                adjusted_score=0.1,
+                regime_state="ok",
+                live_allowed=False,
+            ),
+            DecisionJournalEntry(
+                cycle_id=2,
+                hypothesis_id="h-target",
+                market_id="m-target",
+                decision="monitor",
+                decision_reason="fixture",
+                validation_score=0.7,
+                adjusted_score=0.7,
+                regime_state="ok",
+                live_allowed=False,
+            ),
+        ]
+    )
+
+    def _raise_if_full_read(_self, _path):
+        raise AssertionError("decision journal should be streamed, not fully materialized")
+
+    monkeypatch.setattr(JsonlStorage, "_read_jsonl", _raise_if_full_read)
+
+    filtered = storage.list_decision_journal(cycle_id=2)
+
+    assert len(filtered) == 1
+    assert filtered[0].hypothesis_id == "h-target"

@@ -42,6 +42,8 @@ class ScanReport:
     discovery_gamma_events_pages_fetched: int = 0
     discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
     discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
+    collection_mode: str = ""
+    endpoint_call_counts: dict[str, int] = field(default_factory=dict)
     scan_family_counts: dict[str, int] = field(default_factory=dict)
     scan_source_counts: dict[str, int] = field(default_factory=dict)
 
@@ -92,6 +94,10 @@ def _coerce_bool(raw: Any, default: bool = False) -> bool:
         if normalized in {"0", "false", "no", "off", ""}:
             return False
     return default
+
+
+def _coerce_text(raw: Any) -> str:
+    return str(raw or "").strip()
 
 
 def _coerce_offsets(raw: Any) -> tuple[int, ...]:
@@ -241,6 +247,10 @@ class InefficiencyScanner:
             ),
             discovery_gamma_event_offsets=_coerce_offsets(
                 getattr(ingest_report, "discovery_gamma_event_offsets", ())
+            ),
+            collection_mode=_coerce_text(getattr(ingest_report, "collection_mode", "")),
+            endpoint_call_counts=_coerce_count_mapping(
+                getattr(ingest_report, "endpoint_call_counts", {})
             ),
             scan_family_counts=_count_by_field(rows, "family"),
             scan_source_counts=_source_counts(rows, {str(k): str(v) for k, v in source_by_market_id.items()}),

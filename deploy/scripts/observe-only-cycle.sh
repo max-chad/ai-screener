@@ -35,6 +35,22 @@ require_positive_int() {
   fi
 }
 
+require_positive_int_value() {
+  local name="$1"
+  local value="$2"
+  if [[ ! "$value" =~ ^[0-9]+$ ]] || [[ "$value" -le 0 ]]; then
+    fail "$name must be a positive integer (got: ${value:-<empty>})"
+  fi
+}
+
+require_nonnegative_int_value() {
+  local name="$1"
+  local value="$2"
+  if [[ ! "$value" =~ ^[0-9]+$ ]]; then
+    fail "$name must be a non-negative integer (got: ${value:-<empty>})"
+  fi
+}
+
 force_observe_only_env() {
   export AI_SCREENER_PYTHON_BIN="$(choose_python)"
 
@@ -45,6 +61,9 @@ force_observe_only_env() {
   export AI_SCREENER_MARKET_LIMIT="${AI_SCREENER_OBSERVE_MARKET_LIMIT:-500}"
   export AI_SCREENER_DISCOVERY_LIMIT="${AI_SCREENER_OBSERVE_DISCOVERY_LIMIT:-120000}"
   export AI_SCREENER_BOOK_PROBE_LIMIT="${AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT:-500}"
+  export AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT="${AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT:-10000}"
+  export AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS="${AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS:-600}"
+  export AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS="$AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"
 
   # Hard safety overrides. These deliberately win over /etc/ai-screener/runner.env.
   export AI_SCREENER_LIVE_ENABLED=false
@@ -76,6 +95,8 @@ force_observe_only_env() {
   require_positive_int AI_SCREENER_MARKET_LIMIT
   require_positive_int AI_SCREENER_DISCOVERY_LIMIT
   require_positive_int AI_SCREENER_BOOK_PROBE_LIMIT
+  require_positive_int AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT
+  require_positive_int AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS
 }
 
 print_effective_env() {
@@ -91,6 +112,9 @@ fields = (
     "AI_SCREENER_MARKET_LIMIT",
     "AI_SCREENER_DISCOVERY_LIMIT",
     "AI_SCREENER_BOOK_PROBE_LIMIT",
+    "AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT",
+    "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS",
+    "AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS",
     "AI_SCREENER_LIVE_ENABLED",
     "AI_SCREENER_KILL_SWITCH",
     "AI_SCREENER_EXECUTOR_DRY_RUN",
@@ -129,6 +153,7 @@ preflight() {
 from __future__ import annotations
 
 import json
+import os
 from src.run_cycle import load_config_from_env
 
 cfg = load_config_from_env()
@@ -158,16 +183,118 @@ payload = {
     "market_limit": cfg.market_limit,
     "discovery_limit": cfg.discovery_limit,
     "book_probe_limit": cfg.book_probe_limit,
+    "decision_journal_history_limit": cfg.decision_journal_history_limit,
     "execution_mode": cfg.execution_mode,
     "executor_dry_run": cfg.executor_dry_run,
     "enable_live": cfg.enable_live,
     "kill_switch": cfg.kill_switch,
     "executor_force_block": cfg.executor_force_block,
+    "heartbeat_interval_seconds": int(os.environ["AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"]),
 }
 print(json.dumps(payload, sort_keys=True))
 if errors:
     raise SystemExit(1)
 PY
+}
+
+emit_heartbeat() {
+  local stdout_path="$1"
+  local child_pid="$2"
+  local elapsed_seconds="$3"
+  "$AI_SCREENER_PYTHON_BIN" - "$stdout_path" "$child_pid" "$elapsed_seconds" >&2 <<'PY'
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def env_bool(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def env_int(name: str) -> int:
+    return int(os.environ[name])
+
+
+stdout_path = Path(sys.argv[1])
+payload = {
+    "event": "observe_heartbeat",
+    "type": "progress",
+    "elapsed_seconds": int(sys.argv[3]),
+    "child_pid": int(sys.argv[2]),
+    "stdout_temp_path": str(stdout_path),
+    "temp_stdout_bytes": stdout_path.stat().st_size if stdout_path.exists() else 0,
+    "storage_dir": os.environ["AI_SCREENER_STORAGE_DIR"],
+    "artifacts_dir": os.environ["AI_SCREENER_ARTIFACTS_DIR"],
+    "market_limit": env_int("AI_SCREENER_MARKET_LIMIT"),
+    "discovery_limit": env_int("AI_SCREENER_DISCOVERY_LIMIT"),
+    "book_probe_limit": env_int("AI_SCREENER_BOOK_PROBE_LIMIT"),
+    "execution_mode": os.environ["AI_SCREENER_EXECUTION_MODE"],
+    "executor_dry_run": env_bool("AI_SCREENER_EXECUTOR_DRY_RUN"),
+    "enable_live": env_bool("AI_SCREENER_LIVE_ENABLED"),
+    "kill_switch": env_bool("AI_SCREENER_KILL_SWITCH"),
+    "executor_force_block": env_bool("AI_SCREENER_EXECUTOR_FORCE_BLOCK"),
+    "heartbeat_interval_seconds": env_int("AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"),
+}
+print(json.dumps(payload, sort_keys=True))
+PY
+}
+
+heartbeat_loop() {
+  local stdout_path="$1"
+  local child_pid="$2"
+  local interval_seconds="$AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"
+  local start_epoch
+  start_epoch="$(date +%s)"
+
+  while true; do
+    sleep "$interval_seconds"
+    if ! kill -0 "$child_pid" 2>/dev/null; then
+      return 0
+    fi
+    local now_epoch
+    now_epoch="$(date +%s)"
+    emit_heartbeat "$stdout_path" "$child_pid" "$((now_epoch - start_epoch))"
+  done
+}
+
+stop_heartbeat_loop() {
+  local heartbeat_pid="$1"
+  if [[ -n "$heartbeat_pid" ]]; then
+    kill "$heartbeat_pid" 2>/dev/null || true
+    wait "$heartbeat_pid" 2>/dev/null || true
+  fi
+}
+
+wait_for_cycle() {
+  local child_pid="$1"
+  local heartbeat_pid="$2"
+  local wait_status=0
+  set +e
+  wait "$child_pid"
+  wait_status=$?
+  set -e
+  stop_heartbeat_loop "$heartbeat_pid"
+  return "$wait_status"
+}
+
+cleanup_run_children() {
+  if [[ -n "${heartbeat_pid:-}" ]]; then
+    stop_heartbeat_loop "$heartbeat_pid"
+  fi
+  if [[ -n "${child_pid:-}" ]]; then
+    if kill -0 "$child_pid" 2>/dev/null; then
+      kill "$child_pid" 2>/dev/null || true
+      local wait_status=0
+      set +e
+      wait "$child_pid"
+      wait_status=$?
+      set -e
+      return "$wait_status"
+    fi
+  fi
 }
 
 summarize_cycle_output() {
@@ -217,17 +344,24 @@ case "$MODE" in
     mkdir -p "$AI_SCREENER_STORAGE_DIR" "$AI_SCREENER_ARTIFACTS_DIR"
     preflight >&2
     cycle_stdout="$(mktemp "${AI_SCREENER_STORAGE_DIR}/observe-cycle-stdout.XXXXXX.json")"
-    if env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
+    env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
       --storage-dir "$AI_SCREENER_STORAGE_DIR" \
       --artifacts-dir "$AI_SCREENER_ARTIFACTS_DIR" \
       --market-limit "$AI_SCREENER_MARKET_LIMIT" \
       --discovery-limit "$AI_SCREENER_DISCOVERY_LIMIT" \
       --book-probe-limit "$AI_SCREENER_BOOK_PROBE_LIMIT" \
-      --execution-mode paper >"$cycle_stdout"; then
+      --execution-mode paper >"$cycle_stdout" &
+    child_pid=$!
+    heartbeat_loop "$cycle_stdout" "$child_pid" &
+    heartbeat_pid=$!
+    trap cleanup_run_children INT TERM
+    if wait_for_cycle "$child_pid" "$heartbeat_pid"; then
+      trap - INT TERM
       summarize_cycle_output "$cycle_stdout"
       rm -f "$cycle_stdout"
     else
       status=$?
+      trap - INT TERM
       echo "[observe] run_cycle failed with exit status $status; stdout preserved at $cycle_stdout" >&2
       exit "$status"
     fi
@@ -244,8 +378,15 @@ case "$MODE" in
     force_observe_only_env
     summarize_cycle_output "${2:-}"
     ;;
+  --emit-heartbeat-once)
+    [[ "$#" -eq 4 ]] || fail "--emit-heartbeat-once requires PATH CHILD_PID ELAPSED_SECONDS"
+    force_observe_only_env
+    require_positive_int_value CHILD_PID "$3"
+    require_nonnegative_int_value ELAPSED_SECONDS "$4"
+    emit_heartbeat "$2" "$3" "$4"
+    ;;
   --help|-h)
-    echo "Usage: $0 [--run|--print-effective-env|--preflight-only|--summarize-cycle-output PATH]"
+    echo "Usage: $0 [--run|--print-effective-env|--preflight-only|--summarize-cycle-output PATH|--emit-heartbeat-once PATH CHILD_PID ELAPSED_SECONDS]"
     ;;
   *)
     fail "unknown mode: $MODE"

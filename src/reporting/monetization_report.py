@@ -1,0 +1,2252 @@
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from src.reporting.cycle_artifacts import CycleArtifact, load_cycle_artifacts
+
+_LABEL_PRIORITY = {
+    "candidate_live_canary": 0,
+    "positive_watch": 1,
+    "negative_edge_kill": 2,
+    "noisy_monitor": 3,
+    "insufficient_evidence": 4,
+}
+
+_HORIZON_DRILLDOWN_CONFIDENCE_METHOD = "aggregate_markout_lcb_floor_stderr_v1"
+_HORIZON_MARKOUT_COST_BPS = 5.0
+_HORIZON_LCB_Z_SCORE = 1.96
+_HORIZON_LCB_STDERR_FLOOR_BPS = 5.0
+_HORIZON_EDGE_LABEL_PRIORITY = {
+    "positive_horizon_watch": 0,
+    "short_horizon_watch": 1,
+    "deprioritize_or_kill": 2,
+    "insufficient_horizon_evidence": 3,
+}
+_MONETIZATION_PRIORITY_BY_HORIZON_LABEL = {
+    "positive_horizon_watch": (
+        "P1",
+        "primary_monetization_focus",
+        "rank_focused_subsegments_for_paper_canary",
+    ),
+    "short_horizon_watch": (
+        "P2",
+        "short_horizon_experiment",
+        "test_30m_only_exit_and_latency_sensitivity",
+    ),
+    "deprioritize_or_kill": (
+        "P3",
+        "deprioritize_or_kill",
+        "exclude_from_monetization_focus_or_use_as_negative_filter",
+    ),
+    "insufficient_horizon_evidence": (
+        "P4",
+        "evidence_backlog",
+        "collect_more_evidence_before_priority_upgrade",
+    ),
+}
+_MONETIZATION_PRIORITY_ORDER = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
+_STABILITY_LABEL_PRIORITY = {
+    "stable_positive": 0,
+    "unstable_positive": 1,
+    "negative_or_decaying": 2,
+    "insufficient_window_evidence": 3,
+}
+_FOCUSED_SUBSEGMENT_PARENT_TIERS = {"P1", "P2"}
+_FILL_CAPACITY_MIN_EXECUTABLE_FILL_RATIO = 0.90
+_FILL_CAPACITY_MAX_DEPTH_UTILIZATION = 0.25
+_FILL_CAPACITY_MAX_SPREAD_BPS = 50.0
+_SUBSEGMENT_DRILLDOWN_LIMIT = 20
+_SHADOW_OUTCOME_HORIZON_ORDER = ("5m", "30m", "2h", "24h")
+_FOCUSED_EVIDENCE_PROBABILITY_SOURCES = (
+    "model_probability",
+    "predicted_probability",
+    "forecast_probability",
+    "hybrid_probability",
+)
+_POLYMARKET_DOCS_BASIS = "polymarket_docs_llms_clob_openapi_data_api_2026_05"
+_POLYMARKET_IDENTIFIER_REQUIREMENTS = ("token_id_asset_id", "condition_id")
+_POLYMARKET_FOCUSED_MARKET_DATA_REQUIREMENTS = (
+    {
+        "endpoint": "GET /prices-history",
+        "identifier": "token_id_asset_id",
+        "purpose": "momentum_price_path_and_30m_markout_cross_check",
+        "doc_note": "market_query_parameter_is_asset_id_token_id_not_condition_id",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    },
+    {
+        "endpoint": "POST /batch-prices-history",
+        "identifier": "token_id_asset_id",
+        "purpose": "bulk_price_path_for_top_focused_tokens",
+        "doc_note": "maximum_20_asset_ids_per_request",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    },
+    {
+        "endpoint": "GET /book",
+        "identifier": "token_id_asset_id",
+        "purpose": "entry_spread_depth_tick_min_order_snapshot",
+        "doc_note": "token_id_query_parameter_is_asset_id",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    },
+    {
+        "endpoint": "GET /clob-markets/{condition_id}",
+        "identifier": "condition_id",
+        "purpose": "fee_tick_reward_rfq_market_constraints",
+        "doc_note": "condition_id_path_parameter_for_market_level_constraints",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    },
+    {
+        "endpoint": "GET data-api /trades",
+        "identifier": "condition_id",
+        "purpose": "trade_flow_side_timestamp_sanity_check",
+        "doc_note": "market_filter_uses_condition_ids",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    },
+)
+_POLYMARKET_FOCUSED_MARKET_DATA_MARKDOWN = "prices_history_token,book_token,clob_market_info,trades_condition"
+_POLYMARKET_PROBABILITY_FEATURE_SOURCE = "doc_aligned_polymarket_market_microstructure_v1"
+_POLYMARKET_PRICE_HISTORY_MAX_BATCH_SIZE = 20
+_POLYMARKET_PROBABILITY_FEATURE_ENDPOINT_SEQUENCE = (
+    "GET /prices-history?market=<token_id_asset_id>",
+    "GET /book?token_id=<token_id_asset_id>",
+    "GET /clob-markets/{condition_id}",
+    "GET data-api /trades?market=<condition_id>",
+)
+
+
+@dataclass(slots=True, frozen=True)
+class MonetizationSafetySummary:
+    live_submit_attempts_in_cycle: int
+    executions_submitted: int
+    live_allowed: int
+    live_readiness_blockers: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "live_submit_attempts_in_cycle": self.live_submit_attempts_in_cycle,
+            "executions_submitted": self.executions_submitted,
+            "live_allowed": self.live_allowed,
+            "live_readiness_blockers": list(self.live_readiness_blockers),
+        }
+
+
+@dataclass(slots=True, frozen=True)
+class MonetizationSegmentRollup:
+    segment_id: str
+    latest_label: str
+    recommended_action: str
+    observed_cycle_count: int
+    first_cycle_id: int
+    latest_cycle_id: int
+    label_counts: Mapping[str, int]
+    latest_sample_count: int
+    latest_resolved_or_markout_sample_count: int
+    latest_resolved_count: int
+    latest_entry_edge_mean_bps: float | None
+    latest_net_pnl_mean: float | None
+    latest_net_pnl_median: float | None
+    latest_markout_observed_count_by_horizon: Mapping[str, int]
+    latest_markout_mean_bps_by_horizon: Mapping[str, float]
+    latest_gate_failures: tuple[str, ...]
+    trend_flags: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "segment_id": self.segment_id,
+            "latest_label": self.latest_label,
+            "recommended_action": self.recommended_action,
+            "observed_cycle_count": self.observed_cycle_count,
+            "first_cycle_id": self.first_cycle_id,
+            "latest_cycle_id": self.latest_cycle_id,
+            "label_counts": dict(self.label_counts),
+            "latest_sample_count": self.latest_sample_count,
+            "latest_resolved_or_markout_sample_count": self.latest_resolved_or_markout_sample_count,
+            "latest_resolved_count": self.latest_resolved_count,
+            "latest_entry_edge_mean_bps": self.latest_entry_edge_mean_bps,
+            "latest_net_pnl_mean": self.latest_net_pnl_mean,
+            "latest_net_pnl_median": self.latest_net_pnl_median,
+            "latest_markout_observed_count_by_horizon": dict(self.latest_markout_observed_count_by_horizon),
+            "latest_markout_mean_bps_by_horizon": dict(self.latest_markout_mean_bps_by_horizon),
+            "latest_gate_failures": list(self.latest_gate_failures),
+            "trend_flags": list(self.trend_flags),
+        }
+
+
+@dataclass(slots=True, frozen=True)
+class MonetizationOperatorReport:
+    version: int
+    advisory_only: bool
+    not_for_runtime_policy: bool
+    cycle_ids: tuple[int, ...]
+    safety: MonetizationSafetySummary
+    segments: tuple[MonetizationSegmentRollup, ...]
+    candidate_live_canary_segments: tuple[str, ...]
+    positive_watch_segments: tuple[str, ...]
+    negative_edge_segments: tuple[str, ...]
+    noisy_monitor_segments: tuple[str, ...]
+    insufficient_evidence_segments: tuple[str, ...]
+    action_plan: Mapping[str, object]
+    horizon_drilldowns: tuple[Mapping[str, object], ...]
+    best_horizon_watch_segments: tuple[str, ...]
+    kill_or_deprioritize_segments: tuple[str, ...]
+    best_segments: tuple[Mapping[str, object], ...]
+    watch_segments: tuple[Mapping[str, object], ...]
+    kill_segments: tuple[Mapping[str, object], ...]
+    canary_blockers: tuple[str, ...]
+    subsegment_drilldowns: tuple[Mapping[str, object], ...]
+    monetization_priority_matrix: tuple[Mapping[str, object], ...]
+    low_priority_sink_segments: tuple[Mapping[str, object], ...]
+    focused_subsegment_rankings: tuple[Mapping[str, object], ...]
+    focused_subsegment_gaps: tuple[Mapping[str, object], ...]
+    focused_subsegment_evidence_plan: tuple[Mapping[str, object], ...]
+    probability_feature_collection_queue: tuple[Mapping[str, object], ...]
+    out_of_sample_stability: tuple[Mapping[str, object], ...]
+    fill_capacity_diagnostics: tuple[Mapping[str, object], ...]
+    development_status: Mapping[str, object]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "version": self.version,
+            "advisory_only": self.advisory_only,
+            "not_for_runtime_policy": self.not_for_runtime_policy,
+            "cycle_ids": list(self.cycle_ids),
+            "cycle_count": len(self.cycle_ids),
+            "safety": self.safety.to_dict(),
+            "candidate_live_canary_segments": list(self.candidate_live_canary_segments),
+            "positive_watch_segments": list(self.positive_watch_segments),
+            "negative_edge_segments": list(self.negative_edge_segments),
+            "noisy_monitor_segments": list(self.noisy_monitor_segments),
+            "insufficient_evidence_segments": list(self.insufficient_evidence_segments),
+            "segments": [row.to_dict() for row in self.segments],
+            "action_plan": dict(self.action_plan),
+            "horizon_drilldown_version": 1,
+            "horizon_drilldown_advisory_only": True,
+            "horizon_drilldown_not_for_runtime_policy": True,
+            "horizon_drilldowns": [dict(row) for row in self.horizon_drilldowns],
+            "best_horizon_watch_segments": list(self.best_horizon_watch_segments),
+            "kill_or_deprioritize_segments": list(self.kill_or_deprioritize_segments),
+            "best_segments": [dict(row) for row in self.best_segments],
+            "watch_segments": [dict(row) for row in self.watch_segments],
+            "kill_segments": [dict(row) for row in self.kill_segments],
+            "canary_blockers": list(self.canary_blockers),
+            "subsegment_drilldown_version": 1,
+            "subsegment_drilldown_advisory_only": True,
+            "subsegment_drilldown_not_for_runtime_policy": True,
+            "subsegment_drilldown_granularity": "candidate_distribution_only",
+            "subsegment_drilldowns": [dict(row) for row in self.subsegment_drilldowns],
+            "monetization_priority_matrix_version": 1,
+            "monetization_priority_matrix_advisory_only": True,
+            "monetization_priority_matrix_not_for_runtime_policy": True,
+            "monetization_priority_matrix": [dict(row) for row in self.monetization_priority_matrix],
+            "low_priority_sink_version": 1,
+            "low_priority_sink_advisory_only": True,
+            "low_priority_sink_not_for_runtime_policy": True,
+            "low_priority_sink_segments": [dict(row) for row in self.low_priority_sink_segments],
+            "focused_subsegment_ranking_version": 1,
+            "focused_subsegment_ranking_advisory_only": True,
+            "focused_subsegment_ranking_not_for_runtime_policy": True,
+            "focused_subsegment_ranking_granularity": "candidate_distribution_only",
+            "focused_subsegment_rankings": [dict(row) for row in self.focused_subsegment_rankings],
+            "focused_subsegment_gap_version": 1,
+            "focused_subsegment_gap_advisory_only": True,
+            "focused_subsegment_gap_not_for_runtime_policy": True,
+            "focused_subsegment_gaps": [dict(row) for row in self.focused_subsegment_gaps],
+            "focused_subsegment_evidence_plan_version": 1,
+            "focused_subsegment_evidence_plan_advisory_only": True,
+            "focused_subsegment_evidence_plan_not_for_runtime_policy": True,
+            "focused_subsegment_evidence_plan": [
+                dict(row) for row in self.focused_subsegment_evidence_plan
+            ],
+            "probability_feature_collection_queue_version": 1,
+            "probability_feature_collection_queue_advisory_only": True,
+            "probability_feature_collection_queue_not_for_runtime_policy": True,
+            "probability_feature_collection_queue": [
+                dict(row) for row in self.probability_feature_collection_queue
+            ],
+            "out_of_sample_stability_version": 1,
+            "out_of_sample_stability_advisory_only": True,
+            "out_of_sample_stability_not_for_runtime_policy": True,
+            "out_of_sample_stability": [dict(row) for row in self.out_of_sample_stability],
+            "fill_capacity_diagnostic_version": 1,
+            "fill_capacity_diagnostic_advisory_only": True,
+            "fill_capacity_diagnostic_not_for_runtime_policy": True,
+            "fill_capacity_diagnostics": [dict(row) for row in self.fill_capacity_diagnostics],
+            "development_status_version": 1,
+            "development_status_advisory_only": True,
+            "development_status_not_for_runtime_policy": True,
+            "development_status": dict(self.development_status),
+        }
+
+
+def _payload(cycle: CycleArtifact | Mapping[str, Any]) -> Mapping[str, Any]:
+    if isinstance(cycle, CycleArtifact):
+        return cycle.payload
+    return cycle
+
+
+def _safe_int(value: object, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        numeric = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(numeric):
+        return default
+    return int(numeric)
+
+
+def _safe_float(value: object) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        numeric = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(numeric):
+        return None
+    return numeric
+
+
+def _string_list(value: object) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple, set)):
+        return ()
+    cleaned = tuple(str(item).strip() for item in value if str(item).strip())
+    return tuple(sorted(dict.fromkeys(cleaned)))
+
+
+def _string_counter(value: object) -> Counter[str]:
+    counter: Counter[str] = Counter()
+    if isinstance(value, Mapping):
+        for key, count in value.items():
+            name = str(key).strip()
+            if not name:
+                continue
+            counter[name] += max(0, _safe_int(count))
+    return counter
+
+
+def _numeric_map(value: object) -> dict[str, float]:
+    result: dict[str, float] = {}
+    if not isinstance(value, Mapping):
+        return result
+    for key, raw in value.items():
+        numeric = _safe_float(raw)
+        if numeric is not None:
+            result[str(key)] = round(numeric, 6)
+    return dict(sorted(result.items()))
+
+
+def _int_map(value: object) -> dict[str, int]:
+    result: dict[str, int] = {}
+    if not isinstance(value, Mapping):
+        return result
+    for key, raw in value.items():
+        result[str(key)] = max(0, _safe_int(raw))
+    return dict(sorted(result.items()))
+
+
+def _sorted_counter(counter: Counter[str]) -> dict[str, int]:
+    return {key: counter[key] for key in sorted(counter) if counter[key] > 0}
+
+
+def _safe_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "y"}:
+            return True
+        if normalized in {"false", "0", "no", "n"}:
+            return False
+    return False
+
+
+def _trend_flags(markout_means: Mapping[str, float]) -> tuple[str, ...]:
+    flags: list[str] = []
+    markout_30m = _safe_float(markout_means.get("30m"))
+    markout_2h = _safe_float(markout_means.get("2h"))
+    if markout_30m is None and markout_2h is None:
+        flags.append("markout_missing")
+    elif markout_30m is not None and markout_2h is not None:
+        if markout_30m > 0 and markout_2h < 0:
+            flags.append("decays_after_30m")
+        elif markout_30m > 0 and markout_2h > 0:
+            flags.append("positive_30m_and_2h")
+        elif markout_30m < 0 and markout_2h < 0:
+            flags.append("negative_30m_and_2h")
+        elif markout_30m < 0 and markout_2h > 0:
+            flags.append("late_reversal_positive")
+    return tuple(flags)
+
+
+def _cycle_id(payload: Mapping[str, Any], fallback: int) -> int:
+    return _safe_int(payload.get("cycle_id"), fallback)
+
+
+def _normalize_cycles(
+    cycles: Iterable[CycleArtifact | Mapping[str, Any]], *, latest_n: int | None
+) -> tuple[Mapping[str, Any], ...]:
+    payloads = tuple(_payload(cycle) for cycle in cycles)
+    ordered = tuple(sorted(enumerate(payloads), key=lambda item: (_cycle_id(item[1], item[0]), item[0])))
+    normalized = tuple(payload for _, payload in ordered)
+    if latest_n is not None:
+        if isinstance(latest_n, bool) or latest_n <= 0:
+            raise ValueError("latest_n must be a positive integer when provided")
+        normalized = normalized[-latest_n:]
+    return normalized
+
+
+def _build_segment_rollups(cycles: Sequence[Mapping[str, Any]]) -> tuple[MonetizationSegmentRollup, ...]:
+    grouped: dict[str, list[tuple[int, Mapping[str, Any]]]] = {}
+    for index, payload in enumerate(cycles):
+        cycle_id = _cycle_id(payload, index)
+        raw_segments = payload.get("monetization_candidate_segments", [])
+        if not isinstance(raw_segments, Sequence) or isinstance(raw_segments, (str, bytes)):
+            continue
+        for raw_segment in raw_segments:
+            if not isinstance(raw_segment, Mapping):
+                continue
+            segment_id = str(raw_segment.get("segment_id", "")).strip()
+            if not segment_id:
+                continue
+            grouped.setdefault(segment_id, []).append((cycle_id, raw_segment))
+
+    rollups: list[MonetizationSegmentRollup] = []
+    for segment_id, rows in grouped.items():
+        ordered_rows = sorted(rows, key=lambda item: item[0])
+        latest_cycle_id, latest = ordered_rows[-1]
+        latest_label = str(latest.get("profitability_label", "unknown")).strip() or "unknown"
+        label_counts: Counter[str] = Counter(
+            str(row.get("profitability_label", "unknown")).strip() or "unknown" for _, row in ordered_rows
+        )
+        markout_means = _numeric_map(latest.get("markout_mean_bps_by_horizon"))
+        rollups.append(
+            MonetizationSegmentRollup(
+                segment_id=segment_id,
+                latest_label=latest_label,
+                recommended_action=str(latest.get("recommended_action", "")).strip(),
+                observed_cycle_count=len(ordered_rows),
+                first_cycle_id=ordered_rows[0][0],
+                latest_cycle_id=latest_cycle_id,
+                label_counts=dict(sorted(label_counts.items())),
+                latest_sample_count=_safe_int(latest.get("sample_count")),
+                latest_resolved_or_markout_sample_count=_safe_int(
+                    latest.get("resolved_or_markout_sample_count")
+                ),
+                latest_resolved_count=_safe_int(latest.get("resolved_count")),
+                latest_entry_edge_mean_bps=_safe_float(latest.get("entry_edge_mean_bps")),
+                latest_net_pnl_mean=_safe_float(latest.get("net_pnl_mean")),
+                latest_net_pnl_median=_safe_float(latest.get("net_pnl_median")),
+                latest_markout_observed_count_by_horizon=_int_map(
+                    latest.get("markout_observed_count_by_horizon")
+                ),
+                latest_markout_mean_bps_by_horizon=markout_means,
+                latest_gate_failures=_string_list(latest.get("gate_failures")),
+                trend_flags=_trend_flags(markout_means),
+            )
+        )
+
+    return tuple(
+        sorted(
+            rollups,
+            key=lambda row: (
+                _LABEL_PRIORITY.get(row.latest_label, 99),
+                -row.latest_resolved_or_markout_sample_count,
+                -row.latest_sample_count,
+                row.segment_id,
+            ),
+        )
+    )
+
+
+def _segments_with_label(segments: Iterable[MonetizationSegmentRollup], label: str) -> tuple[str, ...]:
+    return tuple(row.segment_id for row in segments if row.latest_label == label)
+
+
+def _build_safety(cycles: Sequence[Mapping[str, Any]]) -> MonetizationSafetySummary:
+    blocker_counts: Counter[str] = Counter()
+    for payload in cycles:
+        raw_blockers = payload.get("monetization_live_readiness_blockers")
+        if isinstance(raw_blockers, Mapping):
+            blocker_counts.update(_string_counter(raw_blockers))
+        else:
+            for blocker in _string_list(raw_blockers):
+                blocker_counts[blocker] += 1
+    blockers = tuple(sorted(blocker_counts))
+    return MonetizationSafetySummary(
+        live_submit_attempts_in_cycle=sum(_safe_int(row.get("live_submit_attempts_in_cycle")) for row in cycles),
+        executions_submitted=sum(_safe_int(row.get("executions_submitted")) for row in cycles),
+        live_allowed=sum(_safe_int(row.get("live_allowed")) for row in cycles),
+        live_readiness_blockers=blockers,
+    )
+
+
+def _build_action_plan(
+    *,
+    candidate_live_canary_segments: Sequence[str],
+    positive_watch_segments: Sequence[str],
+    negative_edge_segments: Sequence[str],
+    safety: MonetizationSafetySummary,
+) -> dict[str, object]:
+    blockers = ["do_not_enable_live_from_report"]
+    if safety.live_submit_attempts_in_cycle:
+        blockers.append("unexpected_live_submit_attempts_detected")
+    if safety.executions_submitted:
+        blockers.append("unexpected_executions_submitted_detected")
+    if safety.live_allowed:
+        blockers.append("unexpected_live_allowed_detected")
+    blockers.extend(safety.live_readiness_blockers)
+
+    if candidate_live_canary_segments:
+        next_action = "manual_review_required_before_tiny_canary"
+    elif positive_watch_segments:
+        next_action = "collect_more_markout_then_recheck_positive_watch"
+    elif negative_edge_segments:
+        next_action = "prioritize_kill_list_and_search_new_segments"
+    else:
+        next_action = "continue_observe_only_evidence_collection"
+
+    return {
+        "live_canary_allowed": False,
+        "blockers": sorted(dict.fromkeys(blockers)),
+        "next_action": next_action,
+    }
+
+
+def _horizon_sort_key(horizon: str) -> tuple[float, str]:
+    normalized = horizon.strip().lower()
+    if not normalized:
+        return (math.inf, horizon)
+    unit = normalized[-1]
+    multiplier = {"m": 60.0, "h": 3600.0, "d": 86400.0}.get(unit)
+    if multiplier is not None:
+        numeric = _safe_float(normalized[:-1])
+        if numeric is not None:
+            return (numeric * multiplier, normalized)
+    numeric = _safe_float(normalized)
+    if numeric is not None:
+        return (numeric, normalized)
+    return (math.inf, normalized)
+
+
+def _round6(value: float) -> float:
+    return round(value, 6)
+
+
+def _horizon_lcb(net_mean_bps: float, observed_count: int) -> float | None:
+    if observed_count <= 0:
+        return None
+    stderr = max(_HORIZON_LCB_STDERR_FLOOR_BPS, abs(net_mean_bps) / math.sqrt(observed_count))
+    return _round6(net_mean_bps - _HORIZON_LCB_Z_SCORE * stderr)
+
+
+def _build_horizon_drilldown(row: MonetizationSegmentRollup) -> dict[str, object]:
+    observed_horizons = tuple(
+        sorted(
+            (
+                horizon
+                for horizon, count in row.latest_markout_observed_count_by_horizon.items()
+                if count > 0 and horizon in row.latest_markout_mean_bps_by_horizon
+            ),
+            key=_horizon_sort_key,
+        )
+    )
+    gross_mean_by_horizon = {
+        horizon: row.latest_markout_mean_bps_by_horizon[horizon] for horizon in observed_horizons
+    }
+    net_mean_by_horizon = {
+        horizon: _round6(gross_mean_by_horizon[horizon] - _HORIZON_MARKOUT_COST_BPS)
+        for horizon in observed_horizons
+    }
+    lcb_by_horizon = {
+        horizon: lcb
+        for horizon in observed_horizons
+        if (
+            lcb := _horizon_lcb(
+                net_mean_by_horizon[horizon],
+                row.latest_markout_observed_count_by_horizon[horizon],
+            )
+        )
+        is not None
+    }
+
+    best_horizon = None
+    best_net_mean = None
+    best_observed_count = 0
+    if net_mean_by_horizon:
+        best_horizon = sorted(
+            net_mean_by_horizon,
+            key=lambda horizon: (
+                -net_mean_by_horizon[horizon],
+                _horizon_sort_key(horizon),
+            ),
+        )[0]
+        best_net_mean = net_mean_by_horizon[best_horizon]
+        best_observed_count = row.latest_markout_observed_count_by_horizon[best_horizon]
+
+    flags: list[str] = []
+    blockers = list(row.latest_gate_failures)
+    has_insufficient_sample_gate = any(
+        blocker in {"min_resolved_or_markout_samples", "min_shadow_trade_candidates"}
+        for blocker in blockers
+    )
+    has_insufficient_horizon_evidence = row.latest_label == "insufficient_evidence" or has_insufficient_sample_gate
+    if not observed_horizons:
+        label = "insufficient_horizon_evidence"
+        flags.append("insufficient_horizon_evidence")
+        blockers.append("insufficient_horizon_evidence")
+    elif has_insufficient_horizon_evidence:
+        label = "insufficient_horizon_evidence"
+        flags.append("insufficient_horizon_evidence")
+        blockers.append("insufficient_horizon_evidence")
+    elif best_net_mean is None or best_net_mean <= 0:
+        label = "deprioritize_or_kill"
+        flags.append("no_positive_net_horizon")
+        blockers.append("no_positive_net_horizon")
+    else:
+        best_lcb = lcb_by_horizon.get(best_horizon or "")
+        if best_lcb is None or best_lcb <= 0:
+            label = "insufficient_horizon_evidence"
+            flags.append("lower_confidence_bound_net_markout_not_positive")
+            blockers.append("lower_confidence_bound_net_markout_not_positive")
+        else:
+            best_index = observed_horizons.index(best_horizon) if best_horizon in observed_horizons else 0
+            later_decay = any(
+                net_mean_by_horizon[horizon] < 0 for horizon in observed_horizons[best_index + 1 :]
+            )
+            if later_decay:
+                label = "short_horizon_watch"
+                flags.append("later_horizon_decay")
+            else:
+                label = "positive_horizon_watch"
+
+    return {
+        "segment_id": row.segment_id,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "confidence_method": _HORIZON_DRILLDOWN_CONFIDENCE_METHOD,
+        "cost_assumption_bps": _HORIZON_MARKOUT_COST_BPS,
+        "best_exit_horizon": best_horizon,
+        "best_net_markout_mean_bps": best_net_mean,
+        "best_horizon_observed_count": best_observed_count,
+        "horizon_edge_label": label,
+        "horizon_drilldown_flags": sorted(dict.fromkeys(flags)),
+        "canary_blockers": sorted(dict.fromkeys(blockers)),
+        "observed_count_by_horizon": {
+            horizon: row.latest_markout_observed_count_by_horizon[horizon] for horizon in observed_horizons
+        },
+        "gross_markout_mean_bps_by_horizon": gross_mean_by_horizon,
+        "net_markout_mean_bps_by_horizon": net_mean_by_horizon,
+        "lower_confidence_bound_net_markout_bps_by_horizon": lcb_by_horizon,
+    }
+
+
+def _build_horizon_drilldowns(
+    segments: Sequence[MonetizationSegmentRollup],
+) -> tuple[dict[str, object], ...]:
+    drilldowns = [_build_horizon_drilldown(row) for row in segments]
+    return tuple(
+        sorted(
+            drilldowns,
+            key=lambda row: (
+                _HORIZON_EDGE_LABEL_PRIORITY.get(str(row["horizon_edge_label"]), 99),
+                str(row["segment_id"]),
+            ),
+        )
+    )
+
+
+def _segment_ids_with_horizon_labels(
+    drilldowns: Iterable[Mapping[str, object]], labels: set[str]
+) -> tuple[str, ...]:
+    rows = [
+        row
+        for row in drilldowns
+        if str(row.get("horizon_edge_label", "")) in labels
+    ]
+    return tuple(
+        str(row["segment_id"])
+        for row in sorted(
+            rows,
+            key=lambda row: (
+                _HORIZON_EDGE_LABEL_PRIORITY.get(str(row.get("horizon_edge_label")), 99),
+                str(row.get("segment_id", "")),
+            ),
+        )
+    )
+
+
+def _horizon_segment_summary(row: Mapping[str, object]) -> dict[str, object]:
+    return {
+        "segment_id": str(row.get("segment_id", "")),
+        "horizon_edge_label": str(row.get("horizon_edge_label", "")),
+        "best_exit_horizon": row.get("best_exit_horizon"),
+        "best_net_markout_mean_bps": row.get("best_net_markout_mean_bps"),
+        "best_horizon_observed_count": row.get("best_horizon_observed_count"),
+        "horizon_drilldown_flags": list(_string_list(row.get("horizon_drilldown_flags"))),
+        "canary_blockers": list(_string_list(row.get("canary_blockers"))),
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+
+
+def _horizon_segment_summaries_with_labels(
+    drilldowns: Iterable[Mapping[str, object]], labels: set[str]
+) -> tuple[dict[str, object], ...]:
+    rows = [
+        row
+        for row in drilldowns
+        if str(row.get("horizon_edge_label", "")) in labels
+    ]
+    return tuple(
+        _horizon_segment_summary(row)
+        for row in sorted(
+            rows,
+            key=lambda row: (
+                _HORIZON_EDGE_LABEL_PRIORITY.get(str(row.get("horizon_edge_label")), 99),
+                str(row.get("segment_id", "")),
+            ),
+        )
+    )
+
+
+def _report_canary_blockers(
+    action_plan: Mapping[str, object], horizon_drilldowns: Iterable[Mapping[str, object]]
+) -> tuple[str, ...]:
+    blockers: set[str] = set(_string_list(action_plan.get("blockers")))
+    for row in horizon_drilldowns:
+        blockers.update(_string_list(row.get("canary_blockers")))
+    return tuple(sorted(blockers))
+
+
+def _text(value: object, default: str = "missing") -> str:
+    text = str(value).strip() if value is not None else ""
+    return text or default
+
+
+def _optional_text(value: object) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if text.lower() in {"", "missing", "none", "null", "nan"}:
+        return ""
+    return text
+
+
+def _first_optional_text(*values: object) -> str:
+    for value in values:
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            for item in value:
+                if text := _optional_text(item):
+                    return text
+            continue
+        if text := _optional_text(value):
+            return text
+    return ""
+
+
+def _sorted_texts(values: Iterable[object]) -> list[str]:
+    return sorted(dict.fromkeys(text for value in values if (text := _optional_text(value))))
+
+
+def _candidate_token_id(row: Mapping[str, object]) -> str:
+    return _first_optional_text(
+        row.get("token_id"),
+        row.get("clob_token_id"),
+        row.get("asset_id"),
+        row.get("clobTokenId"),
+        row.get("clob_token_ids"),
+        row.get("clobTokenIds"),
+    )
+
+
+def _candidate_condition_id(row: Mapping[str, object]) -> str:
+    return _first_optional_text(row.get("condition_id"), row.get("conditionId"))
+
+
+def _condition_id_by_token(rows: Iterable[Mapping[str, object]]) -> dict[str, str]:
+    conditions_by_token: dict[str, set[str]] = {}
+    for row in rows:
+        token_id = _candidate_token_id(row)
+        condition_id = _candidate_condition_id(row)
+        if not token_id or not condition_id:
+            continue
+        conditions_by_token.setdefault(token_id, set()).add(condition_id)
+    return {
+        token_id: next(iter(condition_ids))
+        for token_id, condition_ids in conditions_by_token.items()
+        if len(condition_ids) == 1
+    }
+
+
+def _segment_id_for_family(family: str) -> str:
+    return family if family.startswith("family:") else f"family:{family}"
+
+
+def _price_bucket(value: object) -> str:
+    price = _safe_float(value)
+    if price is None:
+        return "missing"
+    if price < 0.30:
+        return "low_0_30"
+    if price <= 0.70:
+        return "mid_30_70"
+    return "high_70_100"
+
+
+def _spread_bucket(value: object) -> str:
+    spread = _safe_float(value)
+    if spread is None:
+        return "missing"
+    if spread <= 25.0:
+        return "0_25bps"
+    if spread <= 50.0:
+        return "25_50bps"
+    if spread <= 100.0:
+        return "50_100bps"
+    return "100_plusbps"
+
+
+def _mapping(value: object) -> Mapping[str, object]:
+    if isinstance(value, Mapping):
+        return value
+    return {}
+
+
+def _ordered_horizon_items(values: Mapping[str, object]) -> tuple[tuple[str, float], ...]:
+    parsed: dict[str, float] = {}
+    for horizon, raw in values.items():
+        numeric = _safe_float(raw)
+        if numeric is not None:
+            parsed[str(horizon)] = numeric
+    ordered_horizons = [horizon for horizon in _SHADOW_OUTCOME_HORIZON_ORDER if horizon in parsed]
+    ordered_horizons.extend(sorted(horizon for horizon in parsed if horizon not in set(_SHADOW_OUTCOME_HORIZON_ORDER)))
+    return tuple((horizon, parsed[horizon]) for horizon in ordered_horizons)
+
+
+def _shadow_outcome_row_values(
+    row: Mapping[str, object], ev_diagnostics: Mapping[str, object]
+) -> tuple[dict[str, float], dict[str, float], dict[str, bool]]:
+    diagnostics = _mapping(row.get("shadow_outcome_ev_diagnostics"))
+    raw_markouts = diagnostics.get("markout_bps_by_horizon")
+    if not isinstance(raw_markouts, Mapping):
+        raw_markouts = row.get("markout_mean_bps_by_horizon")
+    markouts = {horizon: value for horizon, value in _ordered_horizon_items(_mapping(raw_markouts))}
+    if not markouts:
+        return {}, {}, {}
+
+    raw_nets = diagnostics.get("net_markout_after_entry_cost_bps_by_horizon")
+    nets = {horizon: value for horizon, value in _ordered_horizon_items(_mapping(raw_nets))}
+    if not nets:
+        entry_cost_bps = _safe_float(diagnostics.get("entry_cost_bps"))
+        if entry_cost_bps is None:
+            entry_cost_bps = _safe_float(ev_diagnostics.get("spread_cost_probability_bps")) or 0.0
+        nets = {horizon: round(markout - max(0.0, entry_cost_bps), 6) for horizon, markout in markouts.items()}
+    positives = {horizon: net_value > 0.0 for horizon, net_value in nets.items()}
+    return markouts, nets, positives
+
+
+def _shadow_outcome_proxy_label(*, observed_count_by_horizon: Mapping[str, int], mean_net_by_horizon: Mapping[str, float]) -> str:
+    if not observed_count_by_horizon:
+        return "missing_shadow_markout_proxy"
+    if any(value > 0.0 for value in mean_net_by_horizon.values()):
+        return "positive_shadow_markout_proxy"
+    if all(value <= 0.0 for value in mean_net_by_horizon.values()):
+        return "negative_shadow_markout_proxy"
+    return "mixed_shadow_markout_proxy"
+
+
+def _candidate_distribution_row_identity(
+    row: Mapping[str, object],
+    *,
+    artifact_cycle_id: object,
+) -> tuple[object, ...]:
+    cycle_id = str(row.get("cycle_id", artifact_cycle_id)).strip() or str(artifact_cycle_id).strip()
+    candidate_key = str(row.get("candidate_key", "")).strip()
+    source_type = str(row.get("source_type", row.get("candidate_distribution_source", ""))).strip()
+    granularity = str(row.get("monetization_granularity", "")).strip()
+    if candidate_key:
+        return ("candidate_key", cycle_id, candidate_key, source_type, granularity)
+    return (
+        "fallback",
+        cycle_id,
+        str(row.get("family", "")).strip(),
+        str(row.get("market_id", "")).strip(),
+        str(row.get("token_id", "")).strip(),
+        str(row.get("trade_side", "")).strip(),
+        source_type,
+        granularity,
+    )
+
+
+def _candidate_evidence_rows(cycles: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, object], ...]:
+    rows: list[Mapping[str, object]] = []
+    seen_distribution_rows: set[tuple[object, ...]] = set()
+
+    def append_candidate_evidence(raw_rows: object) -> None:
+        if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
+            return
+        rows.extend(row for row in raw_rows if isinstance(row, Mapping))
+
+    def append_distribution_rows(raw_rows: object, *, artifact_cycle_id: object) -> None:
+        if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
+            return
+        for row in raw_rows:
+            if not isinstance(row, Mapping):
+                continue
+            if not (_safe_bool(row.get("advisory_only")) and _safe_bool(row.get("not_for_runtime_policy"))):
+                continue
+            identity = _candidate_distribution_row_identity(row, artifact_cycle_id=artifact_cycle_id)
+            if identity in seen_distribution_rows:
+                continue
+            seen_distribution_rows.add(identity)
+            rows.append(row)
+
+    for payload in cycles:
+        artifact_cycle_id = payload.get("cycle_id", "")
+        append_candidate_evidence(payload.get("candidate_evidence", []))
+        distribution_is_advisory = _safe_bool(payload.get("monetization_candidate_distribution_advisory_only", False))
+        distribution_not_for_policy = _safe_bool(
+            payload.get("monetization_candidate_distribution_not_for_runtime_policy", False)
+        )
+        if distribution_is_advisory and distribution_not_for_policy:
+            append_distribution_rows(
+                payload.get("monetization_candidate_distribution_rows", []),
+                artifact_cycle_id=artifact_cycle_id,
+            )
+    return tuple(rows)
+
+
+def _first_numeric_value(row: Mapping[str, object], keys: Sequence[str]) -> float | None:
+    for key in keys:
+        numeric = _safe_float(row.get(key))
+        if numeric is not None:
+            return max(0.0, numeric)
+    return None
+
+
+def _fill_capacity_notional(row: Mapping[str, object], side: str) -> float | None:
+    side_depth_key = "ask_depth_notional" if side == "buy" else "bid_depth_notional" if side == "sell" else ""
+    keys = ["capacity_notional", "available_depth_notional", "depth_capacity_notional"]
+    if side_depth_key:
+        keys.append(side_depth_key)
+    keys.append("book_depth_notional")
+    return _first_numeric_value(row, keys)
+
+
+def _fill_capacity_metrics(row: Mapping[str, object], side: str) -> dict[str, object] | None:
+    requested = _first_numeric_value(row, ("requested_notional", "target_notional", "structural_pair_target_notional"))
+    executable = _first_numeric_value(
+        row,
+        ("executable_notional", "structural_pair_executable_notional", "filled_notional"),
+    )
+    capacity = _fill_capacity_notional(row, side)
+    spread = _first_numeric_value(row, ("spread_bps", "effective_spread_bps", "structural_pair_effective_spread_bps"))
+    if spread is None:
+        diagnostics = _mapping(row.get("expected_value_diagnostics"))
+        spread = _first_numeric_value(diagnostics, ("spread_cost_probability_bps",))
+    if requested is None or requested <= 0.0 or executable is None or capacity is None:
+        return None
+
+    fill_ratio = executable / requested
+    depth_utilization = requested / capacity if capacity > 0.0 else math.inf
+    blockers: list[str] = []
+    if fill_ratio < _FILL_CAPACITY_MIN_EXECUTABLE_FILL_RATIO:
+        blockers.append("insufficient_executable_fill_ratio")
+    if not math.isfinite(depth_utilization) or depth_utilization > _FILL_CAPACITY_MAX_DEPTH_UTILIZATION:
+        blockers.append("high_depth_utilization")
+    if spread is not None and spread > _FILL_CAPACITY_MAX_SPREAD_BPS:
+        blockers.append("wide_spread")
+    return {
+        "requested_notional": requested,
+        "executable_notional": executable,
+        "capacity_notional": capacity,
+        "executable_fill_ratio": fill_ratio,
+        "depth_utilization": depth_utilization,
+        "spread_bps": spread,
+        "blockers": tuple(blockers),
+    }
+
+
+def _build_subsegment_drilldowns(
+    cycles: Sequence[Mapping[str, Any]], *, limit: int | None = _SUBSEGMENT_DRILLDOWN_LIMIT
+) -> tuple[dict[str, object], ...]:
+    grouped: dict[tuple[str, str, str, str, str, str], dict[str, object]] = {}
+    candidate_rows = tuple(_candidate_evidence_rows(cycles))
+    condition_id_by_token = _condition_id_by_token(candidate_rows)
+    for row in candidate_rows:
+        family = _text(row.get("family"))
+        side = _text(row.get("trade_side")).lower()
+        source = _text(row.get("source_type")).lower()
+        ev_diagnostics = _mapping(row.get("expected_value_diagnostics"))
+        ev_input_diagnostics = _mapping(row.get("expected_value_input_diagnostics"))
+        price_value = row.get("reference_price")
+        if price_value is None:
+            price_value = ev_diagnostics.get("price")
+        if price_value is None:
+            price_value = ev_diagnostics.get("reference_price")
+        price_bucket = _price_bucket(price_value)
+        spread_bucket = _spread_bucket(ev_diagnostics.get("spread_cost_probability_bps"))
+        segment_id = _segment_id_for_family(family)
+        subsegment_id = (
+            f"{segment_id}|side:{side}|source:{source}|price:{price_bucket}|spread:{spread_bucket}"
+        )
+        key = (segment_id, subsegment_id, side, source, price_bucket, spread_bucket)
+        bucket = grouped.setdefault(
+            key,
+            {
+                "segment_id": segment_id,
+                "subsegment_id": subsegment_id,
+                "side": side,
+                "source_type": source,
+                "price_bucket": price_bucket,
+                "spread_bucket": spread_bucket,
+                "candidate_count": 0,
+                "probability_available_count": 0,
+                "missing_probability_count": 0,
+                "positive_ev_count": 0,
+                "after_cost_ev_available_count": 0,
+                "_after_cost_total_probability_cost_sum_bps": 0.0,
+                "_after_cost_probability_margin_sum_bps": 0.0,
+                "_after_cost_break_even_probability_sum": 0.0,
+                "fill_input_available_count": 0,
+                "fill_input_missing_count": 0,
+                "weak_liquidity_count": 0,
+                "fill_capacity_blocker_counts": Counter(),
+                "_fill_requested_notional_sum": 0.0,
+                "_fill_executable_notional_sum": 0.0,
+                "_fill_capacity_notional_sum": 0.0,
+                "_fill_executable_fill_ratio_sum": 0.0,
+                "_fill_depth_utilization_sum": 0.0,
+                "_fill_spread_bps_sum": 0.0,
+                "_fill_spread_bps_count": 0,
+                "decision_counts": Counter(),
+                "promotion_block_reason_counts": Counter(),
+                "validation_overlay_reason_counts": Counter(),
+                "_shadow_outcome_observed_count_by_horizon": Counter(),
+                "_shadow_outcome_positive_count_by_horizon": Counter(),
+                "_shadow_outcome_markout_sum_bps_by_horizon": {},
+                "_shadow_outcome_net_sum_bps_by_horizon": {},
+                "_token_ids": set(),
+                "_condition_ids": set(),
+                "token_id_available_count": 0,
+                "token_id_missing_count": 0,
+                "condition_id_available_count": 0,
+                "condition_id_missing_count": 0,
+                "condition_id_inferred_from_token_count": 0,
+                "monetization_granularity": "candidate_distribution_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            },
+        )
+        bucket["candidate_count"] = _safe_int(bucket["candidate_count"]) + 1
+        if _safe_bool(ev_input_diagnostics.get("probability_available")):
+            bucket["probability_available_count"] = _safe_int(bucket["probability_available_count"]) + 1
+        else:
+            bucket["missing_probability_count"] = _safe_int(bucket["missing_probability_count"]) + 1
+        token_id = _candidate_token_id(row)
+        token_ids = bucket.get("_token_ids")
+        if token_id:
+            bucket["token_id_available_count"] = _safe_int(bucket["token_id_available_count"]) + 1
+            if isinstance(token_ids, set):
+                token_ids.add(token_id)
+        else:
+            bucket["token_id_missing_count"] = _safe_int(bucket["token_id_missing_count"]) + 1
+        condition_id = _candidate_condition_id(row)
+        condition_inferred_from_token = False
+        if not condition_id and token_id:
+            condition_id = condition_id_by_token.get(token_id, "")
+            condition_inferred_from_token = bool(condition_id)
+        condition_ids = bucket.get("_condition_ids")
+        if condition_id:
+            bucket["condition_id_available_count"] = _safe_int(bucket["condition_id_available_count"]) + 1
+            if condition_inferred_from_token:
+                bucket["condition_id_inferred_from_token_count"] = (
+                    _safe_int(bucket["condition_id_inferred_from_token_count"]) + 1
+                )
+            if isinstance(condition_ids, set):
+                condition_ids.add(condition_id)
+        else:
+            bucket["condition_id_missing_count"] = _safe_int(bucket["condition_id_missing_count"]) + 1
+        if _safe_bool(ev_diagnostics.get("positive_after_cost")):
+            bucket["positive_ev_count"] = _safe_int(bucket.get("positive_ev_count")) + 1
+        total_probability_cost = _safe_float(ev_diagnostics.get("total_probability_cost_bps"))
+        probability_margin = _safe_float(ev_diagnostics.get("probability_margin_bps"))
+        break_even_probability = _safe_float(ev_diagnostics.get("break_even_probability"))
+        if (
+            total_probability_cost is not None
+            and probability_margin is not None
+            and break_even_probability is not None
+        ):
+            bucket["after_cost_ev_available_count"] = _safe_int(bucket.get("after_cost_ev_available_count")) + 1
+            bucket["_after_cost_total_probability_cost_sum_bps"] = (
+                _safe_float(bucket.get("_after_cost_total_probability_cost_sum_bps")) or 0.0
+            ) + total_probability_cost
+            bucket["_after_cost_probability_margin_sum_bps"] = (
+                _safe_float(bucket.get("_after_cost_probability_margin_sum_bps")) or 0.0
+            ) + probability_margin
+            bucket["_after_cost_break_even_probability_sum"] = (
+                _safe_float(bucket.get("_after_cost_break_even_probability_sum")) or 0.0
+            ) + break_even_probability
+        fill_metrics = _fill_capacity_metrics(row, side)
+        if fill_metrics is None:
+            bucket["fill_input_missing_count"] = _safe_int(bucket.get("fill_input_missing_count")) + 1
+        else:
+            bucket["fill_input_available_count"] = _safe_int(bucket.get("fill_input_available_count")) + 1
+            bucket["_fill_requested_notional_sum"] = (
+                _safe_float(bucket.get("_fill_requested_notional_sum")) or 0.0
+            ) + float(fill_metrics["requested_notional"])
+            bucket["_fill_executable_notional_sum"] = (
+                _safe_float(bucket.get("_fill_executable_notional_sum")) or 0.0
+            ) + float(fill_metrics["executable_notional"])
+            bucket["_fill_capacity_notional_sum"] = (
+                _safe_float(bucket.get("_fill_capacity_notional_sum")) or 0.0
+            ) + float(fill_metrics["capacity_notional"])
+            bucket["_fill_executable_fill_ratio_sum"] = (
+                _safe_float(bucket.get("_fill_executable_fill_ratio_sum")) or 0.0
+            ) + float(fill_metrics["executable_fill_ratio"])
+            depth_utilization = float(fill_metrics["depth_utilization"])
+            if math.isfinite(depth_utilization):
+                bucket["_fill_depth_utilization_sum"] = (
+                    _safe_float(bucket.get("_fill_depth_utilization_sum")) or 0.0
+                ) + depth_utilization
+            spread_bps = fill_metrics.get("spread_bps")
+            if spread_bps is not None:
+                bucket["_fill_spread_bps_sum"] = (_safe_float(bucket.get("_fill_spread_bps_sum")) or 0.0) + float(
+                    spread_bps
+                )
+                bucket["_fill_spread_bps_count"] = _safe_int(bucket.get("_fill_spread_bps_count")) + 1
+            blockers = _string_list(fill_metrics.get("blockers"))
+            if blockers:
+                bucket["weak_liquidity_count"] = _safe_int(bucket.get("weak_liquidity_count")) + 1
+                blocker_counter = bucket.get("fill_capacity_blocker_counts")
+                if isinstance(blocker_counter, Counter):
+                    blocker_counter.update(blockers)
+        decision_counter = bucket["decision_counts"]
+        if isinstance(decision_counter, Counter):
+            decision_counter[_text(row.get("decision"))] += 1
+        promotion_counter = bucket["promotion_block_reason_counts"]
+        if isinstance(promotion_counter, Counter):
+            promotion_counter.update(_string_list(row.get("promotion_block_reasons")))
+        validation_counter = bucket["validation_overlay_reason_counts"]
+        if isinstance(validation_counter, Counter):
+            validation_counter.update(_string_list(row.get("validation_overlay_reasons")))
+        markouts, net_markouts, positives = _shadow_outcome_row_values(row, ev_diagnostics)
+        observed_counter = bucket["_shadow_outcome_observed_count_by_horizon"]
+        positive_counter = bucket["_shadow_outcome_positive_count_by_horizon"]
+        markout_sum_by_horizon = bucket["_shadow_outcome_markout_sum_bps_by_horizon"]
+        net_sum_by_horizon = bucket["_shadow_outcome_net_sum_bps_by_horizon"]
+        if isinstance(observed_counter, Counter) and isinstance(positive_counter, Counter):
+            for horizon, markout_bps in markouts.items():
+                observed_counter[horizon] += 1
+                if isinstance(markout_sum_by_horizon, dict):
+                    markout_sum_by_horizon[horizon] = _safe_float(markout_sum_by_horizon.get(horizon)) or 0.0
+                    markout_sum_by_horizon[horizon] += markout_bps
+                if horizon in net_markouts and isinstance(net_sum_by_horizon, dict):
+                    net_sum_by_horizon[horizon] = _safe_float(net_sum_by_horizon.get(horizon)) or 0.0
+                    net_sum_by_horizon[horizon] += net_markouts[horizon]
+                if positives.get(horizon):
+                    positive_counter[horizon] += 1
+
+    drilldowns: list[dict[str, object]] = []
+    for bucket in grouped.values():
+        row = dict(bucket)
+        for key in (
+            "decision_counts",
+            "promotion_block_reason_counts",
+            "validation_overlay_reason_counts",
+        ):
+            counter = row[key]
+            row[key] = _sorted_counter(counter) if isinstance(counter, Counter) else {}
+
+        observed_counter = row.pop("_shadow_outcome_observed_count_by_horizon", Counter())
+        positive_counter = row.pop("_shadow_outcome_positive_count_by_horizon", Counter())
+        markout_sums = row.pop("_shadow_outcome_markout_sum_bps_by_horizon", {})
+        net_sums = row.pop("_shadow_outcome_net_sum_bps_by_horizon", {})
+        after_cost_count = _safe_int(row.get("after_cost_ev_available_count"))
+        after_cost_total_cost_sum = _safe_float(row.pop("_after_cost_total_probability_cost_sum_bps", 0.0)) or 0.0
+        after_cost_probability_margin_sum = _safe_float(row.pop("_after_cost_probability_margin_sum_bps", 0.0)) or 0.0
+        after_cost_break_even_sum = _safe_float(row.pop("_after_cost_break_even_probability_sum", 0.0)) or 0.0
+        fill_available_count = _safe_int(row.get("fill_input_available_count"))
+        fill_blocker_counter = row.pop("fill_capacity_blocker_counts", Counter())
+        fill_requested_sum = _safe_float(row.pop("_fill_requested_notional_sum", 0.0)) or 0.0
+        fill_executable_sum = _safe_float(row.pop("_fill_executable_notional_sum", 0.0)) or 0.0
+        fill_capacity_sum = _safe_float(row.pop("_fill_capacity_notional_sum", 0.0)) or 0.0
+        fill_ratio_sum = _safe_float(row.pop("_fill_executable_fill_ratio_sum", 0.0)) or 0.0
+        fill_depth_utilization_sum = _safe_float(row.pop("_fill_depth_utilization_sum", 0.0)) or 0.0
+        fill_spread_sum = _safe_float(row.pop("_fill_spread_bps_sum", 0.0)) or 0.0
+        fill_spread_count = _safe_int(row.pop("_fill_spread_bps_count", 0))
+        token_ids = _sorted_texts(row.pop("_token_ids", set()))
+        condition_ids = _sorted_texts(row.pop("_condition_ids", set()))
+        observed_counts = _sorted_counter(observed_counter) if isinstance(observed_counter, Counter) else {}
+        positive_counts = _sorted_counter(positive_counter) if isinstance(positive_counter, Counter) else {}
+        mean_markouts: dict[str, float] = {}
+        mean_nets: dict[str, float] = {}
+        positive_rates: dict[str, float] = {}
+        if isinstance(markout_sums, Mapping) and isinstance(net_sums, Mapping):
+            for horizon in _SHADOW_OUTCOME_HORIZON_ORDER + tuple(sorted(set(observed_counts) - set(_SHADOW_OUTCOME_HORIZON_ORDER))):
+                count = observed_counts.get(horizon, 0)
+                if count <= 0:
+                    continue
+                markout_sum = _safe_float(markout_sums.get(horizon))
+                net_sum = _safe_float(net_sums.get(horizon))
+                if markout_sum is not None:
+                    mean_markouts[horizon] = round(markout_sum / count, 6)
+                if net_sum is not None:
+                    mean_nets[horizon] = round(net_sum / count, 6)
+                positive_rates[horizon] = round(positive_counts.get(horizon, 0) / count, 6)
+        best_horizon = max(mean_nets, key=lambda horizon: mean_nets[horizon]) if mean_nets else None
+        missing_requirements: list[str] = []
+        if _safe_int(row.get("token_id_missing_count")) > 0 or not token_ids:
+            missing_requirements.append("token_id_asset_id")
+        if _safe_int(row.get("condition_id_missing_count")) > 0 or not condition_ids:
+            missing_requirements.append("condition_id")
+        if not token_ids and not condition_ids:
+            readiness_label = "missing_token_and_condition"
+        elif not token_ids:
+            readiness_label = "missing_token_id_asset_id"
+        elif not condition_ids:
+            readiness_label = "missing_condition_id"
+        elif missing_requirements:
+            readiness_label = "partial_identifier_coverage"
+        else:
+            readiness_label = "token_and_condition_ready"
+        price_history_batch_request_count = (
+            math.ceil(len(token_ids) / _POLYMARKET_PRICE_HISTORY_MAX_BATCH_SIZE) if token_ids else 0
+        )
+        row.update(
+            {
+                "price_history_token_ids": token_ids,
+                "book_token_ids": token_ids,
+                "trade_condition_ids": condition_ids,
+                "clob_market_condition_ids": condition_ids,
+                "probability_feature_source": _POLYMARKET_PROBABILITY_FEATURE_SOURCE,
+                "probability_feature_input_coverage": {
+                    "token_id_available_count": _safe_int(row.get("token_id_available_count")),
+                    "token_id_missing_count": _safe_int(row.get("token_id_missing_count")),
+                    "condition_id_available_count": _safe_int(row.get("condition_id_available_count")),
+                    "condition_id_missing_count": _safe_int(row.get("condition_id_missing_count")),
+                    "condition_id_inferred_from_token_count": _safe_int(
+                        row.get("condition_id_inferred_from_token_count")
+                    ),
+                    "candidate_count": _safe_int(row.get("candidate_count")),
+                    "price_history_batch_request_count": price_history_batch_request_count,
+                    "max_price_history_batch_size": _POLYMARKET_PRICE_HISTORY_MAX_BATCH_SIZE,
+                    "readiness_label": readiness_label,
+                },
+                "after_cost_ev_available_count": after_cost_count,
+                "after_cost_ev_mean_total_probability_cost_bps": (
+                    round(after_cost_total_cost_sum / after_cost_count, 6) if after_cost_count > 0 else None
+                ),
+                "after_cost_ev_mean_probability_margin_bps": (
+                    round(after_cost_probability_margin_sum / after_cost_count, 6) if after_cost_count > 0 else None
+                ),
+                "after_cost_ev_mean_break_even_probability": (
+                    round(after_cost_break_even_sum / after_cost_count, 8) if after_cost_count > 0 else None
+                ),
+                "after_cost_ev_basis": "probability_margin_after_fee_spread_and_adverse_selection_allowance",
+                "after_cost_ev_not_for_runtime_policy": True,
+                "fill_capacity_requested_notional_mean": (
+                    round(fill_requested_sum / fill_available_count, 6) if fill_available_count > 0 else None
+                ),
+                "fill_capacity_executable_notional_mean": (
+                    round(fill_executable_sum / fill_available_count, 6) if fill_available_count > 0 else None
+                ),
+                "fill_capacity_notional_mean": (
+                    round(fill_capacity_sum / fill_available_count, 6) if fill_available_count > 0 else None
+                ),
+                "fill_capacity_executable_fill_ratio_mean": (
+                    round(fill_ratio_sum / fill_available_count, 6) if fill_available_count > 0 else None
+                ),
+                "fill_capacity_depth_utilization_mean": (
+                    round(fill_depth_utilization_sum / fill_available_count, 6) if fill_available_count > 0 else None
+                ),
+                "fill_capacity_spread_bps_mean": (
+                    round(fill_spread_sum / fill_spread_count, 6) if fill_spread_count > 0 else None
+                ),
+                "fill_capacity_weak_liquidity_rate": (
+                    round(_safe_int(row.get("weak_liquidity_count")) / fill_available_count, 6)
+                    if fill_available_count > 0
+                    else None
+                ),
+                "fill_capacity_blocker_counts": (
+                    _sorted_counter(fill_blocker_counter) if isinstance(fill_blocker_counter, Counter) else {}
+                ),
+                "fill_capacity_basis": "requested_vs_executable_notional_depth_utilization_and_spread",
+                "fill_capacity_advisory_only": True,
+                "fill_capacity_not_for_runtime_policy": True,
+                "probability_feature_missing_requirements": missing_requirements,
+                "probability_feature_endpoint_sequence": list(_POLYMARKET_PROBABILITY_FEATURE_ENDPOINT_SEQUENCE),
+                "shadow_outcome_ev_proxy_available": bool(observed_counts),
+                "shadow_outcome_ev_proxy_label": _shadow_outcome_proxy_label(
+                    observed_count_by_horizon=observed_counts,
+                    mean_net_by_horizon=mean_nets,
+                ),
+                "shadow_outcome_observed_count_by_horizon": observed_counts,
+                "shadow_outcome_mean_markout_bps_by_horizon": mean_markouts,
+                "shadow_outcome_mean_net_markout_bps_by_horizon": mean_nets,
+                "shadow_outcome_positive_count_by_horizon": positive_counts,
+                "shadow_outcome_positive_rate_by_horizon": positive_rates,
+                "best_shadow_outcome_horizon": best_horizon,
+                "best_shadow_outcome_net_markout_bps": mean_nets.get(best_horizon) if best_horizon else None,
+                "best_shadow_outcome_positive_rate": positive_rates.get(best_horizon) if best_horizon else None,
+                "shadow_outcome_ev_proxy_basis": "observed_shadow_markout_minus_entry_cost",
+                "shadow_outcome_ev_proxy_not_for_runtime_policy": True,
+            }
+        )
+        drilldowns.append(row)
+
+    sorted_drilldowns = tuple(
+        sorted(
+            drilldowns,
+            key=lambda row: (
+                -_safe_int(row.get("candidate_count")),
+                str(row.get("segment_id", "")),
+                str(row.get("subsegment_id", "")),
+            ),
+        )
+    )
+    if limit is None:
+        return sorted_drilldowns
+    return sorted_drilldowns[:limit]
+
+
+def _priority_sort_key(row: Mapping[str, object]) -> tuple[int, float, int, str]:
+    priority_tier = str(row.get("priority_tier", ""))
+    best_net = _safe_float(row.get("best_net_markout_mean_bps"))
+    evidence_count = _safe_int(row.get("evidence_count"))
+    return (
+        _MONETIZATION_PRIORITY_ORDER.get(priority_tier, 99),
+        -(best_net if best_net is not None else -math.inf),
+        -evidence_count,
+        str(row.get("segment_id", "")),
+    )
+
+
+def _build_monetization_priority_matrix(
+    horizon_drilldowns: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    matrix: list[dict[str, object]] = []
+    for row in horizon_drilldowns:
+        horizon_label = str(row.get("horizon_edge_label", ""))
+        priority = _MONETIZATION_PRIORITY_BY_HORIZON_LABEL.get(horizon_label)
+        if priority is None:
+            continue
+        priority_tier, priority_label, operator_next_step = priority
+        if priority_tier == "P3":
+            continue
+        matrix.append(
+            {
+                "segment_id": str(row.get("segment_id", "")),
+                "priority_tier": priority_tier,
+                "priority_label": priority_label,
+                "operator_next_step": operator_next_step,
+                "horizon_edge_label": horizon_label,
+                "best_exit_horizon": row.get("best_exit_horizon"),
+                "best_net_markout_mean_bps": row.get("best_net_markout_mean_bps"),
+                "evidence_count": _safe_int(row.get("best_horizon_observed_count")),
+                "rationale_flags": list(_string_list(row.get("horizon_drilldown_flags"))),
+                "canary_blockers": list(_string_list(row.get("canary_blockers"))),
+                "ranking_basis": "horizon_edge_then_net_markout_evidence",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(sorted(matrix, key=_priority_sort_key))
+
+
+def _build_low_priority_sink_segments(
+    horizon_drilldowns: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    sink: list[dict[str, object]] = []
+    for row in horizon_drilldowns:
+        horizon_label = str(row.get("horizon_edge_label", ""))
+        priority = _MONETIZATION_PRIORITY_BY_HORIZON_LABEL.get(horizon_label)
+        if priority is None:
+            continue
+        priority_tier, priority_label, operator_next_step = priority
+        if priority_tier != "P3":
+            continue
+        sink.append(
+            {
+                "segment_id": str(row.get("segment_id", "")),
+                "priority_tier": priority_tier,
+                "priority_label": priority_label,
+                "sink_label": "low_priority_negative_edge_sink",
+                "collection_policy": "suppress_from_focus_evidence_collection",
+                "operator_next_step": operator_next_step,
+                "horizon_edge_label": horizon_label,
+                "best_exit_horizon": row.get("best_exit_horizon"),
+                "best_net_markout_mean_bps": row.get("best_net_markout_mean_bps"),
+                "evidence_count": _safe_int(row.get("best_horizon_observed_count")),
+                "rationale_flags": list(_string_list(row.get("horizon_drilldown_flags"))),
+                "canary_blockers": list(_string_list(row.get("canary_blockers"))),
+                "ranking_basis": "negative_horizon_edge_low_priority_sink",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(sorted(sink, key=_priority_sort_key))
+
+
+def _build_out_of_sample_stability(
+    cycles: Sequence[Mapping[str, Any]],
+    horizon_drilldowns: Iterable[Mapping[str, object]],
+    *,
+    min_material_windows: int = 3,
+) -> tuple[dict[str, object], ...]:
+    prioritized = tuple(
+        row
+        for row in horizon_drilldowns
+        if str(row.get("horizon_edge_label", "")) in {"positive_horizon_watch", "short_horizon_watch"}
+        and _optional_text(row.get("segment_id"))
+        and _optional_text(row.get("best_exit_horizon"))
+    )
+    rows: list[dict[str, object]] = []
+    for priority_row in prioritized:
+        segment_id = _optional_text(priority_row.get("segment_id"))
+        horizon = _optional_text(priority_row.get("best_exit_horizon"))
+        window_cycle_ids: list[int] = []
+        window_net_markout_bps: list[float] = []
+        window_observed_counts: list[int] = []
+        for index, payload in enumerate(cycles):
+            raw_segments = payload.get("monetization_candidate_segments", [])
+            if not isinstance(raw_segments, Sequence) or isinstance(raw_segments, (str, bytes)):
+                continue
+            for raw_segment in raw_segments:
+                if not isinstance(raw_segment, Mapping):
+                    continue
+                if _optional_text(raw_segment.get("segment_id")) != segment_id:
+                    continue
+                means = _numeric_map(raw_segment.get("markout_mean_bps_by_horizon"))
+                counts = _int_map(raw_segment.get("markout_observed_count_by_horizon"))
+                observed_count = counts.get(horizon, 0)
+                if observed_count <= 0 or horizon not in means:
+                    break
+                window_cycle_ids.append(_cycle_id(payload, index))
+                window_net_markout_bps.append(_round6(means[horizon] - _HORIZON_MARKOUT_COST_BPS))
+                window_observed_counts.append(observed_count)
+                break
+
+        material_window_count = len(window_net_markout_bps)
+        positive_window_count = sum(1 for value in window_net_markout_bps if value > 0)
+        windows_not_decaying = (
+            material_window_count < 2 or window_net_markout_bps[-1] >= window_net_markout_bps[0]
+        )
+        blockers: list[str] = []
+        if material_window_count < min_material_windows:
+            blockers.append("insufficient_material_windows")
+        if positive_window_count < material_window_count:
+            blockers.append("non_positive_window_detected")
+        if not windows_not_decaying:
+            blockers.append("decaying_positive_windows")
+
+        if material_window_count < min_material_windows:
+            stability_label = "insufficient_window_evidence"
+        elif positive_window_count == material_window_count and windows_not_decaying:
+            stability_label = "stable_positive"
+        elif positive_window_count > 0:
+            stability_label = "negative_or_decaying"
+        else:
+            stability_label = "negative_or_decaying"
+
+        rows.append(
+            {
+                "segment_id": segment_id,
+                "stability_label": stability_label,
+                "best_exit_horizon": horizon,
+                "window_cycle_ids": window_cycle_ids,
+                "window_count": material_window_count,
+                "material_window_count": material_window_count,
+                "min_material_windows": min_material_windows,
+                "window_net_markout_bps": window_net_markout_bps,
+                "window_observed_counts": window_observed_counts,
+                "positive_window_count": positive_window_count,
+                "positive_window_rate": (
+                    round(positive_window_count / material_window_count, 6)
+                    if material_window_count > 0
+                    else None
+                ),
+                "windows_not_decaying": windows_not_decaying,
+                "stability_blockers": tuple(sorted(dict.fromkeys(blockers))),
+                "stability_basis": "cycle_segment_best_exit_horizon_net_markout_after_cost_bps",
+                "cost_assumption_bps": _HORIZON_MARKOUT_COST_BPS,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+
+    return tuple(
+        sorted(
+            rows,
+            key=lambda row: (
+                _STABILITY_LABEL_PRIORITY.get(str(row.get("stability_label", "")), 99),
+                str(row.get("segment_id", "")),
+            ),
+        )
+    )
+
+
+def _build_focused_subsegment_rankings(
+    subsegment_drilldowns: Iterable[Mapping[str, object]],
+    monetization_priority_matrix: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    priority_by_segment = {
+        str(row.get("segment_id", "")): row
+        for row in monetization_priority_matrix
+        if str(row.get("priority_tier", "")) in _FOCUSED_SUBSEGMENT_PARENT_TIERS
+    }
+    rankings: list[dict[str, object]] = []
+    for row in subsegment_drilldowns:
+        segment_id = str(row.get("segment_id", ""))
+        parent = priority_by_segment.get(segment_id)
+        if parent is None:
+            continue
+        ranking = dict(row)
+        ranking.update(
+            {
+                "parent_priority_tier": str(parent.get("priority_tier", "")),
+                "parent_priority_label": str(parent.get("priority_label", "")),
+                "ranking_basis": "parent_priority_then_candidate_distribution",
+                "ranking_intent": "investigate_first_not_runtime_policy",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+        rankings.append(ranking)
+
+    return tuple(
+        sorted(
+            rankings,
+            key=lambda row: (
+                _MONETIZATION_PRIORITY_ORDER.get(str(row.get("parent_priority_tier", "")), 99),
+                -_safe_int(row.get("candidate_count")),
+                -_safe_int(row.get("positive_ev_count")),
+                -_safe_int(row.get("probability_available_count")),
+                str(row.get("subsegment_id", "")),
+            ),
+        )[:_SUBSEGMENT_DRILLDOWN_LIMIT]
+    )
+
+
+def _build_fill_capacity_diagnostics(
+    focused_subsegment_rankings: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    diagnostics: list[dict[str, object]] = []
+    for row in focused_subsegment_rankings:
+        candidate_count = _safe_int(row.get("candidate_count"))
+        available_count = _safe_int(row.get("fill_input_available_count"))
+        missing_count = _safe_int(row.get("fill_input_missing_count"))
+        weak_count = _safe_int(row.get("weak_liquidity_count"))
+        blocker_counts = _string_counter(row.get("fill_capacity_blocker_counts"))
+        blockers = tuple(sorted(blocker_counts))
+        if available_count <= 0:
+            label = "missing_fill_capacity_inputs"
+            blockers = ("missing_fill_capacity_inputs",)
+        elif weak_count > 0:
+            label = "capacity_constrained"
+        else:
+            label = "capacity_supported"
+        diagnostics.append(
+            {
+                "segment_id": str(row.get("segment_id", "")),
+                "subsegment_id": str(row.get("subsegment_id", "")),
+                "parent_priority_tier": str(row.get("parent_priority_tier", "")),
+                "parent_priority_label": str(row.get("parent_priority_label", "")),
+                "fill_capacity_label": label,
+                "candidate_count": candidate_count,
+                "fill_input_available_count": available_count,
+                "fill_input_missing_count": missing_count,
+                "weak_liquidity_count": weak_count,
+                "weak_liquidity_rate": (
+                    round(weak_count / available_count, 6) if available_count > 0 else None
+                ),
+                "requested_notional_mean": row.get("fill_capacity_requested_notional_mean"),
+                "executable_notional_mean": row.get("fill_capacity_executable_notional_mean"),
+                "capacity_notional_mean": row.get("fill_capacity_notional_mean"),
+                "executable_fill_ratio_mean": row.get("fill_capacity_executable_fill_ratio_mean"),
+                "depth_utilization_mean": row.get("fill_capacity_depth_utilization_mean"),
+                "spread_bps_mean": row.get("fill_capacity_spread_bps_mean"),
+                "fill_capacity_blockers": list(blockers),
+                "fill_capacity_blocker_counts": dict(blocker_counts),
+                "min_executable_fill_ratio": _FILL_CAPACITY_MIN_EXECUTABLE_FILL_RATIO,
+                "max_depth_utilization": _FILL_CAPACITY_MAX_DEPTH_UTILIZATION,
+                "max_spread_bps": _FILL_CAPACITY_MAX_SPREAD_BPS,
+                "fill_capacity_basis": "focused_subsegment_requested_vs_executable_depth_and_spread",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(
+        sorted(
+            diagnostics,
+            key=lambda row: (
+                {"capacity_constrained": 0, "missing_fill_capacity_inputs": 1, "capacity_supported": 2}.get(
+                    str(row.get("fill_capacity_label", "")), 99
+                ),
+                str(row.get("parent_priority_tier", "")),
+                str(row.get("subsegment_id", "")),
+            ),
+        )
+    )
+
+
+def _build_focused_subsegment_gaps(
+    subsegment_drilldowns: Iterable[Mapping[str, object]],
+    monetization_priority_matrix: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    segments_with_candidate_distribution = {
+        str(row.get("segment_id", "")) for row in subsegment_drilldowns if str(row.get("segment_id", ""))
+    }
+    gaps: list[dict[str, object]] = []
+    for row in monetization_priority_matrix:
+        priority_tier = str(row.get("priority_tier", ""))
+        segment_id = str(row.get("segment_id", ""))
+        if priority_tier not in _FOCUSED_SUBSEGMENT_PARENT_TIERS:
+            continue
+        if not segment_id or segment_id in segments_with_candidate_distribution:
+            continue
+        gaps.append(
+            {
+                "segment_id": segment_id,
+                "priority_tier": priority_tier,
+                "priority_label": str(row.get("priority_label", "")),
+                "gap_label": "missing_candidate_distribution_for_priority_segment",
+                "operator_next_step": "collect_or_persist_candidate_distribution_for_priority_segment",
+                "ranking_basis": "priority_segment_without_candidate_distribution_rows",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(sorted(gaps, key=_priority_sort_key))
+
+
+def _focused_probability_gap_count(row: Mapping[str, object]) -> int:
+    explicit_gap = _safe_int(row.get("missing_probability_count"), default=-1)
+    if explicit_gap >= 0:
+        return explicit_gap
+    candidate_count = _safe_int(row.get("candidate_count"))
+    probability_available = _safe_int(row.get("probability_available_count"))
+    return max(0, candidate_count - probability_available)
+
+
+def _best_shadow_outcome_observed_count(row: Mapping[str, object], best_horizon: object) -> int:
+    if best_horizon is None:
+        return 0
+    observed_by_horizon = _mapping(row.get("shadow_outcome_observed_count_by_horizon"))
+    return _safe_int(observed_by_horizon.get(str(best_horizon)))
+
+
+def _focused_evidence_action(
+    *,
+    best_shadow_outcome_horizon: object,
+    best_shadow_outcome_observed_count: int,
+    probability_gap_count: int,
+    positive_ev_count: int,
+) -> str:
+    if not best_shadow_outcome_horizon or best_shadow_outcome_observed_count <= 0:
+        return "collect_markout_first"
+    if probability_gap_count > 0:
+        return "derive_or_attach_explicit_forecast_probability"
+    if positive_ev_count <= 0:
+        return "verify_positive_ev_after_costs"
+    return "ready_for_paper_canary_review"
+
+
+def _build_focused_subsegment_evidence_plan(
+    focused_subsegment_rankings: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    plan: list[dict[str, object]] = []
+    for row in focused_subsegment_rankings:
+        best_horizon = row.get("best_shadow_outcome_horizon")
+        best_observed_count = _best_shadow_outcome_observed_count(row, best_horizon)
+        probability_gap_count = _focused_probability_gap_count(row)
+        positive_ev_count = _safe_int(row.get("positive_ev_count"))
+        plan.append(
+            {
+                "subsegment_id": str(row.get("subsegment_id", "")),
+                "parent_priority_tier": str(row.get("parent_priority_tier", "")),
+                "segment_id": str(row.get("segment_id", "")),
+                "evidence_action": _focused_evidence_action(
+                    best_shadow_outcome_horizon=best_horizon,
+                    best_shadow_outcome_observed_count=best_observed_count,
+                    probability_gap_count=probability_gap_count,
+                    positive_ev_count=positive_ev_count,
+                ),
+                "probability_gap_count": probability_gap_count,
+                "positive_ev_count": positive_ev_count,
+                "best_shadow_outcome_horizon": best_horizon,
+                "best_shadow_outcome_net_markout_bps": row.get("best_shadow_outcome_net_markout_bps"),
+                "best_shadow_outcome_observed_count": best_observed_count,
+                "required_probability_sources": list(_FOCUSED_EVIDENCE_PROBABILITY_SOURCES),
+                "polymarket_docs_basis": _POLYMARKET_DOCS_BASIS,
+                "polymarket_identifier_requirements": list(_POLYMARKET_IDENTIFIER_REQUIREMENTS),
+                "polymarket_market_data_requirements": [
+                    dict(requirement) for requirement in _POLYMARKET_FOCUSED_MARKET_DATA_REQUIREMENTS
+                ],
+                "probability_feature_next_step": (
+                    "build_doc_aligned_momentum_probability_features_from_token_history_book_and_trade_flow"
+                ),
+                "probability_feature_layer_version": 1,
+                "probability_feature_layer_advisory_only": True,
+                "probability_feature_layer_not_for_runtime_policy": True,
+                "probability_feature_source": str(
+                    row.get("probability_feature_source", _POLYMARKET_PROBABILITY_FEATURE_SOURCE)
+                ),
+                "probability_feature_input_coverage": dict(
+                    _mapping(row.get("probability_feature_input_coverage"))
+                ),
+                "price_history_token_ids": list(_string_list(row.get("price_history_token_ids"))),
+                "book_token_ids": list(_string_list(row.get("book_token_ids"))),
+                "trade_condition_ids": list(_string_list(row.get("trade_condition_ids"))),
+                "clob_market_condition_ids": list(_string_list(row.get("clob_market_condition_ids"))),
+                "probability_feature_missing_requirements": list(
+                    _string_list(row.get("probability_feature_missing_requirements"))
+                ),
+                "probability_feature_endpoint_sequence": (
+                    list(row.get("probability_feature_endpoint_sequence", ()))
+                    if isinstance(row.get("probability_feature_endpoint_sequence"), (list, tuple))
+                    else []
+                ),
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(plan)
+
+
+def _candidate_subsegment_id(row: Mapping[str, object]) -> tuple[str, str, str, str, str, str]:
+    family = _text(row.get("family"))
+    side = _text(row.get("trade_side")).lower()
+    source = _text(row.get("source_type", row.get("candidate_distribution_source"))).lower()
+    ev_diagnostics = _mapping(row.get("expected_value_diagnostics"))
+    price_value = row.get("reference_price")
+    if price_value is None:
+        price_value = ev_diagnostics.get("price")
+    if price_value is None:
+        price_value = ev_diagnostics.get("reference_price")
+    price_bucket = _price_bucket(price_value)
+    spread_bucket = _spread_bucket(ev_diagnostics.get("spread_cost_probability_bps"))
+    segment_id = _segment_id_for_family(family)
+    subsegment_id = f"{segment_id}|side:{side}|source:{source}|price:{price_bucket}|spread:{spread_bucket}"
+    return segment_id, subsegment_id, side, source, price_bucket, spread_bucket
+
+
+def _best_row_shadow_outcome(
+    row: Mapping[str, object], ev_diagnostics: Mapping[str, object]
+) -> tuple[str | None, float | None]:
+    _markouts, net_markouts, _positives = _shadow_outcome_row_values(row, ev_diagnostics)
+    if not net_markouts:
+        return None, None
+    horizon = max(net_markouts, key=lambda item: net_markouts[item])
+    return horizon, net_markouts[horizon]
+
+
+def _build_probability_feature_collection_queue(
+    cycles: Sequence[Mapping[str, Any]],
+    focused_subsegment_rankings: Iterable[Mapping[str, object]],
+    *,
+    limit: int = 20,
+) -> tuple[dict[str, object], ...]:
+    focus_by_subsegment = {
+        str(row.get("subsegment_id", "")): row
+        for row in focused_subsegment_rankings
+        if str(row.get("parent_priority_tier", "")) in _FOCUSED_SUBSEGMENT_PARENT_TIERS
+    }
+    if not focus_by_subsegment:
+        return ()
+
+    candidate_rows = tuple(_candidate_evidence_rows(cycles))
+    condition_id_by_token = _condition_id_by_token(candidate_rows)
+    queue_by_key: dict[tuple[str, str, str], dict[str, object]] = {}
+    for row in candidate_rows:
+        segment_id, subsegment_id, side, source, price_bucket, spread_bucket = _candidate_subsegment_id(row)
+        focus_row = focus_by_subsegment.get(subsegment_id)
+        if focus_row is None:
+            continue
+        ev_diagnostics = _mapping(row.get("expected_value_diagnostics"))
+        ev_input_diagnostics = _mapping(row.get("expected_value_input_diagnostics"))
+        if _safe_bool(ev_input_diagnostics.get("probability_available")):
+            continue
+        token_id = _candidate_token_id(row)
+        condition_id = _candidate_condition_id(row)
+        inferred_condition = False
+        if not condition_id and token_id:
+            condition_id = condition_id_by_token.get(token_id, "")
+            inferred_condition = bool(condition_id)
+        if not token_id or not condition_id:
+            continue
+        best_horizon, best_net = _best_row_shadow_outcome(row, ev_diagnostics)
+        if not best_horizon:
+            continue
+        key = (subsegment_id, token_id, condition_id)
+        existing = queue_by_key.get(key)
+        if existing is None:
+            queue_by_key[key] = {
+                "segment_id": segment_id,
+                "subsegment_id": subsegment_id,
+                "parent_priority_tier": str(focus_row.get("parent_priority_tier", "")),
+                "side": side,
+                "source_type": source,
+                "price_bucket": price_bucket,
+                "spread_bucket": spread_bucket,
+                "token_id_asset_id": token_id,
+                "condition_id": condition_id,
+                "condition_id_inferred_from_token": inferred_condition,
+                "market_id": _optional_text(row.get("market_id")),
+                "collection_action": "collect_doc_aligned_probability_features",
+                "probability_gap_count": 1,
+                "candidate_count": 1,
+                "best_shadow_outcome_horizon": best_horizon,
+                "best_shadow_outcome_net_markout_bps": best_net,
+                "required_probability_sources": list(_FOCUSED_EVIDENCE_PROBABILITY_SOURCES),
+                "polymarket_docs_basis": _POLYMARKET_DOCS_BASIS,
+                "probability_feature_source": _POLYMARKET_PROBABILITY_FEATURE_SOURCE,
+                "endpoint_sequence": list(_POLYMARKET_PROBABILITY_FEATURE_ENDPOINT_SEQUENCE),
+                "price_history_token_id": token_id,
+                "book_token_id": token_id,
+                "trade_condition_id": condition_id,
+                "clob_market_condition_id": condition_id,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+            continue
+        existing["candidate_count"] = _safe_int(existing.get("candidate_count")) + 1
+        existing["probability_gap_count"] = _safe_int(existing.get("probability_gap_count")) + 1
+        existing_best = _safe_float(existing.get("best_shadow_outcome_net_markout_bps"))
+        if best_net is not None and (existing_best is None or best_net > existing_best):
+            existing["best_shadow_outcome_horizon"] = best_horizon
+            existing["best_shadow_outcome_net_markout_bps"] = best_net
+        if not existing.get("market_id"):
+            existing["market_id"] = _optional_text(row.get("market_id"))
+        existing["condition_id_inferred_from_token"] = bool(
+            existing.get("condition_id_inferred_from_token")
+        ) or inferred_condition
+
+    return tuple(
+        sorted(
+            queue_by_key.values(),
+            key=lambda row: (
+                _MONETIZATION_PRIORITY_ORDER.get(str(row.get("parent_priority_tier", "")), 99),
+                -(_safe_float(row.get("best_shadow_outcome_net_markout_bps")) or -math.inf),
+                -_safe_int(row.get("candidate_count")),
+                str(row.get("subsegment_id", "")),
+                str(row.get("token_id_asset_id", "")),
+            ),
+        )[:limit]
+    )
+
+
+def _build_development_status(
+    *,
+    action_plan: Mapping[str, object],
+    monetization_priority_matrix: Sequence[Mapping[str, object]],
+    low_priority_sink_segments: Sequence[Mapping[str, object]],
+    focused_subsegment_rankings: Sequence[Mapping[str, object]],
+    safety: MonetizationSafetySummary,
+) -> dict[str, object]:
+    primary_focus = tuple(
+        row
+        for row in monetization_priority_matrix
+        if str(row.get("priority_tier", "")) == "P1"
+    )
+    short_horizon = tuple(
+        row
+        for row in monetization_priority_matrix
+        if str(row.get("priority_tier", "")) == "P2"
+    )
+    kill_segments = tuple(low_priority_sink_segments)
+    focused_top = tuple(focused_subsegment_rankings[:5])
+
+    probability_available = sum(_safe_int(row.get("probability_available_count")) for row in focused_top)
+    positive_ev = sum(_safe_int(row.get("positive_ev_count")) for row in focused_top)
+    primary_bottlenecks: list[str] = []
+    if safety.live_submit_attempts_in_cycle or safety.executions_submitted or safety.live_allowed:
+        primary_bottlenecks.append("unexpected_live_activity")
+    if not primary_focus:
+        primary_bottlenecks.append("no_primary_monetization_focus")
+    if focused_top and probability_available == 0:
+        primary_bottlenecks.append("focused_subsegments_missing_probability_ev")
+    if focused_top and positive_ev == 0:
+        primary_bottlenecks.append("focused_subsegments_no_positive_ev")
+    if _string_list(action_plan.get("blockers")):
+        primary_bottlenecks.append("live_canary_blocked_by_safety_gates")
+
+    operator_todos = [
+        "deepen_probability_and_ev_evidence_for_primary_focus_segments",
+        "rank_subsegments_by_markout_probability_and_positive_ev",
+    ]
+    if kill_segments:
+        operator_todos.append("deprioritized_segments_suppressed_from_focus_collection")
+    if short_horizon:
+        operator_todos.append("validate_short_horizon_decay_before_any_canary")
+
+    if primary_focus and focused_top:
+        stage = "focused_paper_canary_design"
+        next_slice = "collect_markout_and_probability_evidence_for_top_focused_subsegments"
+    elif primary_focus:
+        stage = "primary_family_identified_missing_subsegment_distribution"
+        next_slice = "persist_candidate_distribution_for_primary_focus_segments"
+    else:
+        stage = "observe_only_evidence_collection"
+        next_slice = "continue_observe_only_evidence_collection"
+
+    return {
+        "stage": stage,
+        "live_canary_allowed": bool(action_plan.get("live_canary_allowed")),
+        "next_engineering_slice": next_slice,
+        "primary_focus_segments": [str(row.get("segment_id", "")) for row in primary_focus],
+        "short_horizon_experiment_segments": [str(row.get("segment_id", "")) for row in short_horizon],
+        "deprioritize_or_kill_segments": [str(row.get("segment_id", "")) for row in kill_segments],
+        "low_priority_sink_segments": [str(row.get("segment_id", "")) for row in kill_segments],
+        "top_focused_subsegments": [str(row.get("subsegment_id", "")) for row in focused_top],
+        "operator_todos": tuple(operator_todos),
+        "primary_bottlenecks": tuple(sorted(dict.fromkeys(primary_bottlenecks))),
+        "evidence_basis": "advisory_cycle_artifacts_only",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+
+
+
+def build_monetization_operator_report(
+    cycles: Iterable[CycleArtifact | Mapping[str, Any]], *, latest_n: int | None = None
+) -> MonetizationOperatorReport:
+    normalized_cycles = _normalize_cycles(cycles, latest_n=latest_n)
+    cycle_ids = tuple(_cycle_id(payload, index) for index, payload in enumerate(normalized_cycles))
+    safety = _build_safety(normalized_cycles)
+    segments = _build_segment_rollups(normalized_cycles)
+    candidate_live_canary_segments = _segments_with_label(segments, "candidate_live_canary")
+    positive_watch_segments = _segments_with_label(segments, "positive_watch")
+    negative_edge_segments = _segments_with_label(segments, "negative_edge_kill")
+    noisy_monitor_segments = _segments_with_label(segments, "noisy_monitor")
+    insufficient_evidence_segments = _segments_with_label(segments, "insufficient_evidence")
+    horizon_drilldowns = _build_horizon_drilldowns(segments)
+    best_horizon_watch_segments = _segment_ids_with_horizon_labels(
+        horizon_drilldowns,
+        {"positive_horizon_watch", "short_horizon_watch"},
+    )
+    kill_or_deprioritize_segments = _segment_ids_with_horizon_labels(
+        horizon_drilldowns,
+        {"deprioritize_or_kill"},
+    )
+    all_subsegment_drilldowns = _build_subsegment_drilldowns(normalized_cycles, limit=None)
+    subsegment_drilldowns = all_subsegment_drilldowns[:_SUBSEGMENT_DRILLDOWN_LIMIT]
+    best_segments = _horizon_segment_summaries_with_labels(horizon_drilldowns, {"positive_horizon_watch"})
+    watch_segments = _horizon_segment_summaries_with_labels(
+        horizon_drilldowns,
+        {"positive_horizon_watch", "short_horizon_watch"},
+    )
+    kill_segments = _horizon_segment_summaries_with_labels(horizon_drilldowns, {"deprioritize_or_kill"})
+    action_plan = _build_action_plan(
+        candidate_live_canary_segments=candidate_live_canary_segments,
+        positive_watch_segments=positive_watch_segments,
+        negative_edge_segments=negative_edge_segments,
+        safety=safety,
+    )
+    canary_blockers = _report_canary_blockers(action_plan, horizon_drilldowns)
+    monetization_priority_matrix = _build_monetization_priority_matrix(horizon_drilldowns)
+    low_priority_sink_segments = _build_low_priority_sink_segments(horizon_drilldowns)
+    focused_subsegment_rankings = _build_focused_subsegment_rankings(
+        all_subsegment_drilldowns,
+        monetization_priority_matrix,
+    )
+    focused_subsegment_gaps = _build_focused_subsegment_gaps(
+        all_subsegment_drilldowns,
+        monetization_priority_matrix,
+    )
+    focused_subsegment_evidence_plan = _build_focused_subsegment_evidence_plan(
+        focused_subsegment_rankings
+    )
+    probability_feature_collection_queue = _build_probability_feature_collection_queue(
+        normalized_cycles,
+        focused_subsegment_rankings,
+    )
+    out_of_sample_stability = _build_out_of_sample_stability(normalized_cycles, horizon_drilldowns)
+    fill_capacity_diagnostics = _build_fill_capacity_diagnostics(focused_subsegment_rankings)
+    development_status = _build_development_status(
+        action_plan=action_plan,
+        monetization_priority_matrix=monetization_priority_matrix,
+        low_priority_sink_segments=low_priority_sink_segments,
+        focused_subsegment_rankings=focused_subsegment_rankings,
+        safety=safety,
+    )
+
+    return MonetizationOperatorReport(
+        version=1,
+        advisory_only=True,
+        not_for_runtime_policy=True,
+        cycle_ids=cycle_ids,
+        safety=safety,
+        segments=segments,
+        candidate_live_canary_segments=candidate_live_canary_segments,
+        positive_watch_segments=positive_watch_segments,
+        negative_edge_segments=negative_edge_segments,
+        noisy_monitor_segments=noisy_monitor_segments,
+        insufficient_evidence_segments=insufficient_evidence_segments,
+        action_plan=action_plan,
+        horizon_drilldowns=horizon_drilldowns,
+        best_horizon_watch_segments=best_horizon_watch_segments,
+        kill_or_deprioritize_segments=kill_or_deprioritize_segments,
+        best_segments=best_segments,
+        watch_segments=watch_segments,
+        kill_segments=kill_segments,
+        canary_blockers=canary_blockers,
+        subsegment_drilldowns=subsegment_drilldowns,
+        monetization_priority_matrix=monetization_priority_matrix,
+        low_priority_sink_segments=low_priority_sink_segments,
+        focused_subsegment_rankings=focused_subsegment_rankings,
+        focused_subsegment_gaps=focused_subsegment_gaps,
+        focused_subsegment_evidence_plan=focused_subsegment_evidence_plan,
+        probability_feature_collection_queue=probability_feature_collection_queue,
+        out_of_sample_stability=out_of_sample_stability,
+        fill_capacity_diagnostics=fill_capacity_diagnostics,
+        development_status=development_status,
+    )
+
+
+def _fmt_float(value: float | None, suffix: str = "") -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:.2f}{suffix}"
+
+
+def render_monetization_operator_report_markdown(report: MonetizationOperatorReport, *, top_n: int = 8) -> str:
+    payload = report.to_dict()
+    lines = [
+        "## Monetization operator report",
+        f"cycles: {', '.join(str(cycle_id) for cycle_id in report.cycle_ids) or 'none'}",
+        f"candidate_live_canary: {len(report.candidate_live_canary_segments)}",
+        f"positive_watch: {len(report.positive_watch_segments)}",
+        f"negative_edge: {len(report.negative_edge_segments)}",
+        f"noisy_monitor: {len(report.noisy_monitor_segments)}",
+        f"insufficient_evidence: {len(report.insufficient_evidence_segments)}",
+        "",
+        "Safety:",
+        f"- live_submit_attempts_in_cycle: {report.safety.live_submit_attempts_in_cycle}",
+        f"- executions_submitted: {report.safety.executions_submitted}",
+        f"- live_allowed: {report.safety.live_allowed}",
+        "",
+        "Action plan:",
+        f"- live_canary_allowed: {str(payload['action_plan']['live_canary_allowed']).lower()}",
+        f"- next_action: {payload['action_plan']['next_action']}",
+        f"- blockers: {', '.join(payload['action_plan']['blockers'])}",
+        "",
+        "Development status:",
+        f"- stage: {payload['development_status']['stage']}",
+        f"- next_engineering_slice: {payload['development_status']['next_engineering_slice']}",
+        f"- primary_focus_segments: {', '.join(payload['development_status']['primary_focus_segments']) or 'none'}",
+        f"- primary_bottlenecks: {', '.join(payload['development_status']['primary_bottlenecks']) or 'none'}",
+        f"- operator_todos: {', '.join(payload['development_status'].get('operator_todos', ())) or 'none'}",
+        "",
+        "Horizon lists:",
+        f"- best_segments: {', '.join(row['segment_id'] for row in payload['best_segments']) or 'none'}",
+        f"- watch_segments: {', '.join(row['segment_id'] for row in payload['watch_segments']) or 'none'}",
+        f"- kill_segments: {', '.join(row['segment_id'] for row in payload['kill_segments']) or 'none'}",
+        f"- canary_blockers: {', '.join(payload['canary_blockers'])}",
+        "",
+        "Top segments:",
+    ]
+    if not report.segments:
+        lines.append("- none")
+    for row in report.segments[:top_n]:
+        markout_30m = row.latest_markout_mean_bps_by_horizon.get("30m")
+        markout_2h = row.latest_markout_mean_bps_by_horizon.get("2h")
+        flags = ",".join(row.trend_flags) or "none"
+        lines.append(
+            "- "
+            f"{row.segment_id}: {row.latest_label}; "
+            f"samples={row.latest_sample_count}; "
+            f"evidence={row.latest_resolved_or_markout_sample_count}; "
+            f"30m={_fmt_float(markout_30m, 'bps')}; "
+            f"2h={_fmt_float(markout_2h, 'bps')}; "
+            f"flags={flags}; "
+            f"action={row.recommended_action or 'n/a'}"
+        )
+    lines.extend(["", "Horizon drilldown:"])
+    if not report.horizon_drilldowns:
+        lines.append("- none")
+    for row in report.horizon_drilldowns[:top_n]:
+        blockers = ",".join(row.get("canary_blockers", ())) or "none"
+        flags = ",".join(row.get("horizon_drilldown_flags", ())) or "none"
+        lines.append(
+            "- "
+            f"{row['segment_id']}: {row['horizon_edge_label']}; "
+            f"best={row['best_exit_horizon'] or 'n/a'}; "
+            f"net={_fmt_float(_safe_float(row.get('best_net_markout_mean_bps')), 'bps')}; "
+            f"n={row['best_horizon_observed_count']}; "
+            f"flags={flags}; "
+            f"blockers={blockers}"
+        )
+    lines.extend(["", "Monetization priority matrix:"])
+    if not report.monetization_priority_matrix:
+        lines.append("- none")
+    for row in report.monetization_priority_matrix[:top_n]:
+        flags = ",".join(row.get("rationale_flags", ())) or "none"
+        lines.append(
+            "- "
+            f"{row['priority_tier']} {row['segment_id']}: {row['priority_label']}; "
+            f"best={row['best_exit_horizon'] or 'n/a'}; "
+            f"net={_fmt_float(_safe_float(row.get('best_net_markout_mean_bps')), 'bps')}; "
+            f"n={row['evidence_count']}; "
+            f"flags={flags}; "
+            f"next={row['operator_next_step']}"
+        )
+    lines.extend(["", "Out-of-sample stability:"])
+    if not report.out_of_sample_stability:
+        lines.append("- none")
+    for row in report.out_of_sample_stability[:top_n]:
+        blockers = ",".join(_string_list(row.get("stability_blockers"))) or "none"
+        lines.append(
+            "- "
+            f"{row['segment_id']}: {row['stability_label']}; "
+            f"horizon={row['best_exit_horizon'] or 'n/a'}; "
+            f"windows={row['material_window_count']}/{row['min_material_windows']}; "
+            f"positive={row['positive_window_count']}; "
+            f"not_decaying={str(row['windows_not_decaying']).lower()}; "
+            f"blockers={blockers}"
+        )
+    lines.extend(["", "Fill/capacity diagnostics:"])
+    if not report.fill_capacity_diagnostics:
+        lines.append("- none")
+    for row in report.fill_capacity_diagnostics[:top_n]:
+        blockers = ",".join(_string_list(row.get("fill_capacity_blockers"))) or "none"
+        lines.append(
+            "- "
+            f"{row['segment_id']}: {row['fill_capacity_label']}; "
+            f"subsegment={row['subsegment_id']}; "
+            f"available={row['fill_input_available_count']}; "
+            f"weak={row['weak_liquidity_count']}; "
+            f"fill_ratio={_fmt_float(_safe_float(row.get('executable_fill_ratio_mean')))}; "
+            f"depth_util={_fmt_float(_safe_float(row.get('depth_utilization_mean')))}; "
+            f"spread={_fmt_float(_safe_float(row.get('spread_bps_mean')), 'bps')}; "
+            f"blockers={blockers}"
+        )
+    lines.extend(["", "Low-priority sink:"])
+    if not report.low_priority_sink_segments:
+        lines.append("- none")
+    for row in report.low_priority_sink_segments[:top_n]:
+        flags = ",".join(row.get("rationale_flags", ())) or "none"
+        lines.append(
+            "- "
+            f"{row['priority_tier']} {row['segment_id']}: {row['sink_label']}; "
+            f"collection={row['collection_policy']}; "
+            f"best={row['best_exit_horizon'] or 'n/a'}; "
+            f"net={_fmt_float(_safe_float(row.get('best_net_markout_mean_bps')), 'bps')}; "
+            f"n={row['evidence_count']}; "
+            f"flags={flags}; "
+            f"next={row['operator_next_step']}"
+        )
+    lines.extend(["", "Focused subsegment ranking:"])
+    if not report.focused_subsegment_rankings:
+        lines.append("- none")
+    for row in report.focused_subsegment_rankings[:top_n]:
+        shadow_best = row.get("best_shadow_outcome_horizon") or "n/a"
+        shadow_net = _fmt_float(_safe_float(row.get("best_shadow_outcome_net_markout_bps")), "bps")
+        lines.append(
+            "- "
+            f"{row['parent_priority_tier']} {row['subsegment_id']}: "
+            f"candidates={row['candidate_count']}; "
+            f"probability_available={row['probability_available_count']}; "
+            f"positive_ev={row['positive_ev_count']}; "
+            f"shadow_best={shadow_best}; "
+            f"shadow_net={shadow_net}; "
+            f"intent={row['ranking_intent']}; "
+            f"granularity={row['monetization_granularity']}"
+        )
+    lines.extend(["", "Focused evidence plan:"])
+    if not report.focused_subsegment_evidence_plan:
+        lines.append("- none")
+    for row in report.focused_subsegment_evidence_plan[:top_n]:
+        feature_coverage = _mapping(row.get("probability_feature_input_coverage"))
+        feature_ready = str(feature_coverage.get("readiness_label", "missing"))
+        feature_missing = ",".join(_string_list(row.get("probability_feature_missing_requirements"))) or "none"
+        lines.append(
+            "- "
+            f"{row['parent_priority_tier']} {row['subsegment_id']}: "
+            f"action={row['evidence_action']}; "
+            f"probability_gap={row['probability_gap_count']}; "
+            f"positive_ev={row['positive_ev_count']}; "
+            f"shadow_best={row['best_shadow_outcome_horizon'] or 'n/a'}; "
+            f"shadow_n={row['best_shadow_outcome_observed_count']}; "
+            f"feature_ready={feature_ready}; "
+            f"feature_missing={feature_missing}; "
+            f"poly_data={_POLYMARKET_FOCUSED_MARKET_DATA_MARKDOWN}"
+        )
+    lines.extend(["", "Probability feature collection queue:"])
+    if not report.probability_feature_collection_queue:
+        lines.append("- none")
+    for row in report.probability_feature_collection_queue[:top_n]:
+        lines.append(
+            "- "
+            f"{row['parent_priority_tier']} {row['subsegment_id']}: "
+            f"action={row['collection_action']}; "
+            f"token={row['token_id_asset_id']}; "
+            f"condition={row['condition_id']}; "
+            f"shadow_best={row['best_shadow_outcome_horizon'] or 'n/a'}; "
+            f"shadow_net={_fmt_float(_safe_float(row.get('best_shadow_outcome_net_markout_bps')), 'bps')}; "
+            f"probability_gap={row['probability_gap_count']}; "
+            f"poly_data={_POLYMARKET_FOCUSED_MARKET_DATA_MARKDOWN}"
+        )
+    lines.extend(["", "Focused subsegment gaps:"])
+    if not report.focused_subsegment_gaps:
+        lines.append("- none")
+    for row in report.focused_subsegment_gaps[:top_n]:
+        lines.append(
+            "- "
+            f"{row['priority_tier']} {row['segment_id']}: "
+            f"gap={row['gap_label']}; "
+            f"next={row['operator_next_step']}"
+        )
+    lines.extend(["", "Subsegment drilldown:"])
+    if not report.subsegment_drilldowns:
+        lines.append("- none")
+    for row in report.subsegment_drilldowns[:top_n]:
+        lines.append(
+            "- "
+            f"{row['subsegment_id']}: "
+            f"candidates={row['candidate_count']}; "
+            f"probability_available={row['probability_available_count']}; "
+            f"positive_ev={row['positive_ev_count']}; "
+            f"granularity={row['monetization_granularity']}"
+        )
+    return "\n".join(lines)
+
+
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Build an advisory monetization report from cycle artifacts.")
+    parser.add_argument("artifacts_dir", type=Path)
+    parser.add_argument("--latest-n", type=int, default=6, dest="latest_n")
+    parser.add_argument("--format", choices=("json", "markdown"), default="markdown")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parse_args(argv)
+    artifacts = load_cycle_artifacts(args.artifacts_dir, latest_n=args.latest_n)
+    report = build_monetization_operator_report(artifacts)
+    if args.format == "json":
+        print(json.dumps(report.to_dict(), ensure_ascii=False, sort_keys=True, indent=2))
+    else:
+        print(render_monetization_operator_report_markdown(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

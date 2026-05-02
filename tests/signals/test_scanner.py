@@ -169,6 +169,8 @@ def test_scanner_passes_wide_discovery_controls_and_reports_budget_telemetry() -
         discovery_gamma_events_pages_fetched=1,
         discovery_gamma_market_offsets=(0, 500),
         discovery_gamma_event_offsets=(0,),
+        collection_mode="book_only",
+        endpoint_call_counts={"get_book": 2},
     )
     ingestor = WideReportIngestor(report=ingest_report)
 
@@ -185,6 +187,8 @@ def test_scanner_passes_wide_discovery_controls_and_reports_budget_telemetry() -
     assert scanner.last_scan_report.discovery_gamma_pagination_enabled is True
     assert scanner.last_scan_report.discovery_gamma_market_offsets == (0, 500)
     assert scanner.last_scan_report.discovery_gamma_event_offsets == (0,)
+    assert scanner.last_scan_report.collection_mode == "book_only"
+    assert scanner.last_scan_report.endpoint_call_counts == {"get_book": 2}
 
 
 def test_scanner_uses_ingest_override_instead_of_inherited_report_path() -> None:

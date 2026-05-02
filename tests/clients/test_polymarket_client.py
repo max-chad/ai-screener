@@ -139,6 +139,18 @@ def test_client_endpoints_and_retry() -> None:
         calls["n"] += 1
         if "midpoint" in url and calls["n"] < 2:
             raise TimeoutError("temp")
+        if "/clob-markets/c1" in url:
+            return {
+                "condition_id": "c1",
+                "minimum_tick_size": "0.001",
+                "minimum_order_size": "5",
+                "seconds_delay": 2,
+                "maker_base_fee": 0,
+                "taker_base_fee": 300,
+                "rewards": {"min_size": "15", "max_spread": "2.5"},
+                "tags": ["crypto"],
+                "clearBookOnStart": True,
+            }
         if "/markets/c1" in url:
             return {
                 "condition_id": "c1",
@@ -184,6 +196,48 @@ def test_client_endpoints_and_retry() -> None:
     assert client.get_price("t") == 0.6
     assert client.get_spread("t") == 0.02
     assert client.get_trades("c1") == []
+
+
+def test_get_clob_market_info_prefers_documented_clob_markets_endpoint_and_v2_fields() -> None:
+    requested_urls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_urls.append(url)
+        return {
+            "condition_id": "cond-docs",
+            "minimum_tick_size": "0.01",
+            "minimum_order_size": "5",
+            "maker_base_fee": "0",
+            "taker_base_fee": "0.02",
+        }
+
+    client = PolymarketClient(requester=requester)
+
+    info = client.get_clob_market_info("cond-docs")
+
+    assert info["minimum_tick_size"] == pytest.approx(0.01)
+    assert info["minimum_order_size"] == pytest.approx(5.0)
+    assert info["taker_base_fee"] == pytest.approx(0.02)
+    assert requested_urls == ["https://clob.polymarket.com/clob-markets/cond-docs"]
+
+
+def test_get_price_history_uses_token_asset_id_as_market_query_parameter() -> None:
+    requested_urls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_urls.append(url)
+        return {"history": [{"t": 1, "p": 0.42}]}
+
+    client = PolymarketClient(requester=requester)
+
+    assert client.get_price_history("tok-yes", interval="max", fidelity=60) == [
+        {"t": 1, "p": 0.42}
+    ]
+
+    assert "/prices-history" in requested_urls[0]
+    assert "market=tok-yes" in requested_urls[0]
+    assert "interval=max" in requested_urls[0]
+    assert "fidelity=60" in requested_urls[0]
 
 
 def test_get_markets_and_events_include_optional_offset() -> None:

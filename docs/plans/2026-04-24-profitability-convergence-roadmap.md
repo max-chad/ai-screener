@@ -79,6 +79,25 @@ Everything below is ordered to build that proof chain without changing live beha
 
 ---
 
+## 2026-05-01 active profitability TODO
+
+**Current honest status:** PR #18 has moved the system from generic observe telemetry toward a monetization evidence layer: candidate/shadow evidence includes identifiers, focused subsegments are ranked, probability-feature collection can be queued by `token_id`/`condition_id`, and the current observe evidence points first at `family:momentum_exhaustion_reversal`. This is still not live-trading proof.
+
+**Immediate operator/development queue:**
+
+1. **Harden after-cost EV diagnostics for focused rows.** Make every probability EV row explicit about fee, spread/slippage, adverse-selection allowance, break-even probability, and net EV after costs. Keep this compare-only and artifact/reporting-only.
+2. **Prioritize `family:momentum_exhaustion_reversal`.** Treat it as the first P1 paper/observe candidate family; rank subsegments by best 30m net markout, probability availability, identifier coverage, and after-cost EV.
+3. **Collect probability features only for focused rows.** Use doc-aligned public Polymarket endpoints (`/prices-history`, `/book`, `/clob-markets/{condition_id}`, Data API trades) for queued P1/P2 rows. Do not collect broad market data just because it is available.
+4. **Reject weak families aggressively.** Keep `orderbook_imbalance_reversion`, `spread_dislocation_mean_reversion`, and `liquidity_vacuum_dislocation` out of primary monetization focus unless fresh evidence overturns the current sink/deprioritize labels.
+5. **Require out-of-sample stability.** A paper segment cannot advance unless positive net EV survives repeated windows, cost assumptions, drawdown proxy, and capacity checks.
+6. **Tiny live canary remains blocked.** No live-submit, threshold relaxation, adapter/risk/readiness changes, or allowlist promotion until the gates in Phase 7 are satisfied from artifacts.
+
+**Current coding checkpoint:** PR #18 now has the first three evidence gates implemented in reporting-only form: focused expected-value diagnostics expose explicit fee/spread/adverse-selection costs, total probability cost, break-even probability, probability margin, and not-for-runtime-policy flags; the operator report emits advisory out-of-sample/window stability diagnostics so a family cannot advance from one good latest window alone; and focused fill/capacity diagnostics now surface requested-vs-executable notional, depth utilization, spread, weak-liquidity blockers, and missing-input labels without touching runtime policy.
+
+**Next coding slice:** deepen fill realism from aggregate diagnostics into repeated-window capacity evidence: spread persistence by window, capacity p10/notional floors for intended tiny canary sizing, and adverse-selection stress. Keep this report/offline-only until stability, probability, EV, and capacity gates all pass.
+
+---
+
 # Phase 0 — canonical roadmap checkpoint
 
 **Status:** completed by this docs checkpoint once the file is committed to `docs/plans/2026-04-24-profitability-convergence-roadmap.md`. Future implementation should start at Phase 1 unless the roadmap itself needs revision.

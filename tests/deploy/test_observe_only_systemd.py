@@ -2,11 +2,50 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _write_fake_python_for_run_cycle(tmp_path: Path) -> Path:
+    fake_python = tmp_path / "fake-python"
+    fake_cycle_payload = json.dumps(
+        {
+            "cycle_id": 77,
+            "scanned_hypotheses": 3,
+            "promoted": 1,
+            "execution_mode": "paper",
+            "executor_dry_run": True,
+            "live_submit_attempts_in_cycle": 0,
+            "executions_submitted": 0,
+            "candidate_evidence": [{"secret": "raw-candidate-evidence"}],
+        }
+    )
+    fake_python.write_text(
+        "\n".join(
+            [
+                "#!/usr/bin/env bash",
+                "set -euo pipefail",
+                'if [[ "${1:-}" == "-m" && "${2:-}" == "src.run_cycle" ]]; then',
+                f"  printf '%s\\n' {shlex.quote(fake_cycle_payload)}",
+                '  sleep_seconds="${FAKE_RUN_CYCLE_SLEEP_SECONDS:-0}"',
+                '  if [[ "$sleep_seconds" != "0" ]]; then',
+                '    sleep "$sleep_seconds"',
+                "  fi",
+                '  exit "${FAKE_RUN_CYCLE_STATUS:-0}"',
+                "fi",
+                f"exec {shlex.quote(sys.executable)} \"$@\"",
+                "",
+            ]
+        )
+    )
+    fake_python.chmod(0o755)
+    return fake_python
 
 
 def test_observe_only_script_forces_safe_mode_and_sanitizes_secret_env() -> None:
@@ -22,6 +61,8 @@ def test_observe_only_script_forces_safe_mode_and_sanitizes_secret_env() -> None
             "AI_SCREENER_OBSERVE_MARKET_LIMIT": "123",
             "AI_SCREENER_OBSERVE_DISCOVERY_LIMIT": "456",
             "AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT": "78",
+            "AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT": "2345",
+            "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS": "37",
             "AI_SCREENER_OBSERVE_STORAGE_DIR": "/tmp/observe-storage-test",
             "POLYMARKET_API_KEY": "must-not-survive",
             "POLYMARKET_PRIVATE_KEY": "must-not-survive",
@@ -49,9 +90,233 @@ def test_observe_only_script_forces_safe_mode_and_sanitizes_secret_env() -> None
     assert payload["AI_SCREENER_MARKET_LIMIT"] == "123"
     assert payload["AI_SCREENER_DISCOVERY_LIMIT"] == "456"
     assert payload["AI_SCREENER_BOOK_PROBE_LIMIT"] == "78"
+    assert payload["AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT"] == "2345"
+    assert payload["AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"] == "37"
+    assert payload["AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS"] == "37"
     assert payload["AI_SCREENER_STORAGE_DIR"] == "/tmp/observe-storage-test"
     assert payload["AI_SCREENER_ARTIFACTS_DIR"] == "/tmp/observe-storage-test/artifacts"
     assert payload["credential_env_present_after_sanitization"] == []
+
+
+def test_observe_only_effective_env_defaults_heartbeat_interval_to_600() -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    env = os.environ.copy()
+    env.pop("AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS", None)
+    env.pop("AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS", None)
+
+    result = subprocess.run(
+        [str(script), "--print-effective-env"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+
+    payload = json.loads(result.stdout)
+    assert payload["AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"] == "600"
+    assert payload["AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS"] == "600"
+
+
+def test_observe_only_preflight_reports_heartbeat_interval(tmp_path: Path) -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    env = os.environ.copy()
+    env.update(
+        {
+            "AI_SCREENER_OBSERVE_STORAGE_DIR": str(tmp_path / "storage"),
+            "AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT": "3456",
+            "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS": "23",
+        }
+    )
+
+    result = subprocess.run(
+        [str(script), "--preflight-only"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+
+    payload = json.loads(result.stdout)
+    assert payload["observe_preflight"] == "passed"
+    assert payload["decision_journal_history_limit"] == 3456
+    assert payload["heartbeat_interval_seconds"] == 23
+
+
+def test_observe_only_emit_heartbeat_once_writes_allowlisted_json_to_stderr(
+    tmp_path: Path,
+) -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    cycle_stdout = tmp_path / "cycle.json"
+    cycle_stdout.write_text(
+        json.dumps(
+            {
+                "cycle_id": 42,
+                "candidate_evidence": [{"secret": "raw-candidate-evidence"}],
+                "token": "raw-token-value",
+            }
+        )
+    )
+    env = os.environ.copy()
+    env.update(
+        {
+            "AI_SCREENER_OBSERVE_STORAGE_DIR": str(tmp_path / "storage"),
+            "AI_SCREENER_OBSERVE_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+            "AI_SCREENER_OBSERVE_MARKET_LIMIT": "12",
+            "AI_SCREENER_OBSERVE_DISCOVERY_LIMIT": "34",
+            "AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT": "5",
+            "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS": "23",
+            "POLYMARKET_API_KEY": "must-not-survive",
+            "POLYMARKET_PRIVATE_KEY": "must-not-survive",
+            "POLYMARKET_PASSPHRASE": "must-not-survive",
+            "POLYMARKET_L1_PRIVATE_KEY": "must-not-survive",
+        }
+    )
+
+    result = subprocess.run(
+        [str(script), "--emit-heartbeat-once", str(cycle_stdout), "4242", "31"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+
+    assert result.stdout == ""
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert set(payload) == {
+        "artifacts_dir",
+        "book_probe_limit",
+        "child_pid",
+        "discovery_limit",
+        "elapsed_seconds",
+        "enable_live",
+        "event",
+        "execution_mode",
+        "executor_dry_run",
+        "executor_force_block",
+        "heartbeat_interval_seconds",
+        "kill_switch",
+        "market_limit",
+        "storage_dir",
+        "stdout_temp_path",
+        "temp_stdout_bytes",
+        "type",
+    }
+    assert payload["event"] == "observe_heartbeat"
+    assert payload["type"] == "progress"
+    assert payload["elapsed_seconds"] == 31
+    assert payload["child_pid"] == 4242
+    assert payload["stdout_temp_path"] == str(cycle_stdout)
+    assert payload["temp_stdout_bytes"] == cycle_stdout.stat().st_size
+    assert payload["storage_dir"] == str(tmp_path / "storage")
+    assert payload["artifacts_dir"] == str(tmp_path / "artifacts")
+    assert payload["market_limit"] == 12
+    assert payload["discovery_limit"] == 34
+    assert payload["book_probe_limit"] == 5
+    assert payload["execution_mode"] == "paper"
+    assert payload["executor_dry_run"] is True
+    assert payload["enable_live"] is False
+    assert payload["kill_switch"] is True
+    assert payload["executor_force_block"] is True
+    assert payload["heartbeat_interval_seconds"] == 23
+    assert "raw-candidate-evidence" not in result.stderr
+    assert "raw-token-value" not in result.stderr
+    assert "must-not-survive" not in result.stderr
+    assert "POLYMARKET" not in result.stderr
+
+
+def test_observe_only_run_emits_heartbeat_to_stderr_and_summary_to_stdout(
+    tmp_path: Path,
+) -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    fake_python = _write_fake_python_for_run_cycle(tmp_path)
+    env = os.environ.copy()
+    env.update(
+        {
+            "AI_SCREENER_PYTHON_BIN": str(fake_python),
+            "AI_SCREENER_OBSERVE_STORAGE_DIR": str(tmp_path / "storage"),
+            "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS": "1",
+            "FAKE_RUN_CYCLE_SLEEP_SECONDS": "2",
+        }
+    )
+
+    result = subprocess.run(
+        [str(script), "--run"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+    summary = json.loads(result.stdout)
+    assert summary["cycle_id"] == 77
+    assert summary["observe_output_summarized"] is True
+    assert summary["live_submit_attempts_in_cycle"] == 0
+    assert summary["executions_submitted"] == 0
+    assert "raw-candidate-evidence" not in result.stdout
+
+    stderr_payloads = [
+        json.loads(line) for line in result.stderr.splitlines() if line.startswith("{")
+    ]
+    heartbeats = [
+        payload
+        for payload in stderr_payloads
+        if payload.get("event") == "observe_heartbeat"
+    ]
+    assert heartbeats
+    heartbeat = heartbeats[0]
+    assert heartbeat["type"] == "progress"
+    assert heartbeat["elapsed_seconds"] >= 1
+    assert heartbeat["child_pid"] > 0
+    assert heartbeat["temp_stdout_bytes"] > 0
+    assert heartbeat["heartbeat_interval_seconds"] == 1
+    assert heartbeat["enable_live"] is False
+    assert heartbeat["kill_switch"] is True
+    assert heartbeat["executor_dry_run"] is True
+    assert heartbeat["executor_force_block"] is True
+    assert "raw-candidate-evidence" not in result.stderr
+
+
+def test_observe_only_run_preserves_failed_temp_stdout_and_child_status(
+    tmp_path: Path,
+) -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    fake_python = _write_fake_python_for_run_cycle(tmp_path)
+    env = os.environ.copy()
+    env.update(
+        {
+            "AI_SCREENER_PYTHON_BIN": str(fake_python),
+            "AI_SCREENER_OBSERVE_STORAGE_DIR": str(tmp_path / "storage"),
+            "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS": "1",
+            "FAKE_RUN_CYCLE_STATUS": "7",
+        }
+    )
+
+    result = subprocess.run(
+        [str(script), "--run"],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+    assert result.returncode == 7
+    assert result.stdout == ""
+    match = re.search(r"stdout preserved at (\S+)", result.stderr)
+    assert match is not None
+    preserved_stdout = Path(match.group(1))
+    assert preserved_stdout.exists()
+    preserved_payload = json.loads(preserved_stdout.read_text())
+    assert preserved_payload["cycle_id"] == 77
+    assert preserved_payload["candidate_evidence"][0]["secret"] == "raw-candidate-evidence"
 
 
 def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> None:
@@ -63,6 +328,7 @@ def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> Non
     assert "EnvironmentFile=-/etc/ai-screener/runner.env" in service
     assert "ExecStart=/opt/ai-screener/deploy/scripts/observe-only-cycle.sh" in service
     assert "StateDirectory=ai-screener-observe" in service
+    assert "AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT=10000" in service
     assert "ReadWritePaths=/var/lib/ai-screener-observe" in service
     assert "ai-screener-cycle.service" not in timer
     assert "Unit=ai-screener-observe.service" in timer

@@ -17,6 +17,7 @@ _PROBABILITY_FIELDS = (
     "hybrid_probability",
 )
 _SIDE_FIELDS = ("trade_side", "side", "action")
+_ADVERSE_SELECTION_BPS_FIELDS = ("adverse_selection_bps", "adverse_selection_allowance_bps")
 _STRUCTURAL_EDGE_FIELD = "structural_pair_executable_edge_bps"
 
 
@@ -50,22 +51,36 @@ def build_expected_value_diagnostic(
         fallback_fee_bps=fallback_fee_bps,
     )
     spread_cost_bps, spread_cost_source = _spread_cost_bps(candidate)
+    adverse_selection_bps, adverse_selection_source = _adverse_selection_bps(candidate)
     fee_cost_bps = _absolute_probability_cost_bps(price, fee_bps)
     spread_cost_probability_bps = _absolute_probability_cost_bps(price, spread_cost_bps)
+    adverse_selection_cost_bps = _absolute_probability_cost_bps(price, adverse_selection_bps)
     execution_cost_bps = (
         _round_bps(fee_cost_bps + spread_cost_probability_bps)
         if fee_cost_bps is not None and spread_cost_probability_bps is not None
+        else None
+    )
+    total_probability_cost_bps = (
+        _round_bps(execution_cost_bps + adverse_selection_cost_bps)
+        if execution_cost_bps is not None and adverse_selection_cost_bps is not None
         else None
     )
 
     gross_edge_bps: float | None = None
     net_ev_bps: float | None = None
     net_ev_per_share: float | None = None
+    break_even_probability: float | None = None
+    probability_margin_bps: float | None = None
     positive_after_cost: bool | None = None
     if probability_ev_available and side is not None and price is not None and probability is not None:
+        total_cost = total_probability_cost_bps or 0.0
         gross_edge = probability - price if side == "buy" else price - probability
         gross_edge_bps = _round_bps(gross_edge * 10_000.0)
-        net_ev_bps = _round_bps(gross_edge_bps - (execution_cost_bps or 0.0))
+        cost_probability = total_cost / 10_000.0
+        break_even_probability = _round_probability(price + cost_probability if side == "buy" else price - cost_probability)
+        probability_margin = probability - break_even_probability if side == "buy" else break_even_probability - probability
+        probability_margin_bps = _round_bps(probability_margin * 10_000.0)
+        net_ev_bps = probability_margin_bps
         net_ev_per_share = round(net_ev_bps / 10_000.0, 8)
         positive_after_cost = net_ev_bps > 0.0
 
@@ -73,6 +88,7 @@ def build_expected_value_diagnostic(
         "version": DIAGNOSTIC_VERSION,
         "advisory_only": True,
         "compare_only": True,
+        "not_for_runtime_policy": True,
         "status": "available" if probability_ev_available else "unavailable",
         "probability_ev_available": probability_ev_available,
         "unavailable_reasons": unavailable_reasons,
@@ -89,6 +105,12 @@ def build_expected_value_diagnostic(
         "spread_cost_source": spread_cost_source,
         "spread_cost_probability_bps": spread_cost_probability_bps,
         "execution_cost_bps": execution_cost_bps,
+        "adverse_selection_bps": adverse_selection_bps,
+        "adverse_selection_source": adverse_selection_source,
+        "adverse_selection_cost_bps": adverse_selection_cost_bps,
+        "total_probability_cost_bps": total_probability_cost_bps,
+        "break_even_probability": break_even_probability,
+        "probability_margin_bps": probability_margin_bps,
         "gross_edge_bps": gross_edge_bps,
         "net_ev_bps": net_ev_bps,
         "net_ev_per_share": net_ev_per_share,
@@ -423,6 +445,17 @@ def _spread_cost_bps(candidate: Mapping[str, Any]) -> tuple[float, str]:
     if spread_bps is None or spread_bps <= 0.0:
         return 0.0, "missing"
     return _round_bps(spread_bps / 2.0), "spread_bps"
+
+
+def _adverse_selection_bps(candidate: Mapping[str, Any]) -> tuple[float, str]:
+    for field in _ADVERSE_SELECTION_BPS_FIELDS:
+        if field not in candidate:
+            continue
+        value = _finite_float(candidate.get(field))
+        if value is None or value <= 0.0:
+            return 0.0, field
+        return _round_bps(value), field
+    return 0.0, "missing"
 
 
 def _absolute_probability_cost_bps(price: float | None, cost_bps: float | None) -> float | None:

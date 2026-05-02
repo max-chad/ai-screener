@@ -13,6 +13,7 @@ from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
 from src.live.polymarket_executor import ExecutionResult
 from src.storage import DecisionJournalEntry, JsonlStorage
+from src.validation.shadow_pnl import ShadowTradeObservation
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
@@ -20,6 +21,11 @@ from src.run_cycle import (
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
     _build_hypotheses,
+    _build_monetization_candidate_distribution_summary,
+    _build_monetization_scorecard_summary,
+    _build_rejection_diagnostics_summary,
+    _build_relaxed_paper_discovery_summary,
+    _build_relaxed_paper_shadow_observations,
     _candidate_evidence_key,
     _candidate_evidence_strings,
     _safe_float,
@@ -47,9 +53,530 @@ def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() 
     )
 
 
+def test_candidate_evidence_preserves_condition_id_for_probability_features() -> None:
+    record = SimpleNamespace(
+        proposed=(
+            SimpleNamespace(
+                hypothesis_id="h-condition",
+                metadata={
+                    "market_id": "market-condition",
+                    "token_id": "token-condition",
+                    "condition_id": "cond-condition",
+                    "family": "momentum_exhaustion_reversal",
+                    "trade_side": "buy",
+                    "source_type": "shadow_trade_observation",
+                },
+            ),
+        ),
+        decision_traces=(
+            SimpleNamespace(
+                hypothesis_id="h-condition",
+                market_id="market-condition",
+                governance_decision="monitor",
+                validation_decision="monitor",
+            ),
+        ),
+    )
+
+    [row] = _build_candidate_evidence(record)
+
+    assert row["condition_id"] == "cond-condition"
+    assert row["advisory_only"] is True
+    assert row["not_for_runtime_policy"] is True
+
+
 def test_family_confidence_includes_subset_superset_monitors() -> None:
     assert _FAMILY_CONFIDENCE["structural_subset_monitor"] == 0.72
     assert _FAMILY_CONFIDENCE["structural_superset_monitor"] == 0.64
+
+
+def _shadow_obs(
+    *,
+    family: str,
+    candidate_key: str,
+    net_pnl: float | None,
+    entry_edge_bps: float,
+    markout_5m_bps: float | None = None,
+    cycle_id: int = 1,
+    trade_side: str = "buy",
+    entry_price: float = 0.50,
+    spread_slippage_bps: float = 20.0,
+    forecast_probability: float = 0.0,
+    event_type: str = "shadow_observation_snapshot",
+    condition_id: str = "",
+    requested_notional: float = 2.0,
+    executable_notional: float = 1.25,
+    capacity_notional: float = 0.0,
+    spread_bps: float = 0.0,
+    bid_depth_notional: float = 0.0,
+    ask_depth_notional: float = 0.0,
+    book_depth_notional: float = 0.0,
+) -> ShadowTradeObservation:
+    return ShadowTradeObservation(
+        cycle_id=cycle_id,
+        candidate_key=candidate_key,
+        market_id=f"market-{candidate_key}",
+        token_id=f"token-{candidate_key}",
+        family=family,
+        trade_side=trade_side,
+        observation_status="observed",
+        entry_price=entry_price,
+        simulated_fill_price=entry_price + 0.01 if trade_side == "buy" else entry_price - 0.01,
+        requested_notional=requested_notional,
+        executable_notional=executable_notional,
+        fee_notional=0.0,
+        spread_slippage_bps=spread_slippage_bps,
+        executable_edge_bps=entry_edge_bps + 20.0,
+        net_entry_edge_bps=entry_edge_bps,
+        blocked_reasons=(),
+        event_type=event_type,
+        condition_id=condition_id,
+        spread_bps=spread_bps,
+        bid_depth_notional=bid_depth_notional,
+        ask_depth_notional=ask_depth_notional,
+        book_depth_notional=book_depth_notional,
+        capacity_notional=capacity_notional,
+        forecast_probability=forecast_probability,
+        markout_5m_bps=markout_5m_bps,
+        markout_status_by_horizon={"5m": "observed"} if markout_5m_bps is not None else {},
+        resolution_status="resolved" if net_pnl is not None else "",
+        resolution_price=0.56 if net_pnl is not None and net_pnl >= 0 else 0.44,
+        resolved_win_loss="win" if net_pnl is not None and net_pnl >= 0 else "loss" if net_pnl is not None else "",
+        gross_resolution_pnl=net_pnl,
+        net_resolution_pnl=net_pnl,
+    )
+
+
+def test_monetization_scorecard_labels_segments_without_runtime_policy_effect() -> None:
+    observations = [
+        _shadow_obs(family="good", candidate_key=f"good-{idx}", net_pnl=0.11, entry_edge_bps=35.0, markout_5m_bps=60.0)
+        for idx in range(4)
+    ] + [
+        _shadow_obs(family="bad", candidate_key=f"bad-{idx}", net_pnl=-0.05, entry_edge_bps=-12.0, markout_5m_bps=-40.0)
+        for idx in range(3)
+    ] + [
+        _shadow_obs(family="thin", candidate_key="thin-1", net_pnl=None, entry_edge_bps=8.0, markout_5m_bps=15.0)
+    ]
+
+    summary = _build_monetization_scorecard_summary(
+        observations,
+        min_shadow_trade_candidates=2,
+        min_resolved_or_markout_samples=2,
+        intended_live_order_size=1.0,
+        max_drawdown_risk_cap=10.0,
+        live_readiness_blockers=("kill_switch_enabled",),
+    )
+
+    assert summary["monetization_scorecard_version"] == 1
+    assert summary["monetization_advisory_only"] is True
+    assert summary["monetization_not_for_runtime_policy"] is True
+    assert summary["monetization_shadow_observation_count"] == 8
+    assert summary["monetization_trade_candidate_count"] == 8
+    assert summary["monetization_segment_count"] == 3
+    assert summary["monetization_candidate_live_canary_segments"] == []
+    assert summary["monetization_positive_watch_segments"] == ["family:good"]
+    assert summary["monetization_negative_edge_segments"] == ["family:bad"]
+    assert summary["monetization_insufficient_evidence_segments"] == ["family:thin"]
+    [good] = [row for row in summary["monetization_candidate_segments"] if row["segment_id"] == "family:good"]
+    assert good["profitability_label"] == "positive_watch"
+    assert good["recommended_action"] == "advisory_positive_watch"
+    assert good["advisory_only"] is True
+    assert good["not_for_runtime_policy"] is True
+    assert good["live_readiness_blockers"] == ["kill_switch_enabled"]
+    assert "live_readiness_clear" in good["gate_failures"]
+
+
+def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows() -> None:
+    observations = [
+        _shadow_obs(
+            family="momentum_exhaustion_reversal",
+            candidate_key="mom-buy",
+            net_pnl=None,
+            entry_edge_bps=42.0,
+            markout_5m_bps=55.0,
+            cycle_id=10,
+            trade_side="buy",
+            entry_price=0.43,
+            spread_slippage_bps=12.0,
+            forecast_probability=0.62,
+            condition_id="cond-mom-buy",
+            requested_notional=5.0,
+            executable_notional=5.0,
+            capacity_notional=40.0,
+            spread_bps=18.0,
+            ask_depth_notional=42.0,
+            book_depth_notional=80.0,
+        ),
+        _shadow_obs(
+            family="momentum_exhaustion_reversal",
+            candidate_key="mom-sell",
+            net_pnl=None,
+            entry_edge_bps=-8.0,
+            cycle_id=10,
+            trade_side="sell",
+            entry_price=0.82,
+            spread_slippage_bps=140.0,
+            event_type="relaxed_paper_discovery_selected",
+            condition_id="cond-mom-sell",
+        ),
+    ]
+
+    summary = _build_monetization_candidate_distribution_summary(observations)
+
+    assert summary["monetization_candidate_distribution_version"] == 1
+    assert summary["monetization_candidate_distribution_advisory_only"] is True
+    assert summary["monetization_candidate_distribution_not_for_runtime_policy"] is True
+    assert summary["monetization_candidate_distribution_granularity"] == "shadow_observation_distribution_only"
+    assert summary["monetization_candidate_distribution_count"] == 2
+    assert summary["monetization_candidate_distribution_family_counts"] == {"momentum_exhaustion_reversal": 2}
+    assert summary["monetization_candidate_distribution_identifier_coverage"] == {
+        "candidate_count": 2,
+        "token_id_available_count": 2,
+        "token_id_missing_count": 0,
+        "condition_id_available_count": 2,
+        "condition_id_missing_count": 0,
+        "readiness_label": "token_and_condition_ready",
+    }
+
+    rows = summary["monetization_candidate_distribution_rows"]
+    assert [row["segment_id"] for row in rows] == [
+        "family:momentum_exhaustion_reversal",
+        "family:momentum_exhaustion_reversal",
+    ]
+    assert rows[0]["family"] == "momentum_exhaustion_reversal"
+    assert rows[0]["market_id"] == "market-mom-buy"
+    assert rows[0]["token_id"] == "token-mom-buy"
+    assert rows[0]["condition_id"] == "cond-mom-buy"
+    assert rows[0]["trade_side"] == "buy"
+    assert rows[0]["source_type"] == "shadow_trade_observation"
+    assert rows[0]["reference_price"] == 0.43
+    assert rows[0]["expected_value_input_diagnostics"]["probability_available"] is True
+    assert rows[0]["expected_value_diagnostics"]["positive_after_cost"] is True
+    assert rows[0]["expected_value_diagnostics"]["spread_cost_probability_bps"] == 12.0
+    assert rows[0]["expected_value_diagnostics"]["total_probability_cost_bps"] == 12.0
+    assert rows[0]["expected_value_diagnostics"]["break_even_probability"] == 0.4312
+    assert rows[0]["expected_value_diagnostics"]["probability_margin_bps"] == 1888.0
+    assert rows[0]["expected_value_diagnostics"]["not_for_runtime_policy"] is True
+    assert rows[0]["requested_notional"] == 5.0
+    assert rows[0]["executable_notional"] == 5.0
+    assert rows[0]["executable_fill_ratio"] == 1.0
+    assert rows[0]["capacity_notional"] == 40.0
+    assert rows[0]["depth_utilization"] == 0.125
+    assert rows[0]["spread_bps"] == 18.0
+    assert rows[0]["ask_depth_notional"] == 42.0
+    assert rows[0]["book_depth_notional"] == 80.0
+    assert rows[0]["fill_capacity_advisory_only"] is True
+    assert rows[0]["fill_capacity_not_for_runtime_policy"] is True
+    assert rows[0]["shadow_outcome_ev_diagnostics"] == {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "status": "observed_markout_proxy_available",
+        "observed_horizons": ["5m"],
+        "entry_cost_bps": 12.0,
+        "markout_bps_by_horizon": {"5m": 55.0},
+        "net_markout_after_entry_cost_bps_by_horizon": {"5m": 43.0},
+        "positive_after_entry_cost_by_horizon": {"5m": True},
+        "best_observed_horizon": "5m",
+        "best_net_markout_after_entry_cost_bps": 43.0,
+        "best_positive_after_entry_cost": True,
+    }
+    assert rows[0]["advisory_only"] is True
+    assert rows[0]["not_for_runtime_policy"] is True
+    assert rows[1]["condition_id"] == "cond-mom-sell"
+    assert rows[1]["source_type"] == "relaxed_paper_shadow_observation"
+    assert rows[1]["expected_value_input_diagnostics"]["probability_available"] is False
+    assert rows[1]["shadow_outcome_ev_diagnostics"]["status"] == "missing_observed_markout"
+    assert rows[1]["shadow_outcome_ev_diagnostics"]["not_for_runtime_policy"] is True
+
+
+def test_rejection_diagnostics_rolls_up_reasons_and_counterfactuals() -> None:
+    candidate_evidence = [
+        {
+            "candidate_key": "candidate-1",
+            "hypothesis_id": "h1",
+            "family": "orderbook_imbalance_reversion",
+            "decision": "reject",
+            "governance_decision": "reject",
+            "validation_decision": "reject",
+            "validation_reason": "score below monitor threshold; drift_throttle=0.35",
+            "governance_reasons": ["robustness_failed", "regime_halt"],
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+            "validation_overlay_reasons": ["forecast_shadow_mixed_penalty"],
+            "drift_reasons": ["edge_drift_high", "vol_drift_high"],
+            "live_reasons": ["not_promoted_for_live"],
+            "regime_state": "halt",
+            "base_validation_score": 0.86,
+            "semantic_penalty": 0.02,
+            "validation_score": 0.62,
+            "adjusted_validation_score": 0.217,
+            "forecast_probability_advisory": {"available": False, "source": "missing"},
+        },
+        {
+            "candidate_key": "candidate-2",
+            "hypothesis_id": "h2",
+            "family": "liquidity_vacuum_dislocation",
+            "decision": "reject",
+            "governance_decision": "reject",
+            "validation_decision": "monitor",
+            "validation_reason": "monitor_only capped to monitor; drift_throttle=0.35",
+            "governance_reasons": ["regime_halt"],
+            "promotion_block_reasons": [],
+            "validation_overlay_reasons": [],
+            "drift_reasons": ["vol_drift_high"],
+            "live_reasons": ["not_promoted_for_live"],
+            "regime_state": "halt",
+            "base_validation_score": 0.73,
+            "semantic_penalty": 0.0,
+            "validation_score": 0.54,
+            "adjusted_validation_score": 0.189,
+            "forecast_probability_advisory": {"available": False, "source": "missing"},
+        },
+    ]
+
+    summary = _build_rejection_diagnostics_summary(
+        candidate_evidence,
+        regime_reasons=("extreme_volatility", "extreme_spread", "shallow_depth"),
+        monitor_threshold=0.5,
+        promote_threshold=0.76,
+    )
+
+    assert summary["rejection_diagnostics_version"] == 1
+    assert summary["rejection_diagnostics_compare_only"] is True
+    assert summary["rejection_diagnostics_not_for_runtime_policy"] is True
+    assert summary["rejection_diagnostics_candidate_count"] == 2
+    assert summary["rejection_diagnostics_rejected_count"] == 2
+    assert summary["rejection_diagnostics_decision_counts"] == {"reject": 2}
+    assert summary["rejection_diagnostics_validation_decision_counts"] == {"monitor": 1, "reject": 1}
+    assert summary["rejection_diagnostics_governance_reason_counts"] == {
+        "regime_halt": 2,
+        "robustness_failed": 1,
+    }
+    assert summary["rejection_diagnostics_regime_state_counts"] == {"halt": 2}
+    assert summary["rejection_diagnostics_regime_hard_reason_counts"] == {
+        "extreme_spread": 2,
+        "extreme_volatility": 2,
+    }
+    assert summary["rejection_diagnostics_regime_soft_reason_counts"] == {"shallow_depth": 2}
+    assert summary["rejection_diagnostics_promotion_block_reason_counts"] == {
+        "forecast_global_shadow_not_accepted": 1,
+    }
+    assert summary["rejection_diagnostics_drift_reason_counts"] == {
+        "vol_drift_high": 2,
+        "edge_drift_high": 1,
+    }
+    assert summary["rejection_diagnostics_counterfactual_without_drift_monitor_count"] == 2
+    assert summary["rejection_diagnostics_counterfactual_without_drift_promote_count"] == 0
+    assert summary["rejection_diagnostics_counterfactual_without_regime_halt_monitor_count"] == 2
+    assert summary["rejection_diagnostics_monitor_before_governance_reject_count"] == 1
+    assert summary["rejection_diagnostics_score_positive_forecast_blocked_count"] == 1
+    assert summary["rejection_diagnostics_missing_forecast_probability_count"] == 2
+    assert summary["rejection_diagnostics_top_family_reason_counts"][:3] == [
+        {
+            "family": "orderbook_imbalance_reversion",
+            "reason": "regime_halt",
+            "source": "governance_reasons",
+            "count": 1,
+        },
+        {
+            "family": "liquidity_vacuum_dislocation",
+            "reason": "regime_halt",
+            "source": "governance_reasons",
+            "count": 1,
+        },
+        {
+            "family": "orderbook_imbalance_reversion",
+            "reason": "forecast_global_shadow_not_accepted",
+            "source": "promotion_block_reasons",
+            "count": 1,
+        },
+    ]
+
+
+def _decision_entry_for_relaxed_paper(
+    *,
+    hypothesis_id: str,
+    family: str,
+    market_id: str,
+    token_id: str,
+    trade_side: str = "buy",
+    decision: str = "reject",
+    reference_price: float = 0.52,
+    best_bid: float = 0.51,
+    best_ask: float = 0.53,
+) -> DecisionJournalEntry:
+    return DecisionJournalEntry(
+        cycle_id=77,
+        hypothesis_id=hypothesis_id,
+        market_id=market_id,
+        decision=decision,
+        decision_reason="forecast/live gated",
+        validation_score=0.55,
+        adjusted_score=0.35,
+        regime_state="halt",
+        live_allowed=False,
+        live_reason="not_promoted_for_live,kill_switch_enabled",
+        family=family,
+        token_id=token_id,
+        trade_side=trade_side,
+        reference_price=reference_price,
+        best_bid=best_bid,
+        best_ask=best_ask,
+        decision_ts=1_800_000_000.0,
+    )
+
+
+def test_relaxed_paper_discovery_logs_live_blocked_score_candidates_for_learning() -> None:
+    candidate_key = _candidate_evidence_key(
+        family="spread_dislocation_mean_reversion",
+        market_id="m-relaxed",
+        token_id="tok-relaxed",
+        trade_side="buy",
+        hypothesis_id="h-relaxed",
+    )
+    journal_entries = [
+        _decision_entry_for_relaxed_paper(
+            hypothesis_id="h-relaxed",
+            family="spread_dislocation_mean_reversion",
+            market_id="m-relaxed",
+            token_id="tok-relaxed",
+            decision="reject",
+        )
+    ]
+    candidate_evidence = [
+        {
+            "candidate_key": candidate_key,
+            "hypothesis_id": "h-relaxed",
+            "family": "spread_dislocation_mean_reversion",
+            "base_validation_score": 0.83,
+            "semantic_penalty": 0.02,
+            "validation_score": 0.31,
+            "adjusted_validation_score": 0.19,
+            "decision": "reject",
+            "regime_state": "halt",
+            "promotion_block_reasons": [
+                "forecast_global_shadow_not_accepted",
+                "regime_halt",
+                "robustness_failed",
+            ],
+            "validation_overlay_reasons": ["semantic_risk_penalty"],
+            "governance_reasons": [],
+            "live_allowed": False,
+            "live_reasons": ["not_promoted_for_live", "kill_switch_enabled"],
+        }
+    ]
+
+    summary = _build_relaxed_paper_discovery_summary(
+        candidate_evidence,
+        journal_entries,
+        enabled=True,
+        score_threshold=0.60,
+        max_observations=10,
+    )
+
+    assert summary["relaxed_paper_discovery_enabled"] is True
+    assert summary["relaxed_paper_discovery_paper_only"] is True
+    assert summary["relaxed_paper_discovery_not_for_live"] is True
+    assert summary["relaxed_paper_discovery_score_threshold_candidate_count"] == 1
+    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 1
+    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 1
+    assert summary["relaxed_paper_discovery_blocked_by_live_gate_count"] == 1
+    assert summary["relaxed_paper_discovery_blocked_by_live_gate_reason_counts"] == {
+        "forecast_global_shadow_not_accepted": 1,
+        "kill_switch_enabled": 1,
+        "not_promoted_for_live": 1,
+        "regime_halt": 1,
+        "robustness_failed": 1,
+        "semantic_risk_penalty": 1,
+    }
+    assert summary["relaxed_paper_discovery_incremental_candidate_keys"] == [candidate_key]
+    assert summary["relaxed_paper_discovery_top_candidates"] == [
+        {
+            "candidate_key": candidate_key,
+            "hypothesis_id": "h-relaxed",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-relaxed",
+            "token_id": "tok-relaxed",
+            "trade_side": "buy",
+            "strict_policy_decision": "reject",
+            "relaxed_paper_discovery_tier": "score_only_even_if_live_blocked",
+            "paper_only": True,
+            "not_for_live": True,
+            "blocked_by_live_gates": True,
+            "blocked_by_live_gate_reasons": [
+                "forecast_global_shadow_not_accepted",
+                "kill_switch_enabled",
+                "not_promoted_for_live",
+                "regime_halt",
+                "robustness_failed",
+                "semantic_risk_penalty",
+            ],
+            "relaxed_validation_score": 0.81,
+            "base_validation_score": 0.83,
+            "semantic_penalty": 0.02,
+            "validation_score": 0.31,
+            "adjusted_validation_score": 0.19,
+            "reference_price": 0.52,
+            "executable_price": 0.53,
+            "promotion_block_reasons": [
+                "forecast_global_shadow_not_accepted",
+                "regime_halt",
+                "robustness_failed",
+            ],
+            "validation_overlay_reasons": ["semantic_risk_penalty"],
+            "governance_reasons": [],
+            "live_reasons": ["kill_switch_enabled", "not_promoted_for_live"],
+        }
+    ]
+
+
+def test_relaxed_paper_shadow_observations_are_tagged_not_for_live() -> None:
+    journal_entry = _decision_entry_for_relaxed_paper(
+        hypothesis_id="h-relaxed",
+        family="spread_dislocation_mean_reversion",
+        market_id="m-relaxed",
+        token_id="tok-relaxed",
+        decision="reject",
+        reference_price=0.52,
+        best_ask=0.53,
+    )
+    candidate_key = _candidate_evidence_key(
+        family="spread_dislocation_mean_reversion",
+        market_id="m-relaxed",
+        token_id="tok-relaxed",
+        trade_side="buy",
+        hypothesis_id="h-relaxed",
+    )
+
+    observations = _build_relaxed_paper_shadow_observations(
+        [candidate_key],
+        [journal_entry],
+        default_requested_notional=1.0,
+    )
+
+    assert len(observations) == 1
+    observation = observations[0]
+    assert observation.observation_status == "observed"
+    assert observation.case_id.startswith("relaxed-paper-v1|")
+    assert observation.candidate_key.startswith("relaxed-paper-v1|")
+    assert observation.candidate_key.endswith(candidate_key)
+    assert observation.event_type == "relaxed_paper_discovery_selected"
+    assert observation.entry_price == 0.53
+
+
+def test_relaxed_paper_discovery_is_disabled_by_default() -> None:
+    summary = _build_relaxed_paper_discovery_summary(
+        [],
+        [],
+        enabled=False,
+        score_threshold=0.60,
+        max_observations=10,
+    )
+
+    assert summary["relaxed_paper_discovery_enabled"] is False
+    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 0
+    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 0
 
 
 def test_forecast_gate_relaxation_summary_is_compare_only_and_counts_relaxed_ladders() -> None:
@@ -813,6 +1340,13 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert payload["candidate_evidence_count"] == payload["decision_traces"] == 1
     assert payload["candidate_evidence_truncated"] is False
     assert len(payload["candidate_evidence"]) == 1
+    assert payload["rejection_diagnostics_version"] == 1
+    assert payload["rejection_diagnostics_compare_only"] is True
+    assert payload["rejection_diagnostics_not_for_runtime_policy"] is True
+    assert payload["rejection_diagnostics_candidate_count"] == payload["candidate_evidence_count"]
+    assert payload["rejection_diagnostics_rejected_count"] == payload["rejected"]
+    assert isinstance(payload["rejection_diagnostics_governance_reason_counts"], dict)
+    assert isinstance(payload["rejection_diagnostics_top_family_reason_counts"], list)
     candidate = payload["candidate_evidence"][0]
     assert candidate["hypothesis_id"] == "spread-mr:m-safe"
     assert candidate["candidate_key_stable"] is True
@@ -836,6 +1370,123 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert journal_rows[0].late_resolution_source_exposure is True
 
 
+def test_run_single_cycle_uses_bounded_decision_journal_history(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "spread-mr:m-safe",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-safe",
+                "rule": [],
+            }
+        ]
+
+    calls: list[tuple[int | None, int | None]] = []
+    original_list_decision_journal = JsonlStorage.list_decision_journal
+
+    def _guarded_list_decision_journal(
+        self,
+        cycle_id: int | None = None,
+        *,
+        max_rows: int | None = None,
+    ):
+        calls.append((cycle_id, max_rows))
+        if cycle_id is None and max_rows is None:
+            raise AssertionError("run_single_cycle must not materialize the full decision journal")
+        return original_list_decision_journal(self, cycle_id=cycle_id, max_rows=max_rows)
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr(JsonlStorage, "list_decision_journal", _guarded_list_decision_journal)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=43,
+        enable_live=False,
+        kill_switch=True,
+        decision_journal_history_limit=3,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["cycle_id"] == 43
+    assert (None, 3) in calls
+    assert any(cycle_id == 43 for cycle_id, _ in calls)
+
+
+def test_run_single_cycle_relaxed_paper_discovery_persists_live_blocked_rejects(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "h-relaxed",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-relaxed",
+                "token_id": "tok-relaxed",
+                "trade_side": "buy",
+                "reference_price": 0.52,
+                "best_bid": 0.51,
+                "best_ask": 0.53,
+                "mid_price": 0.52,
+                "signal_strength": 1.0,
+                "semantic_risk_score": 0.8,
+                "semantic_risk_level": "high",
+                "semantic_risk_flags": ["rule_ambiguity"],
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=44,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        promote_threshold=0.99,
+        monitor_threshold=0.99,
+        relaxed_paper_discovery_enabled=True,
+        relaxed_paper_discovery_score_threshold=0.60,
+        relaxed_paper_discovery_max_observations=5,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["relaxed_paper_discovery_enabled"] is True
+    assert summary["relaxed_paper_discovery_paper_only"] is True
+    assert summary["relaxed_paper_discovery_not_for_live"] is True
+    assert summary["relaxed_paper_discovery_score_threshold_candidate_count"] == 1
+    assert summary["relaxed_paper_discovery_selected_candidate_count"] == 1
+    assert summary["relaxed_paper_discovery_incremental_observation_count"] == 1
+    assert summary["relaxed_paper_shadow_pnl_observation_count"] == 1
+    assert summary["relaxed_paper_shadow_pnl_trade_candidate_count"] == 1
+    assert summary["shadow_pnl_observation_count"] == 0
+    assert summary["live_submit_attempts_in_cycle"] == 0
+    assert summary["executions_submitted"] == 0
+
+    stored = JsonlStorage(root_dir=config.storage_dir).list_shadow_trade_observations(cycle_id=44)
+    assert len(stored) == 1
+    assert stored[0].candidate_key.startswith("relaxed-paper-v1|")
+    assert stored[0].event_type == "relaxed_paper_discovery_selected"
+    assert stored[0].entry_price == 0.53
+
+    artifact_payload = json.loads((config.artifacts_dir / "cycle-44.json").read_text(encoding="utf-8"))
+    assert artifact_payload["relaxed_paper_discovery_selected_candidate_count"] == 1
+    assert artifact_payload["relaxed_paper_shadow_pnl_observation_count"] == 1
+    assert artifact_payload["monetization_scorecard_version"] == 1
+    assert artifact_payload["monetization_advisory_only"] is True
+    assert artifact_payload["monetization_not_for_runtime_policy"] is True
+    assert artifact_payload["monetization_shadow_observation_count"] == 1
+    assert artifact_payload["monetization_segment_count"] == 1
+    assert artifact_payload["monetization_candidate_live_canary_segments"] == []
+    assert artifact_payload["monetization_candidate_segments"][0]["segment_id"] == "family:spread_dislocation_mean_reversion"
+    assert artifact_payload["monetization_candidate_segments"][0]["profitability_label"] == "insufficient_evidence"
+
+
+
 def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         self.last_scan_report = ScanReport(
@@ -852,6 +1503,15 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
             discovery_usable_bundle_shortfall=3,
             discovery_budget_exhausted=True,
             discovery_exhaustion_reason_counts={"candidate_budget_exhausted": 1},
+            collection_mode="full",
+            endpoint_call_counts={
+                "get_book": 4,
+                "get_clob_market_info": 2,
+                "get_midpoint": 4,
+                "get_price": 4,
+                "get_spread": 4,
+                "get_trades": 2,
+            },
             scan_family_counts={"spread_dislocation_mean_reversion": 2},
             scan_source_counts={"primary": 1, "event": 1},
         )
@@ -898,6 +1558,15 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert summary["discovery_usable_bundle_shortfall"] == 3
     assert summary["discovery_budget_exhausted"] is True
     assert summary["discovery_exhaustion_reason_counts"] == {"candidate_budget_exhausted": 1}
+    assert summary["collection_mode"] == "full"
+    assert summary["endpoint_call_counts"] == {
+        "get_book": 4,
+        "get_clob_market_info": 2,
+        "get_midpoint": 4,
+        "get_price": 4,
+        "get_spread": 4,
+        "get_trades": 2,
+    }
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
     assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
 
@@ -908,6 +1577,15 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert payload["discovery_candidate_budget"] == 15
     assert payload["discovery_budget_exhausted"] is True
     assert payload["discovery_exhaustion_reason_counts"] == {"candidate_budget_exhausted": 1}
+    assert payload["collection_mode"] == "full"
+    assert payload["endpoint_call_counts"] == {
+        "get_book": 4,
+        "get_clob_market_info": 2,
+        "get_midpoint": 4,
+        "get_price": 4,
+        "get_spread": 4,
+        "get_trades": 2,
+    }
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 
@@ -947,6 +1625,8 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
             discovery_gamma_events_pages_fetched=1,
             discovery_gamma_market_offsets=(0, 500),
             discovery_gamma_event_offsets=(0,),
+            collection_mode="book_only",
+            endpoint_call_counts={"get_book": 50},
         )
         return []
 
@@ -971,10 +1651,14 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
     assert summary["discovery_book_probe_budget"] == 25
     assert summary["discovery_book_probe_budget_exhausted"] is True
     assert summary["discovery_gamma_market_offsets"] == [0, 500]
+    assert summary["collection_mode"] == "book_only"
+    assert summary["endpoint_call_counts"] == {"get_book": 50}
     artifact_path = config.artifacts_dir / "cycle-44.json"
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["discovery_wide_mode_enabled"] is True
     assert payload["discovery_book_probe_budget"] == 25
+    assert payload["collection_mode"] == "book_only"
+    assert payload["endpoint_call_counts"] == {"get_book": 50}
 
 
 def test_run_single_cycle_keeps_legacy_scanner_signature_when_wide_controls_disabled(tmp_path, monkeypatch) -> None:
@@ -3810,6 +4494,10 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
         storage_dir=tmp_path / "storage",
         artifacts_dir=tmp_path / "artifacts",
         max_order_notional=2.5,
+        decision_journal_history_limit=77,
+        relaxed_paper_discovery_enabled=True,
+        relaxed_paper_discovery_score_threshold=0.72,
+        relaxed_paper_discovery_max_observations=11,
     )
     args = argparse.Namespace(
         storage_dir=None,
@@ -3827,6 +4515,10 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
     overridden = apply_cli_overrides(base, args)
 
     assert overridden.max_order_notional == 2.5
+    assert overridden.decision_journal_history_limit == 77
+    assert overridden.relaxed_paper_discovery_enabled is True
+    assert overridden.relaxed_paper_discovery_score_threshold == 0.72
+    assert overridden.relaxed_paper_discovery_max_observations == 11
 
 
 def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
@@ -4284,10 +4976,16 @@ def test_load_config_from_env_parses_semantic_shadow_enabled(monkeypatch, tmp_pa
     monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
     monkeypatch.setenv("AI_SCREENER_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
     monkeypatch.setenv("AI_SCREENER_SEMANTIC_SHADOW_ENABLED", "true")
+    monkeypatch.setenv("AI_SCREENER_RELAXED_PAPER_DISCOVERY_ENABLED", "true")
+    monkeypatch.setenv("AI_SCREENER_RELAXED_PAPER_DISCOVERY_SCORE_THRESHOLD", "0.73")
+    monkeypatch.setenv("AI_SCREENER_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS", "17")
 
     config = load_config_from_env()
 
     assert config.semantic_shadow_enabled is True
+    assert config.relaxed_paper_discovery_enabled is True
+    assert config.relaxed_paper_discovery_score_threshold == 0.73
+    assert config.relaxed_paper_discovery_max_observations == 17
 
 
 def test_load_config_from_env_parses_wide_discovery_controls(monkeypatch, tmp_path) -> None:
@@ -4296,12 +4994,14 @@ def test_load_config_from_env_parses_wide_discovery_controls(monkeypatch, tmp_pa
     monkeypatch.setenv("AI_SCREENER_MARKET_LIMIT", "300")
     monkeypatch.setenv("AI_SCREENER_DISCOVERY_LIMIT", "5000")
     monkeypatch.setenv("AI_SCREENER_BOOK_PROBE_LIMIT", "400")
+    monkeypatch.setenv("AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT", "1234")
 
     config = load_config_from_env()
 
     assert config.market_limit == 300
     assert config.discovery_limit == 5000
     assert config.book_probe_limit == 400
+    assert config.decision_journal_history_limit == 1234
 
 
 def test_load_config_from_env_parses_live_executor_credentials_and_caps(monkeypatch, tmp_path) -> None:
