@@ -112,6 +112,7 @@ def test_normal_ingest_reports_full_collection_endpoint_counts() -> None:
     assert any(url.startswith("https://clob.polymarket.com/clob-markets/c-full") for url in calls)
     assert any(url.startswith("https://clob.polymarket.com/midpoint") for url in calls)
     assert any(url.startswith("https://clob.polymarket.com/price") for url in calls)
+    assert all("side=BUY" in url for url in calls if url.startswith("https://clob.polymarket.com/price"))
     assert any(url.startswith("https://clob.polymarket.com/spread") for url in calls)
 
 

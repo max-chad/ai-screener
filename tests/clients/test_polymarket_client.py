@@ -221,6 +221,41 @@ def test_get_clob_market_info_prefers_documented_clob_markets_endpoint_and_v2_fi
     assert requested_urls == ["https://clob.polymarket.com/clob-markets/cond-docs"]
 
 
+def test_get_midpoint_prefers_documented_mid_price_and_keeps_legacy_mid_fallback() -> None:
+    requested_urls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_urls.append(url)
+        if "legacy-token" in url:
+            return {"mid": "0.43"}
+        return {"mid_price": "0.57", "mid": "0.11"}
+
+    client = PolymarketClient(requester=requester)
+
+    assert client.get_midpoint("docs-token") == pytest.approx(0.57)
+    assert client.get_midpoint("legacy-token") == pytest.approx(0.43)
+    assert all("/midpoint" in url for url in requested_urls)
+
+
+def test_get_price_normalizes_side_to_documented_clob_enum_and_rejects_unknown_side() -> None:
+    from urllib.parse import parse_qs, urlparse
+
+    requested_sides: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_sides.append(parse_qs(urlparse(url).query)["side"][0])
+        return {"price": "0.62"}
+
+    client = PolymarketClient(requester=requester)
+
+    assert client.get_price("tok-yes", side="buy") == pytest.approx(0.62)
+    assert client.get_price("tok-yes", side="SELL") == pytest.approx(0.62)
+    with pytest.raises(ValueError, match="Invalid CLOB side"):
+        client.get_price("tok-yes", side="hold")
+
+    assert requested_sides == ["BUY", "SELL"]
+
+
 def test_get_price_history_uses_token_asset_id_as_market_query_parameter() -> None:
     requested_urls: list[str] = []
 

@@ -516,7 +516,7 @@ class PolymarketIngestor:
             self._record_endpoint_call(endpoint_call_counts, "get_midpoint")
             midpoint = self._safe_call(lambda: self.client.get_midpoint(token_id), 0.0)
             self._record_endpoint_call(endpoint_call_counts, "get_price")
-            price = self._safe_call(lambda: self.client.get_price(token_id, side="buy"), 0.0)
+            price = self._safe_call(lambda: self.client.get_price(token_id, side="BUY"), 0.0)
             self._record_endpoint_call(endpoint_call_counts, "get_spread")
             spread = self._safe_call(lambda: self.client.get_spread(token_id), 0.0)
 

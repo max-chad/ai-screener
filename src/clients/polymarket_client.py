@@ -67,6 +67,27 @@ def _clean_cursor(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _clob_price_side(side: str) -> str:
+    normalized = str(side or "").strip().upper()
+    if normalized not in {"BUY", "SELL"}:
+        raise ValueError(f"Invalid CLOB side: {side!r}; expected BUY or SELL")
+    return normalized
+
+
+def _first_numeric(payload: Any, *keys: str) -> float:
+    if not isinstance(payload, dict):
+        return 0.0
+    for key in keys:
+        value = payload.get(key)
+        if value is None or value == "":
+            continue
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            continue
+    return 0.0
+
+
 def _extract_next_cursor(payload: Json) -> str:
     if not isinstance(payload, dict):
         return ""
@@ -391,11 +412,12 @@ class PolymarketClient:
 
     def get_midpoint(self, token_id: str) -> float:
         payload = self._request_json(f"{self.clob_base}/midpoint?{urlencode({'token_id': token_id})}")
-        return float((payload or {}).get("mid", 0.0))
+        return _first_numeric(payload, "mid_price", "mid")
 
-    def get_price(self, token_id: str, side: str = "buy") -> float:
-        payload = self._request_json(f"{self.clob_base}/price?{urlencode({'token_id': token_id, 'side': side})}")
-        return float((payload or {}).get("price", 0.0))
+    def get_price(self, token_id: str, side: str = "BUY") -> float:
+        clob_side = _clob_price_side(side)
+        payload = self._request_json(f"{self.clob_base}/price?{urlencode({'token_id': token_id, 'side': clob_side})}")
+        return _first_numeric(payload, "price")
 
     def get_spread(self, token_id: str) -> float:
         payload = self._request_json(f"{self.clob_base}/spread?{urlencode({'token_id': token_id})}")
