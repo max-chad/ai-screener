@@ -47,6 +47,10 @@ class ScanReport:
     discovery_gamma_keyset_duplicate_cursor_count: int = 0
     collection_mode: str = ""
     endpoint_call_counts: dict[str, int] = field(default_factory=dict)
+    endpoint_error_counts: dict[str, int] = field(default_factory=dict)
+    schema_miss_counts: dict[str, int] = field(default_factory=dict)
+    degraded: bool = False
+    degradation_reasons: tuple[str, ...] = field(default_factory=tuple)
     scan_family_counts: dict[str, int] = field(default_factory=dict)
     scan_source_counts: dict[str, int] = field(default_factory=dict)
     data_mode_blocked_count: int = 0
@@ -104,6 +108,17 @@ def _coerce_bool(raw: Any, default: bool = False) -> bool:
 
 def _coerce_text(raw: Any) -> str:
     return str(raw or "").strip()
+
+
+def _coerce_text_tuple(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    values: list[str] = []
+    for item in raw:
+        value = _coerce_text(item)
+        if value:
+            values.append(value)
+    return tuple(values)
 
 
 def _coerce_offsets(raw: Any) -> tuple[int, ...]:
@@ -309,6 +324,14 @@ class InefficiencyScanner:
             endpoint_call_counts=_coerce_count_mapping(
                 getattr(ingest_report, "endpoint_call_counts", {})
             ),
+            endpoint_error_counts=_coerce_count_mapping(
+                getattr(ingest_report, "endpoint_error_counts", {})
+            ),
+            schema_miss_counts=_coerce_count_mapping(
+                getattr(ingest_report, "schema_miss_counts", {})
+            ),
+            degraded=_coerce_bool(getattr(ingest_report, "degraded", False)),
+            degradation_reasons=_coerce_text_tuple(getattr(ingest_report, "degradation_reasons", ())),
             scan_family_counts=_count_by_field(rows, "family"),
             scan_source_counts=_source_counts(rows, {str(k): str(v) for k, v in source_by_market_id.items()}),
             data_mode_blocked_count=sum(data_mode_blocked_family_counts.values()),

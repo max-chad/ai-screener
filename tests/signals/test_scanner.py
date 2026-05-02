@@ -191,6 +191,35 @@ def test_scanner_passes_wide_discovery_controls_and_reports_budget_telemetry() -
     assert scanner.last_scan_report.endpoint_call_counts == {"get_book": 2}
 
 
+def test_scanner_propagates_ingest_degradation_telemetry() -> None:
+    ingest_report = IngestReport(
+        bundles=[],
+        discovery_markets_primary_count=2,
+        discovery_markets_event_count=0,
+        discovery_discovered_total=2,
+        discovery_usable_bundle_total=0,
+        discovery_drop_reason_counts={"no_usable_book": 2},
+        source_by_market_id={},
+        collection_mode="book_only",
+        endpoint_call_counts={"get_book": 2},
+        endpoint_error_counts={"get_book": 1},
+        schema_miss_counts={"get_book": 1},
+        degraded=True,
+        degradation_reasons=("endpoint_error:get_book", "schema_miss:get_book"),
+    )
+
+    scanner = InefficiencyScanner(ingestor=WideReportIngestor(report=ingest_report))
+    rows = scanner.scan(limit=2)
+
+    assert rows == []
+    assert scanner.last_scan_report is not None
+    assert scanner.last_scan_report.endpoint_error_counts == {"get_book": 1}
+    assert scanner.last_scan_report.schema_miss_counts == {"get_book": 1}
+    assert scanner.last_scan_report.degraded is True
+    assert scanner.last_scan_report.degradation_reasons == ("endpoint_error:get_book", "schema_miss:get_book")
+
+
+
 def test_scanner_blocks_trade_dependent_families_in_book_only_mode() -> None:
     bundles = [
         {

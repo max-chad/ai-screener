@@ -1514,6 +1514,10 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
                 "get_spread": 4,
                 "get_trades": 2,
             },
+            endpoint_error_counts={"get_book": 1},
+            schema_miss_counts={"get_clob_market_info": 1},
+            degraded=True,
+            degradation_reasons=("endpoint_error:get_book", "schema_miss:get_clob_market_info"),
             scan_family_counts={"spread_dislocation_mean_reversion": 2},
             scan_source_counts={"primary": 1, "event": 1},
         )
@@ -1569,6 +1573,10 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
         "get_spread": 4,
         "get_trades": 2,
     }
+    assert summary["endpoint_error_counts"] == {"get_book": 1}
+    assert summary["schema_miss_counts"] == {"get_clob_market_info": 1}
+    assert summary["degraded"] is True
+    assert summary["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
     assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
 
@@ -1588,6 +1596,10 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
         "get_spread": 4,
         "get_trades": 2,
     }
+    assert payload["endpoint_error_counts"] == {"get_book": 1}
+    assert payload["schema_miss_counts"] == {"get_clob_market_info": 1}
+    assert payload["degraded"] is True
+    assert payload["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 

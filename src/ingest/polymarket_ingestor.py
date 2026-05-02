@@ -73,6 +73,10 @@ class IngestReport:
     discovery_gamma_keyset_duplicate_cursor_count: int = 0
     collection_mode: str = ""
     endpoint_call_counts: dict[str, int] = field(default_factory=dict)
+    endpoint_error_counts: dict[str, int] = field(default_factory=dict)
+    schema_miss_counts: dict[str, int] = field(default_factory=dict)
+    degraded: bool = False
+    degradation_reasons: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(slots=True)
@@ -273,17 +277,36 @@ def _positive_count_mapping(raw: Counter[str] | dict[str, int] | None) -> dict[s
     return {key: counts[key] for key in sorted(counts)}
 
 
+def _positive_float(raw: Any) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0.0 else None
+
+
 @dataclass(slots=True)
 class PolymarketIngestor:
     client: PolymarketClient
 
-    def _safe_call(self, fn, default):
+    def _safe_call(
+        self,
+        fn,
+        default,
+        *,
+        endpoint: str = "",
+        endpoint_error_counts: Counter[str] | None = None,
+    ):
         try:
             return fn()
         except Exception:
+            if endpoint and endpoint_error_counts is not None:
+                endpoint_error_counts[endpoint] += 1
             return default
 
-    def _call_gamma_page(self, getter: Any, *, limit: int, offset: int) -> list[dict[str, Any]]:
+    def _call_gamma_page(self, getter: Any, *, limit: int, offset: int) -> Any:
         try:
             if offset > 0:
                 rows = getter(limit=limit, offset=offset)
@@ -293,9 +316,9 @@ class PolymarketIngestor:
             if offset > 0:
                 return []
             raise
-        return rows if isinstance(rows, list) else []
+        return rows
 
-    def _call_gamma_keyset_page(self, getter: Any, *, limit: int, cursor: str) -> tuple[list[dict[str, Any]], str]:
+    def _call_gamma_keyset_page(self, getter: Any, *, limit: int, cursor: str) -> Any:
         try:
             if cursor:
                 payload = getter(limit=limit, cursor=cursor)
@@ -304,9 +327,9 @@ class PolymarketIngestor:
         except TypeError:
             return [], ""
         if not isinstance(payload, tuple) or len(payload) != 2:
-            return [], ""
+            return payload
         rows, next_cursor = payload
-        return (rows if isinstance(rows, list) else []), str(next_cursor or "").strip()
+        return rows, str(next_cursor or "").strip()
 
     def _iter_gamma_pages(
         self,
@@ -314,6 +337,8 @@ class PolymarketIngestor:
         source: str,
         limit: int,
         state: _GammaPaginationState,
+        endpoint_error_counts: Counter[str] | None = None,
+        schema_miss_counts: Counter[str] | None = None,
     ):
         source_limit = _usable_target(limit)
         if source_limit <= 0:
@@ -336,11 +361,21 @@ class PolymarketIngestor:
                     break
                 if cursor:
                     seen_cursors.add(cursor)
-                page, next_cursor = self._safe_call(
+                endpoint = f"gamma_{source}_keyset"
+                payload = self._safe_call(
                     lambda: self._call_gamma_keyset_page(keyset_getter, limit=page_limit, cursor=cursor),
-                    ([], ""),
+                    None,
+                    endpoint=endpoint,
+                    endpoint_error_counts=endpoint_error_counts,
                 )
+                if not isinstance(payload, tuple) or len(payload) != 2:
+                    if payload is not None:
+                        self._record_schema_miss(schema_miss_counts, endpoint)
+                    page, next_cursor = [], ""
+                else:
+                    page, next_cursor = payload
                 if not isinstance(page, list):
+                    self._record_schema_miss(schema_miss_counts, endpoint)
                     page = []
                 offsets.append(fetched_budget)
                 bounded_page = page[:page_limit]
@@ -366,11 +401,16 @@ class PolymarketIngestor:
             page_limit = min(state.page_size, source_limit - fetched_budget)
             offset = fetched_budget
             offsets.append(offset)
+            endpoint = f"gamma_{source}"
             page = self._safe_call(
                 lambda: self._call_gamma_page(getter, limit=page_limit, offset=offset),
-                [],
+                None,
+                endpoint=endpoint,
+                endpoint_error_counts=endpoint_error_counts,
             )
             if not isinstance(page, list):
+                if page is not None:
+                    self._record_schema_miss(schema_miss_counts, endpoint)
                 page = []
             bounded_page = page[:page_limit]
             yield bounded_page
@@ -443,6 +483,10 @@ class PolymarketIngestor:
         if endpoint_call_counts is not None:
             endpoint_call_counts[endpoint] += 1
 
+    def _record_schema_miss(self, schema_miss_counts: Counter[str] | None, endpoint: str) -> None:
+        if schema_miss_counts is not None:
+            schema_miss_counts[endpoint] += 1
+
     def _market_bundle_from_token_data(
         self,
         *,
@@ -484,6 +528,8 @@ class PolymarketIngestor:
         market: dict[str, Any],
         *,
         endpoint_call_counts: Counter[str] | None = None,
+        endpoint_error_counts: Counter[str] | None = None,
+        schema_miss_counts: Counter[str] | None = None,
     ) -> dict[str, Any]:
         raw_tokens = market.get("clob_token_ids", [])
         tokens: list[str] = []
@@ -496,34 +542,82 @@ class PolymarketIngestor:
         trades = []
         if condition_id:
             self._record_endpoint_call(endpoint_call_counts, "get_trades")
-            trades = self._safe_call(lambda: self.client.get_trades(condition_id, limit=50), [])
+            trades = self._safe_call(
+                lambda: self.client.get_trades(condition_id, limit=50),
+                [],
+                endpoint="get_trades",
+                endpoint_error_counts=endpoint_error_counts,
+            )
         market_info = {}
         if condition_id:
             self._record_endpoint_call(endpoint_call_counts, "get_clob_market_info")
-            market_info = self._safe_call(lambda: self.client.get_clob_market_info(condition_id), {})
+            market_info = self._safe_call(
+                lambda: self.client.get_clob_market_info(condition_id),
+                {},
+                endpoint="get_clob_market_info",
+                endpoint_error_counts=endpoint_error_counts,
+            )
         if not isinstance(market_info, dict):
+            self._record_schema_miss(schema_miss_counts, "get_clob_market_info")
             market_info = {}
 
         token_data: dict[str, dict[str, Any]] = {}
         for token_id in tokens:
             self._record_endpoint_call(endpoint_call_counts, "get_book")
-            book = self._safe_call(lambda: self.client.get_book(token_id), None)
+            book = self._safe_call(
+                lambda: self.client.get_book(token_id),
+                None,
+                endpoint="get_book",
+                endpoint_error_counts=endpoint_error_counts,
+            )
             if not isinstance(book, dict):
+                if book is not None:
+                    self._record_schema_miss(schema_miss_counts, "get_book")
                 continue
 
             self._record_endpoint_call(endpoint_call_counts, "get_midpoint")
-            midpoint = self._safe_call(lambda: self.client.get_midpoint(token_id), 0.0)
+            midpoint_raw = self._safe_call(
+                lambda: self.client.get_midpoint(token_id),
+                None,
+                endpoint="get_midpoint",
+                endpoint_error_counts=endpoint_error_counts,
+            )
+            midpoint = _positive_float(midpoint_raw)
+            if midpoint is None:
+                if midpoint_raw is not None:
+                    self._record_schema_miss(schema_miss_counts, "get_midpoint")
+                continue
             self._record_endpoint_call(endpoint_call_counts, "get_price")
-            price = self._safe_call(lambda: self.client.get_price(token_id, side="BUY"), 0.0)
+            price_raw = self._safe_call(
+                lambda: self.client.get_price(token_id, side="BUY"),
+                None,
+                endpoint="get_price",
+                endpoint_error_counts=endpoint_error_counts,
+            )
+            price = _positive_float(price_raw)
+            if price is None:
+                if price_raw is not None:
+                    self._record_schema_miss(schema_miss_counts, "get_price")
+                continue
             self._record_endpoint_call(endpoint_call_counts, "get_spread")
-            spread = self._safe_call(lambda: self.client.get_spread(token_id), 0.0)
+            spread_raw = self._safe_call(
+                lambda: self.client.get_spread(token_id),
+                None,
+                endpoint="get_spread",
+                endpoint_error_counts=endpoint_error_counts,
+            )
+            spread = _positive_float(spread_raw)
+            if spread is None:
+                if spread_raw is not None:
+                    self._record_schema_miss(schema_miss_counts, "get_spread")
+                continue
 
             token_data[token_id] = {
                 "book": book,
                 "market_info": market_info,
-                "midpoint": float(midpoint),
-                "price": float(price),
-                "spread": float(spread),
+                "midpoint": midpoint,
+                "price": price,
+                "spread": spread,
                 "trades": trades if isinstance(trades, list) else [],
             }
 
@@ -539,6 +633,8 @@ class PolymarketIngestor:
         market: dict[str, Any],
         *,
         endpoint_call_counts: Counter[str] | None = None,
+        endpoint_error_counts: Counter[str] | None = None,
+        schema_miss_counts: Counter[str] | None = None,
     ) -> dict[str, Any]:
         raw_tokens = market.get("clob_token_ids", [])
         tokens: list[str] = []
@@ -550,8 +646,15 @@ class PolymarketIngestor:
         token_data: dict[str, dict[str, Any]] = {}
         for token_id in tokens:
             self._record_endpoint_call(endpoint_call_counts, "get_book")
-            book = self._safe_call(lambda: self.client.get_book(token_id), None)
+            book = self._safe_call(
+                lambda: self.client.get_book(token_id),
+                None,
+                endpoint="get_book",
+                endpoint_error_counts=endpoint_error_counts,
+            )
             if not isinstance(book, dict):
+                if book is not None:
+                    self._record_schema_miss(schema_miss_counts, "get_book")
                 continue
             midpoint, price, spread = _derive_book_prices(book)
             if midpoint <= 0.0 or price <= 0.0:
@@ -586,6 +689,8 @@ class PolymarketIngestor:
         *,
         wide_mode: bool,
         endpoint_call_counts: Counter[str],
+        endpoint_error_counts: Counter[str],
+        schema_miss_counts: Counter[str],
     ) -> dict[str, Any]:
         if type(self).collect_market_bundle is not PolymarketIngestor.collect_market_bundle:
             return self.collect_market_bundle(market)
@@ -593,10 +698,14 @@ class PolymarketIngestor:
             return self._collect_market_bundle_book_only(
                 market,
                 endpoint_call_counts=endpoint_call_counts,
+                endpoint_error_counts=endpoint_error_counts,
+                schema_miss_counts=schema_miss_counts,
             )
         return self._collect_market_bundle_full(
             market,
             endpoint_call_counts=endpoint_call_counts,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         )
 
     def ingest(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -626,6 +735,8 @@ class PolymarketIngestor:
         candidate_budget = source_budget * 2
         gamma_pagination = _new_gamma_pagination_state(source_budget, client=self.client)
         endpoint_call_counts: Counter[str] = Counter()
+        endpoint_error_counts: Counter[str] = Counter()
+        schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=False)
         if target <= 0:
             return IngestReport(
@@ -687,6 +798,8 @@ class PolymarketIngestor:
                     market,
                     wide_mode=False,
                     endpoint_call_counts=endpoint_call_counts,
+                    endpoint_error_counts=endpoint_error_counts,
+                    schema_miss_counts=schema_miss_counts,
                 )
             except Exception:
                 drop_reason_counts["bundle_collection_error"] += 1
@@ -702,6 +815,8 @@ class PolymarketIngestor:
             source="markets",
             limit=source_budget,
             state=gamma_pagination,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         ):
             for market in market_page:
                 if not consider_market(market, "primary"):
@@ -718,6 +833,8 @@ class PolymarketIngestor:
                 source="events",
                 limit=source_budget,
                 state=gamma_pagination,
+                endpoint_error_counts=endpoint_error_counts,
+                schema_miss_counts=schema_miss_counts,
             ):
                 for event in event_page:
                     event_markets = event.get("markets", []) if isinstance(event.get("markets"), list) else []
@@ -750,6 +867,8 @@ class PolymarketIngestor:
             gamma_telemetry=_gamma_telemetry_from_state(gamma_pagination),
             collection_mode=collection_mode,
             endpoint_call_counts=endpoint_call_counts,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         )
 
     def _ingest_wide_target(
@@ -766,6 +885,8 @@ class PolymarketIngestor:
         book_probe_budget = _usable_target(book_probe_limit if book_probe_limit is not None else target)
         gamma_pagination = _new_gamma_pagination_state(discovery_budget, client=self.client)
         endpoint_call_counts: Counter[str] = Counter()
+        endpoint_error_counts: Counter[str] = Counter()
+        schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=True)
         if target <= 0:
             return IngestReport(
@@ -820,6 +941,8 @@ class PolymarketIngestor:
             source="markets",
             limit=discovery_budget,
             state=gamma_pagination,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         ):
             for market in market_page:
                 if not record_market(market, "primary"):
@@ -836,6 +959,8 @@ class PolymarketIngestor:
                 source="events",
                 limit=discovery_budget,
                 state=gamma_pagination,
+                endpoint_error_counts=endpoint_error_counts,
+                schema_miss_counts=schema_miss_counts,
             ):
                 for event in event_page:
                     event_markets = event.get("markets", []) if isinstance(event.get("markets"), list) else []
@@ -870,6 +995,8 @@ class PolymarketIngestor:
                     market,
                     wide_mode=True,
                     endpoint_call_counts=endpoint_call_counts,
+                    endpoint_error_counts=endpoint_error_counts,
+                    schema_miss_counts=schema_miss_counts,
                 )
             except Exception:
                 drop_reason_counts["bundle_collection_error"] += 1
@@ -905,6 +1032,8 @@ class PolymarketIngestor:
             book_probe_budget_exhausted=book_probe_budget_exhausted,
             collection_mode=collection_mode,
             endpoint_call_counts=endpoint_call_counts,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         )
 
     def _collect_ingest_report_from_discovery(
@@ -917,6 +1046,8 @@ class PolymarketIngestor:
         bundles: list[dict[str, Any]] = []
         drop_reason_counts: Counter[str] = Counter()
         endpoint_call_counts: Counter[str] = Counter()
+        endpoint_error_counts: Counter[str] = Counter()
+        schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=False)
         book_probe_attempts = 0
         candidate_rows_seen = 0
@@ -933,6 +1064,8 @@ class PolymarketIngestor:
                     market,
                     wide_mode=False,
                     endpoint_call_counts=endpoint_call_counts,
+                    endpoint_error_counts=endpoint_error_counts,
+                    schema_miss_counts=schema_miss_counts,
                 )
             except Exception:
                 drop_reason_counts["bundle_collection_error"] += 1
@@ -957,6 +1090,8 @@ class PolymarketIngestor:
             gamma_telemetry=_gamma_telemetry_from_report(discovery),
             collection_mode=collection_mode,
             endpoint_call_counts=endpoint_call_counts,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         )
 
     def _finalize_ingest_report(
@@ -981,6 +1116,8 @@ class PolymarketIngestor:
         book_probe_budget_exhausted: bool = False,
         collection_mode: str = "",
         endpoint_call_counts: Counter[str] | dict[str, int] | None = None,
+        endpoint_error_counts: Counter[str] | dict[str, int] | None = None,
+        schema_miss_counts: Counter[str] | dict[str, int] | None = None,
     ) -> IngestReport:
         shortfall = max(0, target - len(bundles))
         budget_exhausted = bool(shortfall and candidate_budget > 0 and candidate_rows_seen >= candidate_budget)
@@ -994,6 +1131,12 @@ class PolymarketIngestor:
                 exhaustion_reason_counts["event_candidates_exhausted"] += 1
             else:
                 exhaustion_reason_counts["primary_candidates_exhausted"] += 1
+        endpoint_errors = _positive_count_mapping(endpoint_error_counts)
+        schema_misses = _positive_count_mapping(schema_miss_counts)
+        degradation_reasons = tuple(
+            [f"endpoint_error:{endpoint}" for endpoint in sorted(endpoint_errors)]
+            + [f"schema_miss:{endpoint}" for endpoint in sorted(schema_misses)]
+        )
         return IngestReport(
             bundles=bundles,
             discovery_markets_primary_count=primary_count,
@@ -1020,6 +1163,10 @@ class PolymarketIngestor:
             },
             collection_mode=str(collection_mode or "").strip(),
             endpoint_call_counts=_positive_count_mapping(endpoint_call_counts),
+            endpoint_error_counts=endpoint_errors,
+            schema_miss_counts=schema_misses,
+            degraded=bool(degradation_reasons),
+            degradation_reasons=degradation_reasons,
             **(gamma_telemetry or {}),
         )
 

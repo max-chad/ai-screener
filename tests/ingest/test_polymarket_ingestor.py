@@ -132,6 +132,79 @@ def test_normal_ingest_reports_full_collection_endpoint_counts() -> None:
     assert any(url.startswith("https://clob.polymarket.com/spread") for url in calls)
 
 
+def test_full_ingest_reports_degraded_quote_failures_without_zero_default_tokens() -> None:
+    def requester(url: str, _timeout: float):
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-full-degraded",
+                    "conditionId": "c-full-degraded",
+                    "clobTokenIds": '["tok-bad-mid", "tok-bad-price", "tok-good"]',
+                    "volume": "10",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-full-degraded"):
+            return {"condition_id": "c-full-degraded", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/book"):
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}]}
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            if "tok-bad-mid" in url:
+                return {}
+            return {"mid_price": "0.42"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            if "tok-bad-price" in url:
+                raise TimeoutError("price timed out")
+            return {"price": "0.44"}
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.04"}
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert report.collection_mode == "full"
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-full-degraded"]
+    assert set(report.bundles[0]["token_data"]) == {"tok-good"}
+    assert report.endpoint_error_counts == {"get_price": 1}
+    assert report.schema_miss_counts == {"get_midpoint": 1}
+    assert report.degraded is True
+    assert report.degradation_reasons == ("endpoint_error:get_price", "schema_miss:get_midpoint")
+
+
+def test_ingest_reports_gamma_discovery_transport_errors_as_degraded_telemetry() -> None:
+    class _GammaErrorClient(_DiscoveryClient):
+        def get_markets(self, limit: int = 50, offset: int = 0) -> list[dict]:
+            raise TimeoutError("gamma markets down")
+
+    report = PolymarketIngestor(client=_GammaErrorClient(markets=[], events=[])).ingest_with_report(limit=1)  # type: ignore[arg-type]
+
+    assert report.bundles == []
+    assert report.endpoint_error_counts == {"gamma_markets": 1}
+    assert report.degraded is True
+    assert report.degradation_reasons == ("endpoint_error:gamma_markets",)
+
+
+def test_ingest_reports_gamma_discovery_schema_misses_as_degraded_telemetry() -> None:
+    class _GammaSchemaClient(_DiscoveryClient):
+        def get_markets(self, limit: int = 50, offset: int = 0):
+            return {"markets": []}
+
+        def get_events(self, limit: int = 50, offset: int = 0):
+            return {"events": []}
+
+    report = PolymarketIngestor(client=_GammaSchemaClient(markets=[], events=[])).ingest_with_report(limit=1)  # type: ignore[arg-type]
+
+    assert report.bundles == []
+    assert report.schema_miss_counts == {"gamma_events": 1, "gamma_markets": 1}
+    assert report.degraded is True
+    assert report.degradation_reasons == ("schema_miss:gamma_events", "schema_miss:gamma_markets")
+
+
 def test_wide_base_ingest_uses_book_only_collection_and_reports_endpoint_counts() -> None:
     calls: list[str] = []
 
@@ -185,6 +258,40 @@ def test_wide_base_ingest_uses_book_only_collection_and_reports_endpoint_counts(
     assert not any(url.startswith("https://clob.polymarket.com/midpoint") for url in calls)
     assert not any(url.startswith("https://clob.polymarket.com/price") for url in calls)
     assert not any(url.startswith("https://clob.polymarket.com/spread") for url in calls)
+
+
+def test_wide_base_ingest_reports_api_errors_and_schema_misses_as_degraded_telemetry() -> None:
+    class _TelemetryClient(_DiscoveryClient):
+        def __init__(self) -> None:
+            super().__init__(
+                markets=[
+                    _market("m-timeout", "tok-timeout", volume=30),
+                    _market("m-schema", "tok-schema", volume=20),
+                    _market("m-good", "tok-good", volume=10),
+                ],
+                events=[],
+            )
+
+        def get_book(self, token_id: str):
+            if token_id == "tok-timeout":
+                raise TimeoutError("book timed out")
+            if token_id == "tok-schema":
+                return []
+            return {"bids": [{"price": "0.60", "size": "5"}], "asks": [{"price": "0.62", "size": "5"}]}
+
+    ingestor = PolymarketIngestor(client=_TelemetryClient())  # type: ignore[arg-type]
+
+    report = ingestor.ingest_with_report(limit=1, discovery_limit=3, book_probe_limit=3)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-good"]
+    assert report.collection_mode == "book_only"
+    assert report.endpoint_call_counts == {"get_book": 3}
+    assert report.endpoint_error_counts == {"get_book": 1}
+    assert report.schema_miss_counts == {"get_book": 1}
+    assert report.degraded is True
+    assert report.degradation_reasons == ("endpoint_error:get_book", "schema_miss:get_book")
+    assert report.discovery_drop_reason_counts == {"no_usable_book": 2}
+
 
 
 def test_wide_base_ingest_skips_one_sided_books_instead_of_zero_spread_quotes() -> None:

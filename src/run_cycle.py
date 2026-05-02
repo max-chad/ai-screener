@@ -538,6 +538,17 @@ def _coerce_offset_list(raw: Any) -> list[int]:
     return offsets
 
 
+def _coerce_text_list(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    values: list[str] = []
+    for item in raw:
+        value = str(item or "").strip()
+        if value:
+            values.append(value)
+    return values
+
+
 
 def _mean_rounded(values: list[float]) -> float:
     if not values:
@@ -2217,6 +2228,10 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
             getattr(scan_report, "data_mode_blocked_reason_counts", {})
         ),
         "endpoint_call_counts": _coerce_count_mapping(getattr(scan_report, "endpoint_call_counts", {})),
+        "endpoint_error_counts": _coerce_count_mapping(getattr(scan_report, "endpoint_error_counts", {})),
+        "schema_miss_counts": _coerce_count_mapping(getattr(scan_report, "schema_miss_counts", {})),
+        "degraded": _safe_bool(getattr(scan_report, "degraded", False)),
+        "degradation_reasons": _coerce_text_list(getattr(scan_report, "degradation_reasons", ())),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
     }
