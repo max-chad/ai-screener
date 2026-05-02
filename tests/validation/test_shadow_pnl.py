@@ -90,6 +90,59 @@ def test_valid_promoted_candidate_input_creates_observed_shadow_trade() -> None:
     assert observation.blocked_reasons == ()
 
 
+def test_buy_shadow_entry_uses_executable_ask_fees_slippage_and_capacity() -> None:
+    observation = build_shadow_trade_observation(
+        _input(
+            reference_price=0.42,
+            trade_side="buy",
+            requested_notional=5.0,
+            best_bid=0.41,
+            best_ask=0.43,
+            spread_bps=80.0,
+            ask_depth_notional=2.0,
+            fees_bps=20.0,
+            slippage_bps=5.0,
+            structural_pair_executable_edge_bps=120.0,
+        )
+    )
+
+    assert observation.observation_status == "observed"
+    assert observation.entry_price == pytest.approx(0.43)
+    assert observation.simulated_fill_price == pytest.approx(0.43)
+    assert observation.executable_notional == pytest.approx(2.0)
+    assert observation.fee_notional == pytest.approx(2.0 * 20.0 / 10_000.0)
+    assert observation.spread_slippage_bps == pytest.approx(85.0)
+    assert observation.executable_edge_bps == pytest.approx(120.0)
+    assert observation.net_entry_edge_bps == pytest.approx(15.0)
+    assert observation.blocked_reasons == ("partial_fill",)
+
+
+def test_sell_shadow_entry_uses_executable_bid_and_bid_depth() -> None:
+    observation = build_shadow_trade_observation(
+        _input(
+            reference_price=0.42,
+            trade_side="sell",
+            requested_notional=5.0,
+            best_bid=0.40,
+            best_ask=0.44,
+            spread_bps=95.0,
+            bid_depth_notional=3.0,
+            fees_bps=12.0,
+            slippage_bps=8.0,
+            structural_pair_executable_edge_bps=150.0,
+        )
+    )
+
+    assert observation.observation_status == "observed"
+    assert observation.entry_price == pytest.approx(0.40)
+    assert observation.simulated_fill_price == pytest.approx(0.40)
+    assert observation.executable_notional == pytest.approx(3.0)
+    assert observation.fee_notional == pytest.approx(3.0 * 12.0 / 10_000.0)
+    assert observation.spread_slippage_bps == pytest.approx(103.0)
+    assert observation.net_entry_edge_bps == pytest.approx(35.0)
+    assert observation.blocked_reasons == ("partial_fill",)
+
+
 def test_journal_context_probability_and_book_fields_propagate_to_shadow_observation() -> None:
     entry = replace(
         _entry(

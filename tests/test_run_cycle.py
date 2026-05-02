@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +25,7 @@ from src.run_cycle import (
     _build_monetization_candidate_distribution_summary,
     _build_monetization_scorecard_summary,
     _build_rejection_diagnostics_summary,
+    _build_shadow_pnl_summary,
     _build_relaxed_paper_discovery_summary,
     _build_relaxed_paper_shadow_observations,
     _candidate_evidence_key,
@@ -5596,6 +5598,53 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
     ]
 
 
+def test_shadow_pnl_summary_reports_execution_adjustment_costs() -> None:
+    observations = [
+        replace(
+            _shadow_obs(
+                family="execution_adjusted",
+                candidate_key="buy-partial",
+                net_pnl=None,
+                entry_edge_bps=10.0,
+                requested_notional=5.0,
+                executable_notional=2.0,
+                spread_slippage_bps=85.0,
+            ),
+            fee_notional=0.004,
+            blocked_reasons=("partial_fill",),
+        ),
+        ShadowTradeObservation(
+            cycle_id=1,
+            candidate_key="blocked",
+            market_id="market-blocked",
+            token_id="token-blocked",
+            family="execution_adjusted",
+            trade_side="buy",
+            observation_status="blocked",
+            entry_price=None,
+            simulated_fill_price=None,
+            requested_notional=1.0,
+            executable_notional=0.0,
+            fee_notional=0.0,
+            spread_slippage_bps=0.0,
+            executable_edge_bps=0.0,
+            net_entry_edge_bps=0.0,
+            blocked_reasons=("missing_book",),
+        ),
+    ]
+
+    summary = _build_shadow_pnl_summary(observations)
+
+    assert summary["shadow_pnl_total_requested_notional"] == 6.0
+    assert summary["shadow_pnl_total_executable_notional"] == 2.0
+    assert summary["shadow_pnl_total_fee_notional"] == 0.004
+    assert summary["shadow_pnl_mean_spread_slippage_bps"] == 85.0
+    assert summary["shadow_pnl_fill_adjustment_reason_counts"] == {"partial_fill": 1}
+    assert summary["shadow_pnl_blocked_reason_counts"] == {"missing_book": 1}
+    assert summary["shadow_pnl_by_family"]["execution_adjusted"]["total_fee_notional"] == 0.004
+    assert summary["shadow_pnl_by_family"]["execution_adjusted"]["mean_spread_slippage_bps"] == 85.0
+
+
 def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
@@ -5649,7 +5698,10 @@ def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(
     assert summary["shadow_pnl_total_requested_notional"] == 2.0
     assert summary["shadow_pnl_total_executable_notional"] == 1.25
     assert summary["shadow_pnl_mean_executable_edge_bps"] == 125.0
-    assert summary["shadow_pnl_mean_net_entry_edge_bps"] == 125.0
+    assert summary["shadow_pnl_total_fee_notional"] == 0.0
+    assert summary["shadow_pnl_mean_spread_slippage_bps"] == 18.0
+    assert summary["shadow_pnl_fill_adjustment_reason_counts"] == {}
+    assert summary["shadow_pnl_mean_net_entry_edge_bps"] == 107.0
     assert summary["shadow_pnl_by_family"] == {
         "spread_dislocation_mean_reversion": {
             "observation_count": 2,
@@ -5657,7 +5709,9 @@ def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(
             "blocked_count": 1,
             "requested_notional": 2.0,
             "executable_notional": 1.25,
-            "mean_net_entry_edge_bps": 125.0,
+            "total_fee_notional": 0.0,
+            "mean_spread_slippage_bps": 18.0,
+            "mean_net_entry_edge_bps": 107.0,
         }
     }
 

@@ -297,6 +297,39 @@ def build_shadow_candidate_key(
     return "v1|" + "|".join(f"{name}={quote(value, safe='')}" for name, value in parts)
 
 
+def _executable_entry_price(*, trade_side: str, reference_price: float, best_bid: float, best_ask: float) -> float:
+    if trade_side == "buy" and best_ask > 0.0:
+        return best_ask
+    if trade_side == "sell" and best_bid > 0.0:
+        return best_bid
+    return reference_price
+
+
+def _side_depth_notional(row: ShadowTradeInput, *, trade_side: str) -> float:
+    if trade_side == "buy":
+        return _non_negative_float(row.ask_depth_notional)
+    if trade_side == "sell":
+        return _non_negative_float(row.bid_depth_notional)
+    return 0.0
+
+
+def _executable_notional(row: ShadowTradeInput, *, trade_side: str, requested_notional: float) -> tuple[float, tuple[str, ...]]:
+    caps: list[float] = [requested_notional]
+    side_depth = _side_depth_notional(row, trade_side=trade_side)
+    capacity_notional = _positive_float(row.capacity_notional)
+    reasons: list[str] = []
+    if side_depth > 0.0:
+        caps.append(side_depth)
+    if capacity_notional > 0.0:
+        caps.append(capacity_notional)
+    executable = min(caps) if caps else 0.0
+    if requested_notional > 0.0 and executable <= 0.0:
+        reasons.append("no_executable_capacity")
+    elif executable + 1e-12 < requested_notional:
+        reasons.append("partial_fill")
+    return executable, tuple(reasons)
+
+
 def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservation:
     market_id = _identifier(row.market_id)
     token_id = _identifier(row.token_id)
@@ -344,6 +377,24 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
         )
 
     executable_edge_bps = _finite_float(row.structural_pair_executable_edge_bps)
+    best_bid = _positive_float(row.best_bid)
+    best_ask = _positive_float(row.best_ask)
+    fill_price = _executable_entry_price(
+        trade_side=trade_side,
+        reference_price=reference_price,
+        best_bid=best_bid,
+        best_ask=best_ask,
+    )
+    executable_notional, fill_reasons = _executable_notional(
+        row,
+        trade_side=trade_side,
+        requested_notional=requested_notional,
+    )
+    fees_bps = _non_negative_float(row.fees_bps)
+    slippage_bps = _non_negative_float(row.slippage_bps)
+    spread_slippage_bps = _non_negative_float(row.spread_bps) + slippage_bps
+    fee_notional = executable_notional * fees_bps / 10_000.0
+    net_entry_edge_bps = executable_edge_bps - spread_slippage_bps - fees_bps
     return ShadowTradeObservation(
         cycle_id=_safe_int(row.cycle_id),
         candidate_key=_text(row.candidate_key),
@@ -352,15 +403,15 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
         family=family,
         trade_side=trade_side,
         observation_status="observed",
-        entry_price=reference_price,
-        simulated_fill_price=reference_price,
+        entry_price=fill_price,
+        simulated_fill_price=fill_price,
         requested_notional=requested_notional,
-        executable_notional=requested_notional,
-        fee_notional=0.0,
-        spread_slippage_bps=0.0,
+        executable_notional=executable_notional,
+        fee_notional=fee_notional,
+        spread_slippage_bps=spread_slippage_bps,
         executable_edge_bps=executable_edge_bps,
-        net_entry_edge_bps=executable_edge_bps,
-        blocked_reasons=(),
+        net_entry_edge_bps=net_entry_edge_bps,
+        blocked_reasons=fill_reasons,
         **_observation_context_kwargs(row),
         entry_ts=entry_ts,
     )

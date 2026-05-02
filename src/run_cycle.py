@@ -556,6 +556,13 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
             if normalized:
                 blocked_reason_counts[normalized] = blocked_reason_counts.get(normalized, 0) + 1
 
+    fill_adjustment_reason_counts: dict[str, int] = {}
+    for row in observed_rows:
+        for reason in row.blocked_reasons:
+            normalized = str(reason).strip()
+            if normalized:
+                fill_adjustment_reason_counts[normalized] = fill_adjustment_reason_counts.get(normalized, 0) + 1
+
     by_family_rows: dict[str, list[ShadowTradeObservation]] = {}
     for row in observations:
         family = str(row.family).strip() or "unknown"
@@ -572,6 +579,8 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
             "blocked_count": len(family_blocked),
             "requested_notional": round(sum(row.requested_notional for row in rows), 6),
             "executable_notional": round(sum(row.executable_notional for row in rows), 6),
+            "total_fee_notional": round(sum(row.fee_notional for row in rows), 6),
+            "mean_spread_slippage_bps": _mean_rounded([row.spread_slippage_bps for row in family_observed]),
             "mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in family_observed]),
         }
 
@@ -580,8 +589,13 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
         "shadow_pnl_trade_candidate_count": len(observed_rows),
         "shadow_pnl_blocked_count": len(blocked_rows),
         "shadow_pnl_blocked_reason_counts": {key: blocked_reason_counts[key] for key in sorted(blocked_reason_counts)},
+        "shadow_pnl_fill_adjustment_reason_counts": {
+            key: fill_adjustment_reason_counts[key] for key in sorted(fill_adjustment_reason_counts)
+        },
         "shadow_pnl_total_requested_notional": round(sum(row.requested_notional for row in observations), 6),
         "shadow_pnl_total_executable_notional": round(sum(row.executable_notional for row in observations), 6),
+        "shadow_pnl_total_fee_notional": round(sum(row.fee_notional for row in observations), 6),
+        "shadow_pnl_mean_spread_slippage_bps": _mean_rounded([row.spread_slippage_bps for row in observed_rows]),
         "shadow_pnl_mean_executable_edge_bps": _mean_rounded([row.executable_edge_bps for row in observed_rows]),
         "shadow_pnl_mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in observed_rows]),
         "shadow_pnl_by_family": by_family,
