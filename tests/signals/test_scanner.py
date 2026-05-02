@@ -191,6 +191,45 @@ def test_scanner_passes_wide_discovery_controls_and_reports_budget_telemetry() -
     assert scanner.last_scan_report.endpoint_call_counts == {"get_book": 2}
 
 
+def test_scanner_blocks_trade_dependent_families_in_book_only_mode() -> None:
+    bundles = [
+        {
+            "market": {"id": "m-book-only", "outcome_prices": ["0.53", "0.49"], "clob_token_ids": ["tok-book"]},
+            "midpoint": 0.5,
+            "spread": 0.02,
+            "book": {"bids": [[0.50, 900]], "asks": [[0.52, 100]]},
+            "short_term_momentum_bps": 90,
+            "trades": [
+                {"side": "buy", "price": 0.50, "size": 100},
+                {"side": "sell", "price": 0.51, "size": 1},
+            ],
+        }
+    ]
+    ingest_report = IngestReport(
+        bundles=bundles,
+        discovery_markets_primary_count=1,
+        discovery_markets_event_count=0,
+        discovery_discovered_total=1,
+        discovery_usable_bundle_total=1,
+        discovery_drop_reason_counts={},
+        source_by_market_id={"m-book-only": "primary"},
+        collection_mode="book_only",
+        endpoint_call_counts={"get_book": 1},
+    )
+
+    scanner = InefficiencyScanner(ingestor=WideReportIngestor(report=ingest_report))
+    rows = scanner.scan(limit=1)
+
+    families = {row["family"] for row in rows}
+    assert "momentum_exhaustion_reversal" not in families
+    assert scanner.last_scan_report is not None
+    assert scanner.last_scan_report.data_mode_blocked_count == 1
+    assert scanner.last_scan_report.data_mode_blocked_family_counts == {"momentum_exhaustion_reversal": 1}
+    assert scanner.last_scan_report.data_mode_blocked_reason_counts == {"requires_trades_in_book_only": 1}
+    assert all(row["data_mode_status"] == "usable" for row in rows)
+    assert all("data_mode_blocked_reason" not in row for row in rows)
+
+
 def test_scanner_uses_ingest_override_instead_of_inherited_report_path() -> None:
     bundles = [
         {
