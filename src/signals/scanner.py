@@ -42,6 +42,9 @@ class ScanReport:
     discovery_gamma_events_pages_fetched: int = 0
     discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
     discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
+    discovery_gamma_pagination_mode: str = "offset"
+    discovery_gamma_keyset_missing_cursor_count: int = 0
+    discovery_gamma_keyset_duplicate_cursor_count: int = 0
     collection_mode: str = ""
     endpoint_call_counts: dict[str, int] = field(default_factory=dict)
     scan_family_counts: dict[str, int] = field(default_factory=dict)
@@ -292,6 +295,15 @@ class InefficiencyScanner:
             ),
             discovery_gamma_event_offsets=_coerce_offsets(
                 getattr(ingest_report, "discovery_gamma_event_offsets", ())
+            ),
+            discovery_gamma_pagination_mode=str(
+                getattr(ingest_report, "discovery_gamma_pagination_mode", "offset") or "offset"
+            ).strip(),
+            discovery_gamma_keyset_missing_cursor_count=_coerce_int(
+                getattr(ingest_report, "discovery_gamma_keyset_missing_cursor_count", 0)
+            ),
+            discovery_gamma_keyset_duplicate_cursor_count=_coerce_int(
+                getattr(ingest_report, "discovery_gamma_keyset_duplicate_cursor_count", 0)
             ),
             collection_mode=collection_mode,
             endpoint_call_counts=_coerce_count_mapping(

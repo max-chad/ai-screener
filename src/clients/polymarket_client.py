@@ -63,6 +63,26 @@ def _non_negative_int(value: Any, default: int = 0) -> int:
     return max(0, parsed)
 
 
+def _clean_cursor(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _extract_next_cursor(payload: Json) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    for key in ("next_cursor", "nextCursor", "cursor"):
+        cursor = _clean_cursor(payload.get(key))
+        if cursor:
+            return cursor
+    pagination = payload.get("pagination")
+    if isinstance(pagination, dict):
+        for key in ("next_cursor", "nextCursor", "cursor"):
+            cursor = _clean_cursor(pagination.get(key))
+            if cursor:
+                return cursor
+    return ""
+
+
 def _positive_int(value: Any, default: int) -> int:
     parsed = _non_negative_int(value, default=default)
     return parsed if parsed > 0 else default
@@ -242,6 +262,25 @@ class PolymarketClient:
         url = f"{self.gamma_base}/events?{urlencode(params)}"
         raw = self._request_json(url)
         return self._extract_items(raw, ("events", "data", "items"))
+
+    def get_markets_keyset(self, limit: int = 50, cursor: str | None = None) -> tuple[list[dict[str, Any]], str]:
+        params: dict[str, Any] = {"limit": limit, "active": "true", "closed": "false"}
+        normalized_cursor = _clean_cursor(cursor)
+        if normalized_cursor:
+            params["cursor"] = normalized_cursor
+        payload = self._request_json(f"{self.gamma_base}/markets/keyset?{urlencode(params)}")
+        return (
+            [self.parse_market(m) for m in self._extract_items(payload, ("markets", "data", "items"))],
+            _extract_next_cursor(payload),
+        )
+
+    def get_events_keyset(self, limit: int = 50, cursor: str | None = None) -> tuple[list[dict[str, Any]], str]:
+        params: dict[str, Any] = {"limit": limit, "active": "true", "closed": "false"}
+        normalized_cursor = _clean_cursor(cursor)
+        if normalized_cursor:
+            params["cursor"] = normalized_cursor
+        payload = self._request_json(f"{self.gamma_base}/events/keyset?{urlencode(params)}")
+        return self._extract_items(payload, ("events", "data", "items")), _extract_next_cursor(payload)
 
     def _get_gamma_paginated(
         self,

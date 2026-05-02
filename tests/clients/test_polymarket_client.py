@@ -262,6 +262,37 @@ def test_get_markets_and_events_include_optional_offset() -> None:
     assert "offset=60" in requested_urls[1]
 
 
+def test_get_markets_and_events_keyset_use_cursor_endpoints() -> None:
+    requested_urls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_urls.append(url)
+        if "/markets/keyset" in url:
+            return {"markets": [{"id": "m-keyset", "clobTokenIds": '["tok-yes", "tok-no"]'}], "next_cursor": "next-m"}
+        if "/events/keyset" in url:
+            return {"events": [{"id": "e-keyset", "markets": []}], "next_cursor": "next-e"}
+        return {}
+
+    client = PolymarketClient(requester=requester)
+
+    markets, market_cursor = client.get_markets_keyset(limit=25, cursor="cursor-m")
+    events, event_cursor = client.get_events_keyset(limit=30, cursor="cursor-e")
+
+    assert [market["id"] for market in markets] == ["m-keyset"]
+    assert markets[0]["clob_token_ids"] == ["tok-yes", "tok-no"]
+    assert market_cursor == "next-m"
+    assert [event["id"] for event in events] == ["e-keyset"]
+    assert event_cursor == "next-e"
+    assert "/markets/keyset" in requested_urls[0]
+    assert "limit=25" in requested_urls[0]
+    assert "cursor=cursor-m" in requested_urls[0]
+    assert "offset=" not in requested_urls[0]
+    assert "/events/keyset" in requested_urls[1]
+    assert "limit=30" in requested_urls[1]
+    assert "cursor=cursor-e" in requested_urls[1]
+    assert "offset=" not in requested_urls[1]
+
+
 def test_gamma_pagination_fetches_bounded_offsets_and_stops_on_short_page() -> None:
     market_offsets: list[tuple[int, int]] = []
     event_offsets: list[tuple[int, int]] = []

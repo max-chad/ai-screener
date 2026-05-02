@@ -1627,6 +1627,9 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
             discovery_gamma_events_pages_fetched=1,
             discovery_gamma_market_offsets=(0, 500),
             discovery_gamma_event_offsets=(0,),
+            discovery_gamma_pagination_mode="keyset",
+            discovery_gamma_keyset_missing_cursor_count=1,
+            discovery_gamma_keyset_duplicate_cursor_count=2,
             collection_mode="book_only",
             endpoint_call_counts={"get_book": 50},
         )
@@ -1653,12 +1656,18 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
     assert summary["discovery_book_probe_budget"] == 25
     assert summary["discovery_book_probe_budget_exhausted"] is True
     assert summary["discovery_gamma_market_offsets"] == [0, 500]
+    assert summary["discovery_gamma_pagination_mode"] == "keyset"
+    assert summary["discovery_gamma_keyset_missing_cursor_count"] == 1
+    assert summary["discovery_gamma_keyset_duplicate_cursor_count"] == 2
     assert summary["collection_mode"] == "book_only"
     assert summary["endpoint_call_counts"] == {"get_book": 50}
     artifact_path = config.artifacts_dir / "cycle-44.json"
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["discovery_wide_mode_enabled"] is True
     assert payload["discovery_book_probe_budget"] == 25
+    assert payload["discovery_gamma_pagination_mode"] == "keyset"
+    assert payload["discovery_gamma_keyset_missing_cursor_count"] == 1
+    assert payload["discovery_gamma_keyset_duplicate_cursor_count"] == 2
     assert payload["collection_mode"] == "book_only"
     assert payload["endpoint_call_counts"] == {"get_book": 50}
 

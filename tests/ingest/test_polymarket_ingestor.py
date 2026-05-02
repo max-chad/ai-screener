@@ -20,6 +20,31 @@ class _DiscoveryClient:
         return dict(market)
 
 
+class _KeysetDiscoveryClient(_DiscoveryClient):
+    def __init__(self, market_pages: list[tuple[list[dict], str]], event_pages: list[tuple[list[dict], str]] | None = None) -> None:
+        super().__init__(markets=[], events=[])
+        self.market_pages = market_pages
+        self.event_pages = event_pages or []
+        self.market_index = 0
+        self.event_index = 0
+
+    def get_markets_keyset(self, limit: int = 50, cursor: str | None = None) -> tuple[list[dict], str]:
+        self.calls.append(("markets_keyset", limit, cursor or ""))
+        if self.market_index >= len(self.market_pages):
+            return [], ""
+        rows, next_cursor = self.market_pages[self.market_index]
+        self.market_index += 1
+        return rows[:limit], next_cursor
+
+    def get_events_keyset(self, limit: int = 50, cursor: str | None = None) -> tuple[list[dict], str]:
+        self.calls.append(("events_keyset", limit, cursor or ""))
+        if self.event_index >= len(self.event_pages):
+            return [], ""
+        rows, next_cursor = self.event_pages[self.event_index]
+        self.event_index += 1
+        return rows[:limit], next_cursor
+
+
 class _BundleCollectingIngestor(PolymarketIngestor):
     def __init__(self, client: _DiscoveryClient, unusable_ids: set[str] | None = None) -> None:
         super().__init__(client=client)  # type: ignore[arg-type]
@@ -443,6 +468,47 @@ def test_ingest_targets_usable_primary_bundles_before_events() -> None:
     assert report.discovery_book_probe_attempts == 2
     assert report.discovery_usable_bundle_shortfall == 0
     assert report.discovery_budget_exhausted is False
+
+
+def test_ingest_uses_keyset_pagination_when_available(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 2, raising=False)
+    client = _KeysetDiscoveryClient(
+        market_pages=[
+            ([_market("m-no-token-1"), _market("m-no-token-2")], "cursor-2"),
+            ([_market("m-good", "tok-good")], ""),
+        ],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-good"]
+    assert client.calls == [("markets_keyset", 2, ""), ("markets_keyset", 1, "cursor-2")]
+    assert report.discovery_gamma_pagination_enabled is True
+    assert report.discovery_gamma_pagination_mode == "keyset"
+    assert report.discovery_gamma_market_offsets == ()
+    assert report.discovery_gamma_markets_pages_fetched == 2
+    assert report.discovery_gamma_keyset_missing_cursor_count == 0
+    assert report.discovery_gamma_keyset_duplicate_cursor_count == 0
+
+
+def test_keyset_pagination_reports_missing_cursor_miss_telemetry(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 2, raising=False)
+    client = _KeysetDiscoveryClient(
+        market_pages=[
+            ([_market("m-no-token-1"), _market("m-no-token-2")], ""),
+        ],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert report.bundles == []
+    assert client.calls == [("markets_keyset", 2, ""), ("events_keyset", 2, "")]
+    assert report.discovery_gamma_pagination_mode == "keyset"
+    assert report.discovery_gamma_keyset_missing_cursor_count == 1
+    assert report.discovery_gamma_keyset_duplicate_cursor_count == 0
+    assert report.discovery_usable_bundle_shortfall == 1
 
 
 def test_ingest_paginates_gamma_primary_rows_before_event_fallback(monkeypatch) -> None:

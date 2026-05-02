@@ -36,6 +36,9 @@ class MarketDiscoveryReport:
     discovery_gamma_events_pages_fetched: int = 0
     discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
     discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
+    discovery_gamma_pagination_mode: str = "offset"
+    discovery_gamma_keyset_missing_cursor_count: int = 0
+    discovery_gamma_keyset_duplicate_cursor_count: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -65,6 +68,9 @@ class IngestReport:
     discovery_gamma_events_pages_fetched: int = 0
     discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
     discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
+    discovery_gamma_pagination_mode: str = "offset"
+    discovery_gamma_keyset_missing_cursor_count: int = 0
+    discovery_gamma_keyset_duplicate_cursor_count: int = 0
     collection_mode: str = ""
     endpoint_call_counts: dict[str, int] = field(default_factory=dict)
 
@@ -73,8 +79,13 @@ class IngestReport:
 class _GammaPaginationState:
     enabled: bool
     page_size: int
+    use_keyset: bool = False
     market_offsets: list[int] = field(default_factory=list)
     event_offsets: list[int] = field(default_factory=list)
+    market_cursor: str = ""
+    event_cursor: str = ""
+    keyset_missing_cursor_count: int = 0
+    keyset_duplicate_cursor_count: int = 0
 
 
 def _market_key(market: dict[str, Any]) -> str:
@@ -141,9 +152,15 @@ def _discovery_page_size() -> int:
     return _positive_int(_DISCOVERY_PAGE_SIZE, 500)
 
 
-def _new_gamma_pagination_state(limit: int) -> _GammaPaginationState:
+def _new_gamma_pagination_state(limit: int, client: Any | None = None) -> _GammaPaginationState:
     page_size = _discovery_page_size()
-    return _GammaPaginationState(enabled=_usable_target(limit) > page_size, page_size=page_size)
+    enabled = _usable_target(limit) > page_size
+    use_keyset = bool(
+        enabled
+        and callable(getattr(client, "get_markets_keyset", None))
+        and callable(getattr(client, "get_events_keyset", None))
+    )
+    return _GammaPaginationState(enabled=enabled, page_size=page_size, use_keyset=use_keyset)
 
 
 def _gamma_telemetry_from_state(state: _GammaPaginationState) -> dict[str, Any]:
@@ -154,8 +171,11 @@ def _gamma_telemetry_from_state(state: _GammaPaginationState) -> dict[str, Any]:
         "discovery_gamma_page_size": state.page_size,
         "discovery_gamma_markets_pages_fetched": len(market_offsets),
         "discovery_gamma_events_pages_fetched": len(event_offsets),
-        "discovery_gamma_market_offsets": market_offsets,
-        "discovery_gamma_event_offsets": event_offsets,
+        "discovery_gamma_market_offsets": () if state.use_keyset else market_offsets,
+        "discovery_gamma_event_offsets": () if state.use_keyset else event_offsets,
+        "discovery_gamma_pagination_mode": "keyset" if state.use_keyset else "offset",
+        "discovery_gamma_keyset_missing_cursor_count": max(0, int(state.keyset_missing_cursor_count)),
+        "discovery_gamma_keyset_duplicate_cursor_count": max(0, int(state.keyset_duplicate_cursor_count)),
     }
 
 
@@ -177,6 +197,15 @@ def _gamma_telemetry_from_report(report: Any) -> dict[str, Any]:
         ),
         "discovery_gamma_market_offsets": market_offsets,
         "discovery_gamma_event_offsets": event_offsets,
+        "discovery_gamma_pagination_mode": str(
+            getattr(report, "discovery_gamma_pagination_mode", "offset") or "offset"
+        ),
+        "discovery_gamma_keyset_missing_cursor_count": _usable_target(
+            getattr(report, "discovery_gamma_keyset_missing_cursor_count", 0)
+        ),
+        "discovery_gamma_keyset_duplicate_cursor_count": _usable_target(
+            getattr(report, "discovery_gamma_keyset_duplicate_cursor_count", 0)
+        ),
     }
 
 
@@ -268,6 +297,19 @@ class PolymarketIngestor:
             raise
         return rows if isinstance(rows, list) else []
 
+    def _call_gamma_keyset_page(self, getter: Any, *, limit: int, cursor: str) -> tuple[list[dict[str, Any]], str]:
+        try:
+            if cursor:
+                payload = getter(limit=limit, cursor=cursor)
+            else:
+                payload = getter(limit=limit)
+        except TypeError:
+            return [], ""
+        if not isinstance(payload, tuple) or len(payload) != 2:
+            return [], ""
+        rows, next_cursor = payload
+        return (rows if isinstance(rows, list) else []), str(next_cursor or "").strip()
+
     def _iter_gamma_pages(
         self,
         *,
@@ -280,8 +322,48 @@ class PolymarketIngestor:
             return
 
         fetched_budget = 0
-        getter = self.client.get_markets if source == "markets" else self.client.get_events
         offsets = state.market_offsets if source == "markets" else state.event_offsets
+        if state.use_keyset:
+            keyset_getter = (
+                getattr(self.client, "get_markets_keyset")
+                if source == "markets"
+                else getattr(self.client, "get_events_keyset")
+            )
+            seen_cursors: set[str] = set()
+            while fetched_budget < source_limit:
+                page_limit = min(state.page_size, source_limit - fetched_budget)
+                cursor = state.market_cursor if source == "markets" else state.event_cursor
+                if cursor in seen_cursors and cursor:
+                    state.keyset_duplicate_cursor_count += 1
+                    break
+                if cursor:
+                    seen_cursors.add(cursor)
+                page, next_cursor = self._safe_call(
+                    lambda: self._call_gamma_keyset_page(keyset_getter, limit=page_limit, cursor=cursor),
+                    ([], ""),
+                )
+                if not isinstance(page, list):
+                    page = []
+                offsets.append(fetched_budget)
+                bounded_page = page[:page_limit]
+                yield bounded_page
+                fetched_budget += len(bounded_page)
+                if not next_cursor:
+                    if len(page) >= page_limit and fetched_budget < source_limit:
+                        state.keyset_missing_cursor_count += 1
+                    break
+                if next_cursor == cursor:
+                    state.keyset_duplicate_cursor_count += 1
+                    break
+                if source == "markets":
+                    state.market_cursor = next_cursor
+                else:
+                    state.event_cursor = next_cursor
+                if len(page) < page_limit:
+                    break
+            return
+
+        getter = self.client.get_markets if source == "markets" else self.client.get_events
         while fetched_budget < source_limit:
             page_limit = min(state.page_size, source_limit - fetched_budget)
             offset = fetched_budget
@@ -303,7 +385,7 @@ class PolymarketIngestor:
 
     def discover_markets_with_report(self, limit: int = 50) -> MarketDiscoveryReport:
         source_limit = _usable_target(limit)
-        gamma_pagination = _new_gamma_pagination_state(source_limit)
+        gamma_pagination = _new_gamma_pagination_state(source_limit, client=self.client)
         discovered: dict[str, dict[str, Any]] = {}
         source_by_market_id: dict[str, str] = {}
         primary_count = 0
@@ -542,7 +624,7 @@ class PolymarketIngestor:
         target = _usable_target(limit)
         source_budget = _source_candidate_budget(target)
         candidate_budget = source_budget * 2
-        gamma_pagination = _new_gamma_pagination_state(source_budget)
+        gamma_pagination = _new_gamma_pagination_state(source_budget, client=self.client)
         endpoint_call_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=False)
         if target <= 0:
@@ -682,7 +764,7 @@ class PolymarketIngestor:
         if target > 0 and discovery_budget <= 0:
             discovery_budget = _source_candidate_budget(target)
         book_probe_budget = _usable_target(book_probe_limit if book_probe_limit is not None else target)
-        gamma_pagination = _new_gamma_pagination_state(discovery_budget)
+        gamma_pagination = _new_gamma_pagination_state(discovery_budget, client=self.client)
         endpoint_call_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=True)
         if target <= 0:
