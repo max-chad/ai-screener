@@ -257,6 +257,37 @@ def test_parse_market_features_does_not_reuse_primary_book_for_missing_token_dat
     assert by_token["tok-no"].spread_bps == 0.0
 
 
+def test_parse_market_features_does_not_reuse_later_token_data_for_missing_first_token() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-partial-first",
+                    "outcomes": ["Yes", "No"],
+                    "outcome_prices": ["0.57", "0.43"],
+                    "clob_token_ids": ["tok-yes", "tok-no"],
+                },
+                "token_data": {
+                    "tok-no": {
+                        "midpoint": 0.43,
+                        "spread": 0.02,
+                        "book": {"bids": [[0.42, 200]], "asks": [[0.44, 100]]},
+                        "trades": [{"side": "sell", "price": 0.43, "size": 10}],
+                    }
+                },
+            }
+        ]
+    )
+
+    by_token = {feature.token_id: feature for feature in features}
+    assert by_token["tok-yes"].reference_price == pytest.approx(0.57)
+    assert by_token["tok-yes"].book_depth_notional == 0.0
+    assert by_token["tok-yes"].trade_pressure_ratio == 0.0
+    assert by_token["tok-yes"].spread_bps == 0.0
+    assert by_token["tok-no"].book_depth_notional > 0
+    assert by_token["tok-no"].spread_bps > 0
+
+
 def test_parse_market_features_skips_empty_market_ids() -> None:
     bundles = [
         {"market": {"id": "m-good", "outcome_prices": ["0.5", "0.5"]}, "midpoint": 0.5, "spread": 0.01},

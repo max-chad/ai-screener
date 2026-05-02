@@ -98,7 +98,14 @@ def _outcome_side(outcome: str, index: int) -> str:
     return f"outcome_{index}"
 
 
-def _token_data_entry(token_data: Any, *, token_id: str, outcome: str, index: int) -> dict[str, Any]:
+def _token_data_entry(
+    token_data: Any,
+    *,
+    token_id: str,
+    outcome: str,
+    index: int,
+    expected_count: int,
+) -> dict[str, Any]:
     if not isinstance(token_data, dict):
         return {}
     candidates = [token_id, outcome, outcome.lower(), outcome.upper(), str(index)]
@@ -107,7 +114,7 @@ def _token_data_entry(token_data: Any, *, token_id: str, outcome: str, index: in
         if isinstance(entry, dict):
             return entry
     values = [entry for entry in token_data.values() if isinstance(entry, dict)]
-    if 0 <= index < len(values):
+    if len(values) == expected_count and 0 <= index < len(values):
         return values[index]
     return {}
 
@@ -123,7 +130,13 @@ def _token_outcome_contexts(bundle: dict[str, Any], market: dict[str, Any]) -> l
     for index, token_id in enumerate(clob_token_ids):
         outcome = outcomes[index]
         outcome_price = outcome_prices[index] if index < len(outcome_prices) else 0.0
-        entry = _token_data_entry(token_data, token_id=token_id, outcome=outcome, index=index)
+        entry = _token_data_entry(
+            token_data,
+            token_id=token_id,
+            outcome=outcome,
+            index=index,
+            expected_count=len(clob_token_ids),
+        )
         context_bundle = dict(bundle)
         context_bundle["token_id"] = token_id
         context_bundle["outcome_price"] = outcome_price
