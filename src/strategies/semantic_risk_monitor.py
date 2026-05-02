@@ -25,14 +25,23 @@ def _risk_level(score: float) -> str:
 
 
 
+def _feature_scope(feature: MarketFeature) -> str:
+    if feature.outcome_index >= 0:
+        if feature.token_id:
+            return f"{feature.market_id}:{feature.token_id}"
+        return f"{feature.market_id}:outcome-{feature.outcome_index}"
+    return feature.market_id
+
+
 def generate_semantic_risk_monitor_rows(features: list[MarketFeature]) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for feature in features:
+        feature_scope = _feature_scope(feature)
         resolution_signal = assess_resolution_risk(feature)
         if resolution_signal.risk_score >= 0.25:
             rows.append(
                 {
-                    "id": f"semantic_resolution_risk_monitor:{feature.market_id}",
+                    "id": f"semantic_resolution_risk_monitor:{feature_scope}",
                     "family": "semantic_resolution_risk_monitor",
                     "market_id": feature.market_id,
                     "token_id": feature.token_id,
@@ -42,6 +51,9 @@ def generate_semantic_risk_monitor_rows(features: list[MarketFeature]) -> list[d
                     "condition_id": feature.condition_id,
                     "outcomes": list(feature.outcomes),
                     "outcome_prices": list(feature.outcome_prices),
+                    "outcome": feature.outcome,
+                    "outcome_index": feature.outcome_index,
+                    "outcome_side": feature.outcome_side,
                     "clob_token_ids": list(feature.clob_token_ids),
                     "event_title": feature.event_title,
                     "end_date": feature.end_date,
@@ -73,7 +85,7 @@ def generate_semantic_risk_monitor_rows(features: list[MarketFeature]) -> list[d
         if divergence_signal.score >= 0.25:
             rows.append(
                 {
-                    "id": f"semantic_title_rules_divergence_monitor:{feature.market_id}",
+                    "id": f"semantic_title_rules_divergence_monitor:{feature_scope}",
                     "family": "semantic_title_rules_divergence_monitor",
                     "market_id": feature.market_id,
                     "token_id": feature.token_id,
@@ -83,6 +95,9 @@ def generate_semantic_risk_monitor_rows(features: list[MarketFeature]) -> list[d
                     "condition_id": feature.condition_id,
                     "outcomes": list(feature.outcomes),
                     "outcome_prices": list(feature.outcome_prices),
+                    "outcome": feature.outcome,
+                    "outcome_index": feature.outcome_index,
+                    "outcome_side": feature.outcome_side,
                     "clob_token_ids": list(feature.clob_token_ids),
                     "event_title": feature.event_title,
                     "end_date": feature.end_date,

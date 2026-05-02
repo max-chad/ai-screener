@@ -1241,6 +1241,14 @@ def annotate_structural_relations(features: list[MarketFeature]) -> list[MarketF
 
 
 
+def _feature_scope(feature: MarketFeature) -> str:
+    if feature.outcome_index >= 0:
+        if feature.token_id:
+            return f"{feature.market_id}:{feature.token_id}"
+        return f"{feature.market_id}:outcome-{feature.outcome_index}"
+    return feature.market_id
+
+
 def _append_monitor_row(
     rows: list[dict[str, object]],
     *,
@@ -1264,9 +1272,10 @@ def _append_monitor_row(
         signatures_by_market=signatures_by_market,
         relation_type_peers_by_market=relation_type_peers_by_market,
     )
+    feature_scope = _feature_scope(feature)
     rows.append(
         {
-            "id": f"{family}:{feature.market_id}",
+            "id": f"{family}:{feature_scope}",
             "family": family,
             "market_id": feature.market_id,
             "token_id": feature.token_id,
@@ -1276,6 +1285,9 @@ def _append_monitor_row(
             "condition_id": feature.condition_id,
             "outcomes": list(feature.outcomes),
             "outcome_prices": list(feature.outcome_prices),
+            "outcome": feature.outcome,
+            "outcome_index": feature.outcome_index,
+            "outcome_side": feature.outcome_side,
             "clob_token_ids": list(feature.clob_token_ids),
             "event_title": feature.event_title,
             "end_date": feature.end_date,
