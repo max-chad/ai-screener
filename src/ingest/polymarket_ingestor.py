@@ -248,14 +248,12 @@ def _best_book_price(levels: Any, *, side: str) -> float:
 def _derive_book_prices(book: dict[str, Any]) -> tuple[float, float, float]:
     best_bid = _best_book_price(book.get("bids", []), side="bid")
     best_ask = _best_book_price(book.get("asks", []), side="ask")
-    if best_bid > 0.0 and best_ask > 0.0:
-        midpoint = (best_bid + best_ask) / 2.0
-        return midpoint, best_ask, max(0.0, best_ask - best_bid)
-    if best_ask > 0.0:
-        return best_ask, best_ask, 0.0
-    if best_bid > 0.0:
-        return best_bid, best_bid, 0.0
-    return 0.0, 0.0, 0.0
+    if best_bid <= 0.0 or best_ask <= 0.0:
+        return 0.0, 0.0, 0.0
+    if best_ask < best_bid:
+        return 0.0, 0.0, 0.0
+    midpoint = (best_bid + best_ask) / 2.0
+    return midpoint, best_ask, best_ask - best_bid
 
 
 def _positive_count_mapping(raw: Counter[str] | dict[str, int] | None) -> dict[str, int]:
@@ -556,6 +554,8 @@ class PolymarketIngestor:
             if not isinstance(book, dict):
                 continue
             midpoint, price, spread = _derive_book_prices(book)
+            if midpoint <= 0.0 or price <= 0.0:
+                continue
             token_data[token_id] = {
                 "book": book,
                 "market_info": {},
