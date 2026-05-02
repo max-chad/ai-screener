@@ -305,6 +305,21 @@ def _spread_to_bps(spread: float, reference_price: float) -> float:
     return max(0.0, spread) / reference_price * 10_000
 
 
+def _tradability_reasons(market: dict[str, Any]) -> tuple[str, ...]:
+    reasons: list[str] = []
+    if not _to_bool(market.get("active", True)):
+        reasons.append("not_active")
+    if _to_bool(market.get("closed", False)):
+        reasons.append("closed")
+    if _to_bool(market.get("archived", False)):
+        reasons.append("archived")
+    if not _to_bool(market.get("enable_order_book", market.get("enableOrderBook", True))):
+        reasons.append("order_book_disabled")
+    if not _to_bool(market.get("accepting_orders", market.get("acceptingOrders", True))):
+        reasons.append("not_accepting_orders")
+    return tuple(reasons)
+
+
 def _parse_timestamp(value: Any) -> dt.datetime | None:
     if isinstance(value, (int, float)):
         try:
@@ -559,6 +574,7 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
             end_date = str(market.get("end_date", "") or "").strip()
             market_info = context.bundle.get("market_info") if isinstance(context.bundle.get("market_info"), dict) else {}
             constraints = normalize_market_constraints(market_info, context.bundle.get("book", {}))
+            tradability_reasons = _tradability_reasons(market)
             market_snapshot_ts = str(context.bundle.get("snapshot_ts", "") or market.get("updated_at", "") or "").strip()
             snapshot = build_rules_snapshot(
                 question=question,
@@ -588,6 +604,17 @@ def parse_market_features(bundles: list[dict[str, Any]]) -> list[MarketFeature]:
                     event_title=str(market.get("event_title", "") or "").strip(),
                     neg_risk=_to_bool(market.get("neg_risk", False)),
                     neg_risk_augmented=_to_bool(market.get("neg_risk_augmented", False)),
+                    active=_to_bool(market.get("active", True)),
+                    closed=_to_bool(market.get("closed", False)),
+                    archived=_to_bool(market.get("archived", False)),
+                    enable_order_book=_to_bool(market.get("enable_order_book", market.get("enableOrderBook", True))),
+                    accepting_orders=_to_bool(market.get("accepting_orders", market.get("acceptingOrders", True))),
+                    fees_enabled=_to_bool(market.get("fees_enabled", market.get("feesEnabled", constraints["fees_enabled"]))),
+                    tradable=not tradability_reasons,
+                    tradability_reasons=tradability_reasons,
+                    liquidity=_to_float(market.get("liquidity", 0.0), 0.0),
+                    volume_24hr=_to_float(market.get("volume_24hr", market.get("volume24hr", 0.0)), 0.0),
+                    open_interest=_to_float(market.get("open_interest", market.get("openInterest", 0.0)), 0.0),
                     rules_hash=snapshot.rules_hash,
                     market_snapshot_ts=market_snapshot_ts,
                     rules_snapshot_ts=snapshot.rules_snapshot_ts,

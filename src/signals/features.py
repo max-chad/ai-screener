@@ -23,6 +23,17 @@ class MarketFeature:
     event_title: str = ""
     neg_risk: bool = False
     neg_risk_augmented: bool = False
+    active: bool = True
+    closed: bool = False
+    archived: bool = False
+    enable_order_book: bool = True
+    accepting_orders: bool = True
+    fees_enabled: bool = False
+    tradable: bool = True
+    tradability_reasons: tuple[str, ...] = ()
+    liquidity: float | None = None
+    volume_24hr: float | None = None
+    open_interest: float | None = None
     rules_hash: str = ""
     market_snapshot_ts: str = ""
     rules_snapshot_ts: str = ""

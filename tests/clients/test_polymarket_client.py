@@ -132,6 +132,42 @@ def test_parse_market_preserves_market_boolean_metadata_over_event_fallbacks() -
     assert parsed["neg_risk_augmented"] is False
 
 
+def test_parse_market_preserves_tradability_metadata_and_raw_token_mapping() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "m-trade",
+            "active": "true",
+            "closed": False,
+            "archived": "false",
+            "enableOrderBook": "true",
+            "acceptingOrders": "false",
+            "feesEnabled": "true",
+            "liquidity": "123.45",
+            "volume24hr": "67.89",
+            "openInterest": "42",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.55", "0.45"]',
+            "clobTokenIds": '["tok-yes", "tok-no"]',
+        }
+    )
+
+    assert parsed["active"] is True
+    assert parsed["closed"] is False
+    assert parsed["archived"] is False
+    assert parsed["enable_order_book"] is True
+    assert parsed["accepting_orders"] is False
+    assert parsed["fees_enabled"] is True
+    assert parsed["liquidity"] == pytest.approx(123.45)
+    assert parsed["volume_24hr"] == pytest.approx(67.89)
+    assert parsed["open_interest"] == pytest.approx(42.0)
+    assert parsed["token_outcome_map"] == {
+        "tok-yes": {"outcome": "Yes", "outcome_index": 0, "outcome_price": 0.55},
+        "tok-no": {"outcome": "No", "outcome_index": 1, "outcome_price": 0.45},
+    }
+
+
 def test_client_endpoints_and_retry() -> None:
     calls = {"n": 0}
 

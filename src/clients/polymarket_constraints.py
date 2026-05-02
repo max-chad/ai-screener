@@ -58,14 +58,18 @@ def _first_positive_float(payloads: tuple[Any, ...], *keys: str) -> float | None
 
 
 def extract_minimum_tick_size(*payloads: Any) -> float | None:
-    tick_size = _first_positive_float(payloads, "minimum_tick_size", "min_tick_size", "tick_size")
+    tick_size = _first_positive_float(payloads, "minimum_tick_size", "min_tick_size", "tick_size", "mts")
     if tick_size is None or tick_size <= 0.0 or tick_size >= 1.0:
         return None
     return tick_size
 
 
 def extract_minimum_order_size(*payloads: Any) -> float | None:
-    return _first_positive_float(payloads, "minimum_order_size", "min_order_size")
+    return _first_positive_float(payloads, "minimum_order_size", "min_order_size", "mos")
+
+
+def extract_order_amount_step(*payloads: Any) -> float | None:
+    return _first_positive_float(payloads, "order_amount_step", "oas")
 
 
 def extract_seconds_delay(*payloads: Any) -> float | None:
@@ -76,14 +80,29 @@ def extract_seconds_delay(*payloads: Any) -> float | None:
 
 
 def extract_maker_base_fee_bps(*payloads: Any) -> float | None:
-    value = _to_float_or_none(_read_first(payloads, "maker_base_fee", "maker_fee_bps"))
+    value = _to_float_or_none(_read_first(payloads, "maker_base_fee", "maker_fee_bps", "mbf"))
     if value is None or value < 0.0:
         return None
     return value
 
 
+def _extract_fee_data_rate_bps(*payloads: Any) -> float | None:
+    for payload in payloads:
+        fee_data = _read_field(payload, "fd", "feeData", "fee_data")
+        if not isinstance(fee_data, dict):
+            continue
+        value = _to_float_or_none(_read_field(fee_data, "r", "rate", "takerRate"))
+        if value is None or value < 0.0:
+            continue
+        return value * 10_000.0 if value <= 1.0 else value
+    return None
+
+
 def extract_taker_base_fee_bps(*payloads: Any) -> float | None:
-    value = _to_float_or_none(_read_first(payloads, "taker_base_fee", "base_fee", "taker_fee_bps"))
+    fee_data_rate = _extract_fee_data_rate_bps(*payloads)
+    if fee_data_rate is not None:
+        return fee_data_rate
+    value = _to_float_or_none(_read_first(payloads, "taker_base_fee", "base_fee", "taker_fee_bps", "tbf"))
     if value is None or value < 0.0:
         return None
     return value
@@ -126,14 +145,30 @@ def extract_clear_book_on_start(*payloads: Any) -> bool:
     return _to_bool(value)
 
 
+def extract_fees_enabled(*payloads: Any) -> bool:
+    value = _read_first(payloads, "feesEnabled", "fees_enabled")
+    return _to_bool(value)
+
+
+def extract_fee_schedule(*payloads: Any) -> dict[str, Any]:
+    for payload in payloads:
+        value = _read_field(payload, "feeSchedule", "fee_schedule")
+        if isinstance(value, dict):
+            return dict(value)
+    return {}
+
+
 def normalize_market_constraints(*payloads: Any) -> dict[str, Any]:
     rewards_min_size, rewards_max_spread = _extract_rewards(payloads)
     return {
         "minimum_tick_size": extract_minimum_tick_size(*payloads),
         "minimum_order_size": extract_minimum_order_size(*payloads),
+        "order_amount_step": extract_order_amount_step(*payloads),
         "seconds_delay": extract_seconds_delay(*payloads),
         "maker_base_fee": extract_maker_base_fee_bps(*payloads),
         "taker_base_fee": extract_taker_base_fee_bps(*payloads),
+        "fee_schedule": extract_fee_schedule(*payloads),
+        "fees_enabled": extract_fees_enabled(*payloads),
         "rewards_min_size": rewards_min_size,
         "rewards_max_spread": rewards_max_spread,
         "clear_book_on_start": extract_clear_book_on_start(*payloads),

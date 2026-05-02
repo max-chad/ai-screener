@@ -47,6 +47,38 @@ def test_normalize_market_constraints_falls_back_to_order_book_objects() -> None
     assert constraints["minimum_order_size"] == pytest.approx(1.0)
 
 
+def test_normalize_market_constraints_accepts_official_clob_aliases_and_fee_data() -> None:
+    constraints = normalize_market_constraints(
+        {
+            "mos": "7.5",
+            "mts": "0.005",
+            "mbf": "1",
+            "tbf": "2",
+            "fd": {"r": "0.04"},
+            "oas": "12",
+            "feeSchedule": {"maker": "0", "taker": "0.04"},
+            "feesEnabled": True,
+        }
+    )
+
+    assert constraints["minimum_tick_size"] == pytest.approx(0.005)
+    assert constraints["minimum_order_size"] == pytest.approx(7.5)
+    assert constraints["maker_base_fee"] == pytest.approx(1.0)
+    assert constraints["taker_base_fee"] == pytest.approx(400.0)
+    assert constraints["order_amount_step"] == pytest.approx(12.0)
+    assert constraints["fee_schedule"] == {"maker": "0", "taker": "0.04"}
+    assert constraints["fees_enabled"] is True
+
+
+def test_estimate_taker_fee_quote_uses_official_polymarket_curve_from_fd_rate() -> None:
+    quote = estimate_taker_fee_quote({"fd": {"r": "0.04"}}, price=0.5, notional=10.0, fallback_fee_bps=0.0)
+
+    assert quote.fee_rate_bps == pytest.approx(400.0)
+    assert quote.fee_bps == pytest.approx(200.0)
+    assert quote.fee_notional == pytest.approx(0.2)
+    assert quote.source == "market_info"
+
+
 def test_tick_helpers_preserve_submitter_and_simulator_rounding_semantics() -> None:
     assert coerce_price_to_tick(0.031146, 0.001, "sell") == pytest.approx(0.032)
     assert coerce_price_to_tick(0.031146, 0.001, "buy") == pytest.approx(0.031)

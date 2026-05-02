@@ -393,6 +393,49 @@ def test_parse_market_features_propagates_market_info_constraints_with_book_fall
     assert feature.market_tags == ("sports", "nba")
 
 
+def test_parse_market_features_propagates_tradability_and_official_fee_metadata() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-nontradable",
+                    "active": True,
+                    "closed": False,
+                    "archived": False,
+                    "enable_order_book": True,
+                    "accepting_orders": False,
+                    "fees_enabled": True,
+                    "liquidity": 123.0,
+                    "volume_24hr": 45.0,
+                    "open_interest": 67.0,
+                    "outcome_prices": ["0.5", "0.5"],
+                },
+                "market_info": {"mos": "7.5", "mts": "0.005", "fd": {"r": "0.04"}, "feesEnabled": True},
+                "midpoint": 0.5,
+                "spread": 0.01,
+                "book": {"bids": [[0.49, 400]], "asks": [[0.51, 200]]},
+            }
+        ]
+    )
+
+    assert len(features) == 1
+    feature = features[0]
+    assert feature.active is True
+    assert feature.closed is False
+    assert feature.archived is False
+    assert feature.enable_order_book is True
+    assert feature.accepting_orders is False
+    assert feature.tradable is False
+    assert feature.tradability_reasons == ("not_accepting_orders",)
+    assert feature.fees_enabled is True
+    assert feature.liquidity == pytest.approx(123.0)
+    assert feature.volume_24hr == pytest.approx(45.0)
+    assert feature.open_interest == pytest.approx(67.0)
+    assert feature.minimum_tick_size == pytest.approx(0.005)
+    assert feature.minimum_order_size == pytest.approx(7.5)
+    assert feature.taker_base_fee == pytest.approx(400.0)
+
+
 def test_parse_market_features_falls_back_to_book_tick_and_min_size() -> None:
     features = parse_market_features(
         [

@@ -88,6 +88,38 @@ def _first_numeric(payload: Any, *keys: str) -> float:
     return 0.0
 
 
+def _first_numeric_field(payload: dict[str, Any], *keys: str) -> float:
+    for key in keys:
+        value = payload.get(key)
+        if value is None or value == "":
+            continue
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            continue
+    return 0.0
+
+
+def _token_outcome_map(outcomes: list[str], outcome_prices: list[str], clob_token_ids: list[str]) -> dict[str, dict[str, Any]]:
+    mapping: dict[str, dict[str, Any]] = {}
+    for idx, token_id in enumerate(clob_token_ids):
+        token = _clean_text(token_id)
+        if not token:
+            continue
+        price = 0.0
+        if idx < len(outcome_prices):
+            try:
+                price = float(outcome_prices[idx])
+            except (TypeError, ValueError):
+                price = 0.0
+        mapping[token] = {
+            "outcome": outcomes[idx] if idx < len(outcomes) else "",
+            "outcome_index": idx,
+            "outcome_price": price,
+        }
+    return mapping
+
+
 def _extract_next_cursor(payload: Json) -> str:
     if not isinstance(payload, dict):
         return ""
@@ -236,10 +268,29 @@ class PolymarketClient:
             ),
             "neg_risk": _to_bool(neg_risk_value, default=False),
             "neg_risk_augmented": _to_bool(neg_risk_augmented_value, default=False),
+            "active": _to_bool(market.get("active"), default=True),
+            "closed": _to_bool(market.get("closed"), default=False),
+            "archived": _to_bool(market.get("archived"), default=False),
+            "enable_order_book": _to_bool(
+                market.get("enableOrderBook", market.get("enable_order_book")),
+                default=True,
+            ),
+            "accepting_orders": _to_bool(
+                market.get("acceptingOrders", market.get("accepting_orders")),
+                default=True,
+            ),
+            "fees_enabled": _to_bool(
+                market.get("feesEnabled", market.get("fees_enabled")),
+                default=False,
+            ),
+            "liquidity": _first_numeric_field(market, "liquidity", "liquidity_num", "liquidityNum"),
+            "volume_24hr": _first_numeric_field(market, "volume24hr", "volume_24hr", "volume24h", "volume_24h"),
+            "open_interest": _first_numeric_field(market, "openInterest", "open_interest"),
             "condition_id": str(market.get("conditionId", market.get("condition_id", ""))),
             "outcomes": outcomes,
             "outcome_prices": outcome_prices,
             "clob_token_ids": clob_token_ids,
+            "token_outcome_map": _token_outcome_map(outcomes, outcome_prices, clob_token_ids),
             "volume": float(market.get("volume", 0.0) or 0.0),
         }
 
