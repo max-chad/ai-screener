@@ -82,6 +82,42 @@ def test_generate_hypotheses_propagates_token_id() -> None:
     assert out[0]["token_id"] == "tok-1"
 
 
+def test_generate_hypotheses_uses_token_scoped_ids_for_outcome_rows() -> None:
+    out = generate_hypotheses(
+        [
+            MarketFeature(
+                market_id="m-token-scope",
+                token_id="tok-yes",
+                outcome="Yes",
+                outcome_index=0,
+                outcome_side="yes",
+                spread_bps=12,
+                dislocation_bps=100,
+                liquidity_score=0.7,
+            ),
+            MarketFeature(
+                market_id="m-token-scope",
+                token_id="tok-no",
+                outcome="No",
+                outcome_index=1,
+                outcome_side="no",
+                spread_bps=12,
+                dislocation_bps=-100,
+                liquidity_score=0.7,
+            ),
+        ]
+    )
+
+    spread_rows = [row for row in out if row["family"] == "spread_dislocation_mean_reversion"]
+    assert len(spread_rows) == 2
+    assert {row["token_id"] for row in spread_rows} == {"tok-yes", "tok-no"}
+    assert len({row["id"] for row in spread_rows}) == 2
+    assert {row["id"] for row in spread_rows} == {
+        "spread-mr:m-token-scope:tok-yes",
+        "spread-mr:m-token-scope:tok-no",
+    }
+
+
 def test_generate_hypotheses_emits_direction_and_signal_strength_when_inferable() -> None:
     out = generate_hypotheses(
         [

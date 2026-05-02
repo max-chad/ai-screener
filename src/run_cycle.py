@@ -2209,6 +2209,13 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
             getattr(scan_report, "discovery_gamma_keyset_duplicate_cursor_count", 0)
         ),
         "collection_mode": str(getattr(scan_report, "collection_mode", "") or "").strip(),
+        "data_mode_blocked_count": _safe_count(getattr(scan_report, "data_mode_blocked_count", 0)),
+        "data_mode_blocked_family_counts": _coerce_count_mapping(
+            getattr(scan_report, "data_mode_blocked_family_counts", {})
+        ),
+        "data_mode_blocked_reason_counts": _coerce_count_mapping(
+            getattr(scan_report, "data_mode_blocked_reason_counts", {})
+        ),
         "endpoint_call_counts": _coerce_count_mapping(getattr(scan_report, "endpoint_call_counts", {})),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),

@@ -215,8 +215,46 @@ def test_parse_market_features_expands_yes_no_token_outcome_rows() -> None:
         ("tok-no", "No", 1, "no"),
     ]
     assert [feature.reference_price for feature in features] == [pytest.approx(0.62), pytest.approx(0.40)]
+    assert [feature.dislocation_bps for feature in features] == [pytest.approx(0.0), pytest.approx(0.0)]
     assert features[0].bid_book_levels == ((0.61, 100.0),)
     assert features[1].ask_book_levels == ((0.41, 40.0),)
+
+
+def test_parse_market_features_does_not_reuse_primary_book_for_missing_token_data() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-partial",
+                    "outcomes": ["Yes", "No"],
+                    "outcome_prices": ["0.58", "0.42"],
+                    "clob_token_ids": ["tok-yes", "tok-no"],
+                },
+                "midpoint": 0.58,
+                "spread": 0.01,
+                "book": {"bids": [[0.57, 100]], "asks": [[0.59, 100]]},
+                "trades": [{"side": "buy", "price": 0.58, "size": 10}],
+                "token_data": {
+                    "tok-yes": {
+                        "midpoint": 0.58,
+                        "spread": 0.01,
+                        "book": {"bids": [[0.57, 100]], "asks": [[0.59, 100]]},
+                        "trades": [{"side": "buy", "price": 0.58, "size": 10}],
+                    }
+                },
+            }
+        ]
+    )
+
+    by_token = {feature.token_id: feature for feature in features}
+    assert by_token["tok-yes"].book_depth_notional > 0
+    assert by_token["tok-yes"].trade_pressure_ratio > 0
+    assert by_token["tok-no"].reference_price == pytest.approx(0.42)
+    assert by_token["tok-no"].book_depth_notional == 0.0
+    assert by_token["tok-no"].bid_book_levels == ()
+    assert by_token["tok-no"].ask_book_levels == ()
+    assert by_token["tok-no"].trade_pressure_ratio == 0.0
+    assert by_token["tok-no"].spread_bps == 0.0
 
 
 def test_parse_market_features_skips_empty_market_ids() -> None:

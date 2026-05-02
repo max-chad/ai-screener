@@ -1632,6 +1632,9 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
             discovery_gamma_keyset_duplicate_cursor_count=2,
             collection_mode="book_only",
             endpoint_call_counts={"get_book": 50},
+            data_mode_blocked_count=3,
+            data_mode_blocked_family_counts={"momentum_exhaustion_reversal": 2, "orderbook_imbalance_reversion": 1},
+            data_mode_blocked_reason_counts={"requires_trades_in_book_only": 2, "requires_market_info_in_book_only": 1},
         )
         return []
 
@@ -1660,6 +1663,15 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
     assert summary["discovery_gamma_keyset_missing_cursor_count"] == 1
     assert summary["discovery_gamma_keyset_duplicate_cursor_count"] == 2
     assert summary["collection_mode"] == "book_only"
+    assert summary["data_mode_blocked_count"] == 3
+    assert summary["data_mode_blocked_family_counts"] == {
+        "momentum_exhaustion_reversal": 2,
+        "orderbook_imbalance_reversion": 1,
+    }
+    assert summary["data_mode_blocked_reason_counts"] == {
+        "requires_market_info_in_book_only": 1,
+        "requires_trades_in_book_only": 2,
+    }
     assert summary["endpoint_call_counts"] == {"get_book": 50}
     artifact_path = config.artifacts_dir / "cycle-44.json"
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
@@ -1669,6 +1681,15 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
     assert payload["discovery_gamma_keyset_missing_cursor_count"] == 1
     assert payload["discovery_gamma_keyset_duplicate_cursor_count"] == 2
     assert payload["collection_mode"] == "book_only"
+    assert payload["data_mode_blocked_count"] == 3
+    assert payload["data_mode_blocked_family_counts"] == {
+        "momentum_exhaustion_reversal": 2,
+        "orderbook_imbalance_reversion": 1,
+    }
+    assert payload["data_mode_blocked_reason_counts"] == {
+        "requires_market_info_in_book_only": 1,
+        "requires_trades_in_book_only": 2,
+    }
     assert payload["endpoint_call_counts"] == {"get_book": 50}
 
 

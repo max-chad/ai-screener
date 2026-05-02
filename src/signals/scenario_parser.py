@@ -126,12 +126,16 @@ def _token_outcome_contexts(bundle: dict[str, Any], market: dict[str, Any]) -> l
         entry = _token_data_entry(token_data, token_id=token_id, outcome=outcome, index=index)
         context_bundle = dict(bundle)
         context_bundle["token_id"] = token_id
+        context_bundle["outcome_price"] = outcome_price
         context_bundle["token_data"] = {token_id: entry} if entry else {}
-        if outcome_price > 0.0:
-            context_bundle["midpoint"] = entry.get("midpoint", outcome_price) if entry else outcome_price
         for key in ("spread", "book", "trades", "market_info"):
+            context_bundle.pop(key, None)
             if entry and key in entry:
                 context_bundle[key] = entry[key]
+        if entry:
+            context_bundle["midpoint"] = entry.get("midpoint", entry.get("price", outcome_price))
+        elif outcome_price > 0.0:
+            context_bundle["midpoint"] = outcome_price
         contexts.append(
             TokenOutcomeContext(
                 token_id=token_id,
@@ -449,8 +453,10 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
     )
 
     outcome_prices = market.get("outcome_prices", [])
-    first_outcome_price = _to_float(outcome_prices[0], 0.0) if isinstance(outcome_prices, list) and outcome_prices else 0.0
-    dislocation_bps = ((midpoint - first_outcome_price) / first_outcome_price * 10_000) if first_outcome_price > 0 else 0.0
+    row_outcome_price = _to_float(bundle.get("outcome_price"), 0.0)
+    if row_outcome_price <= 0.0 and isinstance(outcome_prices, list) and outcome_prices:
+        row_outcome_price = _to_float(outcome_prices[0], 0.0)
+    dislocation_bps = ((midpoint - row_outcome_price) / row_outcome_price * 10_000) if row_outcome_price > 0 else 0.0
 
     parity_sum = sum(_to_float(p, 0.0) for p in outcome_prices) if isinstance(outcome_prices, list) else 0.0
     outcome_parity_gap_bps = (parity_sum - 1.0) * 10_000 if parity_sum > 0 else 0.0
