@@ -3625,6 +3625,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         if runtime_control_plane_required
         else None
     )
+    if runtime_control_plane_required and runtime_control_plane is None:
+        runtime_control_plane_readiness_blockers = ("runtime_control_plane_missing",)
+    elif runtime_control_plane_required and runtime_control_plane is not None:
+        runtime_control_plane_readiness_blockers = tuple(runtime_control_plane.readiness_blockers())
+    else:
+        runtime_control_plane_readiness_blockers = ()
+    runtime_control_plane_ready = bool(runtime_control_plane_required and not runtime_control_plane_readiness_blockers)
     seen_real_submit_order_keys: set[str] = set()
     attempted_market_exposure: dict[str, float] = {}
     attempted_family_exposure: dict[str, float] = {}
@@ -5127,6 +5134,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         },
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
+        "runtime_control_plane_required": runtime_control_plane_required,
+        "runtime_control_plane_ready": runtime_control_plane_ready,
+        "runtime_control_plane_readiness_blockers": list(runtime_control_plane_readiness_blockers),
+        "runtime_control_plane_readiness_blocker_counts": {
+            reason: runtime_control_plane_readiness_blockers.count(reason)
+            for reason in sorted(set(runtime_control_plane_readiness_blockers))
+        },
         "executor_max_live_submits_per_cycle": max_live_submits_per_cycle,
         "executor_max_live_notional_per_cycle": max_live_notional_per_cycle,
         "live_submit_attempts_in_cycle": live_submit_attempts_in_cycle,
