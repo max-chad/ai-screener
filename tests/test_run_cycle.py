@@ -6642,6 +6642,14 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert summary["cross_venue_outcome_arbitrage_exact_pair_count"] == 1
     assert summary["cross_venue_outcome_arbitrage_opportunity_count"] == 1
     assert summary["cross_venue_outcome_arbitrage_blocked_count"] == 0
+    assert summary["cross_venue_ev_artifact_path"] == "cross-venue-ev-cycle-89.json"
+    assert summary["cross_venue_ev_advisory_only"] is True
+    assert summary["cross_venue_ev_not_for_runtime_policy"] is True
+    assert summary["cross_venue_ev_generates_signals"] is False
+    assert summary["cross_venue_ev_all_mids_executable_evidence"] is False
+    assert summary["cross_venue_ev_available_count"] == 1
+    assert summary["cross_venue_ev_positive_after_cost_count"] == 1
+    assert summary["cross_venue_ev_blocked_count"] == 0
 
     payload = json.loads((config.artifacts_dir / "cross-venue-outcome-arbitrage-cycle-89.json").read_text(encoding="utf-8"))
     assert payload["schema"] == "cross_venue_outcome_arbitrage_v1"
@@ -6655,6 +6663,19 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert payload["rows"][0]["arbitrage_type"] == "buy_left_sell_right"
     assert payload["rows"][0]["after_cost_edge"] == 0.0375
 
+    ev_payload = json.loads((config.artifacts_dir / "cross-venue-ev-cycle-89.json").read_text(encoding="utf-8"))
+    assert ev_payload["schema"] == "cross_venue_ev_v1"
+    assert ev_payload["advisory_only"] is True
+    assert ev_payload["not_for_runtime_policy"] is True
+    assert ev_payload["generates_signals"] is False
+    assert ev_payload["all_mids_executable_evidence"] is False
+    assert ev_payload["ev_available_count"] == 1
+    assert ev_payload["positive_after_cost_count"] == 1
+    assert ev_payload["rows"][0]["net_edge_bps"] == 375.0
+    assert ev_payload["rows"][0]["expected_net_notional_edge"] == 3.375
+
     cycle_payload = json.loads((config.artifacts_dir / "cycle-89.json").read_text(encoding="utf-8"))
     assert cycle_payload["cross_venue_outcome_arbitrage_artifact_path"] == "cross-venue-outcome-arbitrage-cycle-89.json"
     assert cycle_payload["cross_venue_outcome_arbitrage_opportunity_count"] == 1
+    assert cycle_payload["cross_venue_ev_artifact_path"] == "cross-venue-ev-cycle-89.json"
+    assert cycle_payload["cross_venue_ev_positive_after_cost_count"] == 1

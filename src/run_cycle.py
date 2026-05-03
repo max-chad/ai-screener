@@ -65,6 +65,7 @@ from src.validation.shadow_pnl import (
     shadow_trade_input_from_journal_entry,
 )
 from src.validation.calibration import CalibrationConfig
+from src.validation.cross_venue_ev import build_cross_venue_ev_artifact
 from src.validation.expected_value import (
     build_ev_counterfactual_summary,
     build_expected_value_diagnostic,
@@ -3095,18 +3096,46 @@ def _build_cross_venue_outcome_arbitrage_summary(
     )
     (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return {
-        "cross_venue_outcome_arbitrage_artifact_path": artifact_name,
-        "cross_venue_outcome_arbitrage_advisory_only": True,
-        "cross_venue_outcome_arbitrage_not_for_runtime_policy": True,
-        "cross_venue_outcome_arbitrage_generates_signals": False,
-        "cross_venue_outcome_arbitrage_all_mids_executable_evidence": False,
-        "cross_venue_outcome_arbitrage_requires_exact_equivalence": True,
-        "cross_venue_outcome_arbitrage_pair_count": int(artifact_payload.get("pair_count", 0)),
-        "cross_venue_outcome_arbitrage_exact_pair_count": int(artifact_payload.get("exact_pair_count", 0)),
-        "cross_venue_outcome_arbitrage_row_count": int(artifact_payload.get("row_count", 0)),
-        "cross_venue_outcome_arbitrage_opportunity_count": int(artifact_payload.get("opportunity_count", 0)),
-        "cross_venue_outcome_arbitrage_blocked_count": int(artifact_payload.get("blocked_count", 0)),
-        "cross_venue_outcome_arbitrage_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+        "artifact_payload": artifact_payload,
+        "summary": {
+            "cross_venue_outcome_arbitrage_artifact_path": artifact_name,
+            "cross_venue_outcome_arbitrage_advisory_only": True,
+            "cross_venue_outcome_arbitrage_not_for_runtime_policy": True,
+            "cross_venue_outcome_arbitrage_generates_signals": False,
+            "cross_venue_outcome_arbitrage_all_mids_executable_evidence": False,
+            "cross_venue_outcome_arbitrage_requires_exact_equivalence": True,
+            "cross_venue_outcome_arbitrage_pair_count": int(artifact_payload.get("pair_count", 0)),
+            "cross_venue_outcome_arbitrage_exact_pair_count": int(artifact_payload.get("exact_pair_count", 0)),
+            "cross_venue_outcome_arbitrage_row_count": int(artifact_payload.get("row_count", 0)),
+            "cross_venue_outcome_arbitrage_opportunity_count": int(artifact_payload.get("opportunity_count", 0)),
+            "cross_venue_outcome_arbitrage_blocked_count": int(artifact_payload.get("blocked_count", 0)),
+            "cross_venue_outcome_arbitrage_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+        },
+    }
+
+
+def _build_cross_venue_ev_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    cross_venue_arbitrage_artifact: Mapping[str, Any],
+) -> dict[str, Any]:
+    artifact_name = f"cross-venue-ev-cycle-{cycle_id}.json"
+    artifact_payload = build_cross_venue_ev_artifact(cross_venue_arbitrage_artifact, min_after_cost_edge_bps=0.0)
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "cross_venue_ev_artifact_path": artifact_name,
+        "cross_venue_ev_advisory_only": True,
+        "cross_venue_ev_not_for_runtime_policy": True,
+        "cross_venue_ev_generates_signals": False,
+        "cross_venue_ev_all_mids_executable_evidence": False,
+        "cross_venue_ev_requires_exact_equivalence": True,
+        "cross_venue_ev_row_count": int(artifact_payload.get("row_count", 0)),
+        "cross_venue_ev_available_count": int(artifact_payload.get("ev_available_count", 0)),
+        "cross_venue_ev_unavailable_count": int(artifact_payload.get("ev_unavailable_count", 0)),
+        "cross_venue_ev_positive_after_cost_count": int(artifact_payload.get("positive_after_cost_count", 0)),
+        "cross_venue_ev_blocked_count": int(artifact_payload.get("blocked_count", 0)),
+        "cross_venue_ev_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
     }
 
 
@@ -3705,11 +3734,17 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         polymarket_bundles=polymarket_bundles,
         hyperliquid_report=hyperliquid_report,
     )
-    cross_venue_outcome_arbitrage_summary = _build_cross_venue_outcome_arbitrage_summary(
+    cross_venue_outcome_arbitrage_result = _build_cross_venue_outcome_arbitrage_summary(
         config,
         cycle_id=record.cycle_id,
         polymarket_bundles=polymarket_bundles,
         hyperliquid_report=hyperliquid_report,
+    )
+    cross_venue_outcome_arbitrage_summary = dict(cross_venue_outcome_arbitrage_result["summary"])
+    cross_venue_ev_summary = _build_cross_venue_ev_summary(
+        config,
+        cycle_id=record.cycle_id,
+        cross_venue_arbitrage_artifact=cross_venue_outcome_arbitrage_result["artifact_payload"],
     )
     hyperliquid_parity_summary = _build_hyperliquid_parity_summary(
         config,
@@ -3755,6 +3790,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         **venue_evidence_summary,
         **cross_venue_equivalence_summary,
         **cross_venue_outcome_arbitrage_summary,
+        **cross_venue_ev_summary,
         **hyperliquid_parity_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
