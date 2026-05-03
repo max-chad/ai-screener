@@ -205,3 +205,34 @@ def test_probability_comparison_rollup_cli_emits_operator_markdown(tmp_path: Pat
     assert "## Top edges" in result.stdout
     assert "btc-up" in result.stdout
     assert "forecast_minus_mid_bps=`120.0`" in result.stdout
+
+
+def test_probability_comparison_rollup_fail_closes_empty_selected_window(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+
+    payload = rollup_hyperliquid_probability_comparison_artifacts(tmp_path).to_dict()
+
+    assert payload["cycle_ids"] == []
+    assert payload["artifact_count"] == 0
+    assert payload["evidence_complete"] is False
+    assert payload["evidence_issue_counts"] == {"no_artifacts_selected": 1}
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(repo_root / "src/reporting/hyperliquid_probability_comparison_rollup.py"),
+            str(tmp_path),
+            "--strict-evidence",
+            "--format",
+            "markdown",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "- evidence_complete: `false`" in result.stdout
+    assert "no_artifacts_selected" in result.stdout
+    assert "incomplete hyperliquid probability comparison evidence" in result.stderr

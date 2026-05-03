@@ -43,6 +43,7 @@ class HyperliquidProbabilityComparisonRollup:
     max_sell_gap_bps: float | None
     top_edges: tuple[Mapping[str, object], ...]
     source_guardrail_violation_count: int
+    evidence_issue_counts: Mapping[str, int]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -71,6 +72,7 @@ class HyperliquidProbabilityComparisonRollup:
             "max_sell_gap_bps": self.max_sell_gap_bps,
             "top_edges": [dict(row) for row in self.top_edges],
             "source_guardrail_violation_count": self.source_guardrail_violation_count,
+            "evidence_issue_counts": dict(self.evidence_issue_counts),
         }
 
 
@@ -103,11 +105,13 @@ def build_hyperliquid_probability_comparison_rollup(
     max_buy_gap_bps: float | None = None
     max_sell_gap_bps: float | None = None
     source_guardrail_violation_count = 0
+    evidence_issue_counts: Counter[str] = Counter()
 
     for cycle_id, payload in normalized:
         reasons = _artifact_invalid_reasons(payload)
         if reasons:
             invalid[cycle_id] = tuple(reasons)
+            evidence_issue_counts.update(reasons)
             if "source_guardrail_violation" in reasons:
                 source_guardrail_violation_count += 1
         if not isinstance(payload, Mapping):
@@ -150,10 +154,14 @@ def build_hyperliquid_probability_comparison_rollup(
 
     top_edges = sorted(top_edges, key=lambda row: (-abs(float(row["forecast_minus_mid_bps"])), int(row["cycle_id"]), str(row["asset_id"])))[:top_n]
     skipped = tuple(sorted(str(name) for name in skipped_artifact_files))
+    if skipped:
+        evidence_issue_counts["skipped_artifact_files"] += len(skipped)
+    if not normalized:
+        evidence_issue_counts["no_artifacts_selected"] += 1
     return HyperliquidProbabilityComparisonRollup(
         cycle_ids=cycle_ids,
         artifact_count=len(normalized),
-        evidence_complete=not invalid and not skipped,
+        evidence_complete=not evidence_issue_counts,
         invalid_artifacts_by_cycle=invalid,
         skipped_artifact_files=skipped,
         row_count=row_count,
@@ -167,6 +175,7 @@ def build_hyperliquid_probability_comparison_rollup(
         max_sell_gap_bps=_round_optional(max_sell_gap_bps),
         top_edges=tuple(top_edges),
         source_guardrail_violation_count=source_guardrail_violation_count,
+        evidence_issue_counts=dict(sorted(evidence_issue_counts.items())),
     )
 
 
@@ -311,8 +320,12 @@ def format_hyperliquid_probability_comparison_rollup_markdown(
         lines.append("- none")
     invalid = payload["invalid_artifacts_by_cycle"]
     skipped = payload["skipped_artifact_files"]
-    if invalid or skipped:
+    issue_counts = payload["evidence_issue_counts"]
+    if invalid or skipped or issue_counts:
         lines.extend(["", "## Evidence issues"])
+        if isinstance(issue_counts, Mapping):
+            for issue, count in sorted(issue_counts.items()):
+                lines.append(f"- issue_count `{issue}`: `{count}`")
         if isinstance(invalid, Mapping):
             for cycle_id, reasons in sorted(invalid.items()):
                 reason_text = ", ".join(str(reason) for reason in reasons) if isinstance(reasons, list) else str(reasons)
