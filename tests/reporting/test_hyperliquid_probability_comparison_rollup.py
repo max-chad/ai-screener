@@ -36,6 +36,10 @@ def _artifact(**overrides: object) -> dict[str, object]:
                 "forecast_minus_mid_bps": 120.0,
                 "buy_gap_bps": 80.0,
                 "sell_gap_bps": -160.0,
+                "uncertainty_margin_bps": 25.0,
+                "positive_after_cost": True,
+                "positive_after_cost_side": "buy",
+                "after_cost_edge_bps": 55.0,
                 "advisory_only": True,
                 "compare_only": True,
                 "not_for_runtime_policy": True,
@@ -102,6 +106,10 @@ def test_probability_comparison_rollup_aggregates_edges_and_reasons() -> None:
                             "forecast_minus_mid_bps": 220.0,
                             "buy_gap_bps": -20.0,
                             "sell_gap_bps": 35.0,
+                            "uncertainty_margin_bps": 10.0,
+                            "positive_after_cost": True,
+                            "positive_after_cost_side": "sell",
+                            "after_cost_edge_bps": 25.0,
                             "advisory_only": True,
                             "compare_only": True,
                             "not_for_runtime_policy": True,
@@ -129,6 +137,8 @@ def test_probability_comparison_rollup_aggregates_edges_and_reasons() -> None:
     assert rollup["unavailable_reason_counts"] == {"missing_probability": 1}
     assert rollup["positive_buy_gap_count"] == 1
     assert rollup["positive_sell_gap_count"] == 1
+    assert rollup["positive_after_cost_count"] == 2
+    assert rollup["max_after_cost_edge_bps"] == 55.0
     assert rollup["max_forecast_minus_mid_bps"] == 220.0
     assert rollup["max_buy_gap_bps"] == 80.0
     assert rollup["max_sell_gap_bps"] == 35.0

@@ -19,6 +19,8 @@ _REQUIRED_SOURCE_GUARDRAILS = {
 def build_hyperliquid_probability_comparison_artifact(
     probability_artifact: Mapping[str, object] | None,
     report: HyperliquidOutcomeIngestReport | None,
+    *,
+    uncertainty_margin_bps: object = 0.0,
 ) -> dict[str, object]:
     """Compare advisory forecast probabilities against executable Hyperliquid market prices.
 
@@ -30,6 +32,8 @@ def build_hyperliquid_probability_comparison_artifact(
     rows: list[dict[str, object]] = []
     unavailable_reason_counts: Counter[str] = Counter()
     available_count = 0
+    positive_after_cost_count = 0
+    margin_bps = _non_negative_bps(uncertainty_margin_bps)
     source_guardrails_ok = _source_guardrails_ok(probability_artifact)
     observe_rows = _observe_rows_by_asset_id(report)
 
@@ -38,9 +42,12 @@ def build_hyperliquid_probability_comparison_artifact(
             probability_row,
             observe_rows.get(_asset_id(probability_row)),
             source_guardrails_ok=source_guardrails_ok,
+            uncertainty_margin_bps=margin_bps,
         )
         if payload["status"] == "available":
             available_count += 1
+            if payload["positive_after_cost"] is True:
+                positive_after_cost_count += 1
         else:
             for reason in payload["unavailable_reasons"]:
                 unavailable_reason_counts[str(reason)] += 1
@@ -58,6 +65,8 @@ def build_hyperliquid_probability_comparison_artifact(
         "all_mids_executable_evidence": False,
         "source_schema": str((probability_artifact or {}).get("schema", "")) if isinstance(probability_artifact, Mapping) else "",
         "price_source": "best_bid_ask_depth",
+        "uncertainty_margin_bps": margin_bps,
+        "positive_after_cost_count": positive_after_cost_count,
         "row_count": len(rows),
         "available_count": available_count,
         "unavailable_count": unavailable_count,
@@ -71,6 +80,7 @@ def _comparison_row(
     observe_row: HyperliquidOutcomeRow | None,
     *,
     source_guardrails_ok: bool,
+    uncertainty_margin_bps: float,
 ) -> dict[str, object]:
     reasons: list[str] = []
     diagnostic = probability_row.get("probability_diagnostic")
@@ -90,6 +100,13 @@ def _comparison_row(
         reasons.append("invalid_market_mid_probability")
 
     available = not reasons
+    buy_gap_bps = _edge_bps(forecast_probability, best_ask) if available else None
+    sell_gap_bps = _edge_bps(best_bid, forecast_probability) if available else None
+    positive_side, after_cost_edge_bps = _after_cost_edge(
+        buy_gap_bps,
+        sell_gap_bps,
+        uncertainty_margin_bps=uncertainty_margin_bps,
+    )
     return {
         "venue": str(probability_row.get("venue", "hyperliquid") or "hyperliquid"),
         "venue_market_id": str(probability_row.get("venue_market_id", "") or ""),
@@ -103,8 +120,12 @@ def _comparison_row(
         "best_bid": _round_probability(best_bid) if best_bid is not None else None,
         "best_ask": _round_probability(best_ask) if best_ask is not None else None,
         "forecast_minus_mid_bps": _edge_bps(forecast_probability, market_mid) if available else None,
-        "buy_gap_bps": _edge_bps(forecast_probability, best_ask) if available else None,
-        "sell_gap_bps": _edge_bps(best_bid, forecast_probability) if available else None,
+        "buy_gap_bps": buy_gap_bps,
+        "sell_gap_bps": sell_gap_bps,
+        "uncertainty_margin_bps": uncertainty_margin_bps,
+        "positive_after_cost": after_cost_edge_bps is not None and after_cost_edge_bps > 0.0,
+        "positive_after_cost_side": positive_side,
+        "after_cost_edge_bps": after_cost_edge_bps,
         "price_source": "best_bid_ask_depth",
         "unavailable_reasons": list(dict.fromkeys(reasons)),
         "advisory_only": True,
@@ -176,6 +197,13 @@ def _is_unit_probability(value: float | None) -> bool:
     return value is not None and 0.0 <= value <= 1.0
 
 
+def _non_negative_bps(value: object) -> float:
+    number = _finite_float(value)
+    if number is None or number < 0.0:
+        return 0.0
+    return round(number, 6)
+
+
 def _round_probability(value: float | None) -> float | None:
     return round(value, 8) if value is not None else None
 
@@ -184,3 +212,17 @@ def _edge_bps(left: float | None, right: float | None) -> float | None:
     if left is None or right is None:
         return None
     return round((left - right) * 10_000.0, 6)
+
+
+def _after_cost_edge(
+    buy_gap_bps: float | None,
+    sell_gap_bps: float | None,
+    *,
+    uncertainty_margin_bps: float,
+) -> tuple[str, float | None]:
+    candidates = [("buy", buy_gap_bps), ("sell", sell_gap_bps)]
+    finite_candidates = [(side, gap) for side, gap in candidates if gap is not None]
+    if not finite_candidates:
+        return "", None
+    side, gross_gap = max(finite_candidates, key=lambda item: item[1])
+    return side, round(gross_gap - uncertainty_margin_bps, 6)

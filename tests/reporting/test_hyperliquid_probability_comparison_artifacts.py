@@ -90,6 +90,32 @@ def test_hyperliquid_probability_comparison_reports_available_market_gaps_withou
     assert comparison["not_for_runtime_policy"] is True
 
 
+def test_hyperliquid_probability_comparison_marks_after_cost_edge_with_explicit_margin() -> None:
+    report = _report([_row(bids=[{"px": "0.49", "sz": "100"}], asks=[{"px": "0.51", "sz": "100"}])])
+    probability_artifact = build_hyperliquid_probability_artifact(
+        report,
+        spot_price=35.0,
+        annualized_volatility=0.8,
+        now_ts_utc=1773046800.0,
+    )
+
+    artifact = build_hyperliquid_probability_comparison_artifact(
+        probability_artifact,
+        report,
+        uncertainty_margin_bps=50.0,
+    )
+
+    comparison = artifact["rows"][0]
+    assert artifact["positive_after_cost_count"] == 1
+    assert artifact["uncertainty_margin_bps"] == 50.0
+    assert comparison["uncertainty_margin_bps"] == 50.0
+    assert comparison["positive_after_cost"] is True
+    assert comparison["positive_after_cost_side"] == "buy"
+    assert comparison["after_cost_edge_bps"] == pytest.approx(comparison["buy_gap_bps"] - 50.0)
+    assert comparison["advisory_only"] is True
+    assert comparison["not_for_runtime_policy"] is True
+
+
 def test_hyperliquid_probability_comparison_fails_closed_on_missing_probability_or_book() -> None:
     rows = [
         _row(side=0, bids=[{"px": "0.49", "sz": "100"}], asks=[] , executable=False),

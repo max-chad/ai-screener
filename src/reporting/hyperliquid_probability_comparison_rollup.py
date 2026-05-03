@@ -38,9 +38,11 @@ class HyperliquidProbabilityComparisonRollup:
     unavailable_reason_counts: Mapping[str, int]
     positive_buy_gap_count: int
     positive_sell_gap_count: int
+    positive_after_cost_count: int
     max_forecast_minus_mid_bps: float | None
     max_buy_gap_bps: float | None
     max_sell_gap_bps: float | None
+    max_after_cost_edge_bps: float | None
     top_edges: tuple[Mapping[str, object], ...]
     source_guardrail_violation_count: int
     evidence_issue_counts: Mapping[str, int]
@@ -67,9 +69,11 @@ class HyperliquidProbabilityComparisonRollup:
             "unavailable_reason_counts": dict(self.unavailable_reason_counts),
             "positive_buy_gap_count": self.positive_buy_gap_count,
             "positive_sell_gap_count": self.positive_sell_gap_count,
+            "positive_after_cost_count": self.positive_after_cost_count,
             "max_forecast_minus_mid_bps": self.max_forecast_minus_mid_bps,
             "max_buy_gap_bps": self.max_buy_gap_bps,
             "max_sell_gap_bps": self.max_sell_gap_bps,
+            "max_after_cost_edge_bps": self.max_after_cost_edge_bps,
             "top_edges": [dict(row) for row in self.top_edges],
             "source_guardrail_violation_count": self.source_guardrail_violation_count,
             "evidence_issue_counts": dict(self.evidence_issue_counts),
@@ -101,9 +105,11 @@ def build_hyperliquid_probability_comparison_rollup(
     unavailable_count = 0
     positive_buy_gap_count = 0
     positive_sell_gap_count = 0
+    positive_after_cost_count = 0
     max_forecast_minus_mid_bps: float | None = None
     max_buy_gap_bps: float | None = None
     max_sell_gap_bps: float | None = None
+    max_after_cost_edge_bps: float | None = None
     source_guardrail_violation_count = 0
     evidence_issue_counts: Counter[str] = Counter()
 
@@ -129,13 +135,17 @@ def build_hyperliquid_probability_comparison_rollup(
             forecast_minus_mid = _finite_float(row.get("forecast_minus_mid_bps"))
             buy_gap = _finite_float(row.get("buy_gap_bps"))
             sell_gap = _finite_float(row.get("sell_gap_bps"))
+            after_cost_edge = _finite_float(row.get("after_cost_edge_bps"))
             max_forecast_minus_mid_bps = _max_optional(max_forecast_minus_mid_bps, forecast_minus_mid)
             max_buy_gap_bps = _max_optional(max_buy_gap_bps, buy_gap)
             max_sell_gap_bps = _max_optional(max_sell_gap_bps, sell_gap)
+            max_after_cost_edge_bps = _max_optional(max_after_cost_edge_bps, after_cost_edge)
             if buy_gap is not None and buy_gap > 0:
                 positive_buy_gap_count += 1
             if sell_gap is not None and sell_gap > 0:
                 positive_sell_gap_count += 1
+            if row.get("positive_after_cost") is True:
+                positive_after_cost_count += 1
             if forecast_minus_mid is not None:
                 top_edges.append(
                     {
@@ -146,6 +156,9 @@ def build_hyperliquid_probability_comparison_rollup(
                         "forecast_minus_mid_bps": round(forecast_minus_mid, 6),
                         "buy_gap_bps": round(buy_gap, 6) if buy_gap is not None else None,
                         "sell_gap_bps": round(sell_gap, 6) if sell_gap is not None else None,
+                        "positive_after_cost": row.get("positive_after_cost") is True,
+                        "positive_after_cost_side": str(row.get("positive_after_cost_side", "") or ""),
+                        "after_cost_edge_bps": round(after_cost_edge, 6) if after_cost_edge is not None else None,
                         "advisory_only": True,
                         "compare_only": True,
                         "not_for_runtime_policy": True,
@@ -170,9 +183,11 @@ def build_hyperliquid_probability_comparison_rollup(
         unavailable_reason_counts=dict(sorted(unavailable_reasons.items())),
         positive_buy_gap_count=positive_buy_gap_count,
         positive_sell_gap_count=positive_sell_gap_count,
+        positive_after_cost_count=positive_after_cost_count,
         max_forecast_minus_mid_bps=_round_optional(max_forecast_minus_mid_bps),
         max_buy_gap_bps=_round_optional(max_buy_gap_bps),
         max_sell_gap_bps=_round_optional(max_sell_gap_bps),
+        max_after_cost_edge_bps=_round_optional(max_after_cost_edge_bps),
         top_edges=tuple(top_edges),
         source_guardrail_violation_count=source_guardrail_violation_count,
         evidence_issue_counts=dict(sorted(evidence_issue_counts.items())),
@@ -289,9 +304,11 @@ def format_hyperliquid_probability_comparison_rollup_markdown(
         f"- unavailable_count: `{payload['unavailable_count']}`",
         f"- positive_buy_gap_count: `{payload['positive_buy_gap_count']}`",
         f"- positive_sell_gap_count: `{payload['positive_sell_gap_count']}`",
+        f"- positive_after_cost_count: `{payload['positive_after_cost_count']}`",
         f"- max_forecast_minus_mid_bps: `{payload['max_forecast_minus_mid_bps']}`",
         f"- max_buy_gap_bps: `{payload['max_buy_gap_bps']}`",
         f"- max_sell_gap_bps: `{payload['max_sell_gap_bps']}`",
+        f"- max_after_cost_edge_bps: `{payload['max_after_cost_edge_bps']}`",
         "",
         "## Unavailable reasons",
     ]
@@ -314,7 +331,9 @@ def format_hyperliquid_probability_comparison_rollup_markdown(
                 f"side=`{row.get('side')}` "
                 f"forecast_minus_mid_bps=`{row.get('forecast_minus_mid_bps')}` "
                 f"buy_gap_bps=`{row.get('buy_gap_bps')}` "
-                f"sell_gap_bps=`{row.get('sell_gap_bps')}`"
+                f"sell_gap_bps=`{row.get('sell_gap_bps')}` "
+                f"positive_after_cost=`{_json_bool(row.get('positive_after_cost'))}` "
+                f"after_cost_edge_bps=`{row.get('after_cost_edge_bps')}`"
             )
     else:
         lines.append("- none")
