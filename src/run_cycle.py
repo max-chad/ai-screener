@@ -42,6 +42,7 @@ from src.live.safe_adapter import (
 )
 from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.hyperliquid_probability_artifacts import build_hyperliquid_probability_artifact
+from src.reporting.hyperliquid_probability_comparison_artifacts import build_hyperliquid_probability_comparison_artifact
 from src.reporting.metrics import HypothesisMetric
 from src.reporting.venue_artifacts import build_venue_evidence_artifact, normalize_venue_evidence_rows
 from src.signals.cross_venue_matching import build_cross_venue_equivalence_artifact
@@ -141,6 +142,7 @@ class CycleRunnerConfig:
     relaxed_paper_discovery_max_observations: int = 500
     hyperliquid_observe_enabled: bool = False
     hyperliquid_probability_enabled: bool = False
+    hyperliquid_probability_comparison_enabled: bool = False
     hyperliquid_probability_spot_price: float | None = None
     hyperliquid_probability_annualized_volatility: float | None = None
     hyperliquid_probability_now_ts_utc: float | None = None
@@ -436,6 +438,10 @@ def load_config_from_env() -> CycleRunnerConfig:
         ),
         hyperliquid_probability_enabled=_parse_bool(
             os.getenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_ENABLED"),
+            False,
+        ),
+        hyperliquid_probability_comparison_enabled=_parse_bool(
+            os.getenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED"),
             False,
         ),
         hyperliquid_probability_spot_price=_optional_float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE"),
@@ -3028,6 +3034,58 @@ def _build_hyperliquid_probability_summary(
     }
 
 
+def _hyperliquid_probability_comparison_disabled_summary() -> dict[str, Any]:
+    return {
+        "hyperliquid_probability_comparison_enabled": False,
+        "hyperliquid_probability_comparison_advisory_only": True,
+        "hyperliquid_probability_comparison_compare_only": True,
+        "hyperliquid_probability_comparison_not_for_runtime_policy": True,
+        "hyperliquid_probability_comparison_generates_signals": False,
+        "hyperliquid_probability_comparison_all_mids_executable_evidence": False,
+        "hyperliquid_probability_comparison_artifact_path": None,
+        "hyperliquid_probability_comparison_row_count": 0,
+        "hyperliquid_probability_comparison_available_count": 0,
+        "hyperliquid_probability_comparison_unavailable_count": 0,
+        "hyperliquid_probability_comparison_unavailable_reason_counts": {},
+    }
+
+
+def _build_hyperliquid_probability_comparison_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    report: HyperliquidOutcomeIngestReport | None,
+) -> dict[str, Any]:
+    if not config.hyperliquid_probability_comparison_enabled:
+        return _hyperliquid_probability_comparison_disabled_summary()
+
+    probability_artifact = build_hyperliquid_probability_artifact(
+        report,
+        spot_price=config.hyperliquid_probability_spot_price,
+        annualized_volatility=config.hyperliquid_probability_annualized_volatility,
+        now_ts_utc=config.hyperliquid_probability_now_ts_utc,
+        drift=config.hyperliquid_probability_drift,
+    )
+    artifact_name = f"hyperliquid-probability-comparison-cycle-{cycle_id}.json"
+    artifact_payload = build_hyperliquid_probability_comparison_artifact(probability_artifact, report)
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "hyperliquid_probability_comparison_enabled": True,
+        "hyperliquid_probability_comparison_advisory_only": True,
+        "hyperliquid_probability_comparison_compare_only": True,
+        "hyperliquid_probability_comparison_not_for_runtime_policy": True,
+        "hyperliquid_probability_comparison_generates_signals": False,
+        "hyperliquid_probability_comparison_all_mids_executable_evidence": False,
+        "hyperliquid_probability_comparison_artifact_path": artifact_name,
+        "hyperliquid_probability_comparison_row_count": int(artifact_payload.get("row_count", 0)),
+        "hyperliquid_probability_comparison_available_count": int(artifact_payload.get("available_count", 0)),
+        "hyperliquid_probability_comparison_unavailable_count": int(artifact_payload.get("unavailable_count", 0)),
+        "hyperliquid_probability_comparison_unavailable_reason_counts": dict(
+            artifact_payload.get("unavailable_reason_counts", {})
+        ),
+    }
+
+
 def _ingest_hyperliquid_observe(config: CycleRunnerConfig) -> HyperliquidOutcomeIngestReport | None:
     if not config.hyperliquid_observe_enabled:
         return None
@@ -3805,6 +3863,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         cycle_id=record.cycle_id,
         report=hyperliquid_report,
     )
+    hyperliquid_probability_comparison_summary = _build_hyperliquid_probability_comparison_summary(
+        config,
+        cycle_id=record.cycle_id,
+        report=hyperliquid_report,
+    )
     venue_evidence_summary = _build_venue_evidence_summary(
         config,
         cycle_id=record.cycle_id,
@@ -3871,6 +3934,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         **monetization_candidate_distribution_summary,
         **hyperliquid_observe_summary,
         **hyperliquid_probability_summary,
+        **hyperliquid_probability_comparison_summary,
         **venue_evidence_summary,
         **cross_venue_equivalence_summary,
         **cross_venue_outcome_arbitrage_summary,
@@ -5164,6 +5228,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         relaxed_paper_discovery_max_observations=base.relaxed_paper_discovery_max_observations,
         hyperliquid_observe_enabled=base.hyperliquid_observe_enabled,
         hyperliquid_probability_enabled=base.hyperliquid_probability_enabled,
+        hyperliquid_probability_comparison_enabled=base.hyperliquid_probability_comparison_enabled,
         hyperliquid_probability_spot_price=base.hyperliquid_probability_spot_price,
         hyperliquid_probability_annualized_volatility=base.hyperliquid_probability_annualized_volatility,
         hyperliquid_probability_now_ts_utc=base.hyperliquid_probability_now_ts_utc,
