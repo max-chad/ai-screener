@@ -6549,3 +6549,112 @@ def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, 
     cycle_payload = json.loads((config.artifacts_dir / "cycle-88.json").read_text(encoding="utf-8"))
     assert cycle_payload["hyperliquid_parity_artifact_path"] == "hyperliquid-parity-cycle-88.json"
     assert cycle_payload["hyperliquid_parity_opportunity_count"] == 1
+
+
+def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact(tmp_path, monkeypatch) -> None:
+    polymarket_bundle = {
+        "market": {
+            "id": "pm-market-arb",
+            "condition_id": "cond-arb",
+            "question": "Will HYPE close above 34.5 on Mar 10?",
+            "normalized_event_id": "hyperliquid:HYPE:20260310-1100:34.5:3m",
+            "underlying": "HYPE",
+            "target_price": 34.5,
+            "contract_class": "priceBinary",
+            "rules_text": "class:priceBinary|underlying:HYPE|expiry_ts_utc:1773133200|target_price:34.5|settlement_source:hyperliquid_outcome_meta",
+            "rules_source": "hyperliquid.outcomeMeta",
+            "resolution_source": "hyperliquid_outcome_meta",
+            "end_date": "2026-03-10T09:00:00Z",
+            "clob_token_ids": ["pm-yes"],
+            "token_outcome_map": {
+                "pm-yes": {"outcome": "side_0", "outcome_index": 0},
+            },
+        },
+        "token_data": {
+            "pm-yes": {"book": {"bids": [{"price": "0.47", "size": "80"}], "asks": [{"price": "0.48", "size": "90"}]}},
+        },
+        "snapshot_ts": "2026-03-10T08:58:20Z",
+    }
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_ingest_bundles = [polymarket_bundle]
+        return []
+
+    key = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=46,
+        side=0,
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key.asset_id),
+        bids=[{"px": "0.52", "sz": "100"}],
+        asks=[{"px": "0.53", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[HyperliquidOutcomeRow(contract_key=key, book=book, executable_evidence=True)],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=1,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+
+    class FakeHyperliquidOutcomeIngestor:
+        def __init__(self, client):
+            self.client = client
+
+        def ingest(self) -> HyperliquidOutcomeIngestReport:
+            return report
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", FakeHyperliquidOutcomeIngestor, raising=False)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=89,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=20.0,
+        feedback_fee_bps=25.0,
+        hyperliquid_observe_enabled=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["cross_venue_outcome_arbitrage_artifact_path"] == "cross-venue-outcome-arbitrage-cycle-89.json"
+    assert summary["cross_venue_outcome_arbitrage_advisory_only"] is True
+    assert summary["cross_venue_outcome_arbitrage_not_for_runtime_policy"] is True
+    assert summary["cross_venue_outcome_arbitrage_generates_signals"] is False
+    assert summary["cross_venue_outcome_arbitrage_all_mids_executable_evidence"] is False
+    assert summary["cross_venue_outcome_arbitrage_requires_exact_equivalence"] is True
+    assert summary["cross_venue_outcome_arbitrage_pair_count"] == 1
+    assert summary["cross_venue_outcome_arbitrage_exact_pair_count"] == 1
+    assert summary["cross_venue_outcome_arbitrage_opportunity_count"] == 1
+    assert summary["cross_venue_outcome_arbitrage_blocked_count"] == 0
+
+    payload = json.loads((config.artifacts_dir / "cross-venue-outcome-arbitrage-cycle-89.json").read_text(encoding="utf-8"))
+    assert payload["schema"] == "cross_venue_outcome_arbitrage_v1"
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["generates_signals"] is False
+    assert payload["all_mids_executable_evidence"] is False
+    assert payload["requires_exact_equivalence"] is True
+    assert payload["opportunity_count"] == 1
+    assert payload["rows"][0]["paper_trade_allowed"] is True
+    assert payload["rows"][0]["arbitrage_type"] == "buy_left_sell_right"
+    assert payload["rows"][0]["after_cost_edge"] == 0.0375
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-89.json").read_text(encoding="utf-8"))
+    assert cycle_payload["cross_venue_outcome_arbitrage_artifact_path"] == "cross-venue-outcome-arbitrage-cycle-89.json"
+    assert cycle_payload["cross_venue_outcome_arbitrage_opportunity_count"] == 1

@@ -44,6 +44,7 @@ from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
 from src.reporting.venue_artifacts import build_venue_evidence_artifact, normalize_venue_evidence_rows
 from src.signals.cross_venue_matching import build_cross_venue_equivalence_artifact
+from src.signals.cross_venue_outcome_arbitrage import build_cross_venue_outcome_arbitrage_artifact
 from src.signals.hyperliquid_parity import build_hyperliquid_parity_artifact
 from src.forecast.coverage import summarize_forecast_coverage
 from src.forecast.dataset import build_forecast_training_samples
@@ -3071,6 +3072,44 @@ def _build_cross_venue_equivalence_summary(
     }
 
 
+def _build_cross_venue_outcome_arbitrage_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    polymarket_bundles: Iterable[Mapping[str, Any]],
+    hyperliquid_report: HyperliquidOutcomeIngestReport | None,
+) -> dict[str, Any]:
+    artifact_name = f"cross-venue-outcome-arbitrage-cycle-{cycle_id}.json"
+    normalized_rows = normalize_venue_evidence_rows(
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
+    as_of_ts_ms = max((row.book.snapshot_ts_ms for row in normalized_rows if row.book is not None), default=0)
+    artifact_payload = build_cross_venue_outcome_arbitrage_artifact(
+        normalized_rows,
+        min_notional=max(0.0, _safe_float(config.max_order_notional, 0.0)),
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=as_of_ts_ms,
+        taker_fee_bps=max(0.0, _safe_float(config.feedback_fee_bps, 0.0)),
+    )
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "cross_venue_outcome_arbitrage_artifact_path": artifact_name,
+        "cross_venue_outcome_arbitrage_advisory_only": True,
+        "cross_venue_outcome_arbitrage_not_for_runtime_policy": True,
+        "cross_venue_outcome_arbitrage_generates_signals": False,
+        "cross_venue_outcome_arbitrage_all_mids_executable_evidence": False,
+        "cross_venue_outcome_arbitrage_requires_exact_equivalence": True,
+        "cross_venue_outcome_arbitrage_pair_count": int(artifact_payload.get("pair_count", 0)),
+        "cross_venue_outcome_arbitrage_exact_pair_count": int(artifact_payload.get("exact_pair_count", 0)),
+        "cross_venue_outcome_arbitrage_row_count": int(artifact_payload.get("row_count", 0)),
+        "cross_venue_outcome_arbitrage_opportunity_count": int(artifact_payload.get("opportunity_count", 0)),
+        "cross_venue_outcome_arbitrage_blocked_count": int(artifact_payload.get("blocked_count", 0)),
+        "cross_venue_outcome_arbitrage_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+    }
+
+
 def _build_hyperliquid_parity_summary(
     config: CycleRunnerConfig,
     *,
@@ -3666,6 +3705,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         polymarket_bundles=polymarket_bundles,
         hyperliquid_report=hyperliquid_report,
     )
+    cross_venue_outcome_arbitrage_summary = _build_cross_venue_outcome_arbitrage_summary(
+        config,
+        cycle_id=record.cycle_id,
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
     hyperliquid_parity_summary = _build_hyperliquid_parity_summary(
         config,
         cycle_id=record.cycle_id,
@@ -3709,6 +3754,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         **hyperliquid_observe_summary,
         **venue_evidence_summary,
         **cross_venue_equivalence_summary,
+        **cross_venue_outcome_arbitrage_summary,
         **hyperliquid_parity_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
