@@ -258,11 +258,81 @@ def _round_optional(value: float | None) -> float | None:
     return round(value, 6) if value is not None else None
 
 
+def format_hyperliquid_probability_comparison_rollup_markdown(
+    rollup: HyperliquidProbabilityComparisonRollup,
+) -> str:
+    payload = rollup.to_dict()
+    cycle_ids = ", ".join(str(cycle_id) for cycle_id in payload["cycle_ids"]) or "none"
+    lines = [
+        "# Hyperliquid probability comparison rollup",
+        "",
+        f"- schema: `{payload['schema']}`",
+        f"- advisory_only: `{_json_bool(payload['advisory_only'])}`",
+        f"- compare_only: `{_json_bool(payload['compare_only'])}`",
+        f"- not_for_runtime_policy: `{_json_bool(payload['not_for_runtime_policy'])}`",
+        f"- generates_signals: `{_json_bool(payload['generates_signals'])}`",
+        f"- all_mids_executable_evidence: `{_json_bool(payload['all_mids_executable_evidence'])}`",
+        f"- cycle_ids: `{cycle_ids}`",
+        f"- artifact_count: `{payload['artifact_count']}`",
+        f"- evidence_complete: `{_json_bool(payload['evidence_complete'])}`",
+        f"- row_count: `{payload['row_count']}`",
+        f"- available_count: `{payload['available_count']}`",
+        f"- unavailable_count: `{payload['unavailable_count']}`",
+        f"- positive_buy_gap_count: `{payload['positive_buy_gap_count']}`",
+        f"- positive_sell_gap_count: `{payload['positive_sell_gap_count']}`",
+        f"- max_forecast_minus_mid_bps: `{payload['max_forecast_minus_mid_bps']}`",
+        f"- max_buy_gap_bps: `{payload['max_buy_gap_bps']}`",
+        f"- max_sell_gap_bps: `{payload['max_sell_gap_bps']}`",
+        "",
+        "## Unavailable reasons",
+    ]
+    reason_counts = payload["unavailable_reason_counts"]
+    if isinstance(reason_counts, Mapping) and reason_counts:
+        lines.extend(f"- {reason}: `{count}`" for reason, count in sorted(reason_counts.items()))
+    else:
+        lines.append("- none: `0`")
+    lines.extend(["", "## Top edges"])
+    top_edges = payload["top_edges"]
+    if isinstance(top_edges, list) and top_edges:
+        for row in top_edges:
+            if not isinstance(row, Mapping):
+                continue
+            lines.append(
+                "- "
+                f"cycle_id=`{row.get('cycle_id')}` "
+                f"venue_market_id=`{row.get('venue_market_id')}` "
+                f"asset_id=`{row.get('asset_id')}` "
+                f"side=`{row.get('side')}` "
+                f"forecast_minus_mid_bps=`{row.get('forecast_minus_mid_bps')}` "
+                f"buy_gap_bps=`{row.get('buy_gap_bps')}` "
+                f"sell_gap_bps=`{row.get('sell_gap_bps')}`"
+            )
+    else:
+        lines.append("- none")
+    invalid = payload["invalid_artifacts_by_cycle"]
+    skipped = payload["skipped_artifact_files"]
+    if invalid or skipped:
+        lines.extend(["", "## Evidence issues"])
+        if isinstance(invalid, Mapping):
+            for cycle_id, reasons in sorted(invalid.items()):
+                reason_text = ", ".join(str(reason) for reason in reasons) if isinstance(reasons, list) else str(reasons)
+                lines.append(f"- cycle `{cycle_id}`: `{reason_text}`")
+        if isinstance(skipped, list):
+            for name in skipped:
+                lines.append(f"- skipped_file: `{name}`")
+    return "\n".join(lines) + "\n"
+
+
+def _json_bool(value: object) -> str:
+    return "true" if value is True else "false" if value is False else str(value)
+
+
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Roll up existing Hyperliquid probability comparison artifacts.")
     parser.add_argument("artifacts_dir", type=Path)
     parser.add_argument("--latest-n", type=int, default=None, dest="latest_n")
     parser.add_argument("--indent", type=int, default=2, help="JSON indentation level for stdout output.")
+    parser.add_argument("--format", choices=("json", "markdown"), default="json", dest="output_format")
     parser.add_argument(
         "--strict-evidence",
         action="store_true",
@@ -274,7 +344,10 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     rollup = rollup_hyperliquid_probability_comparison_artifacts(args.artifacts_dir, latest_n=args.latest_n)
-    print(json.dumps(rollup.to_dict(), indent=args.indent, sort_keys=True))
+    if args.output_format == "markdown":
+        print(format_hyperliquid_probability_comparison_rollup_markdown(rollup), end="")
+    else:
+        print(json.dumps(rollup.to_dict(), indent=args.indent, sort_keys=True))
     if args.strict_evidence and not rollup.evidence_complete:
         print("incomplete hyperliquid probability comparison evidence", file=sys.stderr)
         return 2

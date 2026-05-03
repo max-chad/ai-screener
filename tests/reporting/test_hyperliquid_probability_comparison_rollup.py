@@ -181,3 +181,27 @@ def test_probability_comparison_rollup_cli_is_deterministic_and_read_only(tmp_pa
     assert payload == rollup_hyperliquid_probability_comparison_artifacts(tmp_path, latest_n=1).to_dict()
     assert payload["cycle_ids"] == [10]
     assert first.stdout == json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+
+def test_probability_comparison_rollup_cli_emits_operator_markdown(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    artifact_path = tmp_path / "hyperliquid-probability-comparison-cycle-11.json"
+    _write(artifact_path, _artifact())
+    before = artifact_path.read_text(encoding="utf-8")
+
+    result = _run_cli(repo_root, tmp_path, "--latest-n", "1", "--format", "markdown")
+
+    assert artifact_path.read_text(encoding="utf-8") == before
+    assert result.stderr == ""
+    assert result.stdout.startswith("# Hyperliquid probability comparison rollup\n")
+    assert "- schema: `hyperliquid_probability_comparison_rollup_v1`" in result.stdout
+    assert "- advisory_only: `true`" in result.stdout
+    assert "- not_for_runtime_policy: `true`" in result.stdout
+    assert "- generates_signals: `false`" in result.stdout
+    assert "- cycle_ids: `11`" in result.stdout
+    assert "- evidence_complete: `true`" in result.stdout
+    assert "- row_count: `2`" in result.stdout
+    assert "- positive_buy_gap_count: `1`" in result.stdout
+    assert "## Top edges" in result.stdout
+    assert "btc-up" in result.stdout
+    assert "forecast_minus_mid_bps=`120.0`" in result.stdout
