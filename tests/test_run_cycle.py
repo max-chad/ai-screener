@@ -5104,6 +5104,14 @@ def test_load_config_from_env_parses_target_adapter_runtime_opt_in(monkeypatch) 
     assert config.enable_target_adapter_runtime is True
 
 
+def test_load_config_from_env_parses_hyperliquid_probability_comparison_margin(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS", "125.5")
+
+    config = load_config_from_env()
+
+    assert config.hyperliquid_probability_comparison_uncertainty_margin_bps == 125.5
+
+
 def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_path) -> None:
     base = CycleRunnerConfig(
         storage_dir=tmp_path / "storage",
@@ -6383,6 +6391,7 @@ def test_run_single_cycle_writes_advisory_hyperliquid_probability_comparison_art
         hyperliquid_probability_spot_price=35.0,
         hyperliquid_probability_annualized_volatility=0.80,
         hyperliquid_probability_now_ts_utc=1773046800.0,
+        hyperliquid_probability_comparison_uncertainty_margin_bps=10_000.0,
     )
 
     summary = run_single_cycle(config)
@@ -6398,6 +6407,8 @@ def test_run_single_cycle_writes_advisory_hyperliquid_probability_comparison_art
     assert summary["hyperliquid_probability_comparison_generates_signals"] is False
     assert summary["hyperliquid_probability_comparison_available_count"] == 1
     assert summary["hyperliquid_probability_comparison_unavailable_count"] == 0
+    assert summary["hyperliquid_probability_comparison_uncertainty_margin_bps"] == 10_000.0
+    assert summary["hyperliquid_probability_comparison_positive_after_cost_count"] == 0
 
     payload = json.loads(
         (config.artifacts_dir / "hyperliquid-probability-comparison-cycle-843.json").read_text(encoding="utf-8")
@@ -6409,9 +6420,13 @@ def test_run_single_cycle_writes_advisory_hyperliquid_probability_comparison_art
     assert payload["generates_signals"] is False
     assert payload["all_mids_executable_evidence"] is False
     assert payload["available_count"] == 1
+    assert payload["uncertainty_margin_bps"] == 10_000.0
+    assert payload["positive_after_cost_count"] == 0
     assert payload["rows"][0]["status"] == "available"
     assert payload["rows"][0]["market_mid_probability"] == 0.5
     assert payload["rows"][0]["price_source"] == "best_bid_ask_depth"
+    assert payload["rows"][0]["uncertainty_margin_bps"] == 10_000.0
+    assert payload["rows"][0]["positive_after_cost"] is False
 
     cycle_payload = json.loads((config.artifacts_dir / "cycle-843.json").read_text(encoding="utf-8"))
     assert (
@@ -6419,6 +6434,8 @@ def test_run_single_cycle_writes_advisory_hyperliquid_probability_comparison_art
         == "hyperliquid-probability-comparison-cycle-843.json"
     )
     assert cycle_payload["hyperliquid_probability_comparison_available_count"] == 1
+    assert cycle_payload["hyperliquid_probability_comparison_uncertainty_margin_bps"] == 10_000.0
+    assert cycle_payload["hyperliquid_probability_comparison_positive_after_cost_count"] == 0
 
 
 def test_run_single_cycle_keeps_hyperliquid_probability_comparison_disabled_by_default(tmp_path, monkeypatch) -> None:

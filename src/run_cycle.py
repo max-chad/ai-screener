@@ -143,6 +143,7 @@ class CycleRunnerConfig:
     hyperliquid_observe_enabled: bool = False
     hyperliquid_probability_enabled: bool = False
     hyperliquid_probability_comparison_enabled: bool = False
+    hyperliquid_probability_comparison_uncertainty_margin_bps: float = 0.0
     hyperliquid_probability_spot_price: float | None = None
     hyperliquid_probability_annualized_volatility: float | None = None
     hyperliquid_probability_now_ts_utc: float | None = None
@@ -443,6 +444,10 @@ def load_config_from_env() -> CycleRunnerConfig:
         hyperliquid_probability_comparison_enabled=_parse_bool(
             os.getenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED"),
             False,
+        ),
+        hyperliquid_probability_comparison_uncertainty_margin_bps=max(
+            0.0,
+            _float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS", 0.0),
         ),
         hyperliquid_probability_spot_price=_optional_float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE"),
         hyperliquid_probability_annualized_volatility=_optional_float_env(
@@ -3043,6 +3048,8 @@ def _hyperliquid_probability_comparison_disabled_summary() -> dict[str, Any]:
         "hyperliquid_probability_comparison_generates_signals": False,
         "hyperliquid_probability_comparison_all_mids_executable_evidence": False,
         "hyperliquid_probability_comparison_artifact_path": None,
+        "hyperliquid_probability_comparison_uncertainty_margin_bps": 0.0,
+        "hyperliquid_probability_comparison_positive_after_cost_count": 0,
         "hyperliquid_probability_comparison_row_count": 0,
         "hyperliquid_probability_comparison_available_count": 0,
         "hyperliquid_probability_comparison_unavailable_count": 0,
@@ -3059,6 +3066,8 @@ def _hyperliquid_probability_comparison_unavailable_summary(reason: str) -> dict
         "hyperliquid_probability_comparison_generates_signals": False,
         "hyperliquid_probability_comparison_all_mids_executable_evidence": False,
         "hyperliquid_probability_comparison_artifact_path": None,
+        "hyperliquid_probability_comparison_uncertainty_margin_bps": 0.0,
+        "hyperliquid_probability_comparison_positive_after_cost_count": 0,
         "hyperliquid_probability_comparison_row_count": 0,
         "hyperliquid_probability_comparison_available_count": 0,
         "hyperliquid_probability_comparison_unavailable_count": 0,
@@ -3091,7 +3100,11 @@ def _build_hyperliquid_probability_comparison_summary(
         return _hyperliquid_probability_comparison_unavailable_summary("source_probability_artifact_missing")
 
     artifact_name = f"hyperliquid-probability-comparison-cycle-{cycle_id}.json"
-    artifact_payload = build_hyperliquid_probability_comparison_artifact(probability_artifact, report)
+    artifact_payload = build_hyperliquid_probability_comparison_artifact(
+        probability_artifact,
+        report,
+        uncertainty_margin_bps=config.hyperliquid_probability_comparison_uncertainty_margin_bps,
+    )
     (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return {
         "hyperliquid_probability_comparison_enabled": True,
@@ -3101,6 +3114,12 @@ def _build_hyperliquid_probability_comparison_summary(
         "hyperliquid_probability_comparison_generates_signals": False,
         "hyperliquid_probability_comparison_all_mids_executable_evidence": False,
         "hyperliquid_probability_comparison_artifact_path": artifact_name,
+        "hyperliquid_probability_comparison_uncertainty_margin_bps": float(
+            artifact_payload.get("uncertainty_margin_bps", 0.0)
+        ),
+        "hyperliquid_probability_comparison_positive_after_cost_count": int(
+            artifact_payload.get("positive_after_cost_count", 0)
+        ),
         "hyperliquid_probability_comparison_row_count": int(artifact_payload.get("row_count", 0)),
         "hyperliquid_probability_comparison_available_count": int(artifact_payload.get("available_count", 0)),
         "hyperliquid_probability_comparison_unavailable_count": int(artifact_payload.get("unavailable_count", 0)),
