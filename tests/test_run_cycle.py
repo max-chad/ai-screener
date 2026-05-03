@@ -6446,3 +6446,106 @@ def test_run_single_cycle_writes_advisory_cross_venue_equivalence_artifact(tmp_p
     cycle_payload = json.loads((config.artifacts_dir / "cycle-87.json").read_text(encoding="utf-8"))
     assert cycle_payload["cross_venue_equivalence_artifact_path"] == "cross-venue-equivalence-cycle-87.json"
     assert cycle_payload["cross_venue_equivalence_exact_pair_count"] == 1
+
+
+def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_ingest_bundles = []
+        return []
+
+    event_id = "hyperliquid:HYPE:20260310-1100:34.5:3m"
+    key0 = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=45,
+        side=0,
+        normalized_event_id=event_id,
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    key1 = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=45,
+        side=1,
+        normalized_event_id=event_id,
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    book0 = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key0.asset_id),
+        bids=[{"px": "0.47", "sz": "100"}],
+        asks=[{"px": "0.48", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    book1 = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key1.asset_id),
+        bids=[{"px": "0.49", "sz": "100"}],
+        asks=[{"px": "0.50", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[
+            HyperliquidOutcomeRow(contract_key=key0, book=book0, executable_evidence=True),
+            HyperliquidOutcomeRow(contract_key=key1, book=book1, executable_evidence=True),
+        ],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=2,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+
+    class FakeHyperliquidOutcomeIngestor:
+        def __init__(self, client):
+            self.client = client
+
+        def ingest(self) -> HyperliquidOutcomeIngestReport:
+            return report
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", FakeHyperliquidOutcomeIngestor, raising=False)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=88,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=20.0,
+        feedback_fee_bps=25.0,
+        hyperliquid_observe_enabled=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_parity_artifact_path"] == "hyperliquid-parity-cycle-88.json"
+    assert summary["hyperliquid_parity_advisory_only"] is True
+    assert summary["hyperliquid_parity_not_for_runtime_policy"] is True
+    assert summary["hyperliquid_parity_generates_signals"] is False
+    assert summary["hyperliquid_parity_all_mids_executable_evidence"] is False
+    assert summary["hyperliquid_parity_pair_count"] == 1
+    assert summary["hyperliquid_parity_opportunity_count"] == 1
+    assert summary["hyperliquid_parity_blocked_count"] == 0
+
+    payload = json.loads((config.artifacts_dir / "hyperliquid-parity-cycle-88.json").read_text(encoding="utf-8"))
+    assert payload["schema"] == "hyperliquid_parity_v1"
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["generates_signals"] is False
+    assert payload["all_mids_executable_evidence"] is False
+    assert payload["opportunity_count"] == 1
+    assert payload["rows"][0]["parity_type"] == "buy_all_underround"
+    assert payload["rows"][0]["paper_trade_allowed"] is True
+    assert payload["rows"][0]["after_cost_edge"] == 0.01755
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-88.json").read_text(encoding="utf-8"))
+    assert cycle_payload["hyperliquid_parity_artifact_path"] == "hyperliquid-parity-cycle-88.json"
+    assert cycle_payload["hyperliquid_parity_opportunity_count"] == 1
