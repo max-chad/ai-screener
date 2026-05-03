@@ -1901,6 +1901,21 @@ def _build_probability_feature_collection_queue(
     )
 
 
+def _diagnostic_readiness_blocker_families(
+    readiness_blocker_diagnostics: Mapping[str, object]
+) -> tuple[str, ...]:
+    families: set[str] = set()
+    families.update(
+        _string_list(readiness_blocker_diagnostics.get("profitability_live_readiness_blocked_families"))
+    )
+    families.update(
+        _string_list(
+            readiness_blocker_diagnostics.get("window_stability_live_readiness_blocked_families")
+        )
+    )
+    return tuple(sorted(families))
+
+
 def _build_development_status(
     *,
     action_plan: Mapping[str, object],
@@ -1908,6 +1923,7 @@ def _build_development_status(
     low_priority_sink_segments: Sequence[Mapping[str, object]],
     focused_subsegment_rankings: Sequence[Mapping[str, object]],
     safety: MonetizationSafetySummary,
+    readiness_blocker_diagnostics: Mapping[str, object],
 ) -> dict[str, object]:
     primary_focus = tuple(
         row
@@ -1924,6 +1940,8 @@ def _build_development_status(
 
     probability_available = sum(_safe_int(row.get("probability_available_count")) for row in focused_top)
     positive_ev = sum(_safe_int(row.get("positive_ev_count")) for row in focused_top)
+    readiness_blockers = _diagnostic_readiness_blockers(readiness_blocker_diagnostics)
+    readiness_blocker_families = _diagnostic_readiness_blocker_families(readiness_blocker_diagnostics)
     primary_bottlenecks: list[str] = []
     if safety.live_submit_attempts_in_cycle or safety.executions_submitted or safety.live_allowed:
         primary_bottlenecks.append("unexpected_live_activity")
@@ -1935,11 +1953,15 @@ def _build_development_status(
         primary_bottlenecks.append("focused_subsegments_no_positive_ev")
     if _string_list(action_plan.get("blockers")):
         primary_bottlenecks.append("live_canary_blocked_by_safety_gates")
+    if readiness_blocker_families:
+        primary_bottlenecks.append("readiness_blockers_prevent_live_canary")
 
     operator_todos = [
         "deepen_probability_and_ev_evidence_for_primary_focus_segments",
         "rank_subsegments_by_markout_probability_and_positive_ev",
     ]
+    if readiness_blocker_families:
+        operator_todos.append("resolve_readiness_blockers_before_canary_review")
     if kill_segments:
         operator_todos.append("deprioritized_segments_suppressed_from_focus_collection")
     if short_horizon:
@@ -1954,6 +1976,8 @@ def _build_development_status(
     else:
         stage = "observe_only_evidence_collection"
         next_slice = "continue_observe_only_evidence_collection"
+    if readiness_blocker_families:
+        next_slice = "resolve_readiness_blockers_before_canary_review"
 
     return {
         "stage": stage,
@@ -1964,6 +1988,9 @@ def _build_development_status(
         "deprioritize_or_kill_segments": [str(row.get("segment_id", "")) for row in kill_segments],
         "low_priority_sink_segments": [str(row.get("segment_id", "")) for row in kill_segments],
         "top_focused_subsegments": [str(row.get("subsegment_id", "")) for row in focused_top],
+        "readiness_blockers": list(readiness_blockers),
+        "readiness_blocker_families": list(readiness_blocker_families),
+        "readiness_blocked_family_count": len(readiness_blocker_families),
         "operator_todos": tuple(operator_todos),
         "primary_bottlenecks": tuple(sorted(dict.fromkeys(primary_bottlenecks))),
         "evidence_basis": "advisory_cycle_artifacts_only",
@@ -2036,6 +2063,7 @@ def build_monetization_operator_report(
         low_priority_sink_segments=low_priority_sink_segments,
         focused_subsegment_rankings=focused_subsegment_rankings,
         safety=safety,
+        readiness_blocker_diagnostics=readiness_blocker_diagnostics,
     )
 
     return MonetizationOperatorReport(

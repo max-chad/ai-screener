@@ -399,6 +399,18 @@ def test_monetization_report_surfaces_artifact_readiness_blocker_summaries() -> 
         "runtime_heartbeat_unknown": 1,
     }
     assert "runtime_heartbeat_unknown" in payload["action_plan"]["blockers"]
+    assert payload["development_status"]["readiness_blocker_families"] == [
+        "family:blocked-a",
+        "family:blocked-b",
+    ]
+    assert payload["development_status"]["readiness_blockers"] == [
+        "capacity_probe_unavailable",
+        "legacy_transport_active",
+        "runtime_heartbeat_unknown",
+    ]
+    assert "readiness_blockers_prevent_live_canary" in payload["development_status"]["primary_bottlenecks"]
+    assert "resolve_readiness_blockers_before_canary_review" in payload["development_status"]["operator_todos"]
+    assert payload["development_status"]["next_engineering_slice"] == "resolve_readiness_blockers_before_canary_review"
 
     markdown = render_monetization_operator_report_markdown(report)
     assert "Readiness blocker diagnostics:" in markdown
