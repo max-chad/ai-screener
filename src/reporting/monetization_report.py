@@ -217,6 +217,7 @@ class MonetizationOperatorReport:
     probability_feature_collection_queue: tuple[Mapping[str, object], ...]
     out_of_sample_stability: tuple[Mapping[str, object], ...]
     fill_capacity_diagnostics: tuple[Mapping[str, object], ...]
+    readiness_blocker_diagnostics: Mapping[str, object]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -286,6 +287,10 @@ class MonetizationOperatorReport:
             "fill_capacity_diagnostic_advisory_only": True,
             "fill_capacity_diagnostic_not_for_runtime_policy": True,
             "fill_capacity_diagnostics": [dict(row) for row in self.fill_capacity_diagnostics],
+            "readiness_blocker_diagnostics_version": 1,
+            "readiness_blocker_diagnostics_advisory_only": True,
+            "readiness_blocker_diagnostics_not_for_runtime_policy": True,
+            "readiness_blocker_diagnostics": dict(self.readiness_blocker_diagnostics),
             "development_status_version": 1,
             "development_status_advisory_only": True,
             "development_status_not_for_runtime_policy": True,
@@ -497,12 +502,53 @@ def _build_safety(cycles: Sequence[Mapping[str, Any]]) -> MonetizationSafetySumm
     )
 
 
+def _readiness_summary_prefix(prefix: str, cycles: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+    blockers: set[str] = set()
+    blocked_families: set[str] = set()
+    blocker_family_counts: Counter[str] = Counter()
+    for payload in cycles:
+        blockers.update(_string_list(payload.get(f"{prefix}_live_readiness_blockers")))
+        blocked_families.update(_string_list(payload.get(f"{prefix}_live_readiness_blocked_families")))
+        blocker_family_counts.update(
+            _string_counter(payload.get(f"{prefix}_live_readiness_blocker_family_counts"))
+        )
+
+    sorted_blocked_families = sorted(blocked_families)
+    return {
+        f"{prefix}_live_readiness_blockers": sorted(blockers),
+        f"{prefix}_live_readiness_blocked_families": sorted_blocked_families,
+        f"{prefix}_live_readiness_blocked_family_count": len(sorted_blocked_families),
+        f"{prefix}_live_readiness_blocker_family_counts": _sorted_counter(blocker_family_counts),
+    }
+
+
+def _build_readiness_blocker_diagnostics(cycles: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+    diagnostics = {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "cycle_profitability_and_window_stability_readiness_summaries_v1",
+    }
+    diagnostics.update(_readiness_summary_prefix("profitability", cycles))
+    diagnostics.update(_readiness_summary_prefix("window_stability", cycles))
+    return diagnostics
+
+
+def _diagnostic_readiness_blockers(readiness_blocker_diagnostics: Mapping[str, object]) -> tuple[str, ...]:
+    blockers: set[str] = set()
+    blockers.update(_string_list(readiness_blocker_diagnostics.get("profitability_live_readiness_blockers")))
+    blockers.update(
+        _string_list(readiness_blocker_diagnostics.get("window_stability_live_readiness_blockers"))
+    )
+    return tuple(sorted(blockers))
+
+
 def _build_action_plan(
     *,
     candidate_live_canary_segments: Sequence[str],
     positive_watch_segments: Sequence[str],
     negative_edge_segments: Sequence[str],
     safety: MonetizationSafetySummary,
+    readiness_blocker_diagnostics: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     blockers = ["do_not_enable_live_from_report"]
     if safety.live_submit_attempts_in_cycle:
@@ -512,6 +558,8 @@ def _build_action_plan(
     if safety.live_allowed:
         blockers.append("unexpected_live_allowed_detected")
     blockers.extend(safety.live_readiness_blockers)
+    if readiness_blocker_diagnostics is not None:
+        blockers.extend(_diagnostic_readiness_blockers(readiness_blocker_diagnostics))
 
     if candidate_live_canary_segments:
         next_action = "manual_review_required_before_tiny_canary"
@@ -1954,11 +2002,13 @@ def build_monetization_operator_report(
         {"positive_horizon_watch", "short_horizon_watch"},
     )
     kill_segments = _horizon_segment_summaries_with_labels(horizon_drilldowns, {"deprioritize_or_kill"})
+    readiness_blocker_diagnostics = _build_readiness_blocker_diagnostics(normalized_cycles)
     action_plan = _build_action_plan(
         candidate_live_canary_segments=candidate_live_canary_segments,
         positive_watch_segments=positive_watch_segments,
         negative_edge_segments=negative_edge_segments,
         safety=safety,
+        readiness_blocker_diagnostics=readiness_blocker_diagnostics,
     )
     canary_blockers = _report_canary_blockers(action_plan, horizon_drilldowns)
     monetization_priority_matrix = _build_monetization_priority_matrix(horizon_drilldowns)
@@ -2017,6 +2067,7 @@ def build_monetization_operator_report(
         probability_feature_collection_queue=probability_feature_collection_queue,
         out_of_sample_stability=out_of_sample_stability,
         fill_capacity_diagnostics=fill_capacity_diagnostics,
+        readiness_blocker_diagnostics=readiness_blocker_diagnostics,
         development_status=development_status,
     )
 
@@ -2047,6 +2098,16 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         f"- live_canary_allowed: {str(payload['action_plan']['live_canary_allowed']).lower()}",
         f"- next_action: {payload['action_plan']['next_action']}",
         f"- blockers: {', '.join(payload['action_plan']['blockers'])}",
+        "",
+        "Readiness blocker diagnostics:",
+        "- profitability blocked families: "
+        f"{payload['readiness_blocker_diagnostics']['profitability_live_readiness_blocked_family_count']}",
+        "- profitability blockers: "
+        f"{', '.join(payload['readiness_blocker_diagnostics']['profitability_live_readiness_blockers']) or 'none'}",
+        "- window-stability blocked families: "
+        f"{payload['readiness_blocker_diagnostics']['window_stability_live_readiness_blocked_family_count']}",
+        "- window-stability blockers: "
+        f"{', '.join(payload['readiness_blocker_diagnostics']['window_stability_live_readiness_blockers']) or 'none'}",
         "",
         "Development status:",
         f"- stage: {payload['development_status']['stage']}",
