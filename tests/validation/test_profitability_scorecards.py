@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 from src.validation.profitability_scorecards import (
     ProfitabilityScorecardConfig,
@@ -180,6 +181,30 @@ def test_positive_family_missing_capacity_or_readiness_remains_positive_watch() 
     assert "live_readiness_clear" in small.gate_failures
     assert readiness.profitability_label == "positive_watch"
     assert "live_readiness_clear" in readiness.gate_failures
+
+def test_scorecards_surface_execution_quality_diagnostics_without_policy_gate_changes() -> None:
+    observations = [
+        _observation(cycle_id=1, family="partial", pnl=1.0, executable_notional=1.0, requested_notional=2.0),
+        _observation(cycle_id=2, family="partial", pnl=1.1, executable_notional=1.5, requested_notional=3.0),
+        _observation(cycle_id=3, family="partial", pnl=1.2, executable_notional=2.0, requested_notional=2.0),
+        _observation(cycle_id=4, family="partial", pnl=1.3, executable_notional=2.0, requested_notional=2.0),
+    ]
+    observations[0] = replace(observations[0], blocked_reasons=("orderbook_walk_fill", "partial_fill"))
+    observations[1] = replace(observations[1], blocked_reasons=("orderbook_walk_fill", "partial_fill"))
+    observations[2] = replace(observations[2], blocked_reasons=("orderbook_walk_fill",))
+
+    [scorecard] = build_family_profitability_scorecards(observations, config=_config())
+    payload = profitability_scorecard_artifact_fields([scorecard])
+    row = payload["family_profitability_scorecards"][0]
+
+    assert scorecard.profitability_label == "candidate_live_canary"
+    assert "fill_adjustment_reason_counts" not in scorecard.gate_results
+    assert row["fill_adjustment_reason_counts"] == {"orderbook_walk_fill": 3, "partial_fill": 2}
+    assert row["partial_fill_rate"] == 0.5
+    assert row["orderbook_walk_fill_rate"] == 0.75
+    assert row["executable_notional_share"] == 0.722222
+    assert row["execution_quality_advisory_only"] is True
+    assert row["execution_quality_not_for_runtime_policy"] is True
 
 
 def test_pending_missing_outcomes_and_unobserved_markouts_are_not_zero_filled() -> None:

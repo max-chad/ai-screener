@@ -87,6 +87,12 @@ class FamilyProfitabilityScorecard:
     recommended_action: str
     gate_results: dict[str, bool]
     gate_failures: tuple[str, ...]
+    fill_adjustment_reason_counts: dict[str, int]
+    partial_fill_rate: float
+    orderbook_walk_fill_rate: float
+    executable_notional_share: float
+    execution_quality_advisory_only: bool = True
+    execution_quality_not_for_runtime_policy: bool = True
     advisory_only: bool = True
     not_for_runtime_policy: bool = True
 
@@ -114,6 +120,12 @@ class FamilyProfitabilityScorecard:
             "recommended_action": self.recommended_action,
             "gate_results": dict(self.gate_results),
             "gate_failures": list(self.gate_failures),
+            "fill_adjustment_reason_counts": dict(self.fill_adjustment_reason_counts),
+            "partial_fill_rate": self.partial_fill_rate,
+            "orderbook_walk_fill_rate": self.orderbook_walk_fill_rate,
+            "executable_notional_share": self.executable_notional_share,
+            "execution_quality_advisory_only": self.execution_quality_advisory_only,
+            "execution_quality_not_for_runtime_policy": self.execution_quality_not_for_runtime_policy,
             "advisory_only": self.advisory_only,
             "not_for_runtime_policy": self.not_for_runtime_policy,
         }
@@ -423,6 +435,30 @@ def _gate_failures(gate_results: Mapping[str, bool]) -> tuple[str, ...]:
 
 def _resolved_pnls(rows: Sequence[ShadowTradeObservation]) -> list[float]:
     return [float(row.net_resolution_pnl) for row in _resolved_rows(rows) if row.net_resolution_pnl is not None]
+
+
+def _fill_adjustment_reason_counts(rows: Sequence[ShadowTradeObservation]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        for reason in row.blocked_reasons:
+            normalized = str(reason).strip()
+            if normalized:
+                counts[normalized] = counts.get(normalized, 0) + 1
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _reason_rate(reason_counts: Mapping[str, int], reason: str, *, denominator: int) -> float:
+    if denominator <= 0:
+        return 0.0
+    return _round6(max(0, int(reason_counts.get(reason, 0))) / denominator)
+
+
+def _executable_notional_share(rows: Sequence[ShadowTradeObservation]) -> float:
+    requested = sum(_non_negative(row.requested_notional) for row in rows)
+    if requested <= 0.0:
+        return 0.0
+    executable = sum(_non_negative(row.executable_notional) for row in rows)
+    return _round6(executable / requested)
 
 
 def _window_cycle_chunks(rows: Sequence[ShadowTradeObservation], *, window_cycle_count: int) -> list[tuple[int, ...]]:
@@ -771,6 +807,7 @@ def _build_scorecard(
     win_count = sum(1 for row in resolved if str(row.resolved_win_loss).strip().lower() == "win")
     loss_count = sum(1 for row in resolved if str(row.resolved_win_loss).strip().lower() == "loss")
     markout_values_by_horizon = {horizon: _observed_markout_values(observed, horizon) for horizon in SHADOW_MARKOUT_HORIZONS_SECONDS}
+    fill_adjustment_counts = _fill_adjustment_reason_counts(observed)
     capacity_mean = _mean(capacities)
     capacity_p10 = _p10(capacities)
     max_drawdown = _max_drawdown_proxy(pnls)
@@ -812,6 +849,10 @@ def _build_scorecard(
         recommended_action=_ACTION_BY_LABEL[label],
         gate_results=dict(gate_results),
         gate_failures=_gate_failures(gate_results),
+        fill_adjustment_reason_counts=fill_adjustment_counts,
+        partial_fill_rate=_reason_rate(fill_adjustment_counts, "partial_fill", denominator=sample_count),
+        orderbook_walk_fill_rate=_reason_rate(fill_adjustment_counts, "orderbook_walk_fill", denominator=sample_count),
+        executable_notional_share=_executable_notional_share(observed),
     )
 
 
