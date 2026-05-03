@@ -13,8 +13,10 @@ from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
 from src.live.polymarket_executor import ExecutionResult
+from src.ingest.hyperliquid_outcome_ingestor import HyperliquidOutcomeIngestReport, HyperliquidOutcomeRow
 from src.storage import DecisionJournalEntry, JsonlStorage
 from src.validation.shadow_pnl import ShadowTradeObservation
+from src.venues.models import NormalizedOrderBook, OutcomeContractKey
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
@@ -6070,3 +6072,143 @@ def test_run_single_cycle_skips_non_finite_shadow_markout_enrichment(tmp_path, m
     assert len(cycle_one_rows) == 1
     assert cycle_one_rows[0].markout_5m_bps is None
     assert dict(cycle_one_rows[0].markout_status_by_horizon).get("5m") != "observed"
+
+
+
+def test_run_single_cycle_keeps_hyperliquid_observe_disabled_by_default(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return []
+
+    def _raise_if_hyperliquid_ingested(*args, **kwargs):
+        raise AssertionError("Hyperliquid observe ingest must stay disabled by default")
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", _raise_if_hyperliquid_ingested, raising=False)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=83,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_observe_enabled"] is False
+    assert summary["hyperliquid_observe_advisory_only"] is True
+    assert summary["hyperliquid_observe_not_for_runtime_policy"] is True
+    assert summary["hyperliquid_observe_rows"] == 0
+    assert summary["hyperliquid_observe_executable_evidence_rows"] == 0
+    assert summary["hyperliquid_observe_artifact_path"] is None
+    assert not (config.artifacts_dir / "hyperliquid-observe-cycle-83.json").exists()
+
+
+def test_run_single_cycle_writes_hyperliquid_observe_summary_and_artifact_when_enabled(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return []
+
+    key = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=42,
+        side=0,
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key.asset_id),
+        bids=[{"px": "0.497", "sz": "100"}],
+        asks=[{"px": "0.503", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[
+            HyperliquidOutcomeRow(
+                contract_key=key,
+                book=book,
+                executable_evidence=True,
+            )
+        ],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=1,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+
+    class FakeHyperliquidOutcomeIngestor:
+        def __init__(self, client):
+            self.client = client
+
+        def ingest(self) -> HyperliquidOutcomeIngestReport:
+            return report
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", FakeHyperliquidOutcomeIngestor, raising=False)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=84,
+        enable_live=False,
+        kill_switch=True,
+        hyperliquid_observe_enabled=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_observe_enabled"] is True
+    assert summary["hyperliquid_observe_advisory_only"] is True
+    assert summary["hyperliquid_observe_not_for_runtime_policy"] is True
+    assert summary["hyperliquid_observe_rows"] == 1
+    assert summary["hyperliquid_observe_executable_evidence_rows"] == 1
+    assert summary["hyperliquid_outcomes_seen"] == 1
+    assert summary["hyperliquid_books_valid"] == 1
+    assert summary["hyperliquid_degraded"] is False
+    assert summary["hyperliquid_endpoint_error_counts"] == {}
+    assert summary["hyperliquid_schema_miss_counts"] == {}
+    assert summary["hyperliquid_observe_artifact_path"] == "hyperliquid-observe-cycle-84.json"
+
+    artifact_payload = json.loads((config.artifacts_dir / "hyperliquid-observe-cycle-84.json").read_text(encoding="utf-8"))
+    assert artifact_payload["advisory_only"] is True
+    assert artifact_payload["not_for_runtime_policy"] is True
+    assert artifact_payload["all_mids_executable_evidence"] is False
+    assert artifact_payload["rows"] == [
+        {
+            "venue": "hyperliquid",
+            "venue_market_id": "42",
+            "venue_token_id": "+420",
+            "asset_id": "100000420",
+            "normalized_event_id": "hyperliquid:HYPE:20260310-1100:34.5:3m",
+            "side": "side_0",
+            "underlying": "HYPE",
+            "expiry_ts_utc": 1773133200,
+            "target_price": 34.5,
+            "settlement_source": "hyperliquid_outcome_meta",
+            "contract_class": "priceBinary",
+            "executable_evidence": True,
+            "block_reason": None,
+            "book": {
+                "best_bid": 0.497,
+                "best_ask": 0.503,
+                "mid_executable": 0.5,
+                "spread_bps": pytest.approx(120.0),
+                "depth_notional_1pct": 100.0,
+                "snapshot_ts_ms": 1773133100000,
+                "is_two_sided": True,
+                "signal_block_reason": None,
+            },
+        }
+    ]
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-84.json").read_text(encoding="utf-8"))
+    assert cycle_payload["hyperliquid_observe_rows"] == 1
+    assert cycle_payload["hyperliquid_observe_artifact_path"] == "hyperliquid-observe-cycle-84.json"

@@ -15,7 +15,9 @@ from src.agents.coordinator import Coordinator
 from src.agents.discovery_agent import DiscoveryAgent, Hypothesis
 from src.agents.governance import GovernancePolicy
 from src.agents.validation_agent import ValidationAgent, ValidationPolicy
+from src.clients.hyperliquid_client import HyperliquidClient
 from src.clients.polymarket_client import PolymarketClient
+from src.ingest.hyperliquid_outcome_ingestor import HyperliquidOutcomeIngestReport, HyperliquidOutcomeIngestor, HyperliquidOutcomeRow
 from src.ingest.polymarket_ingestor import PolymarketIngestor
 from src.live.execution_guard import (
     ExecutionGuardControl,
@@ -131,6 +133,7 @@ class CycleRunnerConfig:
     relaxed_paper_discovery_enabled: bool = False
     relaxed_paper_discovery_score_threshold: float = 0.60
     relaxed_paper_discovery_max_observations: int = 500
+    hyperliquid_observe_enabled: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -402,6 +405,10 @@ def load_config_from_env() -> CycleRunnerConfig:
         relaxed_paper_discovery_max_observations=_int_env(
             "AI_SCREENER_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS",
             500,
+        ),
+        hyperliquid_observe_enabled=_parse_bool(
+            os.getenv("AI_SCREENER_HYPERLIQUID_OBSERVE_ENABLED"),
+            False,
         ),
     )
 
@@ -2879,6 +2886,121 @@ def _build_runtime_drift_metrics(hypotheses: tuple[Hypothesis, ...], summary: Fe
     }
 
 
+def _round_optional(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return round(_safe_float(value, 0.0), 6)
+
+
+def _hyperliquid_book_artifact_row(row: HyperliquidOutcomeRow) -> dict[str, Any]:
+    key = row.contract_key
+    book_payload = None
+    if row.book is not None:
+        book_payload = {
+            "best_bid": _round_optional(row.book.best_bid),
+            "best_ask": _round_optional(row.book.best_ask),
+            "mid_executable": _round_optional(row.book.mid_executable),
+            "spread_bps": _round_optional(row.book.spread_bps),
+            "depth_notional_1pct": round(_safe_float(row.book.depth_notional_1pct, 0.0), 6),
+            "snapshot_ts_ms": row.book.snapshot_ts_ms,
+            "is_two_sided": row.book.is_two_sided,
+            "signal_block_reason": row.book.signal_block_reason,
+        }
+    return {
+        "venue": key.venue,
+        "venue_market_id": key.venue_market_id,
+        "venue_token_id": key.venue_token_id,
+        "asset_id": key.asset_id,
+        "normalized_event_id": key.normalized_event_id,
+        "side": key.side,
+        "underlying": key.underlying,
+        "expiry_ts_utc": key.expiry_ts_utc,
+        "target_price": key.target_price,
+        "settlement_source": key.settlement_source,
+        "contract_class": key.contract_class,
+        "executable_evidence": row.executable_evidence,
+        "block_reason": row.block_reason,
+        "book": book_payload,
+    }
+
+
+def _hyperliquid_observe_disabled_summary() -> dict[str, Any]:
+    return {
+        "hyperliquid_observe_enabled": False,
+        "hyperliquid_observe_advisory_only": True,
+        "hyperliquid_observe_not_for_runtime_policy": True,
+        "hyperliquid_observe_all_mids_executable_evidence": False,
+        "hyperliquid_observe_artifact_path": None,
+        "hyperliquid_observe_rows": 0,
+        "hyperliquid_observe_executable_evidence_rows": 0,
+        "hyperliquid_outcomes_seen": 0,
+        "hyperliquid_outcomes_parse_failed": 0,
+        "hyperliquid_books_valid": 0,
+        "hyperliquid_books_one_sided": 0,
+        "hyperliquid_books_schema_miss": 0,
+        "hyperliquid_endpoint_error_counts": {},
+        "hyperliquid_schema_miss_counts": {},
+        "hyperliquid_degraded": False,
+        "hyperliquid_degradation_reasons": [],
+    }
+
+
+def _build_hyperliquid_observe_summary(config: CycleRunnerConfig, *, cycle_id: int) -> dict[str, Any]:
+    if not config.hyperliquid_observe_enabled:
+        return _hyperliquid_observe_disabled_summary()
+
+    artifact_name = f"hyperliquid-observe-cycle-{cycle_id}.json"
+    try:
+        report = HyperliquidOutcomeIngestor(client=HyperliquidClient()).ingest()
+    except Exception as exc:  # pragma: no cover - defensive fail-closed runtime guard
+        report = HyperliquidOutcomeIngestReport(
+            rows=[],
+            hyperliquid_outcomes_seen=0,
+            hyperliquid_outcomes_parse_failed=0,
+            hyperliquid_books_valid=0,
+            hyperliquid_books_one_sided=0,
+            hyperliquid_books_schema_miss=0,
+            endpoint_error_counts={"hyperliquid_observe_exception": 1},
+            schema_miss_counts={},
+            hyperliquid_degraded=True,
+            hyperliquid_degradation_reasons=(f"hyperliquid_observe_exception:{type(exc).__name__}",),
+        )
+
+    rows = [_hyperliquid_book_artifact_row(row) for row in report.rows]
+    artifact_payload = {
+        "version": 1,
+        "venue": "hyperliquid",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "all_mids_executable_evidence": False,
+        "rows": rows,
+        "endpoint_error_counts": dict(report.endpoint_error_counts),
+        "schema_miss_counts": dict(report.schema_miss_counts),
+        "degraded": report.hyperliquid_degraded,
+        "degradation_reasons": list(report.hyperliquid_degradation_reasons),
+    }
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {
+        "hyperliquid_observe_enabled": True,
+        "hyperliquid_observe_advisory_only": True,
+        "hyperliquid_observe_not_for_runtime_policy": True,
+        "hyperliquid_observe_all_mids_executable_evidence": False,
+        "hyperliquid_observe_artifact_path": artifact_name,
+        "hyperliquid_observe_rows": len(report.rows),
+        "hyperliquid_observe_executable_evidence_rows": sum(1 for row in report.rows if row.executable_evidence),
+        "hyperliquid_outcomes_seen": report.hyperliquid_outcomes_seen,
+        "hyperliquid_outcomes_parse_failed": report.hyperliquid_outcomes_parse_failed,
+        "hyperliquid_books_valid": report.hyperliquid_books_valid,
+        "hyperliquid_books_one_sided": report.hyperliquid_books_one_sided,
+        "hyperliquid_books_schema_miss": report.hyperliquid_books_schema_miss,
+        "hyperliquid_endpoint_error_counts": dict(report.endpoint_error_counts),
+        "hyperliquid_schema_miss_counts": dict(report.schema_miss_counts),
+        "hyperliquid_degraded": report.hyperliquid_degraded,
+        "hyperliquid_degradation_reasons": list(report.hyperliquid_degradation_reasons),
+    }
+
+
 def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     config.storage_dir.mkdir(parents=True, exist_ok=True)
     config.artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -3419,6 +3541,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     monetization_candidate_distribution_summary = _build_monetization_candidate_distribution_summary(
         monetization_observations,
     )
+    hyperliquid_observe_summary = _build_hyperliquid_observe_summary(config, cycle_id=record.cycle_id)
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -3453,6 +3576,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         **relaxed_paper_shadow_pnl_summary,
         **monetization_scorecard_summary,
         **monetization_candidate_distribution_summary,
+        **hyperliquid_observe_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
@@ -4739,6 +4863,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         relaxed_paper_discovery_enabled=base.relaxed_paper_discovery_enabled,
         relaxed_paper_discovery_score_threshold=base.relaxed_paper_discovery_score_threshold,
         relaxed_paper_discovery_max_observations=base.relaxed_paper_discovery_max_observations,
+        hyperliquid_observe_enabled=base.hyperliquid_observe_enabled,
     )
 
 
