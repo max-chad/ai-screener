@@ -91,6 +91,8 @@ class FamilyProfitabilityScorecard:
     partial_fill_rate: float
     orderbook_walk_fill_rate: float
     executable_notional_share: float
+    live_readiness_blockers: tuple[str, ...]
+    live_readiness_blocker_counts: dict[str, int]
     execution_quality_advisory_only: bool = True
     execution_quality_not_for_runtime_policy: bool = True
     advisory_only: bool = True
@@ -124,6 +126,8 @@ class FamilyProfitabilityScorecard:
             "partial_fill_rate": self.partial_fill_rate,
             "orderbook_walk_fill_rate": self.orderbook_walk_fill_rate,
             "executable_notional_share": self.executable_notional_share,
+            "live_readiness_blockers": list(self.live_readiness_blockers),
+            "live_readiness_blocker_counts": dict(self.live_readiness_blocker_counts),
             "execution_quality_advisory_only": self.execution_quality_advisory_only,
             "execution_quality_not_for_runtime_policy": self.execution_quality_not_for_runtime_policy,
             "advisory_only": self.advisory_only,
@@ -447,6 +451,27 @@ def _fill_adjustment_reason_counts(rows: Sequence[ShadowTradeObservation]) -> di
     return {key: counts[key] for key in sorted(counts)}
 
 
+def _normalized_live_readiness_blockers(blockers: Iterable[object]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for blocker in blockers:
+        text = str(blocker).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        normalized.append(text)
+    return tuple(normalized)
+
+
+def _live_readiness_blocker_counts(blockers: Iterable[object]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for blocker in blockers:
+        text = str(blocker).strip()
+        if text:
+            counts[text] = counts.get(text, 0) + 1
+    return {key: counts[key] for key in sorted(counts)}
+
+
 def _reason_rate(reason_counts: Mapping[str, int], reason: str, *, denominator: int) -> float:
     if denominator <= 0:
         return 0.0
@@ -603,7 +628,8 @@ def _build_window_stability_scorecard(
     min_window_resolved_pnl = _normalized_min_samples(min_resolved_pnl_samples_per_window)
     intended_live_order_size = _non_negative(config.intended_live_order_size)
     max_drawdown_risk_cap = _non_negative(config.max_drawdown_risk_cap)
-    live_readiness_clear = len(tuple(blocker for blocker in config.live_readiness_blockers if str(blocker).strip())) == 0
+    live_readiness_blockers = _normalized_live_readiness_blockers(config.live_readiness_blockers)
+    live_readiness_clear = len(live_readiness_blockers) == 0
 
     window_rollups: list[dict[str, object]] = []
     for cycle_ids in cycle_windows:
@@ -705,6 +731,8 @@ def _build_window_stability_scorecard(
         "min_window_capacity_p10_notional": min_window_capacity_p10,
         "guardrail_failures": list(guardrail_failures),
         "gate_results": dict(gate_results),
+        "live_readiness_blockers": list(live_readiness_blockers),
+        "live_readiness_blocker_counts": _live_readiness_blocker_counts(config.live_readiness_blockers),
         "window_rollups": window_rollups,
         "advisory_only": True,
         "not_for_runtime_policy": True,
@@ -810,12 +838,13 @@ def _build_scorecard(
     loss_count = sum(1 for row in resolved if str(row.resolved_win_loss).strip().lower() == "loss")
     markout_values_by_horizon = {horizon: _observed_markout_values(observed, horizon) for horizon in SHADOW_MARKOUT_HORIZONS_SECONDS}
     fill_adjustment_counts = _fill_adjustment_reason_counts(observed)
+    live_readiness_blockers = _normalized_live_readiness_blockers(config.live_readiness_blockers)
     capacity_mean = _mean(capacities)
     capacity_p10 = _p10(capacities)
     max_drawdown = _max_drawdown_proxy(pnls)
     intended_live_order_size = _non_negative(config.intended_live_order_size)
     max_drawdown_risk_cap = _non_negative(config.max_drawdown_risk_cap)
-    live_readiness_clear = len(tuple(blocker for blocker in config.live_readiness_blockers if str(blocker).strip())) == 0
+    live_readiness_clear = len(live_readiness_blockers) == 0
     gate_results = {
         "min_shadow_trade_candidates": sample_count >= max(1, int(config.min_shadow_trade_candidates)),
         "min_resolved_or_markout_samples": resolved_or_markout_sample_count >= max(1, int(config.min_resolved_or_markout_samples)),
@@ -855,6 +884,8 @@ def _build_scorecard(
         partial_fill_rate=_reason_rate(fill_adjustment_counts, "partial_fill", denominator=sample_count),
         orderbook_walk_fill_rate=_reason_rate(fill_adjustment_counts, "orderbook_walk_fill", denominator=sample_count),
         executable_notional_share=_executable_notional_share(observed),
+        live_readiness_blockers=live_readiness_blockers,
+        live_readiness_blocker_counts=_live_readiness_blocker_counts(config.live_readiness_blockers),
     )
 
 

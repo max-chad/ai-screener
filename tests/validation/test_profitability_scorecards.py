@@ -181,6 +181,11 @@ def test_positive_family_missing_capacity_or_readiness_remains_positive_watch() 
     assert "live_readiness_clear" in small.gate_failures
     assert readiness.profitability_label == "positive_watch"
     assert "live_readiness_clear" in readiness.gate_failures
+    assert readiness.live_readiness_blockers == ("compatibility_mode_legacy_only",)
+    readiness_row = readiness.to_dict()
+    assert readiness_row["live_readiness_blockers"] == ["compatibility_mode_legacy_only"]
+    assert readiness_row["live_readiness_blocker_counts"] == {"compatibility_mode_legacy_only": 1}
+
 
 def test_scorecards_surface_execution_quality_diagnostics_without_policy_gate_changes() -> None:
     observations = [
@@ -331,6 +336,8 @@ def test_window_stability_surfaces_live_readiness_blockers_without_stable_positi
     assert blocked["stability_label"] == "unstable_positive"
     assert blocked["gate_results"]["live_readiness_clear"] is False
     assert "live_readiness_clear" in blocked["guardrail_failures"]
+    assert blocked["live_readiness_blockers"] == ["runtime_heartbeat_unknown"]
+    assert blocked["live_readiness_blocker_counts"] == {"runtime_heartbeat_unknown": 1}
     assert blocked["advisory_only"] is True
     assert blocked["not_for_runtime_policy"] is True
 
