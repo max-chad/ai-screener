@@ -1,0 +1,168 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from math import isclose
+from typing import Any
+
+from src.venues.models import NormalizedOutcomeMarket
+
+
+class EquivalenceClass(str, Enum):
+    EXACT = "EXACT"
+    SOURCE_MISMATCH = "SOURCE_MISMATCH"
+    TIME_MISMATCH = "TIME_MISMATCH"
+    THRESHOLD_MISMATCH = "THRESHOLD_MISMATCH"
+    AMBIGUOUS_RULES = "AMBIGUOUS_RULES"
+    NEAR_EQUIVALENT = "NEAR_EQUIVALENT"
+    NO_MATCH = "NO_MATCH"
+
+
+@dataclass(slots=True, frozen=True)
+class VenueEquivalenceResult:
+    left: NormalizedOutcomeMarket
+    right: NormalizedOutcomeMarket
+    match_class: EquivalenceClass
+    reasons: tuple[str, ...]
+    cross_venue_trade_allowed: bool = False
+    advisory_only: bool = True
+    not_for_runtime_policy: bool = True
+
+    def to_artifact_dict(self) -> dict[str, Any]:
+        return {
+            "advisory_only": self.advisory_only,
+            "not_for_runtime_policy": self.not_for_runtime_policy,
+            "cross_venue_trade_allowed": self.cross_venue_trade_allowed,
+            "match_class": self.match_class.value,
+            "reasons": list(self.reasons),
+            "left": _row_identity(self.left),
+            "right": _row_identity(self.right),
+        }
+
+
+def classify_venue_equivalence(
+    left: NormalizedOutcomeMarket,
+    right: NormalizedOutcomeMarket,
+) -> VenueEquivalenceResult:
+    """Classify cross-venue settlement equivalence for advisory reporting only.
+
+    This is deliberately fail-closed: only strict equality across settlement source,
+    rules evidence, economic terms, and executable book evidence can produce EXACT.
+    The result is not a signal and is not runtime-policy input.
+    """
+
+    if left.contract_key.venue == right.contract_key.venue:
+        return _result(left, right, EquivalenceClass.NO_MATCH, ("same_venue_pair",))
+
+    reasons: list[str] = []
+    left_key = left.contract_key
+    right_key = right.contract_key
+
+    if _blank(left_key.underlying) or _blank(right_key.underlying):
+        reasons.append("missing_underlying")
+    elif _norm(left_key.underlying) != _norm(right_key.underlying):
+        reasons.append("underlying_mismatch")
+
+    if _blank(left_key.contract_class) or _blank(right_key.contract_class):
+        reasons.append("missing_contract_class")
+    elif _norm_contract_class(left_key.contract_class) != _norm_contract_class(right_key.contract_class):
+        reasons.append("contract_class_mismatch")
+
+    if left_key.expiry_ts_utc is None or right_key.expiry_ts_utc is None:
+        reasons.append("missing_expiry")
+    elif int(left_key.expiry_ts_utc) != int(right_key.expiry_ts_utc):
+        reasons.append("expiry_mismatch")
+
+    if left_key.target_price is None or right_key.target_price is None:
+        reasons.append("missing_target_price")
+    elif not isclose(float(left_key.target_price), float(right_key.target_price), rel_tol=0.0, abs_tol=1e-9):
+        reasons.append("target_price_mismatch")
+
+    if _blank(left_key.settlement_source) or _blank(right_key.settlement_source):
+        reasons.append("missing_settlement_source")
+    elif _norm(left_key.settlement_source) != _norm(right_key.settlement_source):
+        reasons.append("settlement_source_mismatch")
+
+    if _blank(left.rules_text) or _blank(right.rules_text) or _blank(left.rules_source) or _blank(right.rules_source):
+        reasons.append("missing_rules_evidence")
+    elif _norm(left.rules_text) != _norm(right.rules_text) or _norm(left.rules_source) != _norm(right.rules_source):
+        reasons.append("rules_evidence_mismatch")
+
+    if not left.executable_evidence or not right.executable_evidence:
+        reasons.append("missing_executable_evidence")
+
+    match_class = _class_from_reasons(reasons)
+    if match_class is EquivalenceClass.EXACT:
+        reasons_tuple = ("exact_settlement_equivalence",)
+    else:
+        reasons_tuple = tuple(dict.fromkeys(reasons)) or ("no_exact_match",)
+    return _result(left, right, match_class, reasons_tuple)
+
+
+def _result(
+    left: NormalizedOutcomeMarket,
+    right: NormalizedOutcomeMarket,
+    match_class: EquivalenceClass,
+    reasons: tuple[str, ...],
+) -> VenueEquivalenceResult:
+    return VenueEquivalenceResult(
+        left=left,
+        right=right,
+        match_class=match_class,
+        reasons=reasons,
+        cross_venue_trade_allowed=match_class is EquivalenceClass.EXACT,
+    )
+
+
+def _class_from_reasons(reasons: list[str]) -> EquivalenceClass:
+    if not reasons:
+        return EquivalenceClass.EXACT
+    reason_set = set(reasons)
+    if "settlement_source_mismatch" in reason_set or "missing_settlement_source" in reason_set:
+        return EquivalenceClass.SOURCE_MISMATCH
+    if "expiry_mismatch" in reason_set or "missing_expiry" in reason_set:
+        return EquivalenceClass.TIME_MISMATCH
+    if "target_price_mismatch" in reason_set or "missing_target_price" in reason_set:
+        return EquivalenceClass.THRESHOLD_MISMATCH
+    if "missing_rules_evidence" in reason_set or "rules_evidence_mismatch" in reason_set:
+        return EquivalenceClass.AMBIGUOUS_RULES
+    if "missing_executable_evidence" in reason_set:
+        return EquivalenceClass.NEAR_EQUIVALENT
+    return EquivalenceClass.NO_MATCH
+
+
+def _row_identity(row: NormalizedOutcomeMarket) -> dict[str, Any]:
+    key = row.contract_key
+    return {
+        "venue": key.venue,
+        "venue_market_id": key.venue_market_id,
+        "venue_token_id": key.venue_token_id,
+        "asset_id": key.asset_id,
+        "normalized_event_id": key.normalized_event_id,
+        "side": key.side,
+        "underlying": key.underlying,
+        "expiry_ts_utc": key.expiry_ts_utc,
+        "target_price": key.target_price,
+        "settlement_source": key.settlement_source,
+        "contract_class": key.contract_class,
+        "rules_source": row.rules_source,
+        "executable_evidence": row.executable_evidence,
+    }
+
+
+def _blank(value: object) -> bool:
+    return value is None or str(value).strip() == ""
+
+
+def _norm(value: object) -> str:
+    return " ".join(str(value).strip().casefold().split())
+
+
+def _norm_contract_class(value: object) -> str:
+    normalized = _norm(value)
+    aliases = {
+        "binary_outcome": "pricebinary",
+        "price_binary": "pricebinary",
+        "pricebinary": "pricebinary",
+    }
+    return aliases.get(normalized, normalized)
