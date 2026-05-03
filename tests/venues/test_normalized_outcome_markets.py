@@ -1,0 +1,129 @@
+import pytest
+
+from src.venues.models import NormalizedOrderBook, OutcomeContractKey
+from src.venues.polymarket_adapter import polymarket_bundle_to_outcome_markets
+
+
+def test_normalized_outcome_market_serializes_advisory_not_runtime_payload() -> None:
+    key = OutcomeContractKey(
+        venue="hyperliquid",
+        venue_market_id="42",
+        venue_token_id="+420",
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        side="side_0",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+        asset_id="100000420",
+    )
+    book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id="100000420",
+        bids=[{"px": "0.497", "sz": "12"}],
+        asks=[{"px": "0.503", "sz": "10"}],
+        snapshot_ts_ms=1_773_133_200_000,
+    )
+
+    row = key.to_normalized_market(
+        book=book,
+        rules_text="class:priceBinary|underlying:HYPE|expiry:20260310-1100|targetPrice:34.5|period:3m",
+        rules_source="outcomeMeta.description",
+    )
+
+    payload = row.to_artifact_dict()
+
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["venue"] == "hyperliquid"
+    assert payload["venue_market_id"] == "42"
+    assert payload["venue_token_id"] == "+420"
+    assert payload["asset_id"] == "100000420"
+    assert payload["quote_evidence_status"] == "executable_two_sided_book"
+    assert payload["quote_block_reason"] is None
+    assert payload["best_bid"] == pytest.approx(0.497)
+    assert payload["best_ask"] == pytest.approx(0.503)
+    assert payload["all_mids_executable_evidence"] is False
+
+
+def test_polymarket_adapter_emits_one_row_per_token_with_contract_keys_and_books() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-1",
+            "condition_id": "cond-1",
+            "event_id": "event-1",
+            "event_slug": "hype-above-35",
+            "question": "Will HYPE be above 35?",
+            "rules_text": "Resolves from official exchange settlement.",
+            "resolution_source": "Example Oracle",
+            "end_date": "2026-03-10T11:00:00Z",
+            "outcomes": ["Yes", "No"],
+            "clob_token_ids": ["tok-yes", "tok-no"],
+            "token_outcome_map": {
+                "tok-yes": {"outcome": "Yes", "outcome_index": 0, "outcome_price": 0.51},
+                "tok-no": {"outcome": "No", "outcome_index": 1, "outcome_price": 0.49},
+            },
+        },
+        "snapshot_ts": "2026-03-10T10:59:00Z",
+        "token_data": {
+            "tok-yes": {
+                "book": {
+                    "bids": [{"price": "0.50", "size": "7"}],
+                    "asks": [{"price": "0.52", "size": "8"}],
+                }
+            },
+            "tok-no": {
+                "book": {
+                    "bids": [{"price": "0.48", "size": "5"}],
+                    "asks": [{"price": "0.50", "size": "6"}],
+                }
+            },
+        },
+    }
+
+    rows = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert [row.contract_key.venue_token_id for row in rows] == ["tok-yes", "tok-no"]
+    assert [row.contract_key.side for row in rows] == ["yes", "no"]
+    assert {row.contract_key.normalized_event_id for row in rows} == {"polymarket:event-1"}
+    assert {row.contract_key.settlement_source for row in rows} == {"Example Oracle"}
+    assert all(row.quote_evidence_status == "executable_two_sided_book" for row in rows)
+    assert all(row.executable_evidence for row in rows)
+    assert all(row.advisory_only and row.not_for_runtime_policy for row in rows)
+    assert rows[0].book is not None
+    assert rows[0].book.best_bid == pytest.approx(0.50)
+    assert rows[0].book.best_ask == pytest.approx(0.52)
+
+
+def test_polymarket_adapter_blocks_missing_or_one_sided_evidence_without_fake_quote() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-bad",
+            "condition_id": "cond-bad",
+            "question": "Ambiguous market",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-one-sided"],
+            "token_outcome_map": {"tok-one-sided": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {
+            "tok-one-sided": {
+                "book": {
+                    "bids": [{"price": "0.44", "size": "5"}],
+                    "asks": [],
+                }
+            }
+        },
+    }
+
+    rows = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.executable_evidence is False
+    assert row.book is not None
+    assert row.book.mid_executable is None
+    assert row.quote_evidence_status == "blocked"
+    assert row.quote_block_reason == "one_sided_or_empty_book"
+    assert row.contract_key.settlement_source is None
+    assert row.rules_text == ""

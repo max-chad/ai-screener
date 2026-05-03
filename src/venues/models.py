@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(slots=True, frozen=True)
@@ -49,6 +50,22 @@ class OutcomeContractKey:
             settlement_source=settlement_source,
             contract_class=contract_class,
             asset_id=str(100_000_000 + encoding),
+        )
+
+    def to_normalized_market(
+        self,
+        *,
+        book: NormalizedOrderBook | None,
+        rules_text: str = "",
+        rules_source: str = "",
+        quote_block_reason: str | None = None,
+    ) -> NormalizedOutcomeMarket:
+        return NormalizedOutcomeMarket.from_contract_key(
+            contract_key=self,
+            book=book,
+            rules_text=rules_text,
+            rules_source=rules_source,
+            quote_block_reason=quote_block_reason,
         )
 
 
@@ -116,6 +133,85 @@ class NormalizedOrderBook:
             is_two_sided=True,
             signal_block_reason=None,
         )
+
+
+@dataclass(slots=True, frozen=True)
+class NormalizedOutcomeMarket:
+    """Venue-agnostic outcome row for observe/reporting layers only."""
+
+    contract_key: OutcomeContractKey
+    book: NormalizedOrderBook | None
+    rules_text: str = ""
+    rules_source: str = ""
+    quote_evidence_status: str = "blocked"
+    quote_block_reason: str | None = None
+    executable_evidence: bool = False
+    advisory_only: bool = True
+    not_for_runtime_policy: bool = True
+    all_mids_executable_evidence: bool = False
+
+    @classmethod
+    def from_contract_key(
+        cls,
+        *,
+        contract_key: OutcomeContractKey,
+        book: NormalizedOrderBook | None,
+        rules_text: str = "",
+        rules_source: str = "",
+        quote_block_reason: str | None = None,
+    ) -> NormalizedOutcomeMarket:
+        block_reason = quote_block_reason
+        executable = bool(book and book.is_two_sided)
+        if executable:
+            status = "executable_two_sided_book"
+            block_reason = None
+        else:
+            status = "blocked"
+            if block_reason is None and book is not None:
+                block_reason = book.signal_block_reason
+            if block_reason is None:
+                block_reason = "missing_book"
+
+        return cls(
+            contract_key=contract_key,
+            book=book,
+            rules_text=str(rules_text or ""),
+            rules_source=str(rules_source or ""),
+            quote_evidence_status=status,
+            quote_block_reason=block_reason,
+            executable_evidence=executable,
+        )
+
+    def to_artifact_dict(self) -> dict[str, Any]:
+        book = self.book
+        return {
+            "advisory_only": self.advisory_only,
+            "not_for_runtime_policy": self.not_for_runtime_policy,
+            "all_mids_executable_evidence": self.all_mids_executable_evidence,
+            "venue": self.contract_key.venue,
+            "venue_market_id": self.contract_key.venue_market_id,
+            "venue_token_id": self.contract_key.venue_token_id,
+            "asset_id": self.contract_key.asset_id,
+            "normalized_event_id": self.contract_key.normalized_event_id,
+            "side": self.contract_key.side,
+            "underlying": self.contract_key.underlying,
+            "expiry_ts_utc": self.contract_key.expiry_ts_utc,
+            "target_price": self.contract_key.target_price,
+            "settlement_source": self.contract_key.settlement_source,
+            "contract_class": self.contract_key.contract_class,
+            "rules_text": self.rules_text,
+            "rules_source": self.rules_source,
+            "quote_evidence_status": self.quote_evidence_status,
+            "quote_block_reason": self.quote_block_reason,
+            "executable_evidence": self.executable_evidence,
+            "book_two_sided": bool(book and book.is_two_sided),
+            "best_bid": book.best_bid if book else None,
+            "best_ask": book.best_ask if book else None,
+            "mid_executable": book.mid_executable if book else None,
+            "spread_bps": book.spread_bps if book else None,
+            "depth_notional_1pct": book.depth_notional_1pct if book else 0.0,
+            "snapshot_ts_ms": book.snapshot_ts_ms if book else 0,
+        }
 
 
 LevelLike = Mapping[str, object] | Sequence[object]

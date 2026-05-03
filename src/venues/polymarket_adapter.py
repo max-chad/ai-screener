@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Mapping
+from typing import Any
+
+from src.venues.models import NormalizedOrderBook, NormalizedOutcomeMarket, OutcomeContractKey
+
+
+def polymarket_bundle_to_outcome_markets(bundle: Mapping[str, Any]) -> list[NormalizedOutcomeMarket]:
+    """Normalize a Polymarket ingest bundle into advisory venue outcome rows.
+
+    This adapter is deliberately reporting/observe-only: it preserves Polymarket
+    identity, settlement-source text, and executable book evidence but does not
+    create trading signals or touch runtime policy.
+    """
+
+    market = bundle.get("market")
+    token_data = bundle.get("token_data")
+    if not isinstance(market, Mapping) or not isinstance(token_data, Mapping):
+        return []
+
+    token_ids = _token_ids(market, token_data)
+    rows: list[NormalizedOutcomeMarket] = []
+    for token_id in token_ids:
+        data = token_data.get(token_id)
+        data_map = data if isinstance(data, Mapping) else {}
+        book_payload = data_map.get("book")
+        book = _book_from_payload(book_payload, token_id=token_id, snapshot_ts_ms=_snapshot_ts_ms(bundle))
+        key = OutcomeContractKey(
+            venue="polymarket",
+            venue_market_id=_market_id(market),
+            venue_token_id=token_id,
+            normalized_event_id=_normalized_event_id(market),
+            side=_side_for_token(market, token_id),
+            underlying=None,
+            expiry_ts_utc=_expiry_ts_utc(market),
+            target_price=None,
+            settlement_source=_optional_text(market.get("resolution_source")),
+            contract_class="binary_outcome",
+            asset_id=token_id,
+        )
+        rows.append(
+            NormalizedOutcomeMarket.from_contract_key(
+                contract_key=key,
+                book=book,
+                rules_text=_rules_text(market),
+                rules_source=_rules_source(market),
+            )
+        )
+    return rows
+
+
+def _token_ids(market: Mapping[str, Any], token_data: Mapping[str, Any]) -> list[str]:
+    raw = market.get("clob_token_ids")
+    tokens: list[str] = []
+    if isinstance(raw, list):
+        for item in raw:
+            token = str(item or "").strip()
+            if token and token in token_data and token not in tokens:
+                tokens.append(token)
+    for item in token_data:
+        token = str(item or "").strip()
+        if token and token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
+def _book_from_payload(book_payload: Any, *, token_id: str, snapshot_ts_ms: int) -> NormalizedOrderBook | None:
+    if not isinstance(book_payload, Mapping):
+        return None
+    bids = book_payload.get("bids", [])
+    asks = book_payload.get("asks", [])
+    if not isinstance(bids, list) or not isinstance(asks, list):
+        return None
+    return NormalizedOrderBook.from_levels(
+        venue="polymarket",
+        asset_id=token_id,
+        bids=bids,
+        asks=asks,
+        snapshot_ts_ms=snapshot_ts_ms,
+    )
+
+
+def _market_id(market: Mapping[str, Any]) -> str:
+    return str(market.get("id") or market.get("condition_id") or market.get("slug") or "").strip()
+
+
+def _normalized_event_id(market: Mapping[str, Any]) -> str:
+    event_id = _optional_text(market.get("event_id"))
+    if event_id:
+        return f"polymarket:{event_id}"
+    event_slug = _optional_text(market.get("event_slug"))
+    if event_slug:
+        return f"polymarket:{event_slug}"
+    condition_id = _optional_text(market.get("condition_id"))
+    if condition_id:
+        return f"polymarket:{condition_id}"
+    return f"polymarket:{_market_id(market)}"
+
+
+def _side_for_token(market: Mapping[str, Any], token_id: str) -> str:
+    token_map = market.get("token_outcome_map")
+    if isinstance(token_map, Mapping):
+        entry = token_map.get(token_id)
+        if isinstance(entry, Mapping):
+            outcome = _normalize_side_text(entry.get("outcome"))
+            if outcome:
+                return outcome
+            raw_index = entry.get("outcome_index")
+            index = _non_negative_int(raw_index)
+            if index is not None:
+                return f"outcome_{index}"
+    tokens = market.get("clob_token_ids")
+    if isinstance(tokens, list):
+        for index, raw in enumerate(tokens):
+            if str(raw or "").strip() == token_id:
+                return f"outcome_{index}"
+    return "unknown"
+
+
+def _normalize_side_text(raw: Any) -> str:
+    value = str(raw or "").strip().lower()
+    if value in {"yes", "y"}:
+        return "yes"
+    if value in {"no", "n"}:
+        return "no"
+    return value.replace(" ", "_") if value else ""
+
+
+def _rules_text(market: Mapping[str, Any]) -> str:
+    return _optional_text(market.get("rules_text")) or ""
+
+
+def _rules_source(market: Mapping[str, Any]) -> str:
+    if _optional_text(market.get("rules_text")):
+        return "polymarket.rules_text"
+    return ""
+
+
+def _snapshot_ts_ms(bundle: Mapping[str, Any]) -> int:
+    return _iso_to_epoch_ms(bundle.get("snapshot_ts"))
+
+
+def _expiry_ts_utc(market: Mapping[str, Any]) -> int | None:
+    value = _iso_to_epoch_seconds(market.get("end_date"))
+    return value if value > 0 else None
+
+
+def _iso_to_epoch_ms(raw: Any) -> int:
+    seconds = _iso_to_epoch_seconds(raw)
+    return seconds * 1000 if seconds > 0 else 0
+
+
+def _iso_to_epoch_seconds(raw: Any) -> int:
+    text = str(raw or "").strip()
+    if not text:
+        return 0
+    if text.endswith("Z"):
+        text = f"{text[:-1]}+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return 0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return max(0, int(parsed.timestamp()))
+
+
+def _optional_text(raw: Any) -> str | None:
+    text = str(raw or "").strip()
+    return text or None
+
+
+def _non_negative_int(raw: Any) -> int | None:
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
