@@ -5272,6 +5272,9 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         hyperliquid_observe_enabled=base.hyperliquid_observe_enabled,
         hyperliquid_probability_enabled=base.hyperliquid_probability_enabled,
         hyperliquid_probability_comparison_enabled=base.hyperliquid_probability_comparison_enabled,
+        hyperliquid_probability_comparison_uncertainty_margin_bps=(
+            base.hyperliquid_probability_comparison_uncertainty_margin_bps
+        ),
         hyperliquid_probability_spot_price=base.hyperliquid_probability_spot_price,
         hyperliquid_probability_annualized_volatility=base.hyperliquid_probability_annualized_volatility,
         hyperliquid_probability_now_ts_utc=base.hyperliquid_probability_now_ts_utc,

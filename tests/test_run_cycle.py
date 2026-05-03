@@ -4567,6 +4567,34 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
     assert overridden.relaxed_paper_discovery_max_observations == 11
 
 
+def test_apply_cli_overrides_preserves_hyperliquid_probability_comparison_margin(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        hyperliquid_probability_comparison_enabled=True,
+        hyperliquid_probability_comparison_uncertainty_margin_bps=125.5,
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        discovery_limit=None,
+        book_probe_limit=None,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    overridden = apply_cli_overrides(base, args)
+
+    assert overridden.hyperliquid_probability_comparison_enabled is True
+    assert overridden.hyperliquid_probability_comparison_uncertainty_margin_bps == 125.5
+
+
 def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
     base = CycleRunnerConfig(
         storage_dir=tmp_path / "storage",
