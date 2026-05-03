@@ -143,6 +143,48 @@ def test_sell_shadow_entry_uses_executable_bid_and_bid_depth() -> None:
     assert observation.blocked_reasons == ("partial_fill",)
 
 
+def test_shadow_entry_walks_orderbook_levels_for_fill_price_and_capacity() -> None:
+    observation = build_shadow_trade_observation(
+        _input(
+            reference_price=0.42,
+            trade_side="buy",
+            requested_notional=20.0,
+            best_bid=0.41,
+            best_ask=0.43,
+            ask_depth_notional=22.3,
+            ask_book_levels="[[0.43, 10.0], [0.45, 40.0]]",
+            structural_pair_executable_edge_bps=700.0,
+        )
+    )
+
+    assert observation.observation_status == "observed"
+    assert observation.entry_price == pytest.approx(0.445545, abs=0.000001)
+    assert observation.simulated_fill_price == pytest.approx(0.445545, abs=0.000001)
+    assert observation.executable_notional == pytest.approx(20.0)
+    assert observation.spread_slippage_bps == pytest.approx(608.214, abs=0.001)
+    assert observation.net_entry_edge_bps == pytest.approx(91.786, abs=0.001)
+    assert "orderbook_walk_fill" in observation.blocked_reasons
+
+
+def test_shadow_entry_reports_partial_orderbook_walk_in_fill_adjustment_summary() -> None:
+    observation = build_shadow_trade_observation(
+        _input(
+            reference_price=0.42,
+            trade_side="buy",
+            requested_notional=20.0,
+            best_ask=0.43,
+            ask_depth_notional=8.8,
+            ask_book_levels="[[0.43, 10.0], [0.45, 10.0]]",
+            structural_pair_executable_edge_bps=900.0,
+        )
+    )
+
+    assert observation.observation_status == "observed"
+    assert observation.executable_notional == pytest.approx(8.8)
+    assert observation.entry_price == pytest.approx(0.44, abs=0.000001)
+    assert observation.blocked_reasons == ("partial_fill", "orderbook_walk_fill")
+
+
 def test_journal_context_probability_and_book_fields_propagate_to_shadow_observation() -> None:
     entry = replace(
         _entry(

@@ -5653,7 +5653,7 @@ def test_shadow_pnl_summary_reports_execution_adjustment_costs() -> None:
                 spread_slippage_bps=85.0,
             ),
             fee_notional=0.004,
-            blocked_reasons=("partial_fill",),
+            blocked_reasons=("partial_fill", "orderbook_walk_fill"),
         ),
         ShadowTradeObservation(
             cycle_id=1,
@@ -5681,7 +5681,7 @@ def test_shadow_pnl_summary_reports_execution_adjustment_costs() -> None:
     assert summary["shadow_pnl_total_executable_notional"] == 2.0
     assert summary["shadow_pnl_total_fee_notional"] == 0.004
     assert summary["shadow_pnl_mean_spread_slippage_bps"] == 85.0
-    assert summary["shadow_pnl_fill_adjustment_reason_counts"] == {"partial_fill": 1}
+    assert summary["shadow_pnl_fill_adjustment_reason_counts"] == {"orderbook_walk_fill": 1, "partial_fill": 1}
     assert summary["shadow_pnl_blocked_reason_counts"] == {"missing_book": 1}
     assert summary["shadow_pnl_by_family"]["execution_adjusted"]["total_fee_notional"] == 0.004
     assert summary["shadow_pnl_by_family"]["execution_adjusted"]["mean_spread_slippage_bps"] == 85.0

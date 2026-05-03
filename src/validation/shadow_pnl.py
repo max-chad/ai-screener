@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+import json
 import math
 from typing import AbstractSet
 from urllib.parse import quote
@@ -305,6 +306,75 @@ def _executable_entry_price(*, trade_side: str, reference_price: float, best_bid
     return reference_price
 
 
+def _book_levels_from_text(value: object) -> tuple[tuple[float, float], ...]:
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return ()
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError:
+            return ()
+    elif isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        raw = value
+    else:
+        return ()
+
+    levels: list[tuple[float, float]] = []
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return ()
+    for item in raw:
+        if not isinstance(item, Sequence) or isinstance(item, (str, bytes, bytearray)) or len(item) < 2:
+            return ()
+        price = _positive_float(item[0])
+        size = _positive_float(item[1])
+        if price <= 0.0 or size <= 0.0:
+            return ()
+        levels.append((price, size))
+    return tuple(levels)
+
+
+def _book_levels_for_trade_side(row: ShadowTradeInput, *, trade_side: str) -> tuple[tuple[float, float], ...]:
+    if trade_side == "buy":
+        return _book_levels_from_text(row.ask_book_levels)
+    if trade_side == "sell":
+        return _book_levels_from_text(row.bid_book_levels)
+    return ()
+
+
+def _walk_orderbook_notional(
+    *,
+    levels: tuple[tuple[float, float], ...],
+    target_notional: float,
+) -> tuple[float | None, float, float]:
+    remaining = max(0.0, target_notional)
+    spent_or_received = 0.0
+    quantity = 0.0
+    for price, size in levels:
+        level_notional = price * size
+        take_notional = min(remaining, level_notional)
+        if take_notional <= 0.0:
+            continue
+        quantity += take_notional / price
+        spent_or_received += take_notional
+        remaining -= take_notional
+        if remaining <= 1e-9:
+            break
+    if quantity <= 0.0:
+        return None, 0.0, max(0.0, target_notional)
+    return round(spent_or_received / quantity, 6), round(spent_or_received, 6), round(max(0.0, remaining), 6)
+
+
+def _entry_execution_bps(*, trade_side: str, reference_price: float, fill_price: float) -> float:
+    if reference_price <= 0.0 or fill_price <= 0.0:
+        return 0.0
+    if trade_side == "buy":
+        return max(0.0, (fill_price - reference_price) / reference_price * 10_000.0)
+    if trade_side == "sell":
+        return max(0.0, (reference_price - fill_price) / reference_price * 10_000.0)
+    return 0.0
+
+
 def _side_depth_notional(row: ShadowTradeInput, *, trade_side: str) -> float:
     if trade_side == "buy":
         return _non_negative_float(row.ask_depth_notional)
@@ -390,11 +460,32 @@ def build_shadow_trade_observation(row: ShadowTradeInput) -> ShadowTradeObservat
         trade_side=trade_side,
         requested_notional=requested_notional,
     )
+    levels = _book_levels_for_trade_side(row, trade_side=trade_side)
+    walked_fill_price: float | None = None
+    if levels and requested_notional > 0.0:
+        walk_target = executable_notional if executable_notional > 0.0 else requested_notional
+        walked_fill_price, walked_notional, _walked_unfilled = _walk_orderbook_notional(
+            levels=levels,
+            target_notional=walk_target,
+        )
+        if walked_fill_price is not None:
+            fill_price = walked_fill_price
+            executable_notional = min(executable_notional, walked_notional) if executable_notional > 0.0 else walked_notional
+            if executable_notional + 1e-12 < requested_notional and "partial_fill" not in fill_reasons:
+                fill_reasons = (*fill_reasons, "partial_fill")
+            if "orderbook_walk_fill" not in fill_reasons:
+                fill_reasons = (*fill_reasons, "orderbook_walk_fill")
     fees_bps = _non_negative_float(row.fees_bps)
     slippage_bps = _non_negative_float(row.slippage_bps)
-    spread_slippage_bps = _non_negative_float(row.spread_bps) + slippage_bps
+    if walked_fill_price is not None:
+        spread_slippage_bps = round(
+            _entry_execution_bps(trade_side=trade_side, reference_price=reference_price, fill_price=fill_price) + slippage_bps,
+            3,
+        )
+    else:
+        spread_slippage_bps = _non_negative_float(row.spread_bps) + slippage_bps
     fee_notional = executable_notional * fees_bps / 10_000.0
-    net_entry_edge_bps = executable_edge_bps - spread_slippage_bps - fees_bps
+    net_entry_edge_bps = round(executable_edge_bps - spread_slippage_bps - fees_bps, 3)
     return ShadowTradeObservation(
         cycle_id=_safe_int(row.cycle_id),
         candidate_key=_text(row.candidate_key),
