@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+
+
+@dataclass(slots=True, frozen=True)
+class OutcomeContractKey:
+    venue: str
+    venue_market_id: str
+    venue_token_id: str
+    normalized_event_id: str
+    side: str
+    underlying: str | None
+    expiry_ts_utc: int | None
+    target_price: float | None
+    settlement_source: str | None
+    contract_class: str | None
+    asset_id: str | None = None
+
+    @classmethod
+    def for_hyperliquid_outcome(
+        cls,
+        *,
+        outcome_id: int,
+        side: int,
+        normalized_event_id: str,
+        underlying: str | None,
+        expiry_ts_utc: int | None,
+        target_price: float | None,
+        settlement_source: str | None,
+        contract_class: str | None,
+    ) -> OutcomeContractKey:
+        if side not in (0, 1):
+            raise ValueError("Hyperliquid outcome side must be 0 or 1")
+        if outcome_id < 0:
+            raise ValueError("Hyperliquid outcome_id must be non-negative")
+
+        encoding = 10 * outcome_id + side
+        return cls(
+            venue="hyperliquid",
+            venue_market_id=str(outcome_id),
+            venue_token_id=f"+{encoding}",
+            normalized_event_id=normalized_event_id,
+            side=f"side_{side}",
+            underlying=underlying,
+            expiry_ts_utc=expiry_ts_utc,
+            target_price=target_price,
+            settlement_source=settlement_source,
+            contract_class=contract_class,
+            asset_id=str(100_000_000 + encoding),
+        )
+
+
+@dataclass(slots=True, frozen=True)
+class NormalizedOrderBook:
+    venue: str
+    asset_id: str
+    bids: tuple[tuple[float, float], ...]
+    asks: tuple[tuple[float, float], ...]
+    best_bid: float | None
+    best_ask: float | None
+    mid_executable: float | None
+    spread_bps: float | None
+    depth_notional_1pct: float
+    snapshot_ts_ms: int
+    is_two_sided: bool
+    signal_block_reason: str | None = None
+
+    @classmethod
+    def from_levels(
+        cls,
+        *,
+        venue: str,
+        asset_id: str,
+        bids: Iterable[LevelLike],
+        asks: Iterable[LevelLike],
+        snapshot_ts_ms: int,
+    ) -> NormalizedOrderBook:
+        bid_levels = _normalize_levels(bids, reverse=True)
+        ask_levels = _normalize_levels(asks, reverse=False)
+        best_bid = bid_levels[0][0] if bid_levels else None
+        best_ask = ask_levels[0][0] if ask_levels else None
+
+        if best_bid is None or best_ask is None:
+            return cls(
+                venue=venue,
+                asset_id=asset_id,
+                bids=bid_levels,
+                asks=ask_levels,
+                best_bid=best_bid,
+                best_ask=best_ask,
+                mid_executable=None,
+                spread_bps=None,
+                depth_notional_1pct=0.0,
+                snapshot_ts_ms=snapshot_ts_ms,
+                is_two_sided=False,
+                signal_block_reason="one_sided_or_empty_book",
+            )
+
+        mid = (best_bid + best_ask) / 2.0
+        spread_bps = ((best_ask - best_bid) / mid) * 10_000 if mid > 0 else None
+        depth_notional_1pct = _depth_notional_within_one_pct(bid_levels, ask_levels, mid)
+
+        return cls(
+            venue=venue,
+            asset_id=asset_id,
+            bids=bid_levels,
+            asks=ask_levels,
+            best_bid=best_bid,
+            best_ask=best_ask,
+            mid_executable=mid,
+            spread_bps=spread_bps,
+            depth_notional_1pct=depth_notional_1pct,
+            snapshot_ts_ms=snapshot_ts_ms,
+            is_two_sided=True,
+            signal_block_reason=None,
+        )
+
+
+LevelLike = Mapping[str, object] | Sequence[object]
+
+
+def _normalize_levels(levels: Iterable[LevelLike], *, reverse: bool) -> tuple[tuple[float, float], ...]:
+    normalized: list[tuple[float, float]] = []
+    for level in levels:
+        parsed = _parse_level(level)
+        if parsed is None:
+            continue
+        normalized.append(parsed)
+    return tuple(sorted(normalized, key=lambda item: item[0], reverse=reverse))
+
+
+def _parse_level(level: LevelLike) -> tuple[float, float] | None:
+    if isinstance(level, Mapping):
+        price_raw = level.get("px", level.get("price"))
+        size_raw = level.get("sz", level.get("size"))
+    else:
+        if len(level) < 2:
+            return None
+        price_raw = level[0]
+        size_raw = level[1]
+
+    try:
+        price = float(price_raw)  # type: ignore[arg-type]
+        size = float(size_raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if price <= 0 or size <= 0:
+        return None
+    return price, size
+
+
+def _depth_notional_within_one_pct(
+    bids: tuple[tuple[float, float], ...],
+    asks: tuple[tuple[float, float], ...],
+    mid: float,
+) -> float:
+    if mid <= 0:
+        return 0.0
+    lower = mid * 0.99
+    upper = mid * 1.01
+    bid_depth = sum(size for price, size in bids if price >= lower)
+    ask_depth = sum(size for price, size in asks if price <= upper)
+    return min(bid_depth, ask_depth)
