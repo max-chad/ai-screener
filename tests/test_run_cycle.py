@@ -3306,6 +3306,10 @@ def test_run_single_cycle_reports_runtime_control_plane_readiness_blockers_witho
     assert summary["runtime_control_plane_ready"] is False
     assert summary["runtime_control_plane_readiness_blockers"] == ["runtime_heartbeat_unknown"]
     assert summary["runtime_control_plane_readiness_blocker_counts"] == {"runtime_heartbeat_unknown": 1}
+    assert "runtime_heartbeat_unknown" in summary["monetization_live_readiness_blockers"]
+    assert summary["monetization_candidate_segments"][0]["live_readiness_blockers"] == [
+        "runtime_heartbeat_unknown"
+    ]
     assert summary["executions_blocked"] == 1
     assert summary["execution_reason_counts"].get("runtime_heartbeat_unknown", 0) == 1
     assert summary["live_submit_attempts_in_cycle"] == 0

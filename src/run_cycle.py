@@ -3904,10 +3904,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         shadow_trade_observations,
         relaxed_paper_shadow_observations,
     )
+    monetization_live_readiness_blockers = _normalized_blockers(
+        (*_monetization_live_readiness_blockers(config), *runtime_control_plane_readiness_blockers)
+    )
     monetization_scorecard_summary = _build_monetization_scorecard_summary(
         monetization_observations,
         intended_live_order_size=max(0.0, min(1.0, _safe_float(config.max_order_notional, 1.0))),
-        live_readiness_blockers=_monetization_live_readiness_blockers(config),
+        live_readiness_blockers=monetization_live_readiness_blockers,
     )
     monetization_candidate_distribution_summary = _build_monetization_candidate_distribution_summary(
         monetization_observations,
