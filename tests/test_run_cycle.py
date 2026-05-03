@@ -6445,6 +6445,49 @@ def test_run_single_cycle_keeps_hyperliquid_probability_comparison_disabled_by_d
     assert not (config.artifacts_dir / "hyperliquid-probability-comparison-cycle-844.json").exists()
 
 
+def test_run_single_cycle_requires_existing_probability_artifact_for_comparison(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=845,
+        enable_live=False,
+        kill_switch=True,
+        hyperliquid_observe_enabled=True,
+        hyperliquid_probability_enabled=False,
+        hyperliquid_probability_comparison_enabled=True,
+        hyperliquid_probability_spot_price=35.0,
+        hyperliquid_probability_annualized_volatility=0.80,
+        hyperliquid_probability_now_ts_utc=1773046800.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_probability_enabled"] is False
+    assert summary["hyperliquid_probability_artifact_path"] is None
+    assert summary["hyperliquid_probability_comparison_enabled"] is True
+    assert summary["hyperliquid_probability_comparison_artifact_path"] is None
+    assert summary["hyperliquid_probability_comparison_row_count"] == 0
+    assert summary["hyperliquid_probability_comparison_available_count"] == 0
+    assert summary["hyperliquid_probability_comparison_unavailable_count"] == 0
+    assert summary["hyperliquid_probability_comparison_unavailable_reason_counts"] == {
+        "source_probability_artifact_disabled": 1
+    }
+    assert summary["hyperliquid_probability_comparison_generates_signals"] is False
+    assert not (config.artifacts_dir / "hyperliquid-probability-cycle-845.json").exists()
+    assert not (config.artifacts_dir / "hyperliquid-probability-comparison-cycle-845.json").exists()
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-845.json").read_text(encoding="utf-8"))
+    assert cycle_payload["hyperliquid_probability_comparison_artifact_path"] is None
+    assert cycle_payload["hyperliquid_probability_comparison_unavailable_reason_counts"] == {
+        "source_probability_artifact_disabled": 1
+    }
+
+
 def test_run_single_cycle_writes_advisory_venue_evidence_artifact_from_polymarket_bundles(tmp_path, monkeypatch) -> None:
     polymarket_bundle = {
         "market": {
