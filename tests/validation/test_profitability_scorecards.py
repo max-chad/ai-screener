@@ -171,20 +171,42 @@ def test_positive_family_missing_capacity_or_readiness_remains_positive_watch() 
         _observation(cycle_id=4, family="readiness", pnl=1.3),
     ]
 
-    small, readiness = build_family_profitability_scorecards(
+    scorecards = build_family_profitability_scorecards(
         low_capacity + readiness_blocked,
-        config=_config(live_readiness_blockers=("compatibility_mode_legacy_only",)),
+        config=_config(
+            live_readiness_blockers=(
+                " compatibility_mode_legacy_only ",
+                "",
+                "compatibility_mode_legacy_only",
+                "runtime_heartbeat_unknown",
+            )
+        ),
     )
+    small, readiness = scorecards
 
     assert small.profitability_label == "positive_watch"
     assert "capacity_p10_notional" in small.gate_failures
     assert "live_readiness_clear" in small.gate_failures
     assert readiness.profitability_label == "positive_watch"
     assert "live_readiness_clear" in readiness.gate_failures
-    assert readiness.live_readiness_blockers == ("compatibility_mode_legacy_only",)
+    assert readiness.live_readiness_blockers == ("compatibility_mode_legacy_only", "runtime_heartbeat_unknown")
     readiness_row = readiness.to_dict()
-    assert readiness_row["live_readiness_blockers"] == ["compatibility_mode_legacy_only"]
-    assert readiness_row["live_readiness_blocker_counts"] == {"compatibility_mode_legacy_only": 1}
+    assert readiness_row["live_readiness_blockers"] == ["compatibility_mode_legacy_only", "runtime_heartbeat_unknown"]
+    assert readiness_row["live_readiness_blocker_counts"] == {
+        "compatibility_mode_legacy_only": 1,
+        "runtime_heartbeat_unknown": 1,
+    }
+    payload = profitability_scorecard_artifact_fields(scorecards)
+    assert payload["profitability_live_readiness_blockers"] == [
+        "compatibility_mode_legacy_only",
+        "runtime_heartbeat_unknown",
+    ]
+    assert payload["profitability_live_readiness_blocked_families"] == ["readiness", "small"]
+    assert payload["profitability_live_readiness_blocked_family_count"] == 2
+    assert payload["profitability_live_readiness_blocker_family_counts"] == {
+        "compatibility_mode_legacy_only": 2,
+        "runtime_heartbeat_unknown": 2,
+    }
 
 
 def test_scorecards_surface_execution_quality_diagnostics_without_policy_gate_changes() -> None:

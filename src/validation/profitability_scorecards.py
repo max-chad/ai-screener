@@ -911,6 +911,26 @@ def build_family_profitability_scorecards(
     )
 
 
+def _profitability_live_readiness_summary(rows: Sequence[FamilyProfitabilityScorecard]) -> dict[str, object]:
+    blocked_families = sorted({row.family for row in rows if row.live_readiness_blockers})
+    blocker_order: list[str] = []
+    blocker_family_sets: dict[str, set[str]] = {}
+    for row in rows:
+        for blocker in row.live_readiness_blockers:
+            if blocker not in blocker_family_sets:
+                blocker_order.append(blocker)
+                blocker_family_sets[blocker] = set()
+            blocker_family_sets[blocker].add(row.family)
+    return {
+        "profitability_live_readiness_blockers": blocker_order,
+        "profitability_live_readiness_blocked_families": blocked_families,
+        "profitability_live_readiness_blocked_family_count": len(blocked_families),
+        "profitability_live_readiness_blocker_family_counts": {
+            blocker: len(blocker_family_sets[blocker]) for blocker in blocker_order
+        },
+    }
+
+
 def profitability_scorecard_artifact_fields(scorecards: Sequence[FamilyProfitabilityScorecard]) -> dict[str, object]:
     rows = list(scorecards)
     return {
@@ -919,6 +939,7 @@ def profitability_scorecard_artifact_fields(scorecards: Sequence[FamilyProfitabi
         "profitability_confidence_method": CONFIDENCE_METHOD,
         "profitability_advisory_only": True,
         "profitability_not_for_runtime_policy": True,
+        **_profitability_live_readiness_summary(rows),
         "family_profitability_scorecards": [row.to_dict() for row in rows],
         "candidate_live_canary_families": [row.family for row in rows if row.profitability_label == "candidate_live_canary"],
         "negative_edge_kill_families": [row.family for row in rows if row.profitability_label == "negative_edge_kill"],
