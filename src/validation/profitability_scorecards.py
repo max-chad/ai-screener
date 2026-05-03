@@ -603,6 +603,7 @@ def _build_window_stability_scorecard(
     min_window_resolved_pnl = _normalized_min_samples(min_resolved_pnl_samples_per_window)
     intended_live_order_size = _non_negative(config.intended_live_order_size)
     max_drawdown_risk_cap = _non_negative(config.max_drawdown_risk_cap)
+    live_readiness_clear = len(tuple(blocker for blocker in config.live_readiness_blockers if str(blocker).strip())) == 0
 
     window_rollups: list[dict[str, object]] = []
     for cycle_ids in cycle_windows:
@@ -661,6 +662,7 @@ def _build_window_stability_scorecard(
         and aggregate_capacity_p10 >= intended_live_order_size,
         "min_window_capacity_p10_notional": intended_live_order_size > 0.0
         and min_window_capacity_p10 >= intended_live_order_size,
+        "live_readiness_clear": live_readiness_clear,
     }
     evidence_gate_names = (
         "min_shadow_trade_candidates",

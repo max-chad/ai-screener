@@ -301,6 +301,41 @@ def test_window_stability_labels_repeated_positive_family_without_runtime_policy
     assert json.loads(json.dumps(payload, allow_nan=False)) == payload
 
 
+def test_window_stability_surfaces_live_readiness_blockers_without_stable_positive_claim() -> None:
+    observations = [
+        _observation(cycle_id=1, family="blocked-stable", pnl=1.0),
+        _observation(cycle_id=1, family="blocked-stable", pnl=1.1, candidate_key="blocked-stable-1b"),
+        _observation(cycle_id=2, family="blocked-stable", pnl=1.2),
+        _observation(cycle_id=2, family="blocked-stable", pnl=1.0, candidate_key="blocked-stable-2b"),
+        _observation(cycle_id=3, family="blocked-stable", pnl=1.3),
+        _observation(cycle_id=3, family="blocked-stable", pnl=1.2, candidate_key="blocked-stable-3b"),
+    ]
+
+    payload = build_family_profitability_window_stability(
+        observations,
+        config=_config(
+            min_shadow_trade_candidates=6,
+            min_resolved_or_markout_samples=6,
+            live_readiness_blockers=("runtime_heartbeat_unknown",),
+        ),
+        window_cycle_count=1,
+        min_windows=3,
+        min_resolved_or_markout_samples_per_window=2,
+        min_resolved_pnl_samples_per_window=2,
+    )
+
+    assert payload["stable_positive_net_pnl_families"] == []
+    assert payload["unstable_positive_families"] == ["blocked-stable"]
+    assert payload["window_stability_config"]["live_readiness_blockers"] == ["runtime_heartbeat_unknown"]
+    [blocked] = payload["family_window_stability_scorecards"]
+    assert blocked["stability_label"] == "unstable_positive"
+    assert blocked["gate_results"]["live_readiness_clear"] is False
+    assert "live_readiness_clear" in blocked["guardrail_failures"]
+    assert blocked["advisory_only"] is True
+    assert blocked["not_for_runtime_policy"] is True
+
+
+
 def test_window_stability_flags_strictly_decaying_positive_windows() -> None:
     observations = [
         _observation(cycle_id=1, family="decay", pnl=3.0),
