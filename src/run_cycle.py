@@ -42,7 +42,8 @@ from src.live.safe_adapter import (
 )
 from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
-from src.reporting.venue_artifacts import build_venue_evidence_artifact
+from src.reporting.venue_artifacts import build_venue_evidence_artifact, normalize_venue_evidence_rows
+from src.signals.cross_venue_matching import build_cross_venue_equivalence_artifact
 from src.forecast.coverage import summarize_forecast_coverage
 from src.forecast.dataset import build_forecast_training_samples
 from src.forecast.features import build_forecast_feature_vector
@@ -3041,6 +3042,34 @@ def _build_venue_evidence_summary(
     }
 
 
+def _build_cross_venue_equivalence_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    polymarket_bundles: Iterable[Mapping[str, Any]],
+    hyperliquid_report: HyperliquidOutcomeIngestReport | None,
+) -> dict[str, Any]:
+    artifact_name = f"cross-venue-equivalence-cycle-{cycle_id}.json"
+    normalized_rows = normalize_venue_evidence_rows(
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
+    artifact_payload = build_cross_venue_equivalence_artifact(normalized_rows)
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "cross_venue_equivalence_artifact_path": artifact_name,
+        "cross_venue_equivalence_advisory_only": True,
+        "cross_venue_equivalence_not_for_runtime_policy": True,
+        "cross_venue_equivalence_generates_signals": False,
+        "cross_venue_equivalence_all_mids_executable_evidence": False,
+        "cross_venue_equivalence_rows": int(artifact_payload.get("row_count", 0)),
+        "cross_venue_equivalence_pair_count": int(artifact_payload.get("pair_count", 0)),
+        "cross_venue_equivalence_exact_pair_count": int(artifact_payload.get("exact_pair_count", 0)),
+        "cross_venue_equivalence_actionable_pair_count": int(artifact_payload.get("actionable_pair_count", 0)),
+        "cross_venue_equivalence_class_counts": dict(artifact_payload.get("class_counts", {})),
+    }
+
+
 def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     config.storage_dir.mkdir(parents=True, exist_ok=True)
     config.artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -3594,6 +3623,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         polymarket_bundles=polymarket_bundles,
         hyperliquid_report=hyperliquid_report,
     )
+    cross_venue_equivalence_summary = _build_cross_venue_equivalence_summary(
+        config,
+        cycle_id=record.cycle_id,
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -3630,6 +3665,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         **monetization_candidate_distribution_summary,
         **hyperliquid_observe_summary,
         **venue_evidence_summary,
+        **cross_venue_equivalence_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,

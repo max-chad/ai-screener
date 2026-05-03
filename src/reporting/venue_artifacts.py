@@ -20,11 +20,10 @@ def build_venue_evidence_artifact(
     runtime policy hooks and treats Hyperliquid ``allMids`` as non-executable.
     """
 
-    rows: list[NormalizedOutcomeMarket] = []
-    for bundle in polymarket_bundles:
-        rows.extend(polymarket_bundle_to_outcome_markets(bundle))
-    if hyperliquid_report is not None:
-        rows.extend(_hyperliquid_rows_to_markets(hyperliquid_report.rows))
+    rows = normalize_venue_evidence_rows(
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
 
     artifact_rows = [row.to_artifact_dict() for row in rows]
     venue_counts: Counter[str] = Counter()
@@ -64,6 +63,21 @@ def build_venue_evidence_artifact(
     return payload
 
 
+def normalize_venue_evidence_rows(
+    *,
+    polymarket_bundles: Iterable[Mapping[str, Any]],
+    hyperliquid_report: HyperliquidOutcomeIngestReport | None = None,
+) -> list[NormalizedOutcomeMarket]:
+    """Return normalized advisory evidence rows without building a JSON artifact."""
+
+    rows: list[NormalizedOutcomeMarket] = []
+    for bundle in polymarket_bundles:
+        rows.extend(polymarket_bundle_to_outcome_markets(bundle))
+    if hyperliquid_report is not None:
+        rows.extend(_hyperliquid_rows_to_markets(hyperliquid_report.rows))
+    return rows
+
+
 def _hyperliquid_rows_to_markets(rows: Iterable[HyperliquidOutcomeRow]) -> list[NormalizedOutcomeMarket]:
     normalized: list[NormalizedOutcomeMarket] = []
     for row in rows:
@@ -71,12 +85,24 @@ def _hyperliquid_rows_to_markets(rows: Iterable[HyperliquidOutcomeRow]) -> list[
             NormalizedOutcomeMarket.from_contract_key(
                 contract_key=row.contract_key,
                 book=row.book,
-                rules_text="",
+                rules_text=_hyperliquid_rules_text(row.contract_key),
                 rules_source="hyperliquid.outcomeMeta",
                 quote_block_reason=row.block_reason,
             )
         )
     return normalized
+
+
+def _hyperliquid_rules_text(contract_key: Any) -> str:
+    return "|".join(
+        (
+            f"class:{contract_key.contract_class or ''}",
+            f"underlying:{contract_key.underlying or ''}",
+            f"expiry_ts_utc:{contract_key.expiry_ts_utc if contract_key.expiry_ts_utc is not None else ''}",
+            f"target_price:{contract_key.target_price if contract_key.target_price is not None else ''}",
+            f"settlement_source:{contract_key.settlement_source or ''}",
+        )
+    )
 
 
 def _positive_counts(counter: Counter[str]) -> dict[str, int]:

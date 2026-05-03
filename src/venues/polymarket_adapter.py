@@ -33,11 +33,11 @@ def polymarket_bundle_to_outcome_markets(bundle: Mapping[str, Any]) -> list[Norm
             venue_token_id=token_id,
             normalized_event_id=_normalized_event_id(market),
             side=_side_for_token(market, token_id),
-            underlying=None,
+            underlying=_optional_text(market.get("underlying")),
             expiry_ts_utc=_expiry_ts_utc(market),
-            target_price=None,
+            target_price=_optional_float(market.get("target_price")),
             settlement_source=_optional_text(market.get("resolution_source")),
-            contract_class="binary_outcome",
+            contract_class=_optional_text(market.get("contract_class")) or "binary_outcome",
             asset_id=token_id,
         )
         rows.append(
@@ -87,6 +87,9 @@ def _market_id(market: Mapping[str, Any]) -> str:
 
 
 def _normalized_event_id(market: Mapping[str, Any]) -> str:
+    normalized_event_id = _optional_text(market.get("normalized_event_id"))
+    if normalized_event_id:
+        return normalized_event_id
     event_id = _optional_text(market.get("event_id"))
     if event_id:
         return f"polymarket:{event_id}"
@@ -133,6 +136,9 @@ def _rules_text(market: Mapping[str, Any]) -> str:
 
 
 def _rules_source(market: Mapping[str, Any]) -> str:
+    explicit_rules_source = _optional_text(market.get("rules_source"))
+    if explicit_rules_source:
+        return explicit_rules_source
     if _optional_text(market.get("rules_text")):
         return "polymarket.rules_text"
     return ""
@@ -170,6 +176,16 @@ def _iso_to_epoch_seconds(raw: Any) -> int:
 def _optional_text(raw: Any) -> str | None:
     text = str(raw or "").strip()
     return text or None
+
+
+def _optional_float(raw: Any) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value
 
 
 def _non_negative_int(raw: Any) -> int | None:

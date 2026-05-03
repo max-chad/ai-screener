@@ -32,6 +32,8 @@ def build_cross_venue_equivalence_artifact(rows: Iterable[NormalizedOutcomeMarke
         "schema": "cross_venue_equivalence_v1",
         "advisory_only": True,
         "not_for_runtime_policy": True,
+        "generates_signals": False,
+        "all_mids_executable_evidence": False,
         "cross_venue_trade_candidates_require_exact": True,
         "all_non_exact_pairs_blocked": all(
             pair.cross_venue_trade_allowed is (pair.match_class is EquivalenceClass.EXACT) for pair in pairs
