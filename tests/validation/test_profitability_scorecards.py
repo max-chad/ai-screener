@@ -321,7 +321,12 @@ def test_window_stability_surfaces_live_readiness_blockers_without_stable_positi
         config=_config(
             min_shadow_trade_candidates=6,
             min_resolved_or_markout_samples=6,
-            live_readiness_blockers=("runtime_heartbeat_unknown",),
+            live_readiness_blockers=(
+                " runtime_heartbeat_unknown ",
+                "",
+                "runtime_heartbeat_unknown",
+                "legacy_transport_active",
+            ),
         ),
         window_cycle_count=1,
         min_windows=3,
@@ -331,13 +336,19 @@ def test_window_stability_surfaces_live_readiness_blockers_without_stable_positi
 
     assert payload["stable_positive_net_pnl_families"] == []
     assert payload["unstable_positive_families"] == ["blocked-stable"]
-    assert payload["window_stability_config"]["live_readiness_blockers"] == ["runtime_heartbeat_unknown"]
+    assert payload["window_stability_config"]["live_readiness_blockers"] == [
+        "runtime_heartbeat_unknown",
+        "legacy_transport_active",
+    ]
     [blocked] = payload["family_window_stability_scorecards"]
     assert blocked["stability_label"] == "unstable_positive"
     assert blocked["gate_results"]["live_readiness_clear"] is False
     assert "live_readiness_clear" in blocked["guardrail_failures"]
-    assert blocked["live_readiness_blockers"] == ["runtime_heartbeat_unknown"]
-    assert blocked["live_readiness_blocker_counts"] == {"runtime_heartbeat_unknown": 1}
+    assert blocked["live_readiness_blockers"] == ["runtime_heartbeat_unknown", "legacy_transport_active"]
+    assert blocked["live_readiness_blocker_counts"] == {
+        "runtime_heartbeat_unknown": 1,
+        "legacy_transport_active": 1,
+    }
     assert blocked["advisory_only"] is True
     assert blocked["not_for_runtime_policy"] is True
 

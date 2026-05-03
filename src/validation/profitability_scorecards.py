@@ -464,12 +464,7 @@ def _normalized_live_readiness_blockers(blockers: Iterable[object]) -> tuple[str
 
 
 def _live_readiness_blocker_counts(blockers: Iterable[object]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for blocker in blockers:
-        text = str(blocker).strip()
-        if text:
-            counts[text] = counts.get(text, 0) + 1
-    return {key: counts[key] for key in sorted(counts)}
+    return {blocker: 1 for blocker in _normalized_live_readiness_blockers(blockers)}
 
 
 def _reason_rate(reason_counts: Mapping[str, int], reason: str, *, denominator: int) -> float:
@@ -514,7 +509,7 @@ def _window_stability_config_dict(
         "max_drawdown_risk_cap": _non_negative(config.max_drawdown_risk_cap),
         "confidence_level": confidence_level if confidence_level is not None else DEFAULT_CONFIDENCE_LEVEL,
         "confidence_method": CONFIDENCE_METHOD,
-        "live_readiness_blockers": [str(blocker) for blocker in config.live_readiness_blockers],
+        "live_readiness_blockers": list(_normalized_live_readiness_blockers(config.live_readiness_blockers)),
     }
 
 
