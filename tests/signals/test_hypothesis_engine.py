@@ -1,5 +1,6 @@
 from src.signals.features import MarketFeature
 from src.signals.hypothesis_engine import generate_hypotheses
+from src.signals.scenario_parser import parse_market_features
 
 
 def test_generate_all_hypothesis_families() -> None:
@@ -168,3 +169,49 @@ def test_generate_hypotheses_propagates_rules_snapshot_metadata() -> None:
     assert row["clarification_seen"] is True
     assert row["revised_data_sensitive"] is False
     assert row["late_resolution_source_exposure"] is True
+
+def test_parity_hypothesis_requires_complete_executable_clob_books() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-gamma-false-parity",
+                    "outcomes": ["Yes", "No"],
+                    "outcome_prices": ["0.52", "0.52"],
+                    "clob_token_ids": ["tok-yes", "tok-no"],
+                },
+                "token_data": {
+                    "tok-yes": {"book": {"bids": [[0.51, 100]], "asks": [[0.53, 100]]}, "midpoint": 0.52, "spread": 0.02},
+                    "tok-no": {"book": {"bids": [], "asks": [[0.50, 100]]}, "midpoint": 0.50, "spread": 0.0},
+                },
+            }
+        ]
+    )
+
+    assert not [row for row in generate_hypotheses(features) if row["family"] == "outcome_parity_mispricing"]
+
+
+def test_parity_hypothesis_uses_executable_clob_underround() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-clob-underround",
+                    "outcomes": ["Yes", "No"],
+                    "outcome_prices": ["0.50", "0.50"],
+                    "clob_token_ids": ["tok-yes", "tok-no"],
+                },
+                "token_data": {
+                    "tok-yes": {"book": {"bids": [[0.48, 100]], "asks": [[0.49, 100]]}, "midpoint": 0.485, "spread": 0.01},
+                    "tok-no": {"book": {"bids": [[0.49, 100]], "asks": [[0.50, 100]]}, "midpoint": 0.495, "spread": 0.01},
+                },
+            }
+        ]
+    )
+
+    parity_rows = [row for row in generate_hypotheses(features) if row["family"] == "outcome_parity_mispricing"]
+    assert {row["id"] for row in parity_rows} == {
+        "parity-gap:m-clob-underround:tok-yes",
+        "parity-gap:m-clob-underround:tok-no",
+    }
+    assert {row["signal_strength"] for row in parity_rows} == {1.0}

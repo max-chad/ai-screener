@@ -40,7 +40,7 @@ def test_parse_scenario_snapshot_extracts_microstructure_metrics() -> None:
     assert 0.9 <= snap.liquidity_score <= 1.0
     assert snap.trade_pressure_ratio > 0
     assert snap.short_term_momentum_bps > 0
-    assert snap.outcome_parity_gap_bps > 0
+    assert snap.outcome_parity_gap_bps == 0.0
 
 
 def test_parse_scenario_snapshot_derives_lag_and_catalyst_move_from_timestamps() -> None:
@@ -455,3 +455,46 @@ def test_parse_market_features_falls_back_to_book_tick_and_min_size() -> None:
 
     assert features[0].minimum_tick_size == pytest.approx(0.01)
     assert features[0].minimum_order_size == pytest.approx(10.0)
+
+def test_parse_market_features_uses_executable_clob_asks_for_buy_all_parity() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-clob-underround",
+                    "outcomes": ["Yes", "No"],
+                    # Gamma says fairly priced; CLOB asks are executable underround.
+                    "outcome_prices": ["0.50", "0.50"],
+                    "clob_token_ids": ["tok-yes", "tok-no"],
+                },
+                "token_data": {
+                    "tok-yes": {"book": {"bids": [[0.48, 100]], "asks": [[0.49, 100]]}, "midpoint": 0.485, "spread": 0.01},
+                    "tok-no": {"book": {"bids": [[0.49, 100]], "asks": [[0.50, 100]]}, "midpoint": 0.495, "spread": 0.01},
+                },
+            }
+        ]
+    )
+
+    assert [feature.outcome_parity_gap_bps for feature in features] == [pytest.approx(-100.0), pytest.approx(-100.0)]
+
+
+def test_parse_market_features_does_not_use_gamma_prices_for_parity_without_complete_clob_books() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-gamma-false-parity",
+                    "outcomes": ["Yes", "No"],
+                    # Gamma would look like +400 bps, but one token has no executable ask/bid.
+                    "outcome_prices": ["0.52", "0.52"],
+                    "clob_token_ids": ["tok-yes", "tok-no"],
+                },
+                "token_data": {
+                    "tok-yes": {"book": {"bids": [[0.51, 100]], "asks": [[0.53, 100]]}, "midpoint": 0.52, "spread": 0.02},
+                    "tok-no": {"book": {"bids": [], "asks": [[0.50, 100]]}, "midpoint": 0.50, "spread": 0.0},
+                },
+            }
+        ]
+    )
+
+    assert {feature.outcome_parity_gap_bps for feature in features} == {0.0}

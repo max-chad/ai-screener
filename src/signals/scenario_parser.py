@@ -127,6 +127,7 @@ def _token_outcome_contexts(bundle: dict[str, Any], market: dict[str, Any]) -> l
         return []
     contexts: list[TokenOutcomeContext] = []
     token_data = bundle.get("token_data")
+    executable_parity_gap_bps = _executable_outcome_parity_gap_bps(token_data, clob_token_ids)
     for index, token_id in enumerate(clob_token_ids):
         outcome = outcomes[index]
         outcome_price = outcome_prices[index] if index < len(outcome_prices) else 0.0
@@ -140,6 +141,7 @@ def _token_outcome_contexts(bundle: dict[str, Any], market: dict[str, Any]) -> l
         context_bundle = dict(bundle)
         context_bundle["token_id"] = token_id
         context_bundle["outcome_price"] = outcome_price
+        context_bundle["executable_outcome_parity_gap_bps"] = executable_parity_gap_bps
         context_bundle["token_data"] = {token_id: entry} if entry else {}
         for key in ("spread", "book", "trades", "market_info"):
             context_bundle.pop(key, None)
@@ -275,6 +277,44 @@ def _normalize_book_levels(levels: Any, *, side: str, depth: int = 5) -> tuple[t
     reverse = side == "bid"
     normalized.sort(key=lambda item: item[0], reverse=reverse)
     return tuple(normalized[:depth])
+
+
+def _best_executable_book_price(book: Any, *, side: str) -> float:
+    if not isinstance(book, dict):
+        return 0.0
+    levels_key = "bids" if side == "bid" else "asks"
+    levels = _normalize_book_levels(book.get(levels_key, []), side=side, depth=1)
+    if not levels:
+        return 0.0
+    return levels[0][0]
+
+
+def _executable_outcome_parity_gap_bps(token_data: Any, clob_token_ids: tuple[str, ...]) -> float:
+    """Return CLOB-executable parity gap using complete token bid/ask books only."""
+    if len(clob_token_ids) < 2 or not isinstance(token_data, dict):
+        return 0.0
+
+    best_bids: list[float] = []
+    best_asks: list[float] = []
+    for token_id in clob_token_ids:
+        entry = token_data.get(token_id)
+        if not isinstance(entry, dict):
+            return 0.0
+        book = entry.get("book")
+        bid = _best_executable_book_price(book, side="bid")
+        ask = _best_executable_book_price(book, side="ask")
+        if bid <= 0.0 or ask <= 0.0:
+            return 0.0
+        best_bids.append(bid)
+        best_asks.append(ask)
+
+    sell_all_gap_bps = (sum(best_bids) - 1.0) * 10_000
+    buy_all_gap_bps = (sum(best_asks) - 1.0) * 10_000
+    if sell_all_gap_bps > 0.0 and abs(sell_all_gap_bps) >= abs(buy_all_gap_bps):
+        return sell_all_gap_bps
+    if buy_all_gap_bps < 0.0:
+        return buy_all_gap_bps
+    return 0.0
 
 
 def _extract_trade_side(trade: dict[str, Any]) -> str:
@@ -486,8 +526,12 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
         row_outcome_price = _to_float(outcome_prices[0], 0.0)
     dislocation_bps = ((midpoint - row_outcome_price) / row_outcome_price * 10_000) if row_outcome_price > 0 else 0.0
 
-    parity_sum = sum(_to_float(p, 0.0) for p in outcome_prices) if isinstance(outcome_prices, list) else 0.0
-    outcome_parity_gap_bps = (parity_sum - 1.0) * 10_000 if parity_sum > 0 else 0.0
+    explicit_executable_parity_gap_bps = _to_float(bundle.get("executable_outcome_parity_gap_bps"), 0.0)
+    if explicit_executable_parity_gap_bps != 0.0:
+        outcome_parity_gap_bps = explicit_executable_parity_gap_bps
+    else:
+        clob_token_ids = _text_tuple(market.get("clob_token_ids", market.get("clobTokenIds", ())))
+        outcome_parity_gap_bps = _executable_outcome_parity_gap_bps(bundle.get("token_data"), clob_token_ids)
 
     book = _extract_book(bundle)
     bid_book_levels = _normalize_book_levels(book.get("bids", []), side="bid", depth=5)

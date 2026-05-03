@@ -314,7 +314,6 @@ def test_scanner_builds_hypotheses_from_bundles() -> None:
     assert "orderbook_imbalance_reversion" in families
     assert "liquidity_vacuum_dislocation" in families or "spread_dislocation_mean_reversion" in families
     assert "momentum_exhaustion_reversal" in families
-    assert "outcome_parity_mispricing" in families
     assert all(h["token_id"] == "tok-scan" for h in hypotheses)
     inferable = [h for h in hypotheses if h["family"] == "spread_dislocation_mean_reversion"]
     assert inferable
