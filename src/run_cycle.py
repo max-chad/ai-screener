@@ -42,6 +42,7 @@ from src.live.safe_adapter import (
 )
 from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.metrics import HypothesisMetric
+from src.reporting.venue_artifacts import build_venue_evidence_artifact
 from src.forecast.coverage import summarize_forecast_coverage
 from src.forecast.dataset import build_forecast_training_samples
 from src.forecast.features import build_forecast_feature_vector
@@ -2945,15 +2946,13 @@ def _hyperliquid_observe_disabled_summary() -> dict[str, Any]:
     }
 
 
-def _build_hyperliquid_observe_summary(config: CycleRunnerConfig, *, cycle_id: int) -> dict[str, Any]:
+def _ingest_hyperliquid_observe(config: CycleRunnerConfig) -> HyperliquidOutcomeIngestReport | None:
     if not config.hyperliquid_observe_enabled:
-        return _hyperliquid_observe_disabled_summary()
-
-    artifact_name = f"hyperliquid-observe-cycle-{cycle_id}.json"
+        return None
     try:
-        report = HyperliquidOutcomeIngestor(client=HyperliquidClient()).ingest()
+        return HyperliquidOutcomeIngestor(client=HyperliquidClient()).ingest()
     except Exception as exc:  # pragma: no cover - defensive fail-closed runtime guard
-        report = HyperliquidOutcomeIngestReport(
+        return HyperliquidOutcomeIngestReport(
             rows=[],
             hyperliquid_outcomes_seen=0,
             hyperliquid_outcomes_parse_failed=0,
@@ -2965,6 +2964,22 @@ def _build_hyperliquid_observe_summary(config: CycleRunnerConfig, *, cycle_id: i
             hyperliquid_degraded=True,
             hyperliquid_degradation_reasons=(f"hyperliquid_observe_exception:{type(exc).__name__}",),
         )
+
+
+def _build_hyperliquid_observe_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    report: HyperliquidOutcomeIngestReport | None = None,
+) -> dict[str, Any]:
+    if not config.hyperliquid_observe_enabled:
+        return _hyperliquid_observe_disabled_summary()
+
+    artifact_name = f"hyperliquid-observe-cycle-{cycle_id}.json"
+    if report is None:
+        report = _ingest_hyperliquid_observe(config)
+    if report is None:
+        return _hyperliquid_observe_disabled_summary()
 
     rows = [_hyperliquid_book_artifact_row(row) for row in report.rows]
     artifact_payload = {
@@ -3001,6 +3016,31 @@ def _build_hyperliquid_observe_summary(config: CycleRunnerConfig, *, cycle_id: i
     }
 
 
+def _build_venue_evidence_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    polymarket_bundles: Iterable[Mapping[str, Any]],
+    hyperliquid_report: HyperliquidOutcomeIngestReport | None,
+) -> dict[str, Any]:
+    artifact_name = f"venue-evidence-cycle-{cycle_id}.json"
+    artifact_payload = build_venue_evidence_artifact(
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "venue_evidence_artifact_path": artifact_name,
+        "venue_evidence_advisory_only": True,
+        "venue_evidence_not_for_runtime_policy": True,
+        "venue_evidence_all_mids_executable_evidence": False,
+        "venue_evidence_rows": len(artifact_payload.get("rows", [])),
+        "venue_evidence_venue_counts": dict(artifact_payload.get("venue_counts", {})),
+        "venue_evidence_executable_evidence_counts": dict(artifact_payload.get("executable_evidence_counts", {})),
+        "venue_evidence_blocked_counts": dict(artifact_payload.get("blocked_counts", {})),
+    }
+
+
 def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     config.storage_dir.mkdir(parents=True, exist_ok=True)
     config.artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -3022,6 +3062,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     if config.book_probe_limit is not None:
         scan_kwargs["book_probe_limit"] = config.book_probe_limit
     scanned = scanner.scan(limit=config.market_limit, **scan_kwargs)
+    polymarket_bundles = list(getattr(scanner, "last_ingest_bundles", []) or [])
     scan_volume_summary = _build_scan_volume_summary(scanned, getattr(scanner, "last_scan_report", None))
     journal_entries_before_cycle = storage.list_decision_journal(max_rows=config.decision_journal_history_limit)
     feedback_summary = summarize_feedback(
@@ -3541,7 +3582,18 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     monetization_candidate_distribution_summary = _build_monetization_candidate_distribution_summary(
         monetization_observations,
     )
-    hyperliquid_observe_summary = _build_hyperliquid_observe_summary(config, cycle_id=record.cycle_id)
+    hyperliquid_report = _ingest_hyperliquid_observe(config)
+    hyperliquid_observe_summary = _build_hyperliquid_observe_summary(
+        config,
+        cycle_id=record.cycle_id,
+        report=hyperliquid_report,
+    )
+    venue_evidence_summary = _build_venue_evidence_summary(
+        config,
+        cycle_id=record.cycle_id,
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
 
     summary = {
         "cycle_id": record.cycle_id,
@@ -3577,6 +3629,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         **monetization_scorecard_summary,
         **monetization_candidate_distribution_summary,
         **hyperliquid_observe_summary,
+        **venue_evidence_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,

@@ -202,6 +202,7 @@ class InefficiencyScanner:
     ingestor: IngestorProtocol
     semantic_pipeline: Any | None = None
     last_scan_report: ScanReport | None = None
+    last_ingest_bundles: list[dict] = field(default_factory=list)
 
     def scan(
         self,
@@ -224,6 +225,7 @@ class InefficiencyScanner:
             bundles = list(getattr(ingest_report, "bundles", []) or [])
         else:
             bundles = self.ingestor.ingest(limit=limit)
+        self.last_ingest_bundles = [dict(bundle) for bundle in bundles if isinstance(bundle, dict)]
         features = parse_market_features(bundles)
         features = annotate_feature_semantics(features, self.semantic_pipeline)
         features = annotate_claim_graph(features)
