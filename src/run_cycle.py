@@ -3057,7 +3057,11 @@ def _hyperliquid_probability_comparison_disabled_summary() -> dict[str, Any]:
     }
 
 
-def _hyperliquid_probability_comparison_unavailable_summary(reason: str) -> dict[str, Any]:
+def _hyperliquid_probability_comparison_unavailable_summary(
+    reason: str,
+    *,
+    uncertainty_margin_bps: float = 0.0,
+) -> dict[str, Any]:
     return {
         "hyperliquid_probability_comparison_enabled": True,
         "hyperliquid_probability_comparison_advisory_only": True,
@@ -3066,7 +3070,7 @@ def _hyperliquid_probability_comparison_unavailable_summary(reason: str) -> dict
         "hyperliquid_probability_comparison_generates_signals": False,
         "hyperliquid_probability_comparison_all_mids_executable_evidence": False,
         "hyperliquid_probability_comparison_artifact_path": None,
-        "hyperliquid_probability_comparison_uncertainty_margin_bps": 0.0,
+        "hyperliquid_probability_comparison_uncertainty_margin_bps": float(uncertainty_margin_bps),
         "hyperliquid_probability_comparison_positive_after_cost_count": 0,
         "hyperliquid_probability_comparison_row_count": 0,
         "hyperliquid_probability_comparison_available_count": 0,
@@ -3092,12 +3096,18 @@ def _build_hyperliquid_probability_comparison_summary(
     if not config.hyperliquid_probability_comparison_enabled:
         return _hyperliquid_probability_comparison_disabled_summary()
     if not config.hyperliquid_probability_enabled:
-        return _hyperliquid_probability_comparison_unavailable_summary("source_probability_artifact_disabled")
+        return _hyperliquid_probability_comparison_unavailable_summary(
+            "source_probability_artifact_disabled",
+            uncertainty_margin_bps=config.hyperliquid_probability_comparison_uncertainty_margin_bps,
+        )
 
     probability_artifact_name = f"hyperliquid-probability-cycle-{cycle_id}.json"
     probability_artifact = _load_probability_artifact_for_comparison(config.artifacts_dir / probability_artifact_name)
     if probability_artifact is None:
-        return _hyperliquid_probability_comparison_unavailable_summary("source_probability_artifact_missing")
+        return _hyperliquid_probability_comparison_unavailable_summary(
+            "source_probability_artifact_missing",
+            uncertainty_margin_bps=config.hyperliquid_probability_comparison_uncertainty_margin_bps,
+        )
 
     artifact_name = f"hyperliquid-probability-comparison-cycle-{cycle_id}.json"
     artifact_payload = build_hyperliquid_probability_comparison_artifact(

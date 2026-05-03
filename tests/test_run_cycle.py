@@ -23,6 +23,7 @@ from src.run_cycle import (
     _build_advisory_forecast_probability_map,
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
+    _build_hyperliquid_probability_comparison_summary,
     _build_hypotheses,
     _build_monetization_candidate_distribution_summary,
     _build_monetization_scorecard_summary,
@@ -6508,6 +6509,7 @@ def test_run_single_cycle_requires_existing_probability_artifact_for_comparison(
         hyperliquid_probability_spot_price=35.0,
         hyperliquid_probability_annualized_volatility=0.80,
         hyperliquid_probability_now_ts_utc=1773046800.0,
+        hyperliquid_probability_comparison_uncertainty_margin_bps=250.0,
     )
 
     summary = run_single_cycle(config)
@@ -6522,6 +6524,7 @@ def test_run_single_cycle_requires_existing_probability_artifact_for_comparison(
     assert summary["hyperliquid_probability_comparison_unavailable_reason_counts"] == {
         "source_probability_artifact_disabled": 1
     }
+    assert summary["hyperliquid_probability_comparison_uncertainty_margin_bps"] == 250.0
     assert summary["hyperliquid_probability_comparison_generates_signals"] is False
     assert not (config.artifacts_dir / "hyperliquid-probability-cycle-845.json").exists()
     assert not (config.artifacts_dir / "hyperliquid-probability-comparison-cycle-845.json").exists()
@@ -6531,6 +6534,31 @@ def test_run_single_cycle_requires_existing_probability_artifact_for_comparison(
     assert cycle_payload["hyperliquid_probability_comparison_unavailable_reason_counts"] == {
         "source_probability_artifact_disabled": 1
     }
+    assert cycle_payload["hyperliquid_probability_comparison_uncertainty_margin_bps"] == 250.0
+
+
+def test_hyperliquid_probability_comparison_missing_source_summary_preserves_margin(tmp_path) -> None:
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=846,
+        enable_live=False,
+        kill_switch=True,
+        hyperliquid_probability_enabled=True,
+        hyperliquid_probability_comparison_enabled=True,
+        hyperliquid_probability_comparison_uncertainty_margin_bps=175.0,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    summary = _build_hyperliquid_probability_comparison_summary(config, cycle_id=846, report=None)
+
+    assert summary["hyperliquid_probability_comparison_enabled"] is True
+    assert summary["hyperliquid_probability_comparison_artifact_path"] is None
+    assert summary["hyperliquid_probability_comparison_uncertainty_margin_bps"] == 175.0
+    assert summary["hyperliquid_probability_comparison_unavailable_reason_counts"] == {
+        "source_probability_artifact_missing": 1
+    }
+    assert not (config.artifacts_dir / "hyperliquid-probability-comparison-cycle-846.json").exists()
 
 
 def test_run_single_cycle_writes_advisory_venue_evidence_artifact_from_polymarket_bundles(tmp_path, monkeypatch) -> None:
