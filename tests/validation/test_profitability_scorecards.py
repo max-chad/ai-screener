@@ -371,6 +371,16 @@ def test_window_stability_surfaces_live_readiness_blockers_without_stable_positi
         "runtime_heartbeat_unknown": 1,
         "legacy_transport_active": 1,
     }
+    assert payload["window_stability_live_readiness_blockers"] == [
+        "runtime_heartbeat_unknown",
+        "legacy_transport_active",
+    ]
+    assert payload["window_stability_live_readiness_blocked_families"] == ["blocked-stable"]
+    assert payload["window_stability_live_readiness_blocked_family_count"] == 1
+    assert payload["window_stability_live_readiness_blocker_family_counts"] == {
+        "runtime_heartbeat_unknown": 1,
+        "legacy_transport_active": 1,
+    }
     assert blocked["advisory_only"] is True
     assert blocked["not_for_runtime_policy"] is True
 

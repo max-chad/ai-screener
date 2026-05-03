@@ -734,6 +734,33 @@ def _build_window_stability_scorecard(
     }
 
 
+def _window_stability_live_readiness_summary(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    blocked_families: set[str] = set()
+    blocker_order: list[str] = []
+    blocker_family_sets: dict[str, set[str]] = {}
+    for row in rows:
+        family = str(row.get("family", "")).strip()
+        blockers_value = row.get("live_readiness_blockers", ())
+        blockers = blockers_value if isinstance(blockers_value, Iterable) and not isinstance(blockers_value, (str, bytes, bytearray)) else ()
+        normalized_blockers = _normalized_live_readiness_blockers(blockers)
+        if family and normalized_blockers:
+            blocked_families.add(family)
+        for blocker in normalized_blockers:
+            if blocker not in blocker_family_sets:
+                blocker_order.append(blocker)
+                blocker_family_sets[blocker] = set()
+            if family:
+                blocker_family_sets[blocker].add(family)
+    return {
+        "window_stability_live_readiness_blockers": blocker_order,
+        "window_stability_live_readiness_blocked_families": sorted(blocked_families),
+        "window_stability_live_readiness_blocked_family_count": len(blocked_families),
+        "window_stability_live_readiness_blocker_family_counts": {
+            blocker: len(blocker_family_sets[blocker]) for blocker in blocker_order
+        },
+    }
+
+
 def build_family_profitability_window_stability(
     observations: Sequence[ShadowTradeObservation],
     *,
@@ -782,6 +809,7 @@ def build_family_profitability_window_stability(
             min_resolved_or_markout_samples_per_window=min_resolved_or_markout_samples_per_window,
             min_resolved_pnl_samples_per_window=min_resolved_pnl_samples_per_window,
         ),
+        **_window_stability_live_readiness_summary(scorecards),
         "family_window_stability_scorecards": scorecards,
         "stable_positive_net_pnl_families": [
             str(row["family"]) for row in scorecards if row["stability_label"] == "stable_positive"
