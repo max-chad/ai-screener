@@ -423,6 +423,7 @@ def test_monetization_report_builds_readiness_blocker_resolution_queue_from_arti
     first = _artifact(19, [_segment("family:blocked-a", "positive_watch")])
     first.update(
         {
+            "target_adapter_runtime_enabled": True,
             "profitability_live_readiness_blockers": [
                 "runtime_heartbeat_unknown",
                 "legacy_transport_active",
@@ -442,6 +443,7 @@ def test_monetization_report_builds_readiness_blocker_resolution_queue_from_arti
     second = _artifact(20, [_segment("family:blocked-b", "positive_watch")])
     second.update(
         {
+            "target_adapter_runtime_enabled": False,
             "profitability_live_readiness_blockers": [
                 "runtime_heartbeat_unknown",
                 "capacity_probe_unavailable",
@@ -496,6 +498,22 @@ def test_monetization_report_builds_readiness_blocker_resolution_queue_from_arti
         "investigate_artifact_readiness_blocker_source"
     )
     assert payload["development_status"]["readiness_blocker_resolution_queue_size"] == 3
+    assert payload["development_status"]["latest_target_adapter_runtime_gate_status"] == "disabled"
+    assert payload["development_status"]["target_adapter_runtime_enabled_cycles"] == 1
+    assert payload["development_status"]["target_adapter_runtime_disabled_cycles"] == 1
+    assert payload["target_runtime_gate_diagnostics_version"] == 1
+    assert payload["target_runtime_gate_diagnostics_advisory_only"] is True
+    assert payload["target_runtime_gate_diagnostics_not_for_runtime_policy"] is True
+    assert payload["target_runtime_gate_diagnostics"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "cycle_target_adapter_runtime_enabled_v1",
+        "cycles_with_target_adapter_runtime_enabled": 1,
+        "cycles_with_target_adapter_runtime_disabled": 1,
+        "cycles_missing_target_adapter_runtime_gate": 0,
+        "latest_target_adapter_runtime_enabled": False,
+        "latest_target_adapter_runtime_gate_status": "disabled",
+    }
 
     markdown = render_monetization_operator_report_markdown(report)
     assert "Readiness blocker resolution queue:" in markdown
@@ -504,7 +522,32 @@ def test_monetization_report_builds_readiness_blocker_resolution_queue_from_arti
     assert "action=investigate_artifact_readiness_blocker_source" in markdown
     assert "- top_readiness_blocker: runtime_heartbeat_unknown" in markdown
     assert "- top_readiness_blocker_action: investigate_artifact_readiness_blocker_source" in markdown
+    assert "- latest_target_adapter_runtime_gate_status: disabled" in markdown
+    assert "Target runtime gate diagnostics:" in markdown
+    assert "- latest_target_adapter_runtime_gate_status: disabled" in markdown
+    assert "- enabled_cycles: 1" in markdown
+    assert "- disabled_cycles: 1" in markdown
     assert "advisory-only; not runtime policy" in markdown
+
+
+def test_monetization_report_marks_target_runtime_gate_missing_for_legacy_artifacts() -> None:
+    report = build_monetization_operator_report([_artifact(21, [_segment("family:legacy", "positive_watch")])])
+
+    payload = report.to_dict()
+
+    assert payload["target_runtime_gate_diagnostics"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "cycle_target_adapter_runtime_enabled_v1",
+        "cycles_with_target_adapter_runtime_enabled": 0,
+        "cycles_with_target_adapter_runtime_disabled": 0,
+        "cycles_missing_target_adapter_runtime_gate": 1,
+        "latest_target_adapter_runtime_enabled": None,
+        "latest_target_adapter_runtime_gate_status": "missing",
+    }
+    assert payload["development_status"]["latest_target_adapter_runtime_gate_status"] == "missing"
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "- latest_target_adapter_runtime_gate_status: missing" in markdown
 
 
 def test_monetization_report_cli_reads_latest_artifacts(tmp_path, capsys) -> None:

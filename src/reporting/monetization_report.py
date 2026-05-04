@@ -219,6 +219,7 @@ class MonetizationOperatorReport:
     fill_capacity_diagnostics: tuple[Mapping[str, object], ...]
     readiness_blocker_diagnostics: Mapping[str, object]
     readiness_blocker_resolution_queue: tuple[Mapping[str, object], ...]
+    target_runtime_gate_diagnostics: Mapping[str, object]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -298,6 +299,10 @@ class MonetizationOperatorReport:
             "readiness_blocker_resolution_queue": [
                 dict(row) for row in self.readiness_blocker_resolution_queue
             ],
+            "target_runtime_gate_diagnostics_version": 1,
+            "target_runtime_gate_diagnostics_advisory_only": True,
+            "target_runtime_gate_diagnostics_not_for_runtime_policy": True,
+            "target_runtime_gate_diagnostics": dict(self.target_runtime_gate_diagnostics),
             "development_status_version": 1,
             "development_status_advisory_only": True,
             "development_status_not_for_runtime_policy": True,
@@ -578,6 +583,42 @@ def _build_readiness_blocker_resolution_queue(
             key=lambda row: (-_safe_int(row.get("total_blocked_family_count")), str(row.get("blocker", ""))),
         )
     )
+
+
+def _build_target_runtime_gate_diagnostics(cycles: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+    enabled_count = 0
+    disabled_count = 0
+    missing_count = 0
+    latest: bool | None = None
+    for payload in cycles:
+        if "target_adapter_runtime_enabled" not in payload:
+            missing_count += 1
+            latest = None
+            continue
+        enabled = _safe_bool(payload.get("target_adapter_runtime_enabled"))
+        if enabled:
+            enabled_count += 1
+        else:
+            disabled_count += 1
+        latest = enabled
+
+    if latest is True:
+        latest_status = "enabled"
+    elif latest is False:
+        latest_status = "disabled"
+    else:
+        latest_status = "missing"
+
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "cycle_target_adapter_runtime_enabled_v1",
+        "cycles_with_target_adapter_runtime_enabled": enabled_count,
+        "cycles_with_target_adapter_runtime_disabled": disabled_count,
+        "cycles_missing_target_adapter_runtime_gate": missing_count,
+        "latest_target_adapter_runtime_enabled": latest,
+        "latest_target_adapter_runtime_gate_status": latest_status,
+    }
 
 
 def _diagnostic_readiness_blockers(readiness_blocker_diagnostics: Mapping[str, object]) -> tuple[str, ...]:
@@ -1972,6 +2013,7 @@ def _build_development_status(
     safety: MonetizationSafetySummary,
     readiness_blocker_diagnostics: Mapping[str, object],
     readiness_blocker_resolution_queue: Sequence[Mapping[str, object]],
+    target_runtime_gate_diagnostics: Mapping[str, object],
 ) -> dict[str, object]:
     primary_focus = tuple(
         row
@@ -2048,6 +2090,15 @@ def _build_development_status(
             top_readiness_blocker.get("resolution_action", "")
         ),
         "readiness_blocker_resolution_queue_size": len(readiness_blocker_resolution_queue),
+        "latest_target_adapter_runtime_gate_status": str(
+            target_runtime_gate_diagnostics.get("latest_target_adapter_runtime_gate_status", "missing")
+        ),
+        "target_adapter_runtime_enabled_cycles": _safe_int(
+            target_runtime_gate_diagnostics.get("cycles_with_target_adapter_runtime_enabled")
+        ),
+        "target_adapter_runtime_disabled_cycles": _safe_int(
+            target_runtime_gate_diagnostics.get("cycles_with_target_adapter_runtime_disabled")
+        ),
         "operator_todos": tuple(operator_todos),
         "primary_bottlenecks": tuple(sorted(dict.fromkeys(primary_bottlenecks))),
         "evidence_basis": "advisory_cycle_artifacts_only",
@@ -2090,6 +2141,7 @@ def build_monetization_operator_report(
     readiness_blocker_resolution_queue = _build_readiness_blocker_resolution_queue(
         readiness_blocker_diagnostics
     )
+    target_runtime_gate_diagnostics = _build_target_runtime_gate_diagnostics(normalized_cycles)
     action_plan = _build_action_plan(
         candidate_live_canary_segments=candidate_live_canary_segments,
         positive_watch_segments=positive_watch_segments,
@@ -2125,6 +2177,7 @@ def build_monetization_operator_report(
         safety=safety,
         readiness_blocker_diagnostics=readiness_blocker_diagnostics,
         readiness_blocker_resolution_queue=readiness_blocker_resolution_queue,
+        target_runtime_gate_diagnostics=target_runtime_gate_diagnostics,
     )
 
     return MonetizationOperatorReport(
@@ -2158,6 +2211,7 @@ def build_monetization_operator_report(
         fill_capacity_diagnostics=fill_capacity_diagnostics,
         readiness_blocker_diagnostics=readiness_blocker_diagnostics,
         readiness_blocker_resolution_queue=readiness_blocker_resolution_queue,
+        target_runtime_gate_diagnostics=target_runtime_gate_diagnostics,
         development_status=development_status,
     )
 
@@ -2216,6 +2270,21 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
     lines.extend(
         [
             "",
+            "Target runtime gate diagnostics:",
+            "- latest_target_adapter_runtime_gate_status: "
+            f"{payload['target_runtime_gate_diagnostics']['latest_target_adapter_runtime_gate_status']}",
+            "- enabled_cycles: "
+            f"{payload['target_runtime_gate_diagnostics']['cycles_with_target_adapter_runtime_enabled']}",
+            "- disabled_cycles: "
+            f"{payload['target_runtime_gate_diagnostics']['cycles_with_target_adapter_runtime_disabled']}",
+            "- missing_gate_cycles: "
+            f"{payload['target_runtime_gate_diagnostics']['cycles_missing_target_adapter_runtime_gate']}",
+            "- advisory-only; not runtime policy",
+        ]
+    )
+    lines.extend(
+        [
+            "",
             "Development status:",
         f"- stage: {payload['development_status']['stage']}",
         f"- next_engineering_slice: {payload['development_status']['next_engineering_slice']}",
@@ -2223,6 +2292,8 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         f"- primary_bottlenecks: {', '.join(payload['development_status']['primary_bottlenecks']) or 'none'}",
         f"- top_readiness_blocker: {payload['development_status'].get('top_readiness_blocker') or 'none'}",
         f"- top_readiness_blocker_action: {payload['development_status'].get('top_readiness_blocker_resolution_action') or 'none'}",
+        "- latest_target_adapter_runtime_gate_status: "
+        f"{payload['development_status'].get('latest_target_adapter_runtime_gate_status') or 'missing'}",
         f"- operator_todos: {', '.join(payload['development_status'].get('operator_todos', ())) or 'none'}",
         "",
         "Horizon lists:",
