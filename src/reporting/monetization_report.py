@@ -2221,6 +2221,8 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         f"- next_engineering_slice: {payload['development_status']['next_engineering_slice']}",
         f"- primary_focus_segments: {', '.join(payload['development_status']['primary_focus_segments']) or 'none'}",
         f"- primary_bottlenecks: {', '.join(payload['development_status']['primary_bottlenecks']) or 'none'}",
+        f"- top_readiness_blocker: {payload['development_status'].get('top_readiness_blocker') or 'none'}",
+        f"- top_readiness_blocker_action: {payload['development_status'].get('top_readiness_blocker_resolution_action') or 'none'}",
         f"- operator_todos: {', '.join(payload['development_status'].get('operator_todos', ())) or 'none'}",
         "",
         "Horizon lists:",

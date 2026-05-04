@@ -502,6 +502,8 @@ def test_monetization_report_builds_readiness_blocker_resolution_queue_from_arti
     assert "runtime_heartbeat_unknown" in markdown
     assert "sources=profitability,window_stability" in markdown
     assert "action=investigate_artifact_readiness_blocker_source" in markdown
+    assert "- top_readiness_blocker: runtime_heartbeat_unknown" in markdown
+    assert "- top_readiness_blocker_action: investigate_artifact_readiness_blocker_source" in markdown
     assert "advisory-only; not runtime policy" in markdown
 
 
