@@ -530,6 +530,93 @@ def test_monetization_report_builds_readiness_blocker_resolution_queue_from_arti
     assert "advisory-only; not runtime policy" in markdown
 
 
+def test_monetization_report_surfaces_canary_evidence_manifest_diagnostics() -> None:
+    cycle = _artifact(31, [_segment("family:canary", "positive_watch")])
+    cycle["target_adapter_runtime_enabled"] = True
+    manifest = {
+        "schema_version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "cycle_id": 31,
+        "execution_mode": "live_canary",
+        "executor_dry_run": True,
+        "target_adapter_runtime_enabled": True,
+        "preflight_operationally_ready": True,
+        "preflight_blockers": [],
+        "preflight_artifact_path": "/tmp/artifacts/preflight-31.json",
+        "cycle_artifact_path": "/tmp/artifacts/cycle-31.json",
+        "cycle_artifact_validated": True,
+        "preflight_artifact_validated": True,
+    }
+
+    report = build_monetization_operator_report([cycle], canary_evidence_manifests=[manifest])
+    payload = report.to_dict()
+
+    assert payload["canary_evidence_manifest_diagnostics_version"] == 1
+    assert payload["canary_evidence_manifest_diagnostics_advisory_only"] is True
+    assert payload["canary_evidence_manifest_diagnostics_not_for_runtime_policy"] is True
+    assert payload["canary_evidence_manifest_diagnostics"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "canary_evidence_manifest_v1",
+        "manifest_count": 1,
+        "manifest_cycle_ids": [31],
+        "latest_manifest_cycle_id": 31,
+        "latest_target_adapter_runtime_enabled": True,
+        "latest_preflight_operationally_ready": True,
+        "latest_cycle_artifact_validated": True,
+        "latest_preflight_artifact_validated": True,
+        "latest_preflight_blockers": [],
+        "latest_manifest_path": "<memory:0>",
+        "latest_preflight_artifact_path": "/tmp/artifacts/preflight-31.json",
+        "latest_cycle_artifact_path": "/tmp/artifacts/cycle-31.json",
+    }
+    assert payload["development_status"]["canary_evidence_manifest_count"] == 1
+    assert payload["development_status"]["latest_canary_evidence_cycle_id"] == 31
+    assert payload["development_status"]["latest_canary_evidence_preflight_ready"] is True
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "Canary evidence manifest diagnostics:" in markdown
+    assert "- manifest_count: 1" in markdown
+    assert "- latest_manifest_cycle_id: 31" in markdown
+    assert "- latest_preflight_operationally_ready: true" in markdown
+    assert "- latest_target_adapter_runtime_enabled: true" in markdown
+    assert "- advisory-only; not runtime policy" in markdown
+
+
+def test_monetization_report_cli_loads_canary_evidence_manifests(tmp_path, capsys) -> None:
+    cycle = _artifact(41, [_segment("family:cli", "positive_watch")])
+    cycle["target_adapter_runtime_enabled"] = True
+    (tmp_path / "cycle-41.json").write_text(json.dumps(cycle), encoding="utf-8")
+    (tmp_path / "canary-evidence-41.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "cycle_id": 41,
+                "execution_mode": "live_canary",
+                "executor_dry_run": True,
+                "target_adapter_runtime_enabled": True,
+                "preflight_operationally_ready": True,
+                "preflight_blockers": [],
+                "preflight_artifact_path": str(tmp_path / "preflight-41.json"),
+                "cycle_artifact_path": str(tmp_path / "cycle-41.json"),
+                "cycle_artifact_validated": True,
+                "preflight_artifact_validated": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert main([str(tmp_path), "--latest-n", "1", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["canary_evidence_manifest_diagnostics"]["manifest_count"] == 1
+    assert payload["canary_evidence_manifest_diagnostics"]["latest_manifest_cycle_id"] == 41
+    assert payload["canary_evidence_manifest_diagnostics"]["latest_preflight_operationally_ready"] is True
+
+
 def test_monetization_report_marks_target_runtime_gate_missing_for_legacy_artifacts() -> None:
     report = build_monetization_operator_report([_artifact(21, [_segment("family:legacy", "positive_watch")])])
 

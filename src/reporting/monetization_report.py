@@ -13,7 +13,12 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from src.reporting.cycle_artifacts import CycleArtifact, load_cycle_artifacts
+from src.reporting.cycle_artifacts import (
+    CanaryEvidenceManifest,
+    CycleArtifact,
+    load_canary_evidence_manifests,
+    load_cycle_artifacts,
+)
 
 _LABEL_PRIORITY = {
     "candidate_live_canary": 0,
@@ -220,6 +225,7 @@ class MonetizationOperatorReport:
     readiness_blocker_diagnostics: Mapping[str, object]
     readiness_blocker_resolution_queue: tuple[Mapping[str, object], ...]
     target_runtime_gate_diagnostics: Mapping[str, object]
+    canary_evidence_manifest_diagnostics: Mapping[str, object]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -303,6 +309,10 @@ class MonetizationOperatorReport:
             "target_runtime_gate_diagnostics_advisory_only": True,
             "target_runtime_gate_diagnostics_not_for_runtime_policy": True,
             "target_runtime_gate_diagnostics": dict(self.target_runtime_gate_diagnostics),
+            "canary_evidence_manifest_diagnostics_version": 1,
+            "canary_evidence_manifest_diagnostics_advisory_only": True,
+            "canary_evidence_manifest_diagnostics_not_for_runtime_policy": True,
+            "canary_evidence_manifest_diagnostics": dict(self.canary_evidence_manifest_diagnostics),
             "development_status_version": 1,
             "development_status_advisory_only": True,
             "development_status_not_for_runtime_policy": True,
@@ -618,6 +628,61 @@ def _build_target_runtime_gate_diagnostics(cycles: Sequence[Mapping[str, Any]]) 
         "cycles_missing_target_adapter_runtime_gate": missing_count,
         "latest_target_adapter_runtime_enabled": latest,
         "latest_target_adapter_runtime_gate_status": latest_status,
+    }
+
+
+def _build_canary_evidence_manifest_diagnostics(
+    manifests: Sequence[CanaryEvidenceManifest | Mapping[str, Any]],
+) -> dict[str, object]:
+    normalized: list[tuple[int, str, Mapping[str, Any]]] = []
+    for index, manifest in enumerate(manifests):
+        if isinstance(manifest, CanaryEvidenceManifest):
+            normalized.append((manifest.cycle_id, str(manifest.path), manifest.payload))
+            continue
+        cycle_id = _safe_int(manifest.get("cycle_id"), default=index)
+        normalized.append((cycle_id, f"<memory:{index}>", manifest))
+    normalized.sort(key=lambda item: item[0])
+
+    if not normalized:
+        return {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "source": "canary_evidence_manifest_v1",
+            "manifest_count": 0,
+            "manifest_cycle_ids": [],
+            "latest_manifest_cycle_id": None,
+            "latest_target_adapter_runtime_enabled": None,
+            "latest_preflight_operationally_ready": None,
+            "latest_cycle_artifact_validated": None,
+            "latest_preflight_artifact_validated": None,
+            "latest_preflight_blockers": [],
+            "latest_manifest_path": None,
+            "latest_preflight_artifact_path": None,
+            "latest_cycle_artifact_path": None,
+        }
+
+    latest_cycle_id, latest_path, latest_payload = normalized[-1]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "canary_evidence_manifest_v1",
+        "manifest_count": len(normalized),
+        "manifest_cycle_ids": [cycle_id for cycle_id, _, _ in normalized],
+        "latest_manifest_cycle_id": latest_cycle_id,
+        "latest_target_adapter_runtime_enabled": _safe_bool(
+            latest_payload.get("target_adapter_runtime_enabled")
+        ),
+        "latest_preflight_operationally_ready": _safe_bool(
+            latest_payload.get("preflight_operationally_ready")
+        ),
+        "latest_cycle_artifact_validated": _safe_bool(latest_payload.get("cycle_artifact_validated")),
+        "latest_preflight_artifact_validated": _safe_bool(
+            latest_payload.get("preflight_artifact_validated")
+        ),
+        "latest_preflight_blockers": list(_string_list(latest_payload.get("preflight_blockers"))),
+        "latest_manifest_path": latest_path,
+        "latest_preflight_artifact_path": str(latest_payload.get("preflight_artifact_path") or ""),
+        "latest_cycle_artifact_path": str(latest_payload.get("cycle_artifact_path") or ""),
     }
 
 
@@ -2014,6 +2079,7 @@ def _build_development_status(
     readiness_blocker_diagnostics: Mapping[str, object],
     readiness_blocker_resolution_queue: Sequence[Mapping[str, object]],
     target_runtime_gate_diagnostics: Mapping[str, object],
+    canary_evidence_manifest_diagnostics: Mapping[str, object],
 ) -> dict[str, object]:
     primary_focus = tuple(
         row
@@ -2099,6 +2165,15 @@ def _build_development_status(
         "target_adapter_runtime_disabled_cycles": _safe_int(
             target_runtime_gate_diagnostics.get("cycles_with_target_adapter_runtime_disabled")
         ),
+        "canary_evidence_manifest_count": _safe_int(
+            canary_evidence_manifest_diagnostics.get("manifest_count")
+        ),
+        "latest_canary_evidence_cycle_id": canary_evidence_manifest_diagnostics.get(
+            "latest_manifest_cycle_id"
+        ),
+        "latest_canary_evidence_preflight_ready": canary_evidence_manifest_diagnostics.get(
+            "latest_preflight_operationally_ready"
+        ),
         "operator_todos": tuple(operator_todos),
         "primary_bottlenecks": tuple(sorted(dict.fromkeys(primary_bottlenecks))),
         "evidence_basis": "advisory_cycle_artifacts_only",
@@ -2109,7 +2184,10 @@ def _build_development_status(
 
 
 def build_monetization_operator_report(
-    cycles: Iterable[CycleArtifact | Mapping[str, Any]], *, latest_n: int | None = None
+    cycles: Iterable[CycleArtifact | Mapping[str, Any]],
+    *,
+    latest_n: int | None = None,
+    canary_evidence_manifests: Iterable[CanaryEvidenceManifest | Mapping[str, Any]] = (),
 ) -> MonetizationOperatorReport:
     normalized_cycles = _normalize_cycles(cycles, latest_n=latest_n)
     cycle_ids = tuple(_cycle_id(payload, index) for index, payload in enumerate(normalized_cycles))
@@ -2142,6 +2220,9 @@ def build_monetization_operator_report(
         readiness_blocker_diagnostics
     )
     target_runtime_gate_diagnostics = _build_target_runtime_gate_diagnostics(normalized_cycles)
+    canary_evidence_manifest_diagnostics = _build_canary_evidence_manifest_diagnostics(
+        tuple(canary_evidence_manifests)
+    )
     action_plan = _build_action_plan(
         candidate_live_canary_segments=candidate_live_canary_segments,
         positive_watch_segments=positive_watch_segments,
@@ -2178,6 +2259,7 @@ def build_monetization_operator_report(
         readiness_blocker_diagnostics=readiness_blocker_diagnostics,
         readiness_blocker_resolution_queue=readiness_blocker_resolution_queue,
         target_runtime_gate_diagnostics=target_runtime_gate_diagnostics,
+        canary_evidence_manifest_diagnostics=canary_evidence_manifest_diagnostics,
     )
 
     return MonetizationOperatorReport(
@@ -2212,6 +2294,7 @@ def build_monetization_operator_report(
         readiness_blocker_diagnostics=readiness_blocker_diagnostics,
         readiness_blocker_resolution_queue=readiness_blocker_resolution_queue,
         target_runtime_gate_diagnostics=target_runtime_gate_diagnostics,
+        canary_evidence_manifest_diagnostics=canary_evidence_manifest_diagnostics,
         development_status=development_status,
     )
 
@@ -2279,6 +2362,19 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"{payload['target_runtime_gate_diagnostics']['cycles_with_target_adapter_runtime_disabled']}",
             "- missing_gate_cycles: "
             f"{payload['target_runtime_gate_diagnostics']['cycles_missing_target_adapter_runtime_gate']}",
+            "- advisory-only; not runtime policy",
+            "",
+            "Canary evidence manifest diagnostics:",
+            "- manifest_count: "
+            f"{payload['canary_evidence_manifest_diagnostics']['manifest_count']}",
+            "- latest_manifest_cycle_id: "
+            f"{payload['canary_evidence_manifest_diagnostics']['latest_manifest_cycle_id']}",
+            "- latest_preflight_operationally_ready: "
+            f"{str(payload['canary_evidence_manifest_diagnostics']['latest_preflight_operationally_ready']).lower()}",
+            "- latest_target_adapter_runtime_enabled: "
+            f"{str(payload['canary_evidence_manifest_diagnostics']['latest_target_adapter_runtime_enabled']).lower()}",
+            "- latest_preflight_blockers: "
+            f"{', '.join(payload['canary_evidence_manifest_diagnostics']['latest_preflight_blockers']) or 'none'}",
             "- advisory-only; not runtime policy",
         ]
     )
@@ -2482,7 +2578,11 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     artifacts = load_cycle_artifacts(args.artifacts_dir, latest_n=args.latest_n)
-    report = build_monetization_operator_report(artifacts)
+    canary_evidence_manifests = load_canary_evidence_manifests(args.artifacts_dir, latest_n=args.latest_n)
+    report = build_monetization_operator_report(
+        artifacts,
+        canary_evidence_manifests=canary_evidence_manifests,
+    )
     if args.format == "json":
         print(json.dumps(report.to_dict(), ensure_ascii=False, sort_keys=True, indent=2))
     else:
