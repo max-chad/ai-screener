@@ -322,9 +322,37 @@ def test_wide_base_ingest_skips_one_sided_books_instead_of_zero_spread_quotes() 
     bundle = report.bundles[0]
     assert bundle["token_id"] == "tok-good"
     assert set(bundle["token_data"].keys()) == {"tok-good"}
+    assert bundle["token_quote_block_reason_counts"] == {"one_sided_or_empty_book": 1}
     assert bundle["midpoint"] == 0.61
     assert bundle["price"] == 0.62
     assert round(bundle["spread"], 8) == 0.02
+
+
+def test_wide_base_ingest_reports_one_sided_books_as_specific_drop_reason() -> None:
+    def requester(url: str, _timeout: float):
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-one-sided-only",
+                    "conditionId": "c-one-sided-only",
+                    "clobTokenIds": '["tok-ask-only"]',
+                    "volume": "10",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://clob.polymarket.com/book"):
+            return {"bids": [], "asks": [{"price": "0.44", "size": "5"}]}
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.ingest_with_report(limit=1, discovery_limit=1)
+
+    assert report.bundles == []
+    assert report.collection_mode == "book_only"
+    assert report.endpoint_call_counts == {"get_book": 1}
+    assert report.discovery_drop_reason_counts == {"one_sided_or_empty_book": 1}
 
 
 def _market(market_id: str, token_id: str | None = None, *, volume: float = 0.0) -> dict:

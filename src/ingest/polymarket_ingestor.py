@@ -249,15 +249,33 @@ def _best_book_price(levels: Any, *, side: str) -> float:
     return max(prices) if side == "bid" else min(prices)
 
 
-def _derive_book_prices(book: dict[str, Any]) -> tuple[float, float, float]:
+def _book_quote_block_reason(book: dict[str, Any]) -> str | None:
     best_bid = _best_book_price(book.get("bids", []), side="bid")
     best_ask = _best_book_price(book.get("asks", []), side="ask")
     if best_bid <= 0.0 or best_ask <= 0.0:
-        return 0.0, 0.0, 0.0
+        return "one_sided_or_empty_book"
     if best_ask < best_bid:
+        return "crossed_book"
+    return None
+
+
+def _derive_book_prices(book: dict[str, Any]) -> tuple[float, float, float]:
+    if _book_quote_block_reason(book) is not None:
         return 0.0, 0.0, 0.0
+    best_bid = _best_book_price(book.get("bids", []), side="bid")
+    best_ask = _best_book_price(book.get("asks", []), side="ask")
     midpoint = (best_bid + best_ask) / 2.0
     return midpoint, best_ask, best_ask - best_bid
+
+
+def _drop_reason_for_empty_bundle(bundle: dict[str, Any]) -> str:
+    raw_counts = bundle.get("token_quote_block_reason_counts")
+    if isinstance(raw_counts, dict):
+        for reason in sorted(raw_counts):
+            count = raw_counts.get(reason)
+            if isinstance(count, int) and count > 0:
+                return reason
+    return "no_usable_book"
 
 
 def _positive_count_mapping(raw: Counter[str] | dict[str, int] | None) -> dict[str, int]:
@@ -494,6 +512,7 @@ class PolymarketIngestor:
         tokens: list[str],
         token_data: dict[str, dict[str, Any]],
         market_info: dict[str, Any],
+        token_quote_block_reason_counts: Counter[str] | dict[str, int] | None = None,
     ) -> dict[str, Any]:
         primary_token_id = ""
         first = None
@@ -521,6 +540,7 @@ class PolymarketIngestor:
             "price": first["price"] if first else 0.0,
             "spread": first["spread"] if first else 0.0,
             "trades": first["trades"] if first else [],
+            "token_quote_block_reason_counts": _positive_count_mapping(token_quote_block_reason_counts),
         }
 
     def _collect_market_bundle_full(
@@ -644,6 +664,7 @@ class PolymarketIngestor:
                 tokens.append(token_id)
 
         token_data: dict[str, dict[str, Any]] = {}
+        token_quote_block_reason_counts: Counter[str] = Counter()
         for token_id in tokens:
             self._record_endpoint_call(endpoint_call_counts, "get_book")
             book = self._safe_call(
@@ -656,8 +677,13 @@ class PolymarketIngestor:
                 if book is not None:
                     self._record_schema_miss(schema_miss_counts, "get_book")
                 continue
+            quote_block_reason = _book_quote_block_reason(book)
+            if quote_block_reason is not None:
+                token_quote_block_reason_counts[quote_block_reason] += 1
+                continue
             midpoint, price, spread = _derive_book_prices(book)
             if midpoint <= 0.0 or price <= 0.0:
+                token_quote_block_reason_counts["invalid_executable_quote"] += 1
                 continue
             token_data[token_id] = {
                 "book": book,
@@ -673,6 +699,7 @@ class PolymarketIngestor:
             tokens=tokens,
             token_data=token_data,
             market_info={},
+            token_quote_block_reason_counts=token_quote_block_reason_counts,
         )
 
     def collect_market_bundle(self, market: dict[str, Any]) -> dict[str, Any]:
@@ -805,7 +832,7 @@ class PolymarketIngestor:
                 drop_reason_counts["bundle_collection_error"] += 1
                 return True
             if not isinstance(bundle.get("token_data"), dict) or not bundle.get("token_data"):
-                drop_reason_counts["no_usable_book"] += 1
+                drop_reason_counts[_drop_reason_for_empty_bundle(bundle)] += 1
                 return True
             bundles.append(bundle)
             return len(bundles) < target
@@ -1002,7 +1029,7 @@ class PolymarketIngestor:
                 drop_reason_counts["bundle_collection_error"] += 1
                 continue
             if not isinstance(bundle.get("token_data"), dict) or not bundle.get("token_data"):
-                drop_reason_counts["no_usable_book"] += 1
+                drop_reason_counts[_drop_reason_for_empty_bundle(bundle)] += 1
                 continue
             bundles.append(bundle)
 
@@ -1071,7 +1098,7 @@ class PolymarketIngestor:
                 drop_reason_counts["bundle_collection_error"] += 1
                 continue
             if not isinstance(bundle.get("token_data"), dict) or not bundle.get("token_data"):
-                drop_reason_counts["no_usable_book"] += 1
+                drop_reason_counts[_drop_reason_for_empty_bundle(bundle)] += 1
                 continue
             bundles.append(bundle)
         return self._finalize_ingest_report(
