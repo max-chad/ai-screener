@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -41,6 +42,61 @@ def _run_preflight(
     )
 
 
+def _write_fake_python_with_blocked_capability_probe(tmp_path: Path) -> Path:
+    fake_python = tmp_path / "fake-python"
+    fake_python.write_text(
+        '''#!/usr/bin/env python3
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+script = sys.stdin.read()
+real_python = os.environ.get("AI_SCREENER_REAL_PYTHON_BIN", sys.executable)
+fake_root = Path(os.environ["AI_SCREENER_FAKE_PYTHON_ROOT"])
+package_root = fake_root / "src"
+(package_root / "live").mkdir(parents=True, exist_ok=True)
+(package_root / "signals").mkdir(parents=True, exist_ok=True)
+(package_root / "__init__.py").write_text("", encoding="utf-8")
+(package_root / "live" / "__init__.py").write_text("", encoding="utf-8")
+(package_root / "signals" / "__init__.py").write_text("", encoding="utf-8")
+for module in ["run_cycle", "signals/scanner"]:
+    target = package_root / f"{module}.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("", encoding="utf-8")
+for module in ["polymarket_executor", "polymarket_submitter"]:
+    (package_root / "live" / f"{module}.py").write_text("", encoding="utf-8")
+(package_root / "live" / "polymarket_capability_probe.py").write_text(
+    """
+from __future__ import annotations
+
+class Readiness:
+    stage = "runtime_control_plane_seeded"
+    target_adapter_runtime_enabled = True
+    operationally_ready = False
+    blockers = ("fake_capability_blocker",)
+
+class Report:
+    mode = "target_ready"
+    readiness = Readiness()
+
+def probe_polymarket_capabilities(*args, **kwargs):
+    return Report()
+""",
+    encoding="utf-8",
+)
+env = os.environ.copy()
+env["PYTHONPATH"] = str(fake_root)
+raise SystemExit(subprocess.run([real_python, "-c", script], cwd=fake_root, env=env).returncode)
+''',
+        encoding="utf-8",
+    )
+    fake_python.chmod(0o755)
+    return fake_python
+
+
 def test_live_canary_preflight_reports_target_runtime_capability_probe() -> None:
     result = _run_preflight(_preflight_env())
 
@@ -49,6 +105,32 @@ def test_live_canary_preflight_reports_target_runtime_capability_probe() -> None
     assert "target_adapter_runtime_enabled=True" in result.stdout
     assert "operationally_ready=" in result.stdout
     assert "blockers=" in result.stdout
+
+
+def test_live_canary_preflight_blocks_target_runtime_enabled_when_capability_probe_blocked_in_dry_run(
+    tmp_path: Path,
+) -> None:
+    fake_python = _write_fake_python_with_blocked_capability_probe(tmp_path)
+
+    result = _run_preflight(
+        _preflight_env(
+            AI_SCREENER_PYTHON_BIN=str(fake_python),
+            AI_SCREENER_REAL_PYTHON_BIN=sys.executable,
+            AI_SCREENER_FAKE_PYTHON_ROOT=str(tmp_path / "fake-root"),
+            AI_SCREENER_EXECUTOR_DRY_RUN="true",
+            AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME="true",
+        ),
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "[preflight] capability probe: mode=target_ready" in result.stdout
+    assert "target_adapter_runtime_enabled=True" in result.stdout
+    assert "operationally_ready=False" in result.stdout
+    assert (
+        "[preflight] ERROR: target runtime capability probe blocked: fake_capability_blocker"
+        in result.stderr
+    )
 
 
 def test_live_canary_preflight_blocks_real_submit_before_secrets_when_target_runtime_disabled() -> (

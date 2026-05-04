@@ -283,7 +283,7 @@ if not target_runtime_enabled:
         raise SystemExit(
             "[preflight] ERROR: AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true is required when dry_run=false"
         )
-elif not readiness.operationally_ready and not _parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True):
+elif not readiness.operationally_ready:
     raise SystemExit(f"[preflight] ERROR: target runtime capability probe blocked: {blockers}")
 PY
 
