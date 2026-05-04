@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
@@ -317,7 +318,23 @@ def _positive_float(raw: Any) -> float | None:
         value = float(raw)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(value):
+        return None
     return value if value > 0.0 else None
+
+
+def _quote_probability_float_with_block_reason(raw: Any) -> tuple[float | None, str]:
+    if isinstance(raw, bool):
+        return None, "schema_miss"
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None, "schema_miss"
+    if not math.isfinite(value) or value > 1.0:
+        return None, "invalid_quote_number"
+    if value <= 0.0:
+        return None, "schema_miss"
+    return value, ""
 
 
 @dataclass(slots=True)
@@ -627,27 +644,30 @@ class PolymarketIngestor:
 
             self._record_endpoint_call(endpoint_call_counts, "get_midpoint")
             midpoint_raw = _safe_token_call("get_midpoint", lambda: self.client.get_midpoint(token_id), None)
-            midpoint = _positive_float(midpoint_raw)
+            midpoint, midpoint_block_reason = _quote_probability_float_with_block_reason(midpoint_raw)
             if midpoint is None:
                 if midpoint_raw is not None:
-                    self._record_schema_miss(schema_miss_counts, "get_midpoint")
-                    token_quote_block_reason_counts["schema_miss:get_midpoint"] += 1
+                    if midpoint_block_reason == "schema_miss":
+                        self._record_schema_miss(schema_miss_counts, "get_midpoint")
+                    token_quote_block_reason_counts[f"{midpoint_block_reason}:get_midpoint"] += 1
                 continue
             self._record_endpoint_call(endpoint_call_counts, "get_price")
             price_raw = _safe_token_call("get_price", lambda: self.client.get_price(token_id, side="BUY"), None)
-            price = _positive_float(price_raw)
+            price, price_block_reason = _quote_probability_float_with_block_reason(price_raw)
             if price is None:
                 if price_raw is not None:
-                    self._record_schema_miss(schema_miss_counts, "get_price")
-                    token_quote_block_reason_counts["schema_miss:get_price"] += 1
+                    if price_block_reason == "schema_miss":
+                        self._record_schema_miss(schema_miss_counts, "get_price")
+                    token_quote_block_reason_counts[f"{price_block_reason}:get_price"] += 1
                 continue
             self._record_endpoint_call(endpoint_call_counts, "get_spread")
             spread_raw = _safe_token_call("get_spread", lambda: self.client.get_spread(token_id), None)
-            spread = _positive_float(spread_raw)
+            spread, spread_block_reason = _quote_probability_float_with_block_reason(spread_raw)
             if spread is None:
                 if spread_raw is not None:
-                    self._record_schema_miss(schema_miss_counts, "get_spread")
-                    token_quote_block_reason_counts["schema_miss:get_spread"] += 1
+                    if spread_block_reason == "schema_miss":
+                        self._record_schema_miss(schema_miss_counts, "get_spread")
+                    token_quote_block_reason_counts[f"{spread_block_reason}:get_spread"] += 1
                 continue
 
             token_data[token_id] = {
