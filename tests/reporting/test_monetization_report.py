@@ -570,6 +570,10 @@ def test_monetization_report_surfaces_canary_evidence_manifest_diagnostics() -> 
         "latest_manifest_path": "<memory:0>",
         "latest_preflight_artifact_path": "/tmp/artifacts/preflight-31.json",
         "latest_cycle_artifact_path": "/tmp/artifacts/cycle-31.json",
+        "latest_loaded_cycle_id": 31,
+        "cycle_ids_without_canary_evidence_manifest": [],
+        "manifest_cycle_ids_without_loaded_cycle_artifact": [],
+        "latest_manifest_matches_latest_cycle": True,
     }
     assert payload["development_status"]["canary_evidence_manifest_count"] == 1
     assert payload["development_status"]["latest_canary_evidence_cycle_id"] == 31
@@ -582,6 +586,59 @@ def test_monetization_report_surfaces_canary_evidence_manifest_diagnostics() -> 
     assert "- latest_preflight_operationally_ready: true" in markdown
     assert "- latest_target_adapter_runtime_enabled: true" in markdown
     assert "- advisory-only; not runtime policy" in markdown
+
+
+def test_monetization_report_flags_canary_evidence_manifest_cycle_coverage_gaps() -> None:
+    cycles = [
+        _artifact(50, [_segment("family:covered", "positive_watch")]),
+        _artifact(51, [_segment("family:missing-manifest", "positive_watch")]),
+    ]
+    manifests = [
+        {
+            "schema_version": 1,
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "cycle_id": 50,
+            "execution_mode": "live_canary",
+            "executor_dry_run": True,
+            "target_adapter_runtime_enabled": True,
+            "preflight_operationally_ready": True,
+            "preflight_blockers": [],
+            "preflight_artifact_path": "/tmp/artifacts/preflight-50.json",
+            "cycle_artifact_path": "/tmp/artifacts/cycle-50.json",
+            "cycle_artifact_validated": True,
+            "preflight_artifact_validated": True,
+        },
+        {
+            "schema_version": 1,
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "cycle_id": 52,
+            "execution_mode": "live_canary",
+            "executor_dry_run": True,
+            "target_adapter_runtime_enabled": True,
+            "preflight_operationally_ready": True,
+            "preflight_blockers": [],
+            "preflight_artifact_path": "/tmp/artifacts/preflight-52.json",
+            "cycle_artifact_path": "/tmp/artifacts/cycle-52.json",
+            "cycle_artifact_validated": True,
+            "preflight_artifact_validated": True,
+        },
+    ]
+
+    report = build_monetization_operator_report(cycles, canary_evidence_manifests=manifests)
+    diagnostics = report.to_dict()["canary_evidence_manifest_diagnostics"]
+
+    assert diagnostics["cycle_ids_without_canary_evidence_manifest"] == [51]
+    assert diagnostics["manifest_cycle_ids_without_loaded_cycle_artifact"] == [52]
+    assert diagnostics["latest_manifest_matches_latest_cycle"] is False
+    assert diagnostics["latest_loaded_cycle_id"] == 51
+    assert report.to_dict()["development_status"]["canary_evidence_manifest_coverage_gap_count"] == 2
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "- cycles_missing_manifest: 51" in markdown
+    assert "- manifests_without_cycle: 52" in markdown
+    assert "- latest_manifest_matches_latest_cycle: false" in markdown
 
 
 def test_monetization_report_cli_loads_canary_evidence_manifests(tmp_path, capsys) -> None:

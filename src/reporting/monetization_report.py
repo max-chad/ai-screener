@@ -357,6 +357,12 @@ def _string_list(value: object) -> tuple[str, ...]:
     return tuple(sorted(dict.fromkeys(cleaned)))
 
 
+def _int_list(value: object) -> tuple[int, ...]:
+    if not isinstance(value, (list, tuple, set)):
+        return ()
+    return tuple(_safe_int(item) for item in value)
+
+
 def _string_counter(value: object) -> Counter[str]:
     counter: Counter[str] = Counter()
     if isinstance(value, Mapping):
@@ -633,6 +639,8 @@ def _build_target_runtime_gate_diagnostics(cycles: Sequence[Mapping[str, Any]]) 
 
 def _build_canary_evidence_manifest_diagnostics(
     manifests: Sequence[CanaryEvidenceManifest | Mapping[str, Any]],
+    *,
+    cycle_ids: Sequence[int] = (),
 ) -> dict[str, object]:
     normalized: list[tuple[int, str, Mapping[str, Any]]] = []
     for index, manifest in enumerate(manifests):
@@ -642,6 +650,13 @@ def _build_canary_evidence_manifest_diagnostics(
         cycle_id = _safe_int(manifest.get("cycle_id"), default=index)
         normalized.append((cycle_id, f"<memory:{index}>", manifest))
     normalized.sort(key=lambda item: item[0])
+    loaded_cycle_ids = list(cycle_ids)
+    loaded_cycle_id_set = set(loaded_cycle_ids)
+    manifest_cycle_ids = [cycle_id for cycle_id, _, _ in normalized]
+    manifest_cycle_id_set = set(manifest_cycle_ids)
+    cycle_ids_without_manifest = [cycle_id for cycle_id in loaded_cycle_ids if cycle_id not in manifest_cycle_id_set]
+    manifests_without_cycle = [cycle_id for cycle_id in manifest_cycle_ids if cycle_id not in loaded_cycle_id_set]
+    latest_loaded_cycle_id = loaded_cycle_ids[-1] if loaded_cycle_ids else None
 
     if not normalized:
         return {
@@ -659,6 +674,10 @@ def _build_canary_evidence_manifest_diagnostics(
             "latest_manifest_path": None,
             "latest_preflight_artifact_path": None,
             "latest_cycle_artifact_path": None,
+            "latest_loaded_cycle_id": latest_loaded_cycle_id,
+            "cycle_ids_without_canary_evidence_manifest": cycle_ids_without_manifest,
+            "manifest_cycle_ids_without_loaded_cycle_artifact": manifests_without_cycle,
+            "latest_manifest_matches_latest_cycle": False,
         }
 
     latest_cycle_id, latest_path, latest_payload = normalized[-1]
@@ -683,6 +702,10 @@ def _build_canary_evidence_manifest_diagnostics(
         "latest_manifest_path": latest_path,
         "latest_preflight_artifact_path": str(latest_payload.get("preflight_artifact_path") or ""),
         "latest_cycle_artifact_path": str(latest_payload.get("cycle_artifact_path") or ""),
+        "latest_loaded_cycle_id": latest_loaded_cycle_id,
+        "cycle_ids_without_canary_evidence_manifest": cycle_ids_without_manifest,
+        "manifest_cycle_ids_without_loaded_cycle_artifact": manifests_without_cycle,
+        "latest_manifest_matches_latest_cycle": latest_loaded_cycle_id == latest_cycle_id,
     }
 
 
@@ -2168,6 +2191,16 @@ def _build_development_status(
         "canary_evidence_manifest_count": _safe_int(
             canary_evidence_manifest_diagnostics.get("manifest_count")
         ),
+        "canary_evidence_manifest_coverage_gap_count": len(
+            _int_list(canary_evidence_manifest_diagnostics.get("cycle_ids_without_canary_evidence_manifest"))
+        )
+        + len(
+            _int_list(
+                canary_evidence_manifest_diagnostics.get(
+                    "manifest_cycle_ids_without_loaded_cycle_artifact"
+                )
+            )
+        ),
         "latest_canary_evidence_cycle_id": canary_evidence_manifest_diagnostics.get(
             "latest_manifest_cycle_id"
         ),
@@ -2221,7 +2254,8 @@ def build_monetization_operator_report(
     )
     target_runtime_gate_diagnostics = _build_target_runtime_gate_diagnostics(normalized_cycles)
     canary_evidence_manifest_diagnostics = _build_canary_evidence_manifest_diagnostics(
-        tuple(canary_evidence_manifests)
+        tuple(canary_evidence_manifests),
+        cycle_ids=cycle_ids,
     )
     action_plan = _build_action_plan(
         candidate_live_canary_segments=candidate_live_canary_segments,
@@ -2375,6 +2409,12 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"{str(payload['canary_evidence_manifest_diagnostics']['latest_target_adapter_runtime_enabled']).lower()}",
             "- latest_preflight_blockers: "
             f"{', '.join(payload['canary_evidence_manifest_diagnostics']['latest_preflight_blockers']) or 'none'}",
+            "- cycles_missing_manifest: "
+            f"{', '.join(str(cycle_id) for cycle_id in payload['canary_evidence_manifest_diagnostics']['cycle_ids_without_canary_evidence_manifest']) or 'none'}",
+            "- manifests_without_cycle: "
+            f"{', '.join(str(cycle_id) for cycle_id in payload['canary_evidence_manifest_diagnostics']['manifest_cycle_ids_without_loaded_cycle_artifact']) or 'none'}",
+            "- latest_manifest_matches_latest_cycle: "
+            f"{str(payload['canary_evidence_manifest_diagnostics']['latest_manifest_matches_latest_cycle']).lower()}",
             "- advisory-only; not runtime policy",
         ]
     )
