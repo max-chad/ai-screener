@@ -176,6 +176,62 @@ def test_full_ingest_reports_degraded_quote_failures_without_zero_default_tokens
     assert report.degradation_reasons == ("endpoint_error:get_price", "schema_miss:get_midpoint")
 
 
+def test_full_ingest_blocks_one_sided_and_crossed_books_before_quote_prices() -> None:
+    calls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        calls.append(url)
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-full-invalid-books",
+                    "conditionId": "c-full-invalid-books",
+                    "clobTokenIds": '["tok-one-sided", "tok-crossed", "tok-good"]',
+                    "volume": "10",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-full-invalid-books"):
+            return {"condition_id": "c-full-invalid-books", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/book"):
+            if "tok-one-sided" in url:
+                return {"bids": [], "asks": [{"price": "0.44", "size": "5"}]}
+            if "tok-crossed" in url:
+                return {"bids": [{"price": "0.55", "size": "5"}], "asks": [{"price": "0.50", "size": "5"}]}
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}]}
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            return {"mid_price": "0.42"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            return {"price": "0.44"}
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.04"}
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-full-invalid-books"]
+    assert set(report.bundles[0]["token_data"]) == {"tok-good"}
+    assert report.bundles[0]["token_quote_block_reason_counts"] == {
+        "crossed_book": 1,
+        "one_sided_or_empty_book": 1,
+    }
+    assert report.endpoint_call_counts == {
+        "get_book": 3,
+        "get_clob_market_info": 1,
+        "get_midpoint": 1,
+        "get_price": 1,
+        "get_spread": 1,
+        "get_trades": 1,
+    }
+    assert not any("tok-one-sided" in url for url in calls if url.startswith("https://clob.polymarket.com/midpoint"))
+    assert not any("tok-crossed" in url for url in calls if url.startswith("https://clob.polymarket.com/midpoint"))
+
+
 def test_full_ingest_reports_endpoint_error_drop_reason_when_all_quotes_fail() -> None:
     def requester(url: str, _timeout: float):
         if url.startswith("https://gamma-api.polymarket.com/markets"):
@@ -408,7 +464,7 @@ def test_collect_market_bundle_skips_tokens_with_transport_errors() -> None:
         if "/book" in url and "bad-token" in url:
             raise TimeoutError("bad token")
         if "/book" in url:
-            return {"bids": []}
+            return {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}
         if "/midpoint" in url:
             return {"mid": "0.5"}
         if "/price" in url:
@@ -451,7 +507,12 @@ def test_collect_market_bundle_attaches_clob_market_info_once_per_market() -> No
                 "clearBookOnStart": False,
             }
         if "/book" in url:
-            return {"bids": [], "tick_size": "0.01", "min_order_size": "10"}
+            return {
+                "bids": [{"price": "0.49", "size": "5"}],
+                "asks": [{"price": "0.51", "size": "5"}],
+                "tick_size": "0.01",
+                "min_order_size": "10",
+            }
         if "/midpoint" in url:
             return {"mid": "0.5"}
         if "/price" in url:
@@ -494,7 +555,7 @@ def test_ingest_skips_markets_that_fail_bundle_collection() -> None:
         if "/book" in url and "bad-token" in url:
             raise TimeoutError("bad token")
         if "/book" in url:
-            return {"bids": []}
+            return {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}
         if "/midpoint" in url:
             return {"mid": "0.5"}
         if "/price" in url:

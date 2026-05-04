@@ -605,6 +605,10 @@ class PolymarketIngestor:
                     self._record_schema_miss(schema_miss_counts, "get_book")
                     token_quote_block_reason_counts["schema_miss:get_book"] += 1
                 continue
+            quote_block_reason = _book_quote_block_reason(book)
+            if quote_block_reason is not None:
+                token_quote_block_reason_counts[quote_block_reason] += 1
+                continue
 
             self._record_endpoint_call(endpoint_call_counts, "get_midpoint")
             midpoint_raw = _safe_token_call("get_midpoint", lambda: self.client.get_midpoint(token_id), None)
