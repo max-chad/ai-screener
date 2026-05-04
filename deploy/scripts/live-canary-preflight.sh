@@ -242,6 +242,42 @@ for name in modules:
 print('[preflight] python module import check: OK')
 PY
 
+"$PYTHON_BIN" - <<'PY'
+import os
+from pathlib import Path
+
+from src.live.polymarket_capability_probe import probe_polymarket_capabilities
+
+
+def _parse_bool(raw: str | None, default: bool = False) -> bool:
+    if raw is None or not str(raw).strip():
+        return default
+    return str(raw).strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
+target_runtime_enabled = _parse_bool(os.getenv("AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME"), False)
+report = probe_polymarket_capabilities(
+    Path.cwd(),
+    target_adapter_runtime_enabled=target_runtime_enabled,
+)
+readiness = report.readiness
+blockers = ",".join(readiness.blockers) if readiness.blockers else "none"
+print(
+    "[preflight] capability probe: "
+    f"mode={report.mode} stage={readiness.stage} "
+    f"target_adapter_runtime_enabled={readiness.target_adapter_runtime_enabled} "
+    f"operationally_ready={readiness.operationally_ready} blockers={blockers}"
+)
+if not target_runtime_enabled:
+    if not _parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True):
+        raise SystemExit(
+            "[preflight] ERROR: AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true is required when dry_run=false"
+        )
+else:
+    if not readiness.operationally_ready:
+        raise SystemExit(f"[preflight] ERROR: target runtime capability probe blocked: {blockers}")
+PY
+
 if command -v curl >/dev/null 2>&1; then
   if [[ "${AI_SCREENER_SKIP_NETWORK_CHECK:-false}" == "true" ]]; then
     info "network check skipped (AI_SCREENER_SKIP_NETWORK_CHECK=true)"
