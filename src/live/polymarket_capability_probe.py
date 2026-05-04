@@ -761,12 +761,12 @@ def _class_attribute_literal(source: str, *, class_name: str, attribute_name: st
 
 
 def _run_cycle_adapter_env_default_is_target(source: str) -> bool:
-    normalized = source.replace("'", '"').replace(" ", "")
+    normalized = "".join(source.replace("'", '"').split())
     return 'os.getenv("AI_SCREENER_POLYMARKET_ADAPTER_KIND","target")' in normalized
 
 
 def _run_cycle_invalid_adapter_fallback_is_target(source: str) -> bool:
-    normalized = source.replace("'", '"').replace(" ", "")
+    normalized = "".join(source.replace("'", '"').split())
     return 'ifconfig.polymarket_adapter_kindin{"legacy","target"}else"target"' in normalized
 
 

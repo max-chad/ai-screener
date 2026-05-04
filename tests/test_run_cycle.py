@@ -5234,6 +5234,8 @@ def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_
         storage_dir=None,
         artifacts_dir=None,
         market_limit=None,
+        discovery_limit=None,
+        book_probe_limit=None,
         cycle_id=None,
         live_enabled=False,
         disable_kill_switch=False,
@@ -5241,6 +5243,7 @@ def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_
         allowed_markets=None,
         execution_mode=None,
         executor_no_dry_run=False,
+        enable_target_adapter_runtime=False,
     )
 
     config = apply_cli_overrides(base, args)
@@ -5259,6 +5262,32 @@ def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_
     assert config.executor_max_live_submits_per_cycle == 4
     assert config.executor_max_live_notional_per_cycle == 6.5
 
+
+def test_apply_cli_overrides_can_enable_target_adapter_runtime_for_preflight(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        enable_target_adapter_runtime=False,
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        discovery_limit=None,
+        book_probe_limit=None,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+        enable_target_adapter_runtime=True,
+    )
+
+    config = apply_cli_overrides(base, args)
+
+    assert config.enable_target_adapter_runtime is True
 
 
 def test_run_single_cycle_reports_claim_graph_relation_counts_and_journal_fields(tmp_path, monkeypatch) -> None:

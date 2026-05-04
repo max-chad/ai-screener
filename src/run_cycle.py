@@ -5219,6 +5219,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--allowed-markets", type=str, default=None)
     parser.add_argument("--execution-mode", choices=("paper", "live_canary"), default=None)
     parser.add_argument("--executor-no-dry-run", action="store_true")
+    parser.add_argument("--enable-target-adapter-runtime", action="store_true")
     return parser.parse_args()
 
 
@@ -5272,7 +5273,9 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         executor_dry_run=False if args.executor_no_dry_run else base.executor_dry_run,
         resting_order_lifecycle_ready=base.resting_order_lifecycle_ready,
         polymarket_adapter_kind=base.polymarket_adapter_kind,
-        enable_target_adapter_runtime=base.enable_target_adapter_runtime,
+        enable_target_adapter_runtime=True
+        if getattr(args, "enable_target_adapter_runtime", False)
+        else base.enable_target_adapter_runtime,
         executor_error_burst_limit=base.executor_error_burst_limit,
         executor_error_cooldown_seconds=base.executor_error_cooldown_seconds,
         executor_force_block=base.executor_force_block,

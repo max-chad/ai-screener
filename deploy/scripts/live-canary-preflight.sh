@@ -76,6 +76,16 @@ if [[ "$DRY_RUN" != "true" && "$DRY_RUN" != "false" ]]; then
   fail "AI_SCREENER_EXECUTOR_DRY_RUN must be true|false"
 fi
 
+TARGET_RUNTIME_RAW="${AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME:-false}"
+TARGET_RUNTIME_NORMALIZED="$(printf '%s' "$TARGET_RUNTIME_RAW" | tr '[:upper:]' '[:lower:]')"
+TARGET_RUNTIME_ENABLED=false
+case "$TARGET_RUNTIME_NORMALIZED" in
+  true|1|yes|y|on) TARGET_RUNTIME_ENABLED=true ;;
+esac
+if [[ "$DRY_RUN" == "false" && "$TARGET_RUNTIME_ENABLED" != "true" ]]; then
+  fail "AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true is required when dry_run=false"
+fi
+
 "$PYTHON_BIN" - <<'PY'
 import os
 
@@ -273,9 +283,8 @@ if not target_runtime_enabled:
         raise SystemExit(
             "[preflight] ERROR: AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true is required when dry_run=false"
         )
-else:
-    if not readiness.operationally_ready:
-        raise SystemExit(f"[preflight] ERROR: target runtime capability probe blocked: {blockers}")
+elif not readiness.operationally_ready and not _parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True):
+    raise SystemExit(f"[preflight] ERROR: target runtime capability probe blocked: {blockers}")
 PY
 
 if command -v curl >/dev/null 2>&1; then
