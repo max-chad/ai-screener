@@ -1971,6 +1971,7 @@ def _build_development_status(
     focused_subsegment_rankings: Sequence[Mapping[str, object]],
     safety: MonetizationSafetySummary,
     readiness_blocker_diagnostics: Mapping[str, object],
+    readiness_blocker_resolution_queue: Sequence[Mapping[str, object]],
 ) -> dict[str, object]:
     primary_focus = tuple(
         row
@@ -1989,6 +1990,7 @@ def _build_development_status(
     positive_ev = sum(_safe_int(row.get("positive_ev_count")) for row in focused_top)
     readiness_blockers = _diagnostic_readiness_blockers(readiness_blocker_diagnostics)
     readiness_blocker_families = _diagnostic_readiness_blocker_families(readiness_blocker_diagnostics)
+    top_readiness_blocker = readiness_blocker_resolution_queue[0] if readiness_blocker_resolution_queue else {}
     primary_bottlenecks: list[str] = []
     if safety.live_submit_attempts_in_cycle or safety.executions_submitted or safety.live_allowed:
         primary_bottlenecks.append("unexpected_live_activity")
@@ -2038,6 +2040,14 @@ def _build_development_status(
         "readiness_blockers": list(readiness_blockers),
         "readiness_blocker_families": list(readiness_blocker_families),
         "readiness_blocked_family_count": len(readiness_blocker_families),
+        "top_readiness_blocker": str(top_readiness_blocker.get("blocker", "")),
+        "top_readiness_blocker_source_sections": list(
+            _string_list(top_readiness_blocker.get("source_sections"))
+        ),
+        "top_readiness_blocker_resolution_action": str(
+            top_readiness_blocker.get("resolution_action", "")
+        ),
+        "readiness_blocker_resolution_queue_size": len(readiness_blocker_resolution_queue),
         "operator_todos": tuple(operator_todos),
         "primary_bottlenecks": tuple(sorted(dict.fromkeys(primary_bottlenecks))),
         "evidence_basis": "advisory_cycle_artifacts_only",
@@ -2114,6 +2124,7 @@ def build_monetization_operator_report(
         focused_subsegment_rankings=focused_subsegment_rankings,
         safety=safety,
         readiness_blocker_diagnostics=readiness_blocker_diagnostics,
+        readiness_blocker_resolution_queue=readiness_blocker_resolution_queue,
     )
 
     return MonetizationOperatorReport(

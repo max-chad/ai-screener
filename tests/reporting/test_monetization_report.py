@@ -487,6 +487,15 @@ def test_monetization_report_builds_readiness_blocker_resolution_queue_from_arti
         "advisory_only": True,
         "not_for_runtime_policy": True,
     }
+    assert payload["development_status"]["top_readiness_blocker"] == "runtime_heartbeat_unknown"
+    assert payload["development_status"]["top_readiness_blocker_source_sections"] == [
+        "profitability",
+        "window_stability",
+    ]
+    assert payload["development_status"]["top_readiness_blocker_resolution_action"] == (
+        "investigate_artifact_readiness_blocker_source"
+    )
+    assert payload["development_status"]["readiness_blocker_resolution_queue_size"] == 3
 
     markdown = render_monetization_operator_report_markdown(report)
     assert "Readiness blocker resolution queue:" in markdown
