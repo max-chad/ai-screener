@@ -85,6 +85,7 @@ def probe_polymarket_capabilities(
     repo_root: str | Path | None = None,
     *,
     importer: ModuleImporter | None = None,
+    target_adapter_runtime_enabled: bool | None = None,
 ) -> PolymarketCapabilityReport:
     resolved_root = _resolve_repo_root(repo_root)
     import_module = importer or importlib.import_module
@@ -141,6 +142,7 @@ def probe_polymarket_capabilities(
         manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
         manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
         legacy_transport_active=legacy_transport_active,
+        target_adapter_runtime_enabled_override=target_adapter_runtime_enabled,
     )
 
     return PolymarketCapabilityReport(
@@ -194,6 +196,7 @@ def _build_readiness_report(
     manual_rest_signing_in_submitter: bool,
     manual_rest_signing_in_legacy_transport: bool,
     legacy_transport_active: bool,
+    target_adapter_runtime_enabled_override: bool | None,
 ) -> PolymarketReadinessReport:
     adapter_protocol_present = _class_exists(adapter_protocol_source, class_name="PolymarketAdapterProtocol")
     adapter_factory_present = _function_exists(adapter_factory_source, function_name="build_polymarket_adapter")
@@ -282,7 +285,11 @@ def _build_readiness_report(
         )
     )
     runtime_control_plane_runtime_injected = _runtime_injects_control_plane(run_cycle_source)
-    target_adapter_runtime_enabled = _target_adapter_runtime_enabled(run_cycle_source)
+    target_adapter_runtime_enabled = (
+        bool(target_adapter_runtime_enabled_override)
+        if target_adapter_runtime_enabled_override is not None
+        else _target_adapter_runtime_enabled(run_cycle_source)
+    )
     runtime_control_plane_seeded = (
         runtime_control_plane_present
         and all(runtime_control_plane_capabilities.values())
