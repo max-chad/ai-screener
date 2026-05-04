@@ -50,6 +50,7 @@ echo "[smoke] cycle output: $RAW_OUTPUT"
 
 "$PYTHON_BIN" - <<'PY' "$RAW_OUTPUT" "$ARTIFACTS_DIR" "$CYCLE_ID"
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -97,6 +98,26 @@ for key in ('target_adapter_runtime_enabled',):
         raise SystemExit(
             f"[smoke] artifact key mismatch: {key} output={payload[key]!r} artifact={artifact_payload[key]!r}"
         )
+
+preflight_artifact_raw = os.getenv('AI_SCREENER_REQUIRED_PREFLIGHT_ARTIFACT', '').strip()
+if preflight_artifact_raw:
+    preflight_artifact_path = Path(preflight_artifact_raw)
+    if not preflight_artifact_path.exists():
+        raise SystemExit(f"[smoke] preflight artifact not found: {preflight_artifact_path}")
+    preflight_payload = json.loads(preflight_artifact_path.read_text(encoding='utf-8'))
+    if not bool(preflight_payload.get('operationally_ready')):
+        raise SystemExit(
+            "[smoke] preflight artifact not operationally ready: "
+            f"blockers={preflight_payload.get('blockers', [])!r}"
+        )
+    preflight_target_runtime = preflight_payload.get('target_adapter_runtime_enabled')
+    if preflight_target_runtime != payload['target_adapter_runtime_enabled']:
+        raise SystemExit(
+            "[smoke] preflight artifact target_adapter_runtime_enabled mismatch: "
+            f"output={payload['target_adapter_runtime_enabled']!r} "
+            f"preflight={preflight_target_runtime!r}"
+        )
+    print(f"[smoke] preflight artifact: {preflight_artifact_path}")
 
 print(f"[smoke] artifact path: {artifact_path}")
 print("[smoke] smoke passed")

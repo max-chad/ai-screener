@@ -253,6 +253,7 @@ print('[preflight] python module import check: OK')
 PY
 
 "$PYTHON_BIN" - <<'PY'
+import json
 import os
 from pathlib import Path
 
@@ -278,6 +279,28 @@ print(
     f"target_adapter_runtime_enabled={readiness.target_adapter_runtime_enabled} "
     f"operationally_ready={readiness.operationally_ready} blockers={blockers}"
 )
+artifact_dir_raw = os.getenv("AI_SCREENER_PREFLIGHT_ARTIFACTS_DIR", "").strip()
+if artifact_dir_raw:
+    artifact_dir = Path(artifact_dir_raw)
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    preflight_id = os.getenv("AI_SCREENER_PREFLIGHT_ID", "latest").strip() or "latest"
+    safe_preflight_id = "".join(
+        character if character.isalnum() or character in {"-", "_", "."} else "_"
+        for character in preflight_id
+    )
+    artifact_path = artifact_dir / f"preflight-{safe_preflight_id}.json"
+    artifact_payload = {
+        "schema_version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "mode": report.mode,
+        "stage": readiness.stage,
+        "target_adapter_runtime_enabled": bool(readiness.target_adapter_runtime_enabled),
+        "operationally_ready": bool(readiness.operationally_ready),
+        "blockers": list(readiness.blockers),
+    }
+    artifact_path.write_text(json.dumps(artifact_payload, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"[preflight] capability probe artifact: {artifact_path}")
 if not target_runtime_enabled:
     if not _parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True):
         raise SystemExit(

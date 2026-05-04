@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -20,8 +21,9 @@ def _smoke_env(
     *,
     include_artifact_target_runtime: bool = True,
     artifact_target_runtime_enabled: bool = True,
+    required_preflight_artifact: Path | None = None,
 ) -> dict[str, str]:
-    return {
+    env = {
         **os.environ,
         "AI_SCREENER_PYTHON_BIN": str(_write_fake_python(tmp_path)),
         "AI_SCREENER_EXECUTION_MODE": "live_canary",
@@ -44,6 +46,9 @@ def _smoke_env(
             "true" if artifact_target_runtime_enabled else "false"
         ),
     }
+    if required_preflight_artifact is not None:
+        env["AI_SCREENER_REQUIRED_PREFLIGHT_ARTIFACT"] = str(required_preflight_artifact)
+    return env
 
 
 def _write_fake_python(tmp_path: Path) -> Path:
@@ -122,3 +127,88 @@ def test_live_canary_smoke_fails_when_cycle_artifact_mismatches_target_runtime_g
     assert result.returncode != 0
     assert "[smoke] artifact key mismatch" in result.stderr + result.stdout
     assert "target_adapter_runtime_enabled" in result.stderr + result.stdout
+
+
+
+def _write_preflight_artifact(
+    path: Path,
+    *,
+    target_adapter_runtime_enabled: bool = True,
+    operationally_ready: bool = True,
+    blockers: list[str] | None = None,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "mode": "target_ready",
+                "stage": "runtime_control_plane_seeded",
+                "target_adapter_runtime_enabled": target_adapter_runtime_enabled,
+                "operationally_ready": operationally_ready,
+                "blockers": blockers or [],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_live_canary_smoke_validates_required_preflight_artifact(tmp_path: Path) -> None:
+    preflight_artifact = tmp_path / "preflight" / "preflight-smoke.json"
+    _write_preflight_artifact(preflight_artifact)
+
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path, required_preflight_artifact=preflight_artifact),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert f"[smoke] preflight artifact: {preflight_artifact}" in result.stdout
+
+
+def test_live_canary_smoke_fails_when_required_preflight_artifact_is_blocked(tmp_path: Path) -> None:
+    preflight_artifact = tmp_path / "preflight" / "preflight-blocked.json"
+    _write_preflight_artifact(
+        preflight_artifact,
+        operationally_ready=False,
+        blockers=["fake_capability_blocker"],
+    )
+
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path, required_preflight_artifact=preflight_artifact),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "[smoke] preflight artifact not operationally ready" in result.stderr + result.stdout
+    assert "fake_capability_blocker" in result.stderr + result.stdout
+
+
+def test_live_canary_smoke_fails_when_required_preflight_artifact_mismatches_target_runtime(
+    tmp_path: Path,
+) -> None:
+    preflight_artifact = tmp_path / "preflight" / "preflight-mismatch.json"
+    _write_preflight_artifact(preflight_artifact, target_adapter_runtime_enabled=False)
+
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path, required_preflight_artifact=preflight_artifact),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "[smoke] preflight artifact target_adapter_runtime_enabled mismatch" in result.stderr + result.stdout

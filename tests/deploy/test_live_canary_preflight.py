@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -97,6 +98,30 @@ raise SystemExit(subprocess.run([real_python, "-c", script], cwd=fake_root, env=
     return fake_python
 
 
+
+def test_live_canary_preflight_writes_capability_probe_artifact(tmp_path: Path) -> None:
+    artifact_dir = tmp_path / "preflight-artifacts"
+
+    result = _run_preflight(
+        _preflight_env(
+            AI_SCREENER_PREFLIGHT_ARTIFACTS_DIR=str(artifact_dir),
+            AI_SCREENER_PREFLIGHT_ID="unit-preflight",
+        )
+    )
+
+    artifact_path = artifact_dir / "preflight-unit-preflight.json"
+    assert artifact_path.exists()
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == 1
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["target_adapter_runtime_enabled"] is True
+    assert payload["operationally_ready"] is True
+    assert payload["blockers"] == []
+    assert "[preflight] capability probe artifact:" in result.stdout
+    assert str(artifact_path) in result.stdout
+
+
 def test_live_canary_preflight_reports_target_runtime_capability_probe() -> None:
     result = _run_preflight(_preflight_env())
 
@@ -119,6 +144,8 @@ def test_live_canary_preflight_blocks_target_runtime_enabled_when_capability_pro
             AI_SCREENER_FAKE_PYTHON_ROOT=str(tmp_path / "fake-root"),
             AI_SCREENER_EXECUTOR_DRY_RUN="true",
             AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME="true",
+            AI_SCREENER_PREFLIGHT_ARTIFACTS_DIR=str(tmp_path / "blocked-artifacts"),
+            AI_SCREENER_PREFLIGHT_ID="blocked-probe",
         ),
         check=False,
     )
@@ -131,6 +158,12 @@ def test_live_canary_preflight_blocks_target_runtime_enabled_when_capability_pro
         "[preflight] ERROR: target runtime capability probe blocked: fake_capability_blocker"
         in result.stderr
     )
+
+    artifact_path = tmp_path / "blocked-artifacts" / "preflight-blocked-probe.json"
+    assert artifact_path.exists()
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["operationally_ready"] is False
+    assert payload["blockers"] == ["fake_capability_blocker"]
 
 
 def test_live_canary_preflight_blocks_real_submit_before_secrets_when_target_runtime_disabled() -> (
