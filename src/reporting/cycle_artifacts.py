@@ -21,6 +21,22 @@ from src.validation.expected_value import (
 
 
 _CYCLE_FILE_RE = re.compile(r"^cycle-(\d+)\.json$")
+_CANARY_EVIDENCE_FILE_RE = re.compile(r"^canary-evidence-(\d+)\.json$")
+_CANARY_EVIDENCE_REQUIRED_FIELDS = (
+    "schema_version",
+    "advisory_only",
+    "not_for_runtime_policy",
+    "cycle_id",
+    "execution_mode",
+    "executor_dry_run",
+    "target_adapter_runtime_enabled",
+    "preflight_operationally_ready",
+    "preflight_blockers",
+    "preflight_artifact_path",
+    "cycle_artifact_path",
+    "cycle_artifact_validated",
+    "preflight_artifact_validated",
+)
 
 _NUMERIC_TOTAL_FIELDS = (
     "scanned_hypotheses",
@@ -91,6 +107,17 @@ class CycleArtifact:
     cycle_id: int
     path: Path
     payload: Mapping[str, Any]
+
+
+@dataclass(slots=True, frozen=True)
+class CanaryEvidenceManifest:
+    cycle_id: int
+    path: Path
+    payload: Mapping[str, Any]
+    target_adapter_runtime_enabled: bool
+    preflight_operationally_ready: bool
+    cycle_artifact_validated: bool
+    preflight_artifact_validated: bool
 
 
 @dataclass(slots=True, frozen=True)
@@ -205,6 +232,40 @@ class _CycleArtifactLoadResult:
 
 def load_cycle_artifacts(artifacts_dir: str | Path, *, latest_n: int | None = None) -> tuple[CycleArtifact, ...]:
     return _load_cycle_artifacts_with_skips(artifacts_dir, latest_n=latest_n).artifacts
+
+
+def load_canary_evidence_manifests(
+    artifacts_dir: str | Path,
+    *,
+    latest_n: int | None = None,
+) -> tuple[CanaryEvidenceManifest, ...]:
+    if latest_n is not None and latest_n <= 0:
+        return ()
+
+    manifests: list[CanaryEvidenceManifest] = []
+    for manifest_path in Path(artifacts_dir).glob("canary-evidence-*.json"):
+        filename_cycle_id = _filename_canary_evidence_cycle_id(manifest_path)
+        if filename_cycle_id is None:
+            continue
+
+        payload = _load_json_object(manifest_path)
+        if payload is None:
+            continue
+
+        manifest = _normalize_canary_evidence_manifest(
+            manifest_path,
+            filename_cycle_id=filename_cycle_id,
+            payload=payload,
+        )
+        if manifest is not None:
+            manifests.append(manifest)
+
+    manifests.sort(key=lambda manifest: (manifest.cycle_id, manifest.path.name))
+    if latest_n is not None:
+        selected_cycle_ids = {manifest.cycle_id for manifest in manifests}
+        selected_cycle_ids = set(sorted(selected_cycle_ids)[-latest_n:])
+        manifests = [manifest for manifest in manifests if manifest.cycle_id in selected_cycle_ids]
+    return tuple(manifests)
 
 
 def build_cycle_artifact_rollup(
@@ -384,6 +445,60 @@ def _filename_cycle_id(path: Path) -> int | None:
     if match is None:
         return None
     return int(match.group(1))
+
+
+def _filename_canary_evidence_cycle_id(path: Path) -> int | None:
+    match = _CANARY_EVIDENCE_FILE_RE.match(path.name)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def _normalize_canary_evidence_manifest(
+    path: Path,
+    *,
+    filename_cycle_id: int,
+    payload: Mapping[str, Any],
+) -> CanaryEvidenceManifest | None:
+    if any(field not in payload for field in _CANARY_EVIDENCE_REQUIRED_FIELDS):
+        return None
+    if _coerce_optional_int(payload.get("schema_version")) != 1:
+        return None
+    payload_cycle_id = _coerce_optional_int(payload.get("cycle_id"))
+    if payload_cycle_id != filename_cycle_id:
+        return None
+    if payload.get("advisory_only") is not True or payload.get("not_for_runtime_policy") is not True:
+        return None
+    if not _is_bool_value(payload.get("executor_dry_run")):
+        return None
+    if not _is_bool_value(payload.get("target_adapter_runtime_enabled")):
+        return None
+    if not _is_bool_value(payload.get("preflight_operationally_ready")):
+        return None
+    if payload.get("cycle_artifact_validated") is not True:
+        return None
+    if payload.get("preflight_artifact_validated") is not True:
+        return None
+    if not isinstance(payload.get("preflight_blockers"), list):
+        return None
+    if not isinstance(payload.get("execution_mode"), str) or not payload.get("execution_mode"):
+        return None
+    if not isinstance(payload.get("preflight_artifact_path"), str) or not payload.get(
+        "preflight_artifact_path"
+    ):
+        return None
+    if not isinstance(payload.get("cycle_artifact_path"), str) or not payload.get("cycle_artifact_path"):
+        return None
+
+    return CanaryEvidenceManifest(
+        cycle_id=filename_cycle_id,
+        path=path,
+        payload=payload,
+        target_adapter_runtime_enabled=payload["target_adapter_runtime_enabled"],
+        preflight_operationally_ready=payload["preflight_operationally_ready"],
+        cycle_artifact_validated=payload["cycle_artifact_validated"],
+        preflight_artifact_validated=payload["preflight_artifact_validated"],
+    )
 
 
 def _normalize_artifact(cycle: CycleArtifact | Mapping[str, Any], index: int) -> CycleArtifact:

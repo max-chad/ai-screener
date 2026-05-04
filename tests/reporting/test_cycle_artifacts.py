@@ -9,6 +9,7 @@ import pytest
 
 from src.reporting.cycle_artifacts import (
     build_cycle_artifact_rollup,
+    load_canary_evidence_manifests,
     load_cycle_artifacts,
     rollup_cycle_artifacts,
 )
@@ -196,6 +197,73 @@ def _run_cycle_artifact_cli(
         text=True,
         check=check,
     )
+
+
+def test_load_canary_evidence_manifests_returns_validated_latest_manifests(tmp_path: Path) -> None:
+    valid_old = {
+        "schema_version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "cycle_id": 10,
+        "execution_mode": "live_canary",
+        "executor_dry_run": True,
+        "target_adapter_runtime_enabled": True,
+        "preflight_operationally_ready": True,
+        "preflight_blockers": [],
+        "preflight_artifact_path": str(tmp_path / "preflight-10.json"),
+        "cycle_artifact_path": str(tmp_path / "cycle-10.json"),
+        "cycle_artifact_validated": True,
+        "preflight_artifact_validated": True,
+    }
+    valid_new = dict(valid_old, cycle_id=11, target_adapter_runtime_enabled=False)
+    invalid_policy = dict(valid_old, cycle_id=12, not_for_runtime_policy=False)
+    mismatched_filename = dict(valid_old, cycle_id=13)
+
+    _write_artifact(tmp_path / "canary-evidence-10.json", valid_old)
+    _write_artifact(tmp_path / "canary-evidence-11.json", valid_new)
+    _write_artifact(tmp_path / "canary-evidence-12.json", invalid_policy)
+    _write_artifact(tmp_path / "canary-evidence-99.json", mismatched_filename)
+    _write_artifact(tmp_path / "canary-evidence-bad.json", {"schema_version": 1})
+
+    manifests = load_canary_evidence_manifests(tmp_path, latest_n=1)
+
+    assert [manifest.cycle_id for manifest in manifests] == [11]
+    assert manifests[0].path.name == "canary-evidence-11.json"
+    assert manifests[0].target_adapter_runtime_enabled is False
+    assert manifests[0].preflight_operationally_ready is True
+    assert manifests[0].cycle_artifact_validated is True
+    assert manifests[0].preflight_artifact_validated is True
+    assert manifests[0].payload == valid_new
+
+
+def test_load_canary_evidence_manifests_rejects_non_advisory_or_unvalidated_payloads(
+    tmp_path: Path,
+) -> None:
+    base = {
+        "schema_version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "cycle_id": 20,
+        "execution_mode": "live_canary",
+        "executor_dry_run": True,
+        "target_adapter_runtime_enabled": True,
+        "preflight_operationally_ready": True,
+        "preflight_blockers": [],
+        "preflight_artifact_path": str(tmp_path / "preflight-20.json"),
+        "cycle_artifact_path": str(tmp_path / "cycle-20.json"),
+        "cycle_artifact_validated": True,
+        "preflight_artifact_validated": True,
+    }
+    invalid_rows = {
+        "canary-evidence-20.json": dict(base, advisory_only=False),
+        "canary-evidence-21.json": dict(base, cycle_id=21, cycle_artifact_validated=False),
+        "canary-evidence-22.json": dict(base, cycle_id=22, preflight_artifact_validated=False),
+        "canary-evidence-23.json": dict(base, cycle_id=23, preflight_blockers="not-a-list"),
+    }
+    for name, payload in invalid_rows.items():
+        _write_artifact(tmp_path / name, payload)
+
+    assert load_canary_evidence_manifests(tmp_path) == ()
 
 
 def test_cycle_artifact_cli_emits_deterministic_json_from_script_path(tmp_path: Path) -> None:
