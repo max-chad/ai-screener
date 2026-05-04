@@ -176,6 +176,45 @@ def test_full_ingest_reports_degraded_quote_failures_without_zero_default_tokens
     assert report.degradation_reasons == ("endpoint_error:get_price", "schema_miss:get_midpoint")
 
 
+def test_full_ingest_reports_endpoint_error_drop_reason_when_all_quotes_fail() -> None:
+    def requester(url: str, _timeout: float):
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-full-price-down",
+                    "conditionId": "c-full-price-down",
+                    "clobTokenIds": '["tok-a", "tok-b"]',
+                    "volume": "10",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-full-price-down"):
+            return {"condition_id": "c-full-price-down", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/book"):
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}]}
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            return {"mid_price": "0.42"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            raise TimeoutError("price endpoint down")
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.04"}
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert report.bundles == []
+    assert report.collection_mode == "full"
+    assert report.endpoint_error_counts == {"get_price": 2}
+    assert report.discovery_drop_reason_counts == {"endpoint_error:get_price": 1}
+    assert report.degraded is True
+    assert report.degradation_reasons == ("endpoint_error:get_price",)
+
+
 def test_ingest_reports_gamma_discovery_transport_errors_as_degraded_telemetry() -> None:
     class _GammaErrorClient(_DiscoveryClient):
         def get_markets(self, limit: int = 50, offset: int = 0) -> list[dict]:

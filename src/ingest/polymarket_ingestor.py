@@ -582,54 +582,53 @@ class PolymarketIngestor:
             market_info = {}
 
         token_data: dict[str, dict[str, Any]] = {}
-        for token_id in tokens:
-            self._record_endpoint_call(endpoint_call_counts, "get_book")
-            book = self._safe_call(
-                lambda: self.client.get_book(token_id),
-                None,
-                endpoint="get_book",
+        token_quote_block_reason_counts: Counter[str] = Counter()
+
+        def _safe_token_call(endpoint: str, fn, default):
+            before = endpoint_error_counts.get(endpoint, 0) if endpoint_error_counts is not None else 0
+            value = self._safe_call(
+                fn,
+                default,
+                endpoint=endpoint,
                 endpoint_error_counts=endpoint_error_counts,
             )
+            after = endpoint_error_counts.get(endpoint, 0) if endpoint_error_counts is not None else before
+            if after > before:
+                token_quote_block_reason_counts[f"endpoint_error:{endpoint}"] += after - before
+            return value
+
+        for token_id in tokens:
+            self._record_endpoint_call(endpoint_call_counts, "get_book")
+            book = _safe_token_call("get_book", lambda: self.client.get_book(token_id), None)
             if not isinstance(book, dict):
                 if book is not None:
                     self._record_schema_miss(schema_miss_counts, "get_book")
+                    token_quote_block_reason_counts["schema_miss:get_book"] += 1
                 continue
 
             self._record_endpoint_call(endpoint_call_counts, "get_midpoint")
-            midpoint_raw = self._safe_call(
-                lambda: self.client.get_midpoint(token_id),
-                None,
-                endpoint="get_midpoint",
-                endpoint_error_counts=endpoint_error_counts,
-            )
+            midpoint_raw = _safe_token_call("get_midpoint", lambda: self.client.get_midpoint(token_id), None)
             midpoint = _positive_float(midpoint_raw)
             if midpoint is None:
                 if midpoint_raw is not None:
                     self._record_schema_miss(schema_miss_counts, "get_midpoint")
+                    token_quote_block_reason_counts["schema_miss:get_midpoint"] += 1
                 continue
             self._record_endpoint_call(endpoint_call_counts, "get_price")
-            price_raw = self._safe_call(
-                lambda: self.client.get_price(token_id, side="BUY"),
-                None,
-                endpoint="get_price",
-                endpoint_error_counts=endpoint_error_counts,
-            )
+            price_raw = _safe_token_call("get_price", lambda: self.client.get_price(token_id, side="BUY"), None)
             price = _positive_float(price_raw)
             if price is None:
                 if price_raw is not None:
                     self._record_schema_miss(schema_miss_counts, "get_price")
+                    token_quote_block_reason_counts["schema_miss:get_price"] += 1
                 continue
             self._record_endpoint_call(endpoint_call_counts, "get_spread")
-            spread_raw = self._safe_call(
-                lambda: self.client.get_spread(token_id),
-                None,
-                endpoint="get_spread",
-                endpoint_error_counts=endpoint_error_counts,
-            )
+            spread_raw = _safe_token_call("get_spread", lambda: self.client.get_spread(token_id), None)
             spread = _positive_float(spread_raw)
             if spread is None:
                 if spread_raw is not None:
                     self._record_schema_miss(schema_miss_counts, "get_spread")
+                    token_quote_block_reason_counts["schema_miss:get_spread"] += 1
                 continue
 
             token_data[token_id] = {
@@ -646,6 +645,7 @@ class PolymarketIngestor:
             tokens=tokens,
             token_data=token_data,
             market_info=market_info,
+            token_quote_block_reason_counts=token_quote_block_reason_counts,
         )
 
     def _collect_market_bundle_book_only(
