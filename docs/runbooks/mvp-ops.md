@@ -174,7 +174,7 @@ When reviewing observe artifacts, inspect the compare-only fields `forecast_gate
    - preflight validates env toggles, static allowlist vs dynamic/auto allowlist configuration, runtime risk caps (`AI_SCREENER_MAX_ORDER_NOTIONAL`, `AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE`, `AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE`), credential presence for real-submit mode, and network access to Gamma API.
    - optional strict-cap mode: set `AI_SCREENER_CAPITAL_USD` (+ optional `AI_SCREENER_MAX_ORDER_FRACTION`, `AI_SCREENER_MAX_CYCLE_FRACTION`) to fail preflight when per-order/per-cycle caps exceed your capital policy.
    - if you're running outside production networking and only want a local dry check: `AI_SCREENER_SKIP_NETWORK_CHECK=true bash deploy/scripts/live-canary-preflight.sh`
-   - smoke script runs one cycle with current env, checks required summary keys, and verifies artifact creation.
+   - smoke script runs one cycle with current env, checks required summary keys including `target_adapter_runtime_enabled`, and verifies artifact creation.
    - safety guard: if `AI_SCREENER_EXECUTOR_DRY_RUN=false`, smoke now refuses to run unless `AI_SCREENER_ALLOW_LIVE_SMOKE=true` is set explicitly. Use that override only for deliberate operator-supervised live testing.
 
 Execution modes:

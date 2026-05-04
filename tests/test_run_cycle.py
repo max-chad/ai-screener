@@ -3061,6 +3061,7 @@ def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeyp
 
     assert summary["execution_mode"] == "live_canary"
     assert summary["executor_dry_run"] is True
+    assert summary["target_adapter_runtime_enabled"] is False
     assert summary["executions_dry_run"] >= 1
     assert summary["executions_blocked"] == 0
     assert summary["executions_kill_switched"] == 0
@@ -3302,6 +3303,7 @@ def test_run_single_cycle_reports_runtime_control_plane_readiness_blockers_witho
 
     assert [request.client_order_id for request in captured_requests] == ["45:h1:0"]
     assert captured_runtime_control_planes and captured_runtime_control_planes[0] is not None
+    assert summary["target_adapter_runtime_enabled"] is True
     assert summary["runtime_control_plane_required"] is True
     assert summary["runtime_control_plane_ready"] is False
     assert summary["runtime_control_plane_readiness_blockers"] == ["runtime_heartbeat_unknown"]

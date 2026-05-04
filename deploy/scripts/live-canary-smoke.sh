@@ -61,6 +61,7 @@ artifact_path = artifacts_dir / f"cycle-{cycle_id}.json"
 required = [
     'execution_mode',
     'executor_dry_run',
+    'target_adapter_runtime_enabled',
     'executor_max_live_submits_per_cycle',
     'executor_max_live_notional_per_cycle',
     'live_submit_attempts_in_cycle',

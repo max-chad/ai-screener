@@ -5137,6 +5137,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         },
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
+        "target_adapter_runtime_enabled": config.enable_target_adapter_runtime,
         "runtime_control_plane_required": runtime_control_plane_required,
         "runtime_control_plane_ready": runtime_control_plane_ready,
         "runtime_control_plane_readiness_blockers": list(runtime_control_plane_readiness_blockers),
