@@ -136,24 +136,23 @@ def _write_preflight_artifact(
     target_adapter_runtime_enabled: bool = True,
     operationally_ready: bool = True,
     blockers: list[str] | None = None,
+    include_schema_version: bool = True,
+    advisory_only: bool = True,
+    not_for_runtime_policy: bool = True,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "advisory_only": True,
-                "not_for_runtime_policy": True,
-                "mode": "target_ready",
-                "stage": "runtime_control_plane_seeded",
-                "target_adapter_runtime_enabled": target_adapter_runtime_enabled,
-                "operationally_ready": operationally_ready,
-                "blockers": blockers or [],
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    payload = {
+        "advisory_only": advisory_only,
+        "not_for_runtime_policy": not_for_runtime_policy,
+        "mode": "target_ready",
+        "stage": "runtime_control_plane_seeded",
+        "target_adapter_runtime_enabled": target_adapter_runtime_enabled,
+        "operationally_ready": operationally_ready,
+        "blockers": blockers or [],
+    }
+    if include_schema_version:
+        payload["schema_version"] = 1
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
 
 
 def test_live_canary_smoke_validates_required_preflight_artifact(tmp_path: Path) -> None:
@@ -212,3 +211,61 @@ def test_live_canary_smoke_fails_when_required_preflight_artifact_mismatches_tar
 
     assert result.returncode != 0
     assert "[smoke] preflight artifact target_adapter_runtime_enabled mismatch" in result.stderr + result.stdout
+
+
+def test_live_canary_smoke_generates_and_requires_same_run_preflight_artifact_by_default(
+    tmp_path: Path,
+) -> None:
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    expected_preflight_artifact = tmp_path / "artifacts" / "preflight-12345.json"
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert expected_preflight_artifact.exists()
+    assert f"[preflight] capability probe artifact: {expected_preflight_artifact}" in result.stdout
+    assert f"[smoke] preflight artifact: {expected_preflight_artifact}" in result.stdout
+
+
+def test_live_canary_smoke_fails_when_required_preflight_artifact_omits_schema_version(
+    tmp_path: Path,
+) -> None:
+    preflight_artifact = tmp_path / "preflight" / "preflight-missing-schema.json"
+    _write_preflight_artifact(preflight_artifact, include_schema_version=False)
+
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path, required_preflight_artifact=preflight_artifact),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "[smoke] preflight artifact missing keys" in result.stderr + result.stdout
+    assert "schema_version" in result.stderr + result.stdout
+
+
+def test_live_canary_smoke_fails_when_required_preflight_artifact_is_runtime_policy(
+    tmp_path: Path,
+) -> None:
+    preflight_artifact = tmp_path / "preflight" / "preflight-runtime-policy.json"
+    _write_preflight_artifact(preflight_artifact, not_for_runtime_policy=False)
+
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path, required_preflight_artifact=preflight_artifact),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "[smoke] preflight artifact must be advisory-only evidence" in result.stderr + result.stdout
