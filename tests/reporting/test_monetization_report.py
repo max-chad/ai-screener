@@ -419,6 +419,83 @@ def test_monetization_report_surfaces_artifact_readiness_blocker_summaries() -> 
     assert "runtime_heartbeat_unknown" in markdown
 
 
+def test_monetization_report_builds_readiness_blocker_resolution_queue_from_artifacts() -> None:
+    first = _artifact(19, [_segment("family:blocked-a", "positive_watch")])
+    first.update(
+        {
+            "profitability_live_readiness_blockers": [
+                "runtime_heartbeat_unknown",
+                "legacy_transport_active",
+            ],
+            "profitability_live_readiness_blocked_families": ["family:blocked-a"],
+            "profitability_live_readiness_blocker_family_counts": {
+                "runtime_heartbeat_unknown": 1,
+                "legacy_transport_active": 1,
+            },
+            "window_stability_live_readiness_blockers": ["runtime_heartbeat_unknown"],
+            "window_stability_live_readiness_blocked_families": ["family:blocked-a"],
+            "window_stability_live_readiness_blocker_family_counts": {
+                "runtime_heartbeat_unknown": 1,
+            },
+        }
+    )
+    second = _artifact(20, [_segment("family:blocked-b", "positive_watch")])
+    second.update(
+        {
+            "profitability_live_readiness_blockers": [
+                "runtime_heartbeat_unknown",
+                "capacity_probe_unavailable",
+            ],
+            "profitability_live_readiness_blocked_families": ["family:blocked-b"],
+            "profitability_live_readiness_blocker_family_counts": {
+                "runtime_heartbeat_unknown": 1,
+                "capacity_probe_unavailable": 1,
+            },
+            "window_stability_live_readiness_blockers": [
+                "legacy_transport_active",
+                "capacity_probe_unavailable",
+            ],
+            "window_stability_live_readiness_blocked_families": ["family:blocked-b"],
+            "window_stability_live_readiness_blocker_family_counts": {
+                "legacy_transport_active": 1,
+                "capacity_probe_unavailable": 1,
+            },
+        }
+    )
+
+    report = build_monetization_operator_report([first, second])
+    payload = report.to_dict()
+    queue = payload["readiness_blocker_resolution_queue"]
+
+    assert payload["readiness_blocker_resolution_queue_version"] == 1
+    assert payload["readiness_blocker_resolution_queue_advisory_only"] is True
+    assert payload["readiness_blocker_resolution_queue_not_for_runtime_policy"] is True
+    assert [row["blocker"] for row in queue] == [
+        "runtime_heartbeat_unknown",
+        "capacity_probe_unavailable",
+        "legacy_transport_active",
+    ]
+    heartbeat = queue[0]
+    assert heartbeat == {
+        "blocker": "runtime_heartbeat_unknown",
+        "source_sections": ["profitability", "window_stability"],
+        "profitability_blocked_family_count": 2,
+        "window_stability_blocked_family_count": 1,
+        "total_blocked_family_count": 3,
+        "resolution_action": "investigate_artifact_readiness_blocker_source",
+        "canary_policy_effect": "blocks_canary_review_only",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "Readiness blocker resolution queue:" in markdown
+    assert "runtime_heartbeat_unknown" in markdown
+    assert "sources=profitability,window_stability" in markdown
+    assert "action=investigate_artifact_readiness_blocker_source" in markdown
+    assert "advisory-only; not runtime policy" in markdown
+
+
 def test_monetization_report_cli_reads_latest_artifacts(tmp_path, capsys) -> None:
     (tmp_path / "cycle-20.json").write_text(
         json.dumps(_artifact(20, [_segment("family:old", "negative_edge_kill")])),

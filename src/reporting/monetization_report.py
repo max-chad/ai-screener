@@ -218,6 +218,7 @@ class MonetizationOperatorReport:
     out_of_sample_stability: tuple[Mapping[str, object], ...]
     fill_capacity_diagnostics: tuple[Mapping[str, object], ...]
     readiness_blocker_diagnostics: Mapping[str, object]
+    readiness_blocker_resolution_queue: tuple[Mapping[str, object], ...]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -291,6 +292,12 @@ class MonetizationOperatorReport:
             "readiness_blocker_diagnostics_advisory_only": True,
             "readiness_blocker_diagnostics_not_for_runtime_policy": True,
             "readiness_blocker_diagnostics": dict(self.readiness_blocker_diagnostics),
+            "readiness_blocker_resolution_queue_version": 1,
+            "readiness_blocker_resolution_queue_advisory_only": True,
+            "readiness_blocker_resolution_queue_not_for_runtime_policy": True,
+            "readiness_blocker_resolution_queue": [
+                dict(row) for row in self.readiness_blocker_resolution_queue
+            ],
             "development_status_version": 1,
             "development_status_advisory_only": True,
             "development_status_not_for_runtime_policy": True,
@@ -531,6 +538,46 @@ def _build_readiness_blocker_diagnostics(cycles: Sequence[Mapping[str, Any]]) ->
     diagnostics.update(_readiness_summary_prefix("profitability", cycles))
     diagnostics.update(_readiness_summary_prefix("window_stability", cycles))
     return diagnostics
+
+
+def _build_readiness_blocker_resolution_queue(
+    readiness_blocker_diagnostics: Mapping[str, object],
+) -> tuple[dict[str, object], ...]:
+    profitability_counts = _string_counter(
+        readiness_blocker_diagnostics.get("profitability_live_readiness_blocker_family_counts")
+    )
+    window_stability_counts = _string_counter(
+        readiness_blocker_diagnostics.get("window_stability_live_readiness_blocker_family_counts")
+    )
+    blockers = sorted(set(profitability_counts) | set(window_stability_counts))
+    rows: list[dict[str, object]] = []
+    for blocker in blockers:
+        profitability_count = profitability_counts[blocker]
+        window_stability_count = window_stability_counts[blocker]
+        source_sections: list[str] = []
+        if profitability_count > 0:
+            source_sections.append("profitability")
+        if window_stability_count > 0:
+            source_sections.append("window_stability")
+        rows.append(
+            {
+                "blocker": blocker,
+                "source_sections": source_sections,
+                "profitability_blocked_family_count": profitability_count,
+                "window_stability_blocked_family_count": window_stability_count,
+                "total_blocked_family_count": profitability_count + window_stability_count,
+                "resolution_action": "investigate_artifact_readiness_blocker_source",
+                "canary_policy_effect": "blocks_canary_review_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(
+        sorted(
+            rows,
+            key=lambda row: (-_safe_int(row.get("total_blocked_family_count")), str(row.get("blocker", ""))),
+        )
+    )
 
 
 def _diagnostic_readiness_blockers(readiness_blocker_diagnostics: Mapping[str, object]) -> tuple[str, ...]:
@@ -2030,6 +2077,9 @@ def build_monetization_operator_report(
     )
     kill_segments = _horizon_segment_summaries_with_labels(horizon_drilldowns, {"deprioritize_or_kill"})
     readiness_blocker_diagnostics = _build_readiness_blocker_diagnostics(normalized_cycles)
+    readiness_blocker_resolution_queue = _build_readiness_blocker_resolution_queue(
+        readiness_blocker_diagnostics
+    )
     action_plan = _build_action_plan(
         candidate_live_canary_segments=candidate_live_canary_segments,
         positive_watch_segments=positive_watch_segments,
@@ -2096,6 +2146,7 @@ def build_monetization_operator_report(
         out_of_sample_stability=out_of_sample_stability,
         fill_capacity_diagnostics=fill_capacity_diagnostics,
         readiness_blocker_diagnostics=readiness_blocker_diagnostics,
+        readiness_blocker_resolution_queue=readiness_blocker_resolution_queue,
         development_status=development_status,
     )
 
@@ -2137,7 +2188,24 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         "- window-stability blockers: "
         f"{', '.join(payload['readiness_blocker_diagnostics']['window_stability_live_readiness_blockers']) or 'none'}",
         "",
-        "Development status:",
+        "Readiness blocker resolution queue:",
+    ]
+    if payload["readiness_blocker_resolution_queue"]:
+        for row in payload["readiness_blocker_resolution_queue"][:top_n]:
+            lines.append(
+                "- "
+                f"{row['blocker']}: "
+                f"total_families={row['total_blocked_family_count']}; "
+                f"sources={','.join(row['source_sections'])}; "
+                f"action={row['resolution_action']}; "
+                "advisory-only; not runtime policy"
+            )
+    else:
+        lines.append("- none")
+    lines.extend(
+        [
+            "",
+            "Development status:",
         f"- stage: {payload['development_status']['stage']}",
         f"- next_engineering_slice: {payload['development_status']['next_engineering_slice']}",
         f"- primary_focus_segments: {', '.join(payload['development_status']['primary_focus_segments']) or 'none'}",
@@ -2150,8 +2218,9 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         f"- kill_segments: {', '.join(row['segment_id'] for row in payload['kill_segments']) or 'none'}",
         f"- canary_blockers: {', '.join(payload['canary_blockers'])}",
         "",
-        "Top segments:",
-    ]
+            "Top segments:",
+        ]
+    )
     if not report.segments:
         lines.append("- none")
     for row in report.segments[:top_n]:
