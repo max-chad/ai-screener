@@ -2135,6 +2135,20 @@ def _build_development_status(
         primary_bottlenecks.append("live_canary_blocked_by_safety_gates")
     if readiness_blocker_families:
         primary_bottlenecks.append("readiness_blockers_prevent_live_canary")
+    canary_evidence_manifest_coverage_gap_count = len(
+        _int_list(canary_evidence_manifest_diagnostics.get("cycle_ids_without_canary_evidence_manifest"))
+    ) + len(
+        _int_list(
+            canary_evidence_manifest_diagnostics.get(
+                "manifest_cycle_ids_without_loaded_cycle_artifact"
+            )
+        )
+    )
+    has_canary_evidence_manifests = _safe_int(
+        canary_evidence_manifest_diagnostics.get("manifest_count")
+    ) > 0
+    if has_canary_evidence_manifests and canary_evidence_manifest_coverage_gap_count:
+        primary_bottlenecks.append("canary_evidence_manifest_coverage_gap")
 
     operator_todos = [
         "deepen_probability_and_ev_evidence_for_primary_focus_segments",
@@ -2142,6 +2156,8 @@ def _build_development_status(
     ]
     if readiness_blocker_families:
         operator_todos.append("resolve_readiness_blockers_before_canary_review")
+    if has_canary_evidence_manifests and canary_evidence_manifest_coverage_gap_count:
+        operator_todos.append("reconcile_canary_evidence_manifest_coverage")
     if kill_segments:
         operator_todos.append("deprioritized_segments_suppressed_from_focus_collection")
     if short_horizon:
@@ -2158,6 +2174,8 @@ def _build_development_status(
         next_slice = "continue_observe_only_evidence_collection"
     if readiness_blocker_families:
         next_slice = "resolve_readiness_blockers_before_canary_review"
+    if has_canary_evidence_manifests and canary_evidence_manifest_coverage_gap_count:
+        next_slice = "reconcile_canary_evidence_manifest_coverage"
 
     return {
         "stage": stage,
@@ -2191,16 +2209,7 @@ def _build_development_status(
         "canary_evidence_manifest_count": _safe_int(
             canary_evidence_manifest_diagnostics.get("manifest_count")
         ),
-        "canary_evidence_manifest_coverage_gap_count": len(
-            _int_list(canary_evidence_manifest_diagnostics.get("cycle_ids_without_canary_evidence_manifest"))
-        )
-        + len(
-            _int_list(
-                canary_evidence_manifest_diagnostics.get(
-                    "manifest_cycle_ids_without_loaded_cycle_artifact"
-                )
-            )
-        ),
+        "canary_evidence_manifest_coverage_gap_count": canary_evidence_manifest_coverage_gap_count,
         "latest_canary_evidence_cycle_id": canary_evidence_manifest_diagnostics.get(
             "latest_manifest_cycle_id"
         ),

@@ -633,7 +633,11 @@ def test_monetization_report_flags_canary_evidence_manifest_cycle_coverage_gaps(
     assert diagnostics["manifest_cycle_ids_without_loaded_cycle_artifact"] == [52]
     assert diagnostics["latest_manifest_matches_latest_cycle"] is False
     assert diagnostics["latest_loaded_cycle_id"] == 51
-    assert report.to_dict()["development_status"]["canary_evidence_manifest_coverage_gap_count"] == 2
+    development_status = report.to_dict()["development_status"]
+    assert development_status["canary_evidence_manifest_coverage_gap_count"] == 2
+    assert "canary_evidence_manifest_coverage_gap" in development_status["primary_bottlenecks"]
+    assert "reconcile_canary_evidence_manifest_coverage" in development_status["operator_todos"]
+    assert development_status["next_engineering_slice"] == "reconcile_canary_evidence_manifest_coverage"
 
     markdown = render_monetization_operator_report_markdown(report)
     assert "- cycles_missing_manifest: 51" in markdown
