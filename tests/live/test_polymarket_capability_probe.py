@@ -379,8 +379,9 @@ def test_probe_reports_current_repo_target_ready_after_legacy_runtime_retirement
     assert report.readiness.runtime_reconnect_reconciliation_present is True
     assert report.readiness.lifecycle_substrate_ready is True
     assert report.readiness.runtime_active_notional_cap_present is True
-    assert report.readiness.operationally_ready is True
-    assert report.readiness.blockers == ()
+    assert report.readiness.target_adapter_runtime_enabled is False
+    assert report.readiness.operationally_ready is False
+    assert report.readiness.blockers == ("target_adapter_runtime_disabled",)
 
 
 
