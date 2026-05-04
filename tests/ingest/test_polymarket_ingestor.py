@@ -132,6 +132,57 @@ def test_normal_ingest_reports_full_collection_endpoint_counts() -> None:
     assert any(url.startswith("https://clob.polymarket.com/spread") for url in calls)
 
 
+def test_full_ingest_drops_ambiguous_duplicate_token_mapping_before_clob_quotes() -> None:
+    calls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        calls.append(url)
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-duplicate-token",
+                    "conditionId": "c-duplicate-token",
+                    "outcomes": '["Yes", "No"]',
+                    "clobTokenIds": '["tok-dup", "tok-dup"]',
+                    "volume": "20",
+                },
+                {
+                    "id": "m-good",
+                    "conditionId": "c-good",
+                    "outcomes": '["Yes", "No"]',
+                    "clobTokenIds": '["tok-yes", "tok-no"]',
+                    "volume": "10",
+                },
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-good"):
+            return {"condition_id": "c-good", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-duplicate-token"):
+            raise AssertionError("duplicate token market should not reach CLOB market-info probing")
+        if url.startswith("https://clob.polymarket.com/book"):
+            if "tok-dup" in url:
+                raise AssertionError("duplicate token market should not reach CLOB book probing")
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}]}
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            return {"mid": "0.42"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            return {"price": "0.44"}
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.04"}
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-good"]
+    assert report.discovery_drop_reason_counts == {"duplicate_clob_token_ids": 1}
+    assert all("tok-dup" not in url for url in calls)
+
+
 def test_full_ingest_reports_degraded_quote_failures_without_zero_default_tokens() -> None:
     def requester(url: str, _timeout: float):
         if url.startswith("https://gamma-api.polymarket.com/markets"):

@@ -96,14 +96,29 @@ def _market_key(market: dict[str, Any]) -> str:
     return str(market.get("id") or market.get("slug") or "").strip()
 
 
-def _usable_token_ids(market: dict[str, Any]) -> list[str]:
+def _raw_token_ids(market: dict[str, Any]) -> list[str]:
     raw_tokens = market.get("clob_token_ids", [])
     tokens: list[str] = []
     for raw in raw_tokens if isinstance(raw_tokens, list) else []:
         token_id = str(raw).strip()
-        if token_id and token_id not in tokens:
+        if token_id:
             tokens.append(token_id)
     return tokens
+
+
+def _usable_token_ids(market: dict[str, Any]) -> list[str]:
+    tokens: list[str] = []
+    for token_id in _raw_token_ids(market):
+        if token_id not in tokens:
+            tokens.append(token_id)
+    return tokens
+
+
+def _market_token_mapping_block_reason(market: dict[str, Any]) -> str | None:
+    tokens = _raw_token_ids(market)
+    if len(set(tokens)) != len(tokens):
+        return "duplicate_clob_token_ids"
+    return None
 
 
 def _usable_target(limit: int) -> int:
@@ -819,6 +834,10 @@ class PolymarketIngestor:
             else:
                 event_count += 1
 
+            token_mapping_block_reason = _market_token_mapping_block_reason(market)
+            if token_mapping_block_reason is not None:
+                drop_reason_counts[token_mapping_block_reason] += 1
+                return True
             if not _usable_token_ids(market):
                 drop_reason_counts["no_clob_token_ids"] += 1
                 return True
@@ -1010,6 +1029,10 @@ class PolymarketIngestor:
 
         prefiltered: list[dict[str, Any]] = []
         for market in sorted(discovered.values(), key=_cheap_probe_rank_key):
+            token_mapping_block_reason = _market_token_mapping_block_reason(market)
+            if token_mapping_block_reason is not None:
+                drop_reason_counts[token_mapping_block_reason] += 1
+                continue
             if not _usable_token_ids(market):
                 drop_reason_counts["no_clob_token_ids"] += 1
                 continue
