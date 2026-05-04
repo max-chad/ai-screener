@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 
@@ -10,3 +13,112 @@ def test_live_canary_smoke_requires_target_runtime_gate_telemetry() -> None:
     script = (REPO_ROOT / "deploy/scripts/live-canary-smoke.sh").read_text(encoding="utf-8")
 
     assert "'target_adapter_runtime_enabled'" in script
+
+
+def _smoke_env(
+    tmp_path: Path,
+    *,
+    include_artifact_target_runtime: bool = True,
+    artifact_target_runtime_enabled: bool = True,
+) -> dict[str, str]:
+    return {
+        **os.environ,
+        "AI_SCREENER_PYTHON_BIN": str(_write_fake_python(tmp_path)),
+        "AI_SCREENER_EXECUTION_MODE": "live_canary",
+        "AI_SCREENER_EXECUTOR_DRY_RUN": "true",
+        "AI_SCREENER_LIVE_ENABLED": "true",
+        "AI_SCREENER_KILL_SWITCH": "false",
+        "AI_SCREENER_ALLOWED_MARKETS": "test-market",
+        "AI_SCREENER_SKIP_NETWORK_CHECK": "true",
+        "AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME": "true",
+        "AI_SCREENER_MAX_ORDER_NOTIONAL": "1",
+        "AI_SCREENER_EXECUTOR_MAX_LIVE_SUBMITS_PER_CYCLE": "1",
+        "AI_SCREENER_EXECUTOR_MAX_LIVE_NOTIONAL_PER_CYCLE": "2",
+        "AI_SCREENER_STORAGE_DIR": str(tmp_path / "storage"),
+        "AI_SCREENER_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+        "AI_SCREENER_CYCLE_ID": "12345",
+        "AI_SCREENER_FAKE_ARTIFACT_INCLUDE_TARGET_RUNTIME": (
+            "true" if include_artifact_target_runtime else "false"
+        ),
+        "AI_SCREENER_FAKE_ARTIFACT_TARGET_RUNTIME_ENABLED": (
+            "true" if artifact_target_runtime_enabled else "false"
+        ),
+    }
+
+
+def _write_fake_python(tmp_path: Path) -> Path:
+    fake_python = tmp_path / "fake-python"
+    real_python = sys.executable
+    fake_python.write_text(
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${{1:-}}" == "-m" && "${{2:-}}" == "src.run_cycle" ]]; then
+  artifact_dir="${{AI_SCREENER_ARTIFACTS_DIR:?}}"
+  cycle_id="${{AI_SCREENER_CYCLE_ID:?}}"
+  mkdir -p "$artifact_dir"
+  artifact_path="$artifact_dir/cycle-$cycle_id.json"
+  output_payload='{{"execution_mode":"live_canary","executor_dry_run":true,"target_adapter_runtime_enabled":true,"executor_max_live_submits_per_cycle":1,"executor_max_live_notional_per_cycle":2,"live_submit_attempts_in_cycle":0,"live_submit_notional_attempted":0,"executions_submitted":0,"executions_dry_run":0,"executions_blocked":0,"executions_side_blocked":0,"executions_cycle_cap_blocked":0,"live_allowed":0,"live_blocked":0,"promoted_live_allow_rate":0,"allowlist_block_market_counts":{{}},"allowlist_block_top_markets":[]}}'
+  if [[ "${{AI_SCREENER_FAKE_ARTIFACT_INCLUDE_TARGET_RUNTIME:-true}}" == "true" ]]; then
+    if [[ "${{AI_SCREENER_FAKE_ARTIFACT_TARGET_RUNTIME_ENABLED:-true}}" == "true" ]]; then
+      target_line=', "target_adapter_runtime_enabled": true'
+    else
+      target_line=', "target_adapter_runtime_enabled": false'
+    fi
+  else
+    target_line=''
+  fi
+
+  printf '%s\n' "$output_payload"
+  printf '{{"execution_mode":"live_canary","executor_dry_run":true%s,"executor_max_live_submits_per_cycle":1,"executor_max_live_notional_per_cycle":2,"live_submit_attempts_in_cycle":0,"live_submit_notional_attempted":0,"executions_submitted":0,"executions_dry_run":0,"executions_blocked":0,"executions_side_blocked":0,"executions_cycle_cap_blocked":0,"live_allowed":0,"live_blocked":0,"promoted_live_allow_rate":0,"allowlist_block_market_counts":{{}},"allowlist_block_top_markets":[]}}\n' "$target_line" > "$artifact_path"
+  exit 0
+fi
+exec {real_python!r} "$@"
+""",
+        encoding="utf-8",
+    )
+    fake_python.chmod(0o755)
+    return fake_python
+
+
+def test_live_canary_smoke_validates_target_runtime_gate_in_cycle_artifact(tmp_path: Path) -> None:
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "[smoke] smoke passed" in result.stdout
+
+
+def test_live_canary_smoke_fails_when_cycle_artifact_omits_target_runtime_gate(tmp_path: Path) -> None:
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path, include_artifact_target_runtime=False),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "[smoke] missing keys in artifact" in result.stderr + result.stdout
+    assert "target_adapter_runtime_enabled" in result.stderr + result.stdout
+
+
+def test_live_canary_smoke_fails_when_cycle_artifact_mismatches_target_runtime_gate(tmp_path: Path) -> None:
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path, artifact_target_runtime_enabled=False),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "[smoke] artifact key mismatch" in result.stderr + result.stdout
+    assert "target_adapter_runtime_enabled" in result.stderr + result.stdout

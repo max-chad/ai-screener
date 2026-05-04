@@ -87,6 +87,17 @@ if payload['execution_mode'] != 'live_canary':
 if not artifact_path.exists():
     raise SystemExit(f"[smoke] artifact not found: {artifact_path}")
 
+artifact_payload = json.loads(artifact_path.read_text(encoding='utf-8'))
+artifact_missing = [k for k in required if k not in artifact_payload]
+if artifact_missing:
+    raise SystemExit(f"[smoke] missing keys in artifact: {artifact_missing}")
+
+for key in ('target_adapter_runtime_enabled',):
+    if artifact_payload[key] != payload[key]:
+        raise SystemExit(
+            f"[smoke] artifact key mismatch: {key} output={payload[key]!r} artifact={artifact_payload[key]!r}"
+        )
+
 print(f"[smoke] artifact path: {artifact_path}")
 print("[smoke] smoke passed")
 PY
