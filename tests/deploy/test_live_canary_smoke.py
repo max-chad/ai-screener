@@ -22,6 +22,7 @@ def _smoke_env(
     include_artifact_target_runtime: bool = True,
     artifact_target_runtime_enabled: bool = True,
     required_preflight_artifact: Path | None = None,
+    canary_evidence_manifest: Path | None = None,
 ) -> dict[str, str]:
     env = {
         **os.environ,
@@ -48,6 +49,8 @@ def _smoke_env(
     }
     if required_preflight_artifact is not None:
         env["AI_SCREENER_REQUIRED_PREFLIGHT_ARTIFACT"] = str(required_preflight_artifact)
+    if canary_evidence_manifest is not None:
+        env["AI_SCREENER_CANARY_EVIDENCE_MANIFEST"] = str(canary_evidence_manifest)
     return env
 
 
@@ -230,6 +233,50 @@ def test_live_canary_smoke_generates_and_requires_same_run_preflight_artifact_by
     assert expected_preflight_artifact.exists()
     assert f"[preflight] capability probe artifact: {expected_preflight_artifact}" in result.stdout
     assert f"[smoke] preflight artifact: {expected_preflight_artifact}" in result.stdout
+
+
+def test_live_canary_smoke_writes_validated_evidence_manifest(tmp_path: Path) -> None:
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    manifest_path = tmp_path / "artifacts" / "canary-evidence-12345.json"
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert manifest_path.exists()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == 1
+    assert manifest["advisory_only"] is True
+    assert manifest["not_for_runtime_policy"] is True
+    assert manifest["cycle_id"] == 12345
+    assert manifest["preflight_artifact_path"].endswith("preflight-12345.json")
+    assert manifest["cycle_artifact_path"].endswith("cycle-12345.json")
+    assert manifest["preflight_operationally_ready"] is True
+    assert manifest["target_adapter_runtime_enabled"] is True
+    assert manifest["cycle_artifact_validated"] is True
+    assert manifest["preflight_artifact_validated"] is True
+    assert f"[smoke] evidence manifest: {manifest_path}" in result.stdout
+
+
+def test_live_canary_smoke_writes_evidence_manifest_to_operator_path(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "operator-reviewed" / "canary-evidence.json"
+
+    result = subprocess.run(
+        ["bash", "deploy/scripts/live-canary-smoke.sh"],
+        cwd=REPO_ROOT,
+        env=_smoke_env(tmp_path, canary_evidence_manifest=manifest_path),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert manifest_path.exists()
+    assert f"[smoke] evidence manifest: {manifest_path}" in result.stdout
 
 
 def test_live_canary_smoke_fails_when_required_preflight_artifact_omits_schema_version(

@@ -149,6 +149,26 @@ if preflight_artifact_raw:
         )
     print(f"[smoke] preflight artifact: {preflight_artifact_path}")
 
+manifest_raw = os.getenv('AI_SCREENER_CANARY_EVIDENCE_MANIFEST', '').strip()
+manifest_path = Path(manifest_raw) if manifest_raw else artifacts_dir / f"canary-evidence-{cycle_id}.json"
+manifest_path.parent.mkdir(parents=True, exist_ok=True)
+manifest_payload = {
+    'schema_version': 1,
+    'advisory_only': True,
+    'not_for_runtime_policy': True,
+    'cycle_id': cycle_id,
+    'execution_mode': payload['execution_mode'],
+    'executor_dry_run': bool(payload['executor_dry_run']),
+    'target_adapter_runtime_enabled': bool(payload['target_adapter_runtime_enabled']),
+    'preflight_operationally_ready': bool(preflight_payload['operationally_ready']),
+    'preflight_blockers': list(preflight_payload['blockers']),
+    'preflight_artifact_path': str(preflight_artifact_path),
+    'cycle_artifact_path': str(artifact_path),
+    'cycle_artifact_validated': True,
+    'preflight_artifact_validated': True,
+}
+manifest_path.write_text(json.dumps(manifest_payload, sort_keys=True) + '\n', encoding='utf-8')
+print(f"[smoke] evidence manifest: {manifest_path}")
 print(f"[smoke] artifact path: {artifact_path}")
 print("[smoke] smoke passed")
 PY
