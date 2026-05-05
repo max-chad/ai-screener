@@ -2242,6 +2242,11 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_artifact_loaded_row_count": 0,
         "execution_replay_oos_artifact_skipped_row_count": 0,
         "execution_replay_oos_top_family_rollups": [],
+        "execution_replay_oos_paper_evidence_gate_counts": {},
+        "execution_replay_oos_paper_candidate_watch_family_count": 0,
+        "execution_replay_oos_paper_evidence_gate_thresholds": {},
+        "execution_replay_oos_paper_evidence_gate_advisory_only": True,
+        "execution_replay_oos_paper_evidence_gate_not_for_runtime_policy": True,
         "execution_replay_oos_advisory_only": True,
         "execution_replay_oos_not_for_runtime_policy": True,
     }
@@ -2278,6 +2283,10 @@ def _build_execution_replay_oos_summary(
                     "train_mean_fill_ratio": raw_row.get("train_mean_fill_ratio"),
                     "holdout_mean_fill_ratio": raw_row.get("holdout_mean_fill_ratio"),
                     "execution_quality_delta": raw_row.get("execution_quality_delta"),
+                    "paper_evidence_label": str(raw_row.get("paper_evidence_label", "")),
+                    "paper_evidence_blockers": list(_string_list(raw_row.get("paper_evidence_blockers"))),
+                    "paper_evidence_advisory_only": raw_row.get("paper_evidence_advisory_only") is True,
+                    "paper_evidence_not_for_runtime_policy": raw_row.get("paper_evidence_not_for_runtime_policy") is True,
                 }
             )
 
@@ -2303,6 +2312,23 @@ def _build_execution_replay_oos_summary(
             payload.get("shadow_execution_replay_artifact_skipped_row_count")
         ),
         "execution_replay_oos_top_family_rollups": tuple(compact_families),
+        "execution_replay_oos_paper_evidence_gate_counts": dict(
+            payload.get("paper_evidence_gate_counts", {})
+        ),
+        "execution_replay_oos_paper_candidate_watch_family_count": _safe_int(
+            payload.get("paper_candidate_watch_family_count")
+        ),
+        "execution_replay_oos_paper_evidence_gate_thresholds": dict(
+            payload.get("paper_evidence_gate_thresholds", {})
+        ),
+        "execution_replay_oos_paper_evidence_gate_advisory_only": payload.get(
+            "paper_evidence_gate_advisory_only"
+        )
+        is True,
+        "execution_replay_oos_paper_evidence_gate_not_for_runtime_policy": payload.get(
+            "paper_evidence_gate_not_for_runtime_policy"
+        )
+        is True,
         "execution_replay_oos_advisory_only": True,
         "execution_replay_oos_not_for_runtime_policy": True,
     }

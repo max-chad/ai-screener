@@ -168,6 +168,107 @@ def test_rollup_skips_invalid_rows_and_tracks_row_counters(tmp_path: Path) -> No
     assert payload["family_rollups"][0]["execution_quality_label"] == "insufficient_window_evidence"
 
 
+def test_rollup_adds_advisory_paper_evidence_gate_for_stable_families(tmp_path: Path) -> None:
+    for cycle_id, fill_ratio in ((60, 0.95), (61, 0.96), (62, 0.97), (63, 0.98)):
+        _write(
+            tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json",
+            _artifact(
+                cycle_id,
+                [
+                    _replay_row(
+                        cycle_id=cycle_id,
+                        family="fam-ready",
+                        fill_ratio=fill_ratio,
+                        requested_notional=10.0,
+                        fee_bps=4.0,
+                        spread_slippage_bps=8.0,
+                        capacity_notional=150.0,
+                    )
+                ],
+            ),
+        )
+
+    rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
+    payload = rollup.to_dict()
+
+    [family] = payload["family_rollups"]
+    assert family["execution_quality_label"] == "stable_positive"
+    assert family["paper_evidence_label"] == "paper_candidate_watch"
+    assert family["paper_evidence_blockers"] == []
+    assert family["paper_evidence_advisory_only"] is True
+    assert family["paper_evidence_not_for_runtime_policy"] is True
+    assert family["paper_evidence_thresholds"]["min_cycle_count"] == 4
+    assert payload["paper_evidence_gate_counts"] == {"paper_candidate_watch": 1}
+    assert payload["paper_candidate_watch_family_count"] == 1
+    assert payload["paper_evidence_gate_advisory_only"] is True
+    assert payload["paper_evidence_gate_not_for_runtime_policy"] is True
+
+
+def test_rollup_paper_evidence_gate_fails_closed_on_sparse_and_degraded_families(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "shadow-execution-replay-cycle-70.json",
+        _artifact(
+            70,
+            [
+                _replay_row(
+                    cycle_id=70,
+                    family="fam-risky",
+                    fill_ratio=1.0,
+                    markout_eligible=False,
+                    spread_slippage_bps=75.0,
+                    capacity_notional=0.0,
+                )
+            ],
+        ),
+    )
+    _write(
+        tmp_path / "shadow-execution-replay-cycle-71.json",
+        _artifact(
+            71,
+            [
+                _replay_row(
+                    cycle_id=71,
+                    family="fam-risky",
+                    fill_ratio=0.2,
+                    markout_eligible=False,
+                    spread_slippage_bps=75.0,
+                    capacity_notional=0.0,
+                )
+            ],
+        ),
+    )
+
+    rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
+    [family] = rollup.to_dict()["family_rollups"]
+
+    assert family["paper_evidence_label"] == "blocked_or_insufficient"
+    assert family["paper_evidence_blockers"] == [
+        "min_cycle_count",
+        "min_holdout_row_count",
+        "execution_quality_not_stable_positive",
+        "mean_fill_ratio_below_floor",
+        "markout_eligible_rate_below_floor",
+        "capacity_p10_below_floor",
+        "spread_slippage_above_ceiling",
+    ]
+
+
+def test_rollup_paper_evidence_gate_blocks_all_families_when_rows_were_skipped(tmp_path: Path) -> None:
+    base = _artifact(80, [_replay_row(cycle_id=80, family="fam-a", fill_ratio=1.0)])
+    bad_row = dict(base["rows"][0])
+    bad_row["fill_ratio"] = "not-a-number"
+    base["rows"] = [*base["rows"], bad_row]
+    base["row_count"] = 2
+    _write(tmp_path / "shadow-execution-replay-cycle-80.json", base)
+
+    rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
+    [family] = rollup.to_dict()["family_rollups"]
+
+    assert family["paper_evidence_label"] == "blocked_or_insufficient"
+    assert "artifact_skipped_rows_present" in family["paper_evidence_blockers"]
+    assert rollup.to_dict()["paper_evidence_gate_counts"] == {"blocked_or_insufficient": 1}
+
+
 def test_rollup_cli_is_deterministic_and_read_only(tmp_path: Path) -> None:
     _write(
         tmp_path / "shadow-execution-replay-cycle-50.json",

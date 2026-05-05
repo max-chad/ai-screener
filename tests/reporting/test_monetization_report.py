@@ -220,6 +220,10 @@ def test_monetization_report_adds_execution_replay_oos_empty_summary_when_missin
     assert payload["execution_replay_oos_evidence_complete"] is False
     assert payload["execution_replay_oos_advisory_only"] is True
     assert payload["execution_replay_oos_not_for_runtime_policy"] is True
+    assert payload["execution_replay_oos_paper_evidence_gate_counts"] == {}
+    assert payload["execution_replay_oos_paper_candidate_watch_family_count"] == 0
+    assert payload["execution_replay_oos_paper_evidence_gate_advisory_only"] is True
+    assert payload["execution_replay_oos_paper_evidence_gate_not_for_runtime_policy"] is True
 
 
 def test_monetization_report_markdown_is_operator_readable() -> None:
@@ -780,9 +784,16 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_artifact_skipped_row_count"] == 0
     assert payload["execution_replay_oos_evidence_complete"] is True
     assert payload["execution_replay_oos_family_label_counts"] == {"stable_positive": 1}
+    assert payload["execution_replay_oos_paper_evidence_gate_counts"] == {"blocked_or_insufficient": 1}
+    assert payload["execution_replay_oos_paper_candidate_watch_family_count"] == 0
     assert len(payload["execution_replay_oos_top_family_rollups"]) == 1
     assert payload["execution_replay_oos_top_family_rollups"][0]["family"] == "family:cli"
     assert payload["execution_replay_oos_top_family_rollups"][0]["execution_quality_label"] == "stable_positive"
+    assert payload["execution_replay_oos_top_family_rollups"][0]["paper_evidence_label"] == "blocked_or_insufficient"
+    assert payload["execution_replay_oos_top_family_rollups"][0]["paper_evidence_blockers"] == [
+        "min_cycle_count",
+        "min_holdout_row_count",
+    ]
 
 
 def test_monetization_report_marks_target_runtime_gate_missing_for_legacy_artifacts() -> None:

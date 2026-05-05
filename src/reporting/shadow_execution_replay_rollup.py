@@ -27,6 +27,18 @@ _EXECUTION_QUALITY_LABEL_PRIORITY = {
     "negative_or_decaying": 2,
     "insufficient_window_evidence": 3,
 }
+_PAPER_EVIDENCE_THRESHOLDS = {
+    "min_cycle_count": 4,
+    "min_holdout_row_count": 2,
+    "min_mean_fill_ratio": 0.90,
+    "min_markout_eligible_rate": 0.80,
+    "min_capacity_p10": 1e-9,
+    "max_spread_slippage_bps": 50.0,
+}
+_PAPER_EVIDENCE_LABEL_PRIORITY = {
+    "paper_candidate_watch": 0,
+    "blocked_or_insufficient": 1,
+}
 
 
 def _round6(value: float) -> float:
@@ -115,6 +127,38 @@ def _split_cycle_ids(cycle_ids: Sequence[int]) -> tuple[tuple[int, ...], tuple[i
     return sorted_cycle_ids[:split], sorted_cycle_ids[split:]
 
 
+def _paper_evidence_gate(
+    *,
+    cycle_count: int,
+    holdout_row_count: int,
+    execution_quality_label: str,
+    mean_fill_ratio: float,
+    markout_eligible_rate: float,
+    capacity_p10: float,
+    mean_spread_slippage_bps: float,
+    skipped_row_count: int,
+) -> tuple[str, tuple[str, ...]]:
+    blockers: list[str] = []
+    if cycle_count < int(_PAPER_EVIDENCE_THRESHOLDS["min_cycle_count"]):
+        blockers.append("min_cycle_count")
+    if holdout_row_count < int(_PAPER_EVIDENCE_THRESHOLDS["min_holdout_row_count"]):
+        blockers.append("min_holdout_row_count")
+    if execution_quality_label != "stable_positive":
+        blockers.append("execution_quality_not_stable_positive")
+    if mean_fill_ratio + 1e-12 < float(_PAPER_EVIDENCE_THRESHOLDS["min_mean_fill_ratio"]):
+        blockers.append("mean_fill_ratio_below_floor")
+    if markout_eligible_rate + 1e-12 < float(_PAPER_EVIDENCE_THRESHOLDS["min_markout_eligible_rate"]):
+        blockers.append("markout_eligible_rate_below_floor")
+    if capacity_p10 + 1e-12 < float(_PAPER_EVIDENCE_THRESHOLDS["min_capacity_p10"]):
+        blockers.append("capacity_p10_below_floor")
+    if mean_spread_slippage_bps > float(_PAPER_EVIDENCE_THRESHOLDS["max_spread_slippage_bps"]) + 1e-12:
+        blockers.append("spread_slippage_above_ceiling")
+    if skipped_row_count > 0:
+        blockers.append("artifact_skipped_rows_present")
+    label = "paper_candidate_watch" if not blockers else "blocked_or_insufficient"
+    return label, tuple(blockers)
+
+
 @dataclass(frozen=True, slots=True)
 class ShadowExecutionReplayFamilyRollup:
     family: str
@@ -137,6 +181,8 @@ class ShadowExecutionReplayFamilyRollup:
     holdout_mean_fill_ratio: float
     execution_quality_label: str
     execution_quality_delta: float
+    paper_evidence_label: str
+    paper_evidence_blockers: tuple[str, ...]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -161,6 +207,11 @@ class ShadowExecutionReplayFamilyRollup:
             "holdout_mean_fill_ratio": self.holdout_mean_fill_ratio,
             "execution_quality_delta": self.execution_quality_delta,
             "execution_quality_label": self.execution_quality_label,
+            "paper_evidence_label": self.paper_evidence_label,
+            "paper_evidence_blockers": list(self.paper_evidence_blockers),
+            "paper_evidence_thresholds": dict(_PAPER_EVIDENCE_THRESHOLDS),
+            "paper_evidence_advisory_only": True,
+            "paper_evidence_not_for_runtime_policy": True,
             "advisory_only": True,
             "not_for_runtime_policy": True,
         }
@@ -177,6 +228,8 @@ class ShadowExecutionReplayRollup:
     label_counts: Mapping[str, int]
     insufficient_family_count: int
     evidence_complete: bool
+    paper_evidence_gate_counts: Mapping[str, int]
+    paper_candidate_watch_family_count: int
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -195,6 +248,11 @@ class ShadowExecutionReplayRollup:
             "insufficient_family_count": self.insufficient_family_count,
             "family_rollups": [dict(row) for row in self.family_rollups],
             "evidence_complete": self.evidence_complete,
+            "paper_evidence_gate_counts": dict(self.paper_evidence_gate_counts),
+            "paper_candidate_watch_family_count": self.paper_candidate_watch_family_count,
+            "paper_evidence_gate_thresholds": dict(_PAPER_EVIDENCE_THRESHOLDS),
+            "paper_evidence_gate_advisory_only": True,
+            "paper_evidence_gate_not_for_runtime_policy": True,
         }
 
 
@@ -227,8 +285,10 @@ def build_shadow_execution_replay_rollup(
             family_row_map.setdefault(family, []).append((artifact.cycle_id, row))
 
     label_counter: Counter[str] = Counter()
+    paper_gate_counter: Counter[str] = Counter()
     family_rollups: list[dict[str, object]] = []
     insufficient_family_count = 0
+    paper_candidate_watch_family_count = 0
 
     for family, family_rows in sorted(family_row_map.items(), key=lambda item: item[0]):
         sorted_rows = tuple(
@@ -250,6 +310,7 @@ def build_shadow_execution_replay_rollup(
         train_mean_fill_ratio = _mean([_safe_float(row.get("fill_ratio")) for row in train_rows])
         holdout_mean_fill_ratio = _mean([_safe_float(row.get("fill_ratio")) for row in holdout_rows])
         markout_eligible_count = sum(1 for row in sorted_rows if bool(row.get("markout_eligible")))
+        markout_eligible_rate = _round6(markout_eligible_count / len(sorted_rows)) if sorted_rows else 0.0
         mean_fee_bps = _mean([_safe_float(row.get("fee_bps")) for row in sorted_rows])
         mean_spread_slippage_bps = _mean([_safe_float(row.get("spread_slippage_bps")) for row in sorted_rows])
         capacity_p10 = _percentile_ceil(
@@ -262,9 +323,22 @@ def build_shadow_execution_replay_rollup(
             len(holdout_rows),
         )
         execution_quality_delta = _round6(holdout_mean_fill_ratio - train_mean_fill_ratio)
+        paper_evidence_label, paper_evidence_blockers = _paper_evidence_gate(
+            cycle_count=len(all_cycle_ids),
+            holdout_row_count=len(holdout_rows),
+            execution_quality_label=execution_quality_label,
+            mean_fill_ratio=mean_fill_ratio,
+            markout_eligible_rate=markout_eligible_rate,
+            capacity_p10=capacity_p10,
+            mean_spread_slippage_bps=mean_spread_slippage_bps,
+            skipped_row_count=summary_artifact_skipped_row_count,
+        )
         if execution_quality_label == "insufficient_window_evidence":
             insufficient_family_count += 1
+        if paper_evidence_label == "paper_candidate_watch":
+            paper_candidate_watch_family_count += 1
         label_counter[execution_quality_label] += 1
+        paper_gate_counter[paper_evidence_label] += 1
 
         family_rollups.append(
             ShadowExecutionReplayFamilyRollup(
@@ -276,7 +350,7 @@ def build_shadow_execution_replay_rollup(
                 unfilled_notional=unfilled_notional,
                 fee_notional=fee_notional,
                 mean_fill_ratio=mean_fill_ratio,
-                markout_eligible_rate=(_round6(markout_eligible_count / len(sorted_rows)) if sorted_rows else 0.0),
+                markout_eligible_rate=markout_eligible_rate,
                 mean_fee_bps=mean_fee_bps,
                 mean_spread_slippage_bps=mean_spread_slippage_bps,
                 capacity_p10=capacity_p10,
@@ -288,6 +362,8 @@ def build_shadow_execution_replay_rollup(
                 holdout_mean_fill_ratio=holdout_mean_fill_ratio,
                 execution_quality_label=execution_quality_label,
                 execution_quality_delta=execution_quality_delta,
+                paper_evidence_label=paper_evidence_label,
+                paper_evidence_blockers=paper_evidence_blockers,
             ).to_dict()
         )
 
@@ -295,6 +371,7 @@ def build_shadow_execution_replay_rollup(
         sorted(
             family_rollups,
             key=lambda row: (
+                _PAPER_EVIDENCE_LABEL_PRIORITY.get(str(row.get("paper_evidence_label", "")), 99),
                 _EXECUTION_QUALITY_LABEL_PRIORITY.get(str(row.get("execution_quality_label", "")), 99),
                 -int(row.get("row_count", 0)),
                 str(row.get("family", "")),
@@ -314,6 +391,8 @@ def build_shadow_execution_replay_rollup(
         label_counts=dict(sorted((str(label), count) for label, count in label_counter.items())),
         insufficient_family_count=insufficient_family_count,
         evidence_complete=evidence_complete,
+        paper_evidence_gate_counts=dict(sorted((str(label), count) for label, count in paper_gate_counter.items())),
+        paper_candidate_watch_family_count=paper_candidate_watch_family_count,
     )
 
 
@@ -340,6 +419,7 @@ def format_shadow_execution_replay_rollup_markdown(rollup: ShadowExecutionReplay
         f"- artifact_loaded_rows: `{payload['shadow_execution_replay_artifact_loaded_row_count']}`",
         f"- artifact_skipped_rows: `{payload['shadow_execution_replay_artifact_skipped_row_count']}`",
         f"- family_count: `{payload['family_count']}`",
+        f"- paper_candidate_watch_family_count: `{payload['paper_candidate_watch_family_count']}`",
         "",
         "## Family rollups",
     ]
@@ -349,6 +429,8 @@ def format_shadow_execution_replay_rollup_markdown(rollup: ShadowExecutionReplay
             "- "
             f"{family_row['family']}"
             f" label={family_row['execution_quality_label']}"
+            f" paper_evidence={family_row['paper_evidence_label']}"
+            f" blockers={','.join(family_row['paper_evidence_blockers']) or 'none'}"
             f" rows={family_row['row_count']}"
             f" fill={family_row['mean_fill_ratio']}"
             f" train_mean={family_row['train_mean_fill_ratio']}"
