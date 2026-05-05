@@ -74,7 +74,11 @@ _COUNT_MAP_FIELDS = (
     "shadow_counterfactual_recovered_family_counts",
     "shadow_counterfactual_still_blocked_reason_counts",
 )
-_OPTIONAL_COUNT_MAP_FIELDS = ("ev_counterfactual_family_counts",)
+_OPTIONAL_COUNT_MAP_FIELDS = (
+    "ev_counterfactual_family_counts",
+    "endpoint_error_counts",
+    "schema_miss_counts",
+)
 _ALL_NUMERIC_TOTAL_FIELDS = (*_NUMERIC_TOTAL_FIELDS, *_OPTIONAL_NUMERIC_TOTAL_FIELDS)
 _ALL_COUNT_MAP_FIELDS = (*_COUNT_MAP_FIELDS, *_OPTIONAL_COUNT_MAP_FIELDS)
 
@@ -161,6 +165,8 @@ class CycleArtifactRollup:
     shadow_counterfactual_recovered_family_counts: Mapping[str, int]
     shadow_counterfactual_still_blocked_reason_counts: Mapping[str, int]
     ev_counterfactual_family_counts: Mapping[str, int]
+    endpoint_error_counts: Mapping[str, int]
+    schema_miss_counts: Mapping[str, int]
     degradation_trigger_counts: Mapping[str, int]
     quiet_cycle_driver_counts: Mapping[str, int]
     candidate_degradation_drilldown: Mapping[str, object]
@@ -218,6 +224,8 @@ class CycleArtifactRollup:
                 self.shadow_counterfactual_still_blocked_reason_counts
             ),
             "ev_counterfactual_family_counts": dict(self.ev_counterfactual_family_counts),
+            "endpoint_error_counts": dict(self.endpoint_error_counts),
+            "schema_miss_counts": dict(self.schema_miss_counts),
             "degradation_trigger_counts": dict(self.degradation_trigger_counts),
             "quiet_cycle_driver_counts": dict(self.quiet_cycle_driver_counts),
             "candidate_degradation_drilldown": dict(self.candidate_degradation_drilldown),
@@ -386,6 +394,8 @@ def build_cycle_artifact_rollup(
             "shadow_counterfactual_still_blocked_reason_counts"
         ],
         ev_counterfactual_family_counts=merged_maps["ev_counterfactual_family_counts"],
+        endpoint_error_counts=merged_maps["endpoint_error_counts"],
+        schema_miss_counts=merged_maps["schema_miss_counts"],
         degradation_trigger_counts=_sorted_positive_counts(degradation_trigger_counts),
         quiet_cycle_driver_counts=_sorted_positive_counts(quiet_cycle_driver_counts),
         candidate_degradation_drilldown=candidate_drilldown,

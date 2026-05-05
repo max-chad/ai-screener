@@ -10,6 +10,10 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.clients.polymarket_client import PolymarketClient
+from src.clients.polymarket_constraints import (
+    normalize_probability_book_levels,
+    probability_book_payload_block_reason,
+)
 from src.reporting.cycle_artifacts import load_cycle_artifacts
 from src.reporting.monetization_report import build_monetization_operator_report
 
@@ -40,12 +44,56 @@ def _optional_float(value: object) -> float | None:
     return parsed
 
 
-def _item_price(row: Mapping[str, object]) -> float | None:
+def _optional_non_bool_float(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    return _optional_float(value)
+
+
+def _optional_probability_price(value: object) -> float | None:
+    parsed = _optional_non_bool_float(value)
+    if parsed is None or not (0.0 < parsed <= 1.0):
+        return None
+    return parsed
+
+
+def _optional_positive_size(value: object) -> float | None:
+    parsed = _optional_non_bool_float(value)
+    if parsed is None or parsed <= 0.0:
+        return None
+    return parsed
+
+
+def _item_probability_price(
+    row: Mapping[str, object],
+    *,
+    required: bool = False,
+) -> tuple[float | None, bool]:
+    saw_price = False
     for key in ("p", "price", "value"):
-        parsed = _optional_float(row.get(key))
+        if key not in row:
+            continue
+        raw = row.get(key)
+        if raw in (None, ""):
+            continue
+        saw_price = True
+        parsed = _optional_probability_price(raw)
         if parsed is not None:
-            return parsed
-    return None
+            return parsed, False
+    return None, required or saw_price
+
+
+def _item_positive_size(
+    row: Mapping[str, object],
+    *,
+    required: bool = False,
+) -> tuple[float | None, bool]:
+    for key in ("size", "s", "amount", "quantity"):
+        if key not in row:
+            continue
+        parsed = _optional_positive_size(row.get(key))
+        return parsed, parsed is None
+    return None, required
 
 
 def _item_time(row: Mapping[str, object]) -> object | None:
@@ -57,8 +105,20 @@ def _item_time(row: Mapping[str, object]) -> object | None:
 
 
 def _price_history_summary(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
-    prices = [(row, _item_price(row)) for row in rows]
-    finite = [(row, price) for row, price in prices if price is not None]
+    finite: list[tuple[Mapping[str, object], float]] = []
+    invalid_price_count = 0
+    invalid_size_count = 0
+    for row in rows:
+        price, invalid_price = _item_probability_price(row)
+        _, invalid_size = _item_positive_size(row)
+        if invalid_price:
+            invalid_price_count += 1
+            continue
+        if invalid_size:
+            invalid_size_count += 1
+            continue
+        if price is not None:
+            finite.append((row, price))
     first_price = finite[0][1] if finite else None
     last_price = finite[-1][1] if finite else None
     change_bps = None
@@ -74,30 +134,32 @@ def _price_history_summary(rows: Sequence[Mapping[str, object]]) -> dict[str, ob
         "min_price": min((price for _, price in finite), default=None),
         "max_price": max((price for _, price in finite), default=None),
         "price_change_bps": change_bps,
+        "invalid_price_count": invalid_price_count,
+        "invalid_size_count": invalid_size_count,
     }
 
 
-def _book_side_prices(rows: object) -> list[float]:
-    if not isinstance(rows, list):
-        return []
-    prices: list[float] = []
-    for row in rows:
-        if isinstance(row, Mapping):
-            price = _optional_float(row.get("price"))
-        elif isinstance(row, (list, tuple)) and row:
-            price = _optional_float(row[0])
-        else:
-            price = None
-        if price is not None:
-            prices.append(price)
-    return prices
+def _book_quote_block_reason(
+    book: Mapping[str, object],
+    bids: Sequence[tuple[float, float]],
+    asks: Sequence[tuple[float, float]],
+) -> str | None:
+    reason = probability_book_payload_block_reason(book)
+    if reason is not None:
+        return reason
+    if not bids or not asks:
+        return "one_sided_or_empty_book"
+    if asks[0][0] < bids[0][0]:
+        return "crossed_book"
+    return None
 
 
 def _book_summary(book: Mapping[str, object]) -> dict[str, object]:
-    bids = _book_side_prices(book.get("bids"))
-    asks = _book_side_prices(book.get("asks"))
-    best_bid = max(bids, default=None)
-    best_ask = min(asks, default=None)
+    bids = normalize_probability_book_levels(book.get("bids"), side="bid")
+    asks = normalize_probability_book_levels(book.get("asks"), side="ask")
+    block_reason = _book_quote_block_reason(book, bids, asks)
+    best_bid = None if block_reason is not None else bids[0][0]
+    best_ask = None if block_reason is not None else asks[0][0]
     midpoint = None
     spread = None
     spread_bps = None
@@ -109,6 +171,8 @@ def _book_summary(book: Mapping[str, object]) -> dict[str, object]:
     return {
         "bid_count": len(bids),
         "ask_count": len(asks),
+        "quote_block_reason": block_reason,
+        "executable_quote": block_reason is None,
         "best_bid": best_bid,
         "best_ask": best_ask,
         "midpoint": midpoint,
@@ -142,6 +206,8 @@ def _trade_flow_summary(trades: Sequence[Mapping[str, object]]) -> dict[str, obj
     sell_count = 0
     prices: list[float] = []
     sizes: list[float] = []
+    invalid_price_count = 0
+    invalid_size_count = 0
     latest_time: object | None = None
     for trade in trades:
         side = _text(trade.get("side", trade.get("taker_side"))).lower()
@@ -149,11 +215,14 @@ def _trade_flow_summary(trades: Sequence[Mapping[str, object]]) -> dict[str, obj
             buy_count += 1
         elif side == "sell":
             sell_count += 1
-        price = _optional_float(trade.get("price"))
-        size = _optional_float(trade.get("size"))
-        if price is not None:
+        price, invalid_price = _item_probability_price(trade, required=True)
+        size, invalid_size = _item_positive_size(trade, required=True)
+        if invalid_price:
+            invalid_price_count += 1
+        elif invalid_size:
+            invalid_size_count += 1
+        elif price is not None and size is not None:
             prices.append(price)
-        if size is not None:
             sizes.append(size)
         latest_time = _item_time(trade) or latest_time
     return {
@@ -164,6 +233,8 @@ def _trade_flow_summary(trades: Sequence[Mapping[str, object]]) -> dict[str, obj
         "min_price": min(prices, default=None),
         "max_price": max(prices, default=None),
         "total_size": sum(sizes) if sizes else None,
+        "invalid_price_count": invalid_price_count,
+        "invalid_size_count": invalid_size_count,
         "latest_time": latest_time,
     }
 
@@ -340,6 +411,7 @@ def render_probability_feature_snapshots_markdown(payload: Mapping[str, object])
             f"statuses={statuses}; "
             f"history_points={price.get('point_count')}; "
             f"last_price={price.get('last_price')}; "
+            f"quote_block_reason={book.get('quote_block_reason')}; "
             f"spread_bps={book.get('spread_bps')}; "
             f"trades={trades.get('trade_count')}"
         )

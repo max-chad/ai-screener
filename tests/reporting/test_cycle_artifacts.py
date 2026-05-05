@@ -469,6 +469,50 @@ def test_rollup_totals_and_count_maps_are_merged_deterministically(tmp_path: Pat
     }
 
 
+def test_rollup_aggregates_endpoint_error_and_schema_miss_counts_without_requiring_old_artifacts(
+    tmp_path: Path,
+) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            endpoint_error_counts={"get_book": 2, "get_price": 1},
+            schema_miss_counts={"get_midpoint": 1},
+        ),
+    )
+    _write_artifact(tmp_path / "cycle-2.json", _complete_artifact(2))
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["evidence_complete"] is True
+    assert payload["missing_fields_by_cycle"] == {}
+    assert payload["invalid_fields_by_cycle"] == {}
+    assert payload["endpoint_error_counts"] == {"get_book": 2, "get_price": 1}
+    assert payload["schema_miss_counts"] == {"get_midpoint": 1}
+
+
+def test_rollup_marks_invalid_endpoint_error_and_schema_miss_counts_incomplete_when_present(
+    tmp_path: Path,
+) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            endpoint_error_counts={"get_book": "not-a-count"},
+            schema_miss_counts=[],
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["evidence_complete"] is False
+    assert payload["invalid_fields_by_cycle"] == {
+        "1": ["endpoint_error_counts", "schema_miss_counts"]
+    }
+    assert payload["endpoint_error_counts"] == {}
+    assert payload["schema_miss_counts"] == {}
+
+
 @pytest.mark.parametrize("field", SLICE_1_TO_3_REQUIRED_FIELDS)
 def test_rollup_marks_each_slice_1_to_3_field_missing(tmp_path: Path, field: str) -> None:
     artifact = _complete_artifact(7)
