@@ -65,7 +65,7 @@ def test_hyperliquid_parity_reports_buy_all_underround_from_executable_asks_only
     assert row["ask_sum"] == 0.98
     assert row["fee_cost"] == 0.00245
     assert row["after_cost_edge"] == 0.01755
-    assert row["capacity_notional"] == 100.0
+    assert row["capacity_notional"] == 48.0
     assert row["price_source"] == "best_bid_ask_depth"
 
 
@@ -89,6 +89,26 @@ def test_hyperliquid_parity_reports_sell_all_overround_from_executable_bids_only
     assert row["bid_sum"] == 1.05
     assert row["fee_cost"] == 0.002625
     assert row["after_cost_edge"] == 0.047375
+    assert row["capacity_notional"] == 52.0
+
+
+def test_hyperliquid_parity_blocks_low_price_books_by_notional_not_units() -> None:
+    side0 = _hl_market(side=0, bid=0.14, ask=0.15, depth=100.0)
+    side1 = _hl_market(side=1, bid=0.83, ask=0.84, depth=100.0)
+
+    artifact = build_hyperliquid_parity_artifact(
+        [side0, side1],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=0.0,
+    )
+
+    assert artifact["opportunity_count"] == 0
+    assert artifact["blocked_reason_counts"] == {"insufficient_capacity": 1}
+    [row] = artifact["rows"]
+    assert row["capacity_notional"] == 14.0
 
 
 def test_hyperliquid_parity_blocks_one_sided_stale_wide_or_low_capacity_books() -> None:

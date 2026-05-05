@@ -117,7 +117,12 @@ def _pair_block_reason(
         return "stale_quote"
     if any(book.spread_bps is None or book.spread_bps > max_spread_bps for book in books):
         return "spread_too_wide"
-    if min(_best_bid_depth(left), _best_ask_depth(left), _best_bid_depth(right), _best_ask_depth(right)) < min_notional:
+    if min(
+        _best_bid_notional(left),
+        _best_ask_notional(left),
+        _best_bid_notional(right),
+        _best_ask_notional(right),
+    ) < min_notional:
         return "insufficient_capacity"
     return None
 
@@ -150,7 +155,7 @@ def _opportunity_rows_for_pair(
                 sell_price=right_bid,
                 fee_cost=fee_left_to_right,
                 after_cost_edge=edge_left_to_right,
-                capacity_notional=min(_best_ask_depth(left), _best_bid_depth(right)),
+                capacity_notional=min(_best_ask_notional(left), _best_bid_notional(right)),
                 equivalence_class=equivalence_class,
                 equivalence_reasons=equivalence_reasons,
             )
@@ -168,7 +173,7 @@ def _opportunity_rows_for_pair(
                 sell_price=left_bid,
                 fee_cost=fee_right_to_left,
                 after_cost_edge=edge_right_to_left,
-                capacity_notional=min(_best_ask_depth(right), _best_bid_depth(left)),
+                capacity_notional=min(_best_ask_notional(right), _best_bid_notional(left)),
                 equivalence_class=equivalence_class,
                 equivalence_reasons=equivalence_reasons,
             )
@@ -240,7 +245,12 @@ def _blocked_row(
             "left_snapshot_ts_ms": left.book.snapshot_ts_ms if left.book else 0,
             "right_snapshot_ts_ms": right.book.snapshot_ts_ms if right.book else 0,
             "capacity_notional": round(
-                min(_best_bid_depth(left), _best_ask_depth(left), _best_bid_depth(right), _best_ask_depth(right)),
+                min(
+                    _best_bid_notional(left),
+                    _best_ask_notional(left),
+                    _best_bid_notional(right),
+                    _best_ask_notional(right),
+                ),
                 12,
             ),
         }
@@ -279,13 +289,15 @@ def _identity(row: NormalizedOutcomeMarket) -> dict[str, Any]:
     }
 
 
-def _best_bid_depth(row: NormalizedOutcomeMarket) -> float:
+def _best_bid_notional(row: NormalizedOutcomeMarket) -> float:
     if row.book is None or not row.book.bids:
         return 0.0
-    return float(row.book.bids[0][1])
+    price, size = row.book.bids[0]
+    return float(price * size)
 
 
-def _best_ask_depth(row: NormalizedOutcomeMarket) -> float:
+def _best_ask_notional(row: NormalizedOutcomeMarket) -> float:
     if row.book is None or not row.book.asks:
         return 0.0
-    return float(row.book.asks[0][1])
+    price, size = row.book.asks[0]
+    return float(price * size)

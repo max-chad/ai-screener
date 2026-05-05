@@ -7195,6 +7195,7 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert payload["rows"][0]["paper_trade_allowed"] is True
     assert payload["rows"][0]["arbitrage_type"] == "buy_left_sell_right"
     assert payload["rows"][0]["after_cost_edge"] == 0.0375
+    assert payload["rows"][0]["capacity_notional"] == 43.2
 
     ev_payload = json.loads((config.artifacts_dir / "cross-venue-ev-cycle-89.json").read_text(encoding="utf-8"))
     assert ev_payload["schema"] == "cross_venue_ev_v1"
@@ -7205,7 +7206,7 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert ev_payload["ev_available_count"] == 1
     assert ev_payload["positive_after_cost_count"] == 1
     assert ev_payload["rows"][0]["net_edge_bps"] == 375.0
-    assert ev_payload["rows"][0]["expected_net_notional_edge"] == 3.375
+    assert ev_payload["rows"][0]["expected_net_notional_edge"] == 1.62
 
     cycle_payload = json.loads((config.artifacts_dir / "cycle-89.json").read_text(encoding="utf-8"))
     assert cycle_payload["cross_venue_outcome_arbitrage_artifact_path"] == "cross-venue-outcome-arbitrage-cycle-89.json"

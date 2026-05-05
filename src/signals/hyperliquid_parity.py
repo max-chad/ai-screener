@@ -60,8 +60,8 @@ def build_hyperliquid_parity_artifact(
         assert side1.row.book is not None
         ask_sum = float(side0.row.book.best_ask or 0.0) + float(side1.row.book.best_ask or 0.0)
         bid_sum = float(side0.row.book.best_bid or 0.0) + float(side1.row.book.best_bid or 0.0)
-        buy_capacity = min(_best_ask_depth(side0.row), _best_ask_depth(side1.row))
-        sell_capacity = min(_best_bid_depth(side0.row), _best_bid_depth(side1.row))
+        buy_capacity = min(_best_ask_notional(side0.row), _best_ask_notional(side1.row))
+        sell_capacity = min(_best_bid_notional(side0.row), _best_bid_notional(side1.row))
 
         buy_fee = ask_sum * (taker_fee_bps / 10_000.0)
         buy_edge = 1.0 - ask_sum - buy_fee
@@ -160,21 +160,28 @@ def _pair_block_reason(
         return "stale_quote"
     if any(book.spread_bps is None or book.spread_bps > max_spread_bps for book in books):
         return "spread_too_wide"
-    if min(_best_bid_depth(side0), _best_ask_depth(side0), _best_bid_depth(side1), _best_ask_depth(side1)) < min_notional:
+    if min(
+        _best_bid_notional(side0),
+        _best_ask_notional(side0),
+        _best_bid_notional(side1),
+        _best_ask_notional(side1),
+    ) < min_notional:
         return "insufficient_capacity"
     return None
 
 
-def _best_bid_depth(row: NormalizedOutcomeMarket) -> float:
+def _best_bid_notional(row: NormalizedOutcomeMarket) -> float:
     if row.book is None or not row.book.bids:
         return 0.0
-    return float(row.book.bids[0][1])
+    price, size = row.book.bids[0]
+    return float(price * size)
 
 
-def _best_ask_depth(row: NormalizedOutcomeMarket) -> float:
+def _best_ask_notional(row: NormalizedOutcomeMarket) -> float:
     if row.book is None or not row.book.asks:
         return 0.0
-    return float(row.book.asks[0][1])
+    price, size = row.book.asks[0]
+    return float(price * size)
 
 
 def _base_row(side0: NormalizedOutcomeMarket, side1: NormalizedOutcomeMarket) -> dict[str, Any]:
@@ -249,10 +256,10 @@ def _blocked_row(
             "side1_snapshot_ts_ms": side1.book.snapshot_ts_ms if side1.book else 0,
             "capacity_notional": round(
                 min(
-                    _best_bid_depth(side0),
-                    _best_ask_depth(side0),
-                    _best_bid_depth(side1),
-                    _best_ask_depth(side1),
+                    _best_bid_notional(side0),
+                    _best_ask_notional(side0),
+                    _best_bid_notional(side1),
+                    _best_ask_notional(side1),
                 ),
                 12,
             ),

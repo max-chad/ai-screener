@@ -76,9 +76,28 @@ def test_cross_venue_outcome_arbitrage_reports_exact_buy_low_sell_high_only() ->
     assert row["sell_price"] == 0.52
     assert row["fee_cost"] == 0.0025
     assert row["after_cost_edge"] == 0.0375
-    assert row["capacity_notional"] == 100.0
+    assert row["capacity_notional"] == 48.0
     assert row["equivalence_class"] == "EXACT"
     assert row["price_source"] == "best_bid_ask_depth"
+
+
+def test_cross_venue_outcome_arbitrage_blocks_low_price_books_by_notional_not_units() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.14, ask=0.15, depth=100.0)
+    hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.20, ask=0.21, depth=100.0)
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=0.0,
+    )
+
+    assert artifact["opportunity_count"] == 0
+    assert artifact["blocked_reason_counts"] == {"insufficient_capacity": 1}
+    [row] = artifact["rows"]
+    assert row["capacity_notional"] == 14.0
 
 
 def test_cross_venue_outcome_arbitrage_blocks_non_exact_equivalence_even_when_prices_cross() -> None:
