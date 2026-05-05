@@ -6055,6 +6055,21 @@ def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(
     assert artifact_payload["shadow_pnl_blocked_reason_counts"] == summary["shadow_pnl_blocked_reason_counts"]
     assert artifact_payload["shadow_pnl_by_family"] == summary["shadow_pnl_by_family"]
 
+    replay_artifact_path = config.artifacts_dir / "shadow-execution-replay-cycle-77.json"
+    assert replay_artifact_path.exists()
+    replay_artifact_payload = json.loads(replay_artifact_path.read_text(encoding="utf-8"))
+    assert replay_artifact_payload["schema_version"] == 1
+    assert replay_artifact_payload["advisory_only"] is True
+    assert replay_artifact_payload["not_for_runtime_policy"] is True
+    assert replay_artifact_payload["execution_replay_version"] == 1
+    assert replay_artifact_payload["row_count"] == summary["shadow_execution_replay_artifact_row_count"]
+    assert summary["shadow_execution_replay_artifact_available"] is True
+    assert summary["shadow_execution_replay_artifact_path"] == "shadow-execution-replay-cycle-77.json"
+    assert summary["shadow_execution_replay_artifact_row_count"] == len(replay_artifact_payload["rows"])
+    assert summary["shadow_execution_replay_artifact_schema_version"] == 1
+    assert summary["shadow_execution_replay_artifact_schema_valid"] is True
+    assert replay_artifact_payload["summary"]["execution_replay_total_count"] == summary["execution_replay_total_count"]
+
 
 def test_run_single_cycle_upserts_prior_shadow_markouts_from_later_scan_prices(tmp_path, monkeypatch) -> None:
     current_ts = {"value": 1_776_000_000.0}

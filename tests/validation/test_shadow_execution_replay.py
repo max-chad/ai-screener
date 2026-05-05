@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from src.validation.shadow_execution_replay import (
     build_shadow_execution_replay,
+    build_shadow_execution_replay_artifact,
+    load_shadow_execution_replay_artifacts,
+    summarize_shadow_execution_replay_artifacts,
+    SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION,
     replay_shadow_trade_input,
     replay_shadow_trade_observation,
     shadow_execution_replay_row_to_dict,
@@ -143,3 +150,98 @@ def test_execution_replay_summary_is_deterministic() -> None:
         "execution_replay_status_counts": {"blocked": 2, "full": 1},
         "execution_replay_reason_counts": {"book_levels_missing": 1, "quote_stale": 1},
     }
+
+
+def _make_shadow_rows(cycle_id: int = 42) -> list[object]:
+    return build_shadow_execution_replay(
+        [
+            _observation(candidate_key="full", ask_book_levels="[[0.43, 20.0]]", cycle_id=cycle_id),
+            _observation(candidate_key="stale", book_ts="100", entry_ts=500.0, cycle_id=cycle_id),
+            _observation(candidate_key="blocked", book_depth_notional=10.0, cycle_id=cycle_id),
+        ],
+        max_quote_age_seconds=60.0,
+    )
+
+
+def test_build_shadow_execution_replay_artifact_schema_and_summary() -> None:
+    rows = _make_shadow_rows()
+    artifact = build_shadow_execution_replay_artifact(11, rows)
+
+    assert artifact["schema_version"] == SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION
+    assert artifact["schema_name"] == "shadow_execution_replay_v1"
+    assert artifact["cycle_id"] == 11
+    assert artifact["advisory_only"] is True
+    assert artifact["not_for_runtime_policy"] is True
+    assert artifact["execution_replay_version"] == 1
+    assert artifact["row_count"] == len(rows)
+    assert artifact["summary"]["execution_replay_total_count"] == len(rows)
+    assert isinstance(artifact["rows"], list)
+    assert len(artifact["rows"]) == len(rows)
+
+
+def test_load_shadow_execution_replay_artifacts_skips_invalid_payloads_and_rows(tmp_path: Path) -> None:
+    valid_rows = _make_shadow_rows(cycle_id=10)
+    valid_payload = build_shadow_execution_replay_artifact(10, valid_rows)
+    malformed = "{"
+
+    bad_cycle_id_payload = dict(valid_payload, cycle_id=99)
+    non_advisory_payload = dict(valid_payload, cycle_id=11, advisory_only=False)
+    non_runtime_payload = dict(valid_payload, cycle_id=12, not_for_runtime_policy=False)
+    invalid_rows_payload = dict(
+        valid_payload,
+        cycle_id=15,
+        rows=[
+            dict(valid_payload["rows"][0], cycle_id=15),
+            "invalid-row",
+            dict(valid_payload["rows"][1], cycle_id=9999),
+            dict(valid_payload["rows"][2], advisory_only=False),
+            dict(valid_payload["rows"][0], cycle_id=15, requested_notional="5.0"),
+            dict(valid_payload["rows"][0], cycle_id=15, reasons=["ok", 1]),
+            dict(valid_payload["rows"][0], cycle_id=15, fill_qualified="true"),
+        ],
+    )
+    invalid_rows_payload["row_count"] = len(invalid_rows_payload["rows"])
+
+    (tmp_path / "shadow-execution-replay-cycle-10.json").write_text(
+        json.dumps(valid_payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (tmp_path / "shadow-execution-replay-cycle-11.json").write_text(malformed, encoding="utf-8")
+    (tmp_path / "shadow-execution-replay-cycle-12.json").write_text(json.dumps(bad_cycle_id_payload), encoding="utf-8")
+    (tmp_path / "shadow-execution-replay-cycle-13.json").write_text(
+        json.dumps(non_advisory_payload),
+        encoding="utf-8",
+    )
+    (tmp_path / "shadow-execution-replay-cycle-14.json").write_text(
+        json.dumps(non_runtime_payload),
+        encoding="utf-8",
+    )
+    (tmp_path / "shadow-execution-replay-cycle-15.json").write_text(
+        json.dumps(invalid_rows_payload),
+        encoding="utf-8",
+    )
+
+    artifacts = load_shadow_execution_replay_artifacts(tmp_path)
+    load_summary = summarize_shadow_execution_replay_artifacts(artifacts)
+
+    assert [artifact.cycle_id for artifact in artifacts] == [10, 15]
+    assert load_summary["shadow_execution_replay_artifact_count"] == 2
+    assert load_summary["shadow_execution_replay_artifact_loaded_row_count"] == len(valid_payload["rows"]) + 1
+    assert load_summary["shadow_execution_replay_artifact_skipped_row_count"] == 6
+    assert artifacts[1].cycle_id == 15
+    assert artifacts[1].row_count == 1
+    assert artifacts[1].declared_row_count == 7
+    assert artifacts[1].skipped_row_count == 6
+
+
+def test_load_shadow_execution_replay_artifacts_honors_latest_n(tmp_path: Path) -> None:
+    for cycle_id in (20, 21, 22):
+        payload = build_shadow_execution_replay_artifact(cycle_id, _make_shadow_rows(cycle_id=cycle_id))
+        (tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json").write_text(
+            json.dumps(payload, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    artifacts = load_shadow_execution_replay_artifacts(tmp_path, latest_n=2)
+
+    assert [artifact.cycle_id for artifact in artifacts] == [21, 22]

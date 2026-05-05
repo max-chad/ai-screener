@@ -67,7 +67,12 @@ from src.validation.shadow_pnl import (
     build_shadow_trade_observations,
     shadow_trade_input_from_journal_entry,
 )
-from src.validation.shadow_execution_replay import build_shadow_execution_replay, summarize_shadow_execution_replay
+from src.validation.shadow_execution_replay import (
+    SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION,
+    build_shadow_execution_replay,
+    build_shadow_execution_replay_artifact,
+    summarize_shadow_execution_replay,
+)
 from src.validation.calibration import CalibrationConfig
 from src.validation.cross_venue_ev import build_cross_venue_ev_artifact
 from src.validation.expected_value import (
@@ -3911,7 +3916,30 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         enriched_shadow_trade_observations + shadow_trade_observations + relaxed_paper_shadow_observations
     )
     shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
-    shadow_execution_replay_summary = _build_shadow_execution_replay_summary(shadow_trade_observations)
+    shadow_execution_replay_rows = build_shadow_execution_replay(shadow_trade_observations)
+    shadow_execution_replay_summary = summarize_shadow_execution_replay(shadow_execution_replay_rows)
+    shadow_execution_replay_artifact_name = f"shadow-execution-replay-cycle-{record.cycle_id}.json"
+    shadow_execution_replay_artifact = build_shadow_execution_replay_artifact(
+        record.cycle_id,
+        shadow_execution_replay_rows,
+    )
+    (config.artifacts_dir / shadow_execution_replay_artifact_name).write_text(
+        json.dumps(
+            shadow_execution_replay_artifact,
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    shadow_execution_replay_summary.update(
+        {
+            "shadow_execution_replay_artifact_available": True,
+            "shadow_execution_replay_artifact_path": shadow_execution_replay_artifact_name,
+            "shadow_execution_replay_artifact_schema_version": SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION,
+            "shadow_execution_replay_artifact_row_count": len(shadow_execution_replay_rows),
+            "shadow_execution_replay_artifact_schema_valid": True,
+        }
+    )
     shadow_markout_enrichment_summary = _build_shadow_markout_enrichment_summary(
         prior_observations=prior_shadow_trade_observations,
         price_observations=shadow_price_observations,

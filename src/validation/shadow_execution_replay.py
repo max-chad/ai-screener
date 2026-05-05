@@ -1,14 +1,69 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+import json
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from src.sim.fill_simulator import OrderbookFillResult, simulate_orderbook_fill
 from src.validation.shadow_pnl import ShadowTradeInput, ShadowTradeObservation
 
 EXECUTION_REPLAY_VERSION = 1
+SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION = 1
+_SHADOW_EXECUTION_REPLAY_ARTIFACT_FILE_RE = re.compile(r"^shadow-execution-replay-cycle-(\d+)\.json$")
+_SHADOW_EXECUTION_REPLAY_REQUIRED_ROW_KEYS = (
+    "execution_replay_version",
+    "advisory_only",
+    "not_for_runtime_policy",
+    "legacy_advisory",
+    "cycle_id",
+    "candidate_key",
+    "market_id",
+    "token_id",
+    "family",
+    "trade_side",
+    "source_event_type",
+    "source_observation_status",
+    "requested_notional",
+    "executable_notional",
+    "unfilled_notional",
+    "fill_ratio",
+    "average_fill_price",
+    "levels_consumed",
+    "capacity_notional",
+    "fee_bps",
+    "fee_notional",
+    "spread_slippage_bps",
+    "quote_age_seconds",
+    "status",
+    "reasons",
+    "fill_qualified",
+    "markout_eligible",
+)
+_SHADOW_EXECUTION_REPLAY_REQUIRED_TEXT_ROW_KEYS = (
+    "candidate_key",
+    "case_id",
+    "market_id",
+    "token_id",
+    "family",
+    "trade_side",
+    "source_event_type",
+    "source_observation_status",
+    "status",
+)
+_SHADOW_EXECUTION_REPLAY_REQUIRED_FLOAT_ROW_KEYS = (
+    "requested_notional",
+    "executable_notional",
+    "unfilled_notional",
+    "fill_ratio",
+    "capacity_notional",
+    "fee_bps",
+    "fee_notional",
+    "spread_slippage_bps",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +96,17 @@ class ShadowExecutionReplayRow:
     reasons: tuple[str, ...]
     fill_qualified: bool
     markout_eligible: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ShadowExecutionReplayArtifact:
+    cycle_id: int
+    path: Path
+    payload: Mapping[str, Any]
+    rows: tuple[dict[str, Any], ...]
+    row_count: int
+    declared_row_count: int
+    skipped_row_count: int
 
 
 def _text(value: object) -> str:
@@ -340,3 +406,195 @@ def shadow_execution_replay_row_to_dict(row: ShadowExecutionReplayRow) -> dict[s
         "fill_qualified": row.fill_qualified,
         "markout_eligible": row.markout_eligible,
     }
+
+
+def build_shadow_execution_replay_artifact(
+    cycle_id: int,
+    replay_rows: Sequence[ShadowExecutionReplayRow],
+) -> dict[str, Any]:
+    rows_payload = [shadow_execution_replay_row_to_dict(row) for row in replay_rows]
+    summary = summarize_shadow_execution_replay(replay_rows)
+    return {
+        "schema_version": SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION,
+        "schema_name": "shadow_execution_replay_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "cycle_id": int(_coerce_optional_int(cycle_id, default=0)),
+        "execution_replay_version": EXECUTION_REPLAY_VERSION,
+        "summary": summary,
+        "row_count": len(rows_payload),
+        "rows": rows_payload,
+    }
+
+
+def summarize_shadow_execution_replay_artifacts(
+    artifacts: Sequence[ShadowExecutionReplayArtifact],
+) -> dict[str, Any]:
+    total_declared_rows = 0
+    total_rows = 0
+    total_skipped_rows = 0
+    for artifact in artifacts:
+        total_declared_rows += max(0, artifact.declared_row_count)
+        total_rows += max(0, artifact.row_count)
+        total_skipped_rows += max(0, artifact.skipped_row_count)
+
+    return {
+        "shadow_execution_replay_artifact_version": SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION,
+        "shadow_execution_replay_artifact_count": len(artifacts),
+        "shadow_execution_replay_artifact_declared_row_count": total_declared_rows,
+        "shadow_execution_replay_artifact_loaded_row_count": total_rows,
+        "shadow_execution_replay_artifact_skipped_row_count": total_skipped_rows,
+    }
+
+
+def load_shadow_execution_replay_artifacts(
+    artifacts_dir: str | Path,
+    *,
+    latest_n: int | None = None,
+) -> tuple[ShadowExecutionReplayArtifact, ...]:
+    if latest_n is not None and latest_n <= 0:
+        return ()
+
+    artifacts: list[ShadowExecutionReplayArtifact] = []
+    for artifact_path in Path(artifacts_dir).glob("shadow-execution-replay-cycle-*.json"):
+        filename_cycle_id = _filename_shadow_execution_replay_cycle_id(artifact_path)
+        if filename_cycle_id is None:
+            continue
+
+        raw_payload = _load_json_object(artifact_path)
+        if raw_payload is None:
+            continue
+
+        payload = _coerce_mapping(raw_payload)
+        payload_cycle_id = _coerce_optional_int(payload.get("cycle_id"))
+        if payload_cycle_id is None or payload_cycle_id != filename_cycle_id:
+            continue
+        if _coerce_optional_int(payload.get("schema_version"), default=0) != SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION:
+            continue
+        if payload.get("advisory_only") is not True or payload.get("not_for_runtime_policy") is not True:
+            continue
+        if _coerce_optional_int(payload.get("execution_replay_version"), default=0) != EXECUTION_REPLAY_VERSION:
+            continue
+        if payload.get("schema_name") != "shadow_execution_replay_v1":
+            continue
+
+        rows, skipped_row_count = _load_shadow_execution_replay_rows(payload, filename_cycle_id)
+        declared_row_count = _coerce_optional_int(payload.get("row_count"), default=0)
+        artifacts.append(
+            ShadowExecutionReplayArtifact(
+                cycle_id=filename_cycle_id,
+                path=artifact_path,
+                payload=payload,
+                rows=rows,
+                row_count=len(rows),
+                declared_row_count=declared_row_count,
+                skipped_row_count=skipped_row_count,
+            )
+        )
+
+    artifacts.sort(key=lambda artifact: (artifact.cycle_id, artifact.path.name))
+    if latest_n is not None:
+        selected_cycle_ids = {artifact.cycle_id for artifact in artifacts}
+        selected_cycle_ids = set(sorted(selected_cycle_ids)[-latest_n:])
+        artifacts = [artifact for artifact in artifacts if artifact.cycle_id in selected_cycle_ids]
+    return tuple(artifacts)
+
+
+def _filename_shadow_execution_replay_cycle_id(path: Path) -> int | None:
+    match = _SHADOW_EXECUTION_REPLAY_ARTIFACT_FILE_RE.match(path.name)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def _coerce_optional_int(value: object, *, default: int | None = None) -> int | None:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        return default
+    if isinstance(value, str):
+        text = value.strip()
+        if text and text.lstrip("-").isdigit():
+            return int(text)
+    return default
+
+
+def _coerce_mapping(payload: object) -> dict[str, Any]:
+    if isinstance(payload, Mapping):
+        return {str(key): value for key, value in payload.items()}
+    return {}
+
+
+def _load_json_object(path: Path) -> Any | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload
+
+
+def _load_shadow_execution_replay_rows(
+    payload: Mapping[str, Any],
+    cycle_id: int,
+) -> tuple[tuple[dict[str, Any], ...], int]:
+    raw_rows = payload.get("rows", ())
+    if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes, bytearray)):
+        declared_row_count = _coerce_optional_int(payload.get("row_count"), default=0)
+        return (), max(0, declared_row_count)
+
+    valid_rows: list[dict[str, Any]] = []
+    skipped = 0
+    for row in raw_rows:
+        if not isinstance(row, Mapping):
+            skipped += 1
+            continue
+        parsed = _coerce_mapping(row)
+        if not _is_valid_shadow_execution_replay_row(parsed, cycle_id):
+            skipped += 1
+            continue
+        valid_rows.append(parsed)
+
+    return tuple(valid_rows), skipped
+
+
+def _is_finite_number(value: object) -> bool:
+    if isinstance(value, bool):
+        return False
+    if not isinstance(value, int | float):
+        return False
+    return math.isfinite(float(value))
+
+
+def _is_valid_shadow_execution_replay_row(row: Mapping[str, Any], cycle_id: int) -> bool:
+    if any(field not in row for field in _SHADOW_EXECUTION_REPLAY_REQUIRED_ROW_KEYS):
+        return False
+    if _coerce_optional_int(row.get("execution_replay_version"), default=0) != EXECUTION_REPLAY_VERSION:
+        return False
+    if _coerce_optional_int(row.get("cycle_id"), default=-1) != cycle_id:
+        return False
+    if row.get("advisory_only") is not True or row.get("not_for_runtime_policy") is not True:
+        return False
+    if not isinstance(row.get("legacy_advisory"), bool):
+        return False
+    if not isinstance(row.get("fill_qualified"), bool) or not isinstance(row.get("markout_eligible"), bool):
+        return False
+    if not isinstance(row.get("levels_consumed"), int) or isinstance(row.get("levels_consumed"), bool):
+        return False
+    if row.get("average_fill_price") is not None and not _is_finite_number(row.get("average_fill_price")):
+        return False
+    if row.get("quote_age_seconds") is not None and not _is_finite_number(row.get("quote_age_seconds")):
+        return False
+    if any(not isinstance(row.get(field), str) for field in _SHADOW_EXECUTION_REPLAY_REQUIRED_TEXT_ROW_KEYS):
+        return False
+    if any(not _is_finite_number(row.get(field)) for field in _SHADOW_EXECUTION_REPLAY_REQUIRED_FLOAT_ROW_KEYS):
+        return False
+    reasons = row.get("reasons")
+    if not isinstance(reasons, Sequence) or isinstance(reasons, (str, bytes, bytearray)):
+        return False
+    if any(not isinstance(reason, str) for reason in reasons):
+        return False
+    return True
