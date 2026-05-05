@@ -68,6 +68,59 @@ def _artifact(
     }
 
 
+def _execution_replay_row(
+    *,
+    cycle_id: int,
+    family: str,
+    fill_ratio: float,
+    requested_notional: float = 12.0,
+) -> dict[str, object]:
+    executable_notional = requested_notional * fill_ratio
+    return {
+        "execution_replay_version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "legacy_advisory": False,
+        "cycle_id": cycle_id,
+        "candidate_key": f"candidate-{cycle_id}",
+        "case_id": f"case-{cycle_id}",
+        "market_id": "mkt",
+        "token_id": "tok",
+        "family": family,
+        "trade_side": "buy",
+        "source_event_type": "observation",
+        "source_observation_status": "observed",
+        "requested_notional": requested_notional,
+        "executable_notional": executable_notional,
+        "unfilled_notional": requested_notional - executable_notional,
+        "fill_ratio": fill_ratio,
+        "average_fill_price": 0.5,
+        "levels_consumed": 1,
+        "capacity_notional": 100.0,
+        "fee_bps": 5.0,
+        "fee_notional": requested_notional * 5.0 / 10000,
+        "spread_slippage_bps": 1.0,
+        "quote_age_seconds": 1.0,
+        "status": "full",
+        "reasons": [],
+        "fill_qualified": True,
+        "markout_eligible": True,
+    }
+
+
+def _execution_replay_artifact(cycle_id: int, rows: list[dict[str, object]]) -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "schema_name": "shadow_execution_replay_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "cycle_id": cycle_id,
+        "execution_replay_version": 1,
+        "row_count": len(rows),
+        "rows": rows,
+    }
+
+
 def test_monetization_operator_report_rolls_up_labels_and_safety() -> None:
     report = build_monetization_operator_report(
         [
@@ -148,6 +201,25 @@ def test_monetization_operator_report_rolls_up_labels_and_safety() -> None:
     assert spread["latest_label"] == "noisy_monitor"
     assert spread["trend_flags"] == ["decays_after_30m"]
     assert spread["latest_gate_failures"] == ["lower_confidence_bound_net_pnl"]
+
+
+def test_monetization_report_adds_execution_replay_oos_empty_summary_when_missing_artifacts() -> None:
+    report = build_monetization_operator_report(
+        [_artifact(10, [_segment("family:momentum_exhaustion_reversal", "positive_watch")])]
+    )
+    payload = report.to_dict()
+
+    assert payload["execution_replay_oos_cycle_ids"] == []
+    assert payload["execution_replay_oos_cycle_count"] == 0
+    assert payload["execution_replay_oos_family_count"] == 0
+    assert payload["execution_replay_oos_family_label_counts"] == {}
+    assert payload["execution_replay_oos_insufficient_family_count"] == 0
+    assert payload["execution_replay_oos_artifact_count"] == 0
+    assert payload["execution_replay_oos_artifact_loaded_row_count"] == 0
+    assert payload["execution_replay_oos_artifact_skipped_row_count"] == 0
+    assert payload["execution_replay_oos_evidence_complete"] is False
+    assert payload["execution_replay_oos_advisory_only"] is True
+    assert payload["execution_replay_oos_not_for_runtime_policy"] is True
 
 
 def test_monetization_report_markdown_is_operator_readable() -> None:
@@ -676,6 +748,41 @@ def test_monetization_report_cli_loads_canary_evidence_manifests(tmp_path, capsy
     assert payload["canary_evidence_manifest_diagnostics"]["manifest_count"] == 1
     assert payload["canary_evidence_manifest_diagnostics"]["latest_manifest_cycle_id"] == 41
     assert payload["canary_evidence_manifest_diagnostics"]["latest_preflight_operationally_ready"] is True
+
+
+def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, capsys) -> None:
+    (tmp_path / "cycle-50.json").write_text(
+        json.dumps(_artifact(50, [_segment("family:cli", "positive_watch")])),
+        encoding="utf-8",
+    )
+    (tmp_path / "shadow-execution-replay-cycle-50.json").write_text(
+        json.dumps(_execution_replay_artifact(50, [_execution_replay_row(cycle_id=50, family="family:cli", fill_ratio=1.0)])),
+        encoding="utf-8",
+    )
+    (tmp_path / "cycle-51.json").write_text(
+        json.dumps(_artifact(51, [_segment("family:cli", "positive_watch")])),
+        encoding="utf-8",
+    )
+    (tmp_path / "shadow-execution-replay-cycle-51.json").write_text(
+        json.dumps(_execution_replay_artifact(51, [_execution_replay_row(cycle_id=51, family="family:cli", fill_ratio=1.0)])),
+        encoding="utf-8",
+    )
+
+    assert main([str(tmp_path), "--latest-n", "2", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["execution_replay_oos_cycle_ids"] == [50, 51]
+    assert payload["execution_replay_oos_cycle_count"] == 2
+    assert payload["execution_replay_oos_family_count"] == 1
+    assert payload["execution_replay_oos_artifact_count"] == 2
+    assert payload["execution_replay_oos_artifact_loaded_row_count"] == 2
+    assert payload["execution_replay_oos_artifact_declared_row_count"] == 2
+    assert payload["execution_replay_oos_artifact_skipped_row_count"] == 0
+    assert payload["execution_replay_oos_evidence_complete"] is True
+    assert payload["execution_replay_oos_family_label_counts"] == {"stable_positive": 1}
+    assert len(payload["execution_replay_oos_top_family_rollups"]) == 1
+    assert payload["execution_replay_oos_top_family_rollups"][0]["family"] == "family:cli"
+    assert payload["execution_replay_oos_top_family_rollups"][0]["execution_quality_label"] == "stable_positive"
 
 
 def test_monetization_report_marks_target_runtime_gate_missing_for_legacy_artifacts() -> None:

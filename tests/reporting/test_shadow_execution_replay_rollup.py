@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from src.reporting.shadow_execution_replay_rollup import (
+    build_shadow_execution_replay_rollup,
+    rollup_shadow_execution_replay_artifacts,
+)
+from src.validation.shadow_execution_replay import (
+    ShadowExecutionReplayArtifact,
+    ShadowExecutionReplayRow,
+    build_shadow_execution_replay_artifact,
+    load_shadow_execution_replay_artifacts,
+)
+
+
+def _replay_row(
+    *,
+    cycle_id: int,
+    family: str,
+    fill_ratio: float,
+    requested_notional: float = 12.0,
+    executable_notional: float | None = None,
+    markout_eligible: bool = True,
+    fee_bps: float = 5.0,
+    spread_slippage_bps: float = 1.0,
+    capacity_notional: float = 100.0,
+) -> ShadowExecutionReplayRow:
+    executable = requested_notional * fill_ratio if executable_notional is None else executable_notional
+    return ShadowExecutionReplayRow(
+        execution_replay_version=1,
+        advisory_only=True,
+        not_for_runtime_policy=True,
+        legacy_advisory=False,
+        cycle_id=cycle_id,
+        candidate_key=f"cand-{cycle_id}",
+        case_id="case",
+        market_id="mkt",
+        token_id="tok",
+        family=family,
+        trade_side="buy",
+        source_event_type="observation",
+        source_observation_status="observed",
+        requested_notional=requested_notional,
+        executable_notional=executable,
+        unfilled_notional=requested_notional - executable,
+        fill_ratio=fill_ratio,
+        average_fill_price=0.5,
+        levels_consumed=1,
+        capacity_notional=capacity_notional,
+        fee_bps=fee_bps,
+        fee_notional=requested_notional * fee_bps / 10000,
+        spread_slippage_bps=spread_slippage_bps,
+        quote_age_seconds=1.0,
+        status="full",
+        reasons=(),
+        fill_qualified=True,
+        markout_eligible=markout_eligible,
+    )
+
+
+def _artifact(cycle_id: int, rows: list[ShadowExecutionReplayRow]) -> dict[str, object]:
+    return build_shadow_execution_replay_artifact(cycle_id, rows)
+
+
+def _write(path: Path, payload: object) -> None:
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def _load_replay_artifacts(path: Path) -> tuple[ShadowExecutionReplayArtifact, ...]:
+    return load_shadow_execution_replay_artifacts(path)
+
+
+def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    repo_root = Path(__file__).resolve().parents[2]
+    return subprocess.run(
+        [
+            sys.executable,
+            str(repo_root / "src/reporting/shadow_execution_replay_rollup.py"),
+            str(tmp_path),
+            *args,
+        ],
+        cwd=repo_root,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+
+
+def test_rollup_classifies_stable_family_quality(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "shadow-execution-replay-cycle-10.json",
+        _artifact(10, [_replay_row(cycle_id=10, family="fam-a", fill_ratio=1.0, requested_notional=10.0)]),
+    )
+    _write(
+        tmp_path / "shadow-execution-replay-cycle-11.json",
+        _artifact(11, [_replay_row(cycle_id=11, family="fam-a", fill_ratio=1.0, requested_notional=20.0)]),
+    )
+
+    rollup = build_shadow_execution_replay_rollup(_load_replay_artifacts(tmp_path))
+
+    [family] = rollup.to_dict()["family_rollups"]
+    assert family["family"] == "fam-a"
+    assert family["execution_quality_label"] == "stable_positive"
+    assert family["train_cycle_ids"] == [10]
+    assert family["holdout_cycle_ids"] == [11]
+    assert family["mean_fill_ratio"] == 1.0
+    assert family["train_mean_fill_ratio"] == 1.0
+    assert family["holdout_mean_fill_ratio"] == 1.0
+    assert family["requested_notional"] == 30.0
+    assert family["markout_eligible_rate"] == 1.0
+    assert rollup.to_dict()["family_label_counts"]["stable_positive"] == 1
+
+
+def test_rollup_classifies_unstable_positive_family_quality(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "shadow-execution-replay-cycle-20.json",
+        _artifact(20, [_replay_row(cycle_id=20, family="fam-a", fill_ratio=1.0)]),
+    )
+    _write(
+        tmp_path / "shadow-execution-replay-cycle-21.json",
+        _artifact(21, [_replay_row(cycle_id=21, family="fam-a", fill_ratio=0.45)]),
+    )
+
+    rollup = build_shadow_execution_replay_rollup(_load_replay_artifacts(tmp_path))
+
+    [family] = rollup.to_dict()["family_rollups"]
+    assert family["execution_quality_label"] == "unstable_positive"
+    assert family["holdout_mean_fill_ratio"] > 0.0
+
+
+def test_rollup_classifies_insufficient_evidence_family(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "shadow-execution-replay-cycle-30.json",
+        _artifact(30, [_replay_row(cycle_id=30, family="fam-a", fill_ratio=1.0)]),
+    )
+
+    rollup = build_shadow_execution_replay_rollup(_load_replay_artifacts(tmp_path))
+
+    [family] = rollup.to_dict()["family_rollups"]
+    assert family["execution_quality_label"] == "insufficient_window_evidence"
+    assert family["train_row_count"] == 0
+    assert family["holdout_row_count"] == 0
+    assert rollup.to_dict()["insufficient_family_count"] == 1
+
+
+def test_rollup_skips_invalid_rows_and_tracks_row_counters(tmp_path: Path) -> None:
+    base = _artifact(40, [_replay_row(cycle_id=40, family="fam-a", fill_ratio=0.8)])
+    rows = list(base["rows"])
+    rows.append("bad-row")
+    bad_row = dict(rows[0])
+    bad_row["fill_ratio"] = "not-a-number"
+    rows.append(bad_row)
+    base["rows"] = rows
+    base["row_count"] = len(rows)
+    _write(tmp_path / "shadow-execution-replay-cycle-40.json", base)
+
+    rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
+    payload = rollup.to_dict()
+
+    assert payload["shadow_execution_replay_artifact_count"] == 1
+    assert payload["shadow_execution_replay_artifact_loaded_row_count"] == 1
+    assert payload["shadow_execution_replay_artifact_skipped_row_count"] == 2
+    assert payload["family_rollups"][0]["row_count"] == 1
+    assert payload["family_rollups"][0]["execution_quality_label"] == "insufficient_window_evidence"
+
+
+def test_rollup_cli_is_deterministic_and_read_only(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "shadow-execution-replay-cycle-50.json",
+        _artifact(50, [_replay_row(cycle_id=50, family="fam-a", fill_ratio=0.75)]),
+    )
+    _write(
+        tmp_path / "shadow-execution-replay-cycle-51.json",
+        _artifact(51, [_replay_row(cycle_id=51, family="fam-a", fill_ratio=0.90)]),
+    )
+    before_50 = (tmp_path / "shadow-execution-replay-cycle-50.json").read_text(encoding="utf-8")
+
+    first = _run_cli(tmp_path, "--latest-n", "2")
+    second = _run_cli(tmp_path, "--latest-n", "2")
+
+    after_50 = (tmp_path / "shadow-execution-replay-cycle-50.json").read_text(encoding="utf-8")
+    assert after_50 == before_50
+    assert first.stderr == ""
+    assert second.stderr == ""
+    assert first.stdout == second.stdout
+
+    payload = json.loads(first.stdout)
+    assert payload == rollup_shadow_execution_replay_artifacts(tmp_path, latest_n=2).to_dict()
+    assert payload["cycle_ids"] == [50, 51]

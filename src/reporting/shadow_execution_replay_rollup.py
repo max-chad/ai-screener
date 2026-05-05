@@ -1,0 +1,384 @@
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+if __package__ in {None, ""}:
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from src.validation.shadow_execution_replay import (
+    ShadowExecutionReplayArtifact,
+    load_shadow_execution_replay_artifacts as _load_shadow_execution_replay_artifacts,
+    summarize_shadow_execution_replay_artifacts,
+)
+
+SCHEMA = "shadow_execution_replay_rollup_v1"
+VERSION = 1
+_EXECUTION_QUALITY_LABEL_PRIORITY = {
+    "stable_positive": 0,
+    "unstable_positive": 1,
+    "negative_or_decaying": 2,
+    "insufficient_window_evidence": 3,
+}
+
+
+def _round6(value: float) -> float:
+    if not math.isfinite(value):
+        return 0.0
+    return round(value, 6)
+
+
+def _safe_float(value: object, *, default: float = 0.0) -> float:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return number
+
+
+def _safe_int(value: object, *, default: int | None = None) -> int | None:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        return default
+    if isinstance(value, str):
+        text = value.strip()
+        if text and text.lstrip("-").isdigit():
+            return int(text)
+    return default
+
+
+def _mean(values: Sequence[float]) -> float:
+    if not values:
+        return 0.0
+    return _round6(sum(values) / len(values))
+
+
+def _percentile_ceil(values: Sequence[float], percent: float) -> float:
+    if not values:
+        return 0.0
+    if not 0 <= percent <= 100:
+        return 0.0
+    sorted_values = sorted(float(value) for value in values if math.isfinite(value))
+    if not sorted_values:
+        return 0.0
+    if len(sorted_values) == 1:
+        return _round6(sorted_values[0])
+    index = math.ceil((len(sorted_values) - 1) * (percent / 100))
+    return _round6(sorted_values[min(index, len(sorted_values) - 1)])
+
+
+def _row_cycle_id(row: Mapping[str, object]) -> int:
+    return _safe_int(row.get("cycle_id"), default=-1) or 0
+
+
+def _family_cycle_rows(rows: Sequence[Mapping[str, object]], cycle_ids: Iterable[int]) -> tuple[Mapping[str, object], ...]:
+    cycles = set(cycle_ids)
+    return tuple(row for row in rows if _row_cycle_id(row) in cycles)
+
+
+def _execution_quality_label(train_mean: float, holdout_mean: float, train_rows: int, holdout_rows: int) -> str:
+    if train_rows <= 0 or holdout_rows <= 0:
+        return "insufficient_window_evidence"
+    if holdout_mean <= 0.0:
+        return "negative_or_decaying"
+    if train_mean <= 0.0:
+        return "negative_or_decaying"
+    if holdout_mean >= train_mean:
+        return "stable_positive"
+    return "unstable_positive"
+
+
+def _split_cycle_ids(cycle_ids: Sequence[int]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    if not cycle_ids:
+        return (), ()
+    if len(cycle_ids) <= 1:
+        return (), ()
+    sorted_cycle_ids = tuple(sorted(cycle_ids))
+    holdout_count = max(1, len(sorted_cycle_ids) // 2)
+    split = len(sorted_cycle_ids) - holdout_count
+    return sorted_cycle_ids[:split], sorted_cycle_ids[split:]
+
+
+@dataclass(frozen=True, slots=True)
+class ShadowExecutionReplayFamilyRollup:
+    family: str
+    cycle_ids: tuple[int, ...]
+    row_count: int
+    requested_notional: float
+    executable_notional: float
+    unfilled_notional: float
+    fee_notional: float
+    mean_fill_ratio: float
+    mean_fee_bps: float
+    mean_spread_slippage_bps: float
+    markout_eligible_rate: float
+    capacity_p10: float
+    train_cycle_ids: tuple[int, ...]
+    holdout_cycle_ids: tuple[int, ...]
+    train_row_count: int
+    holdout_row_count: int
+    train_mean_fill_ratio: float
+    holdout_mean_fill_ratio: float
+    execution_quality_label: str
+    execution_quality_delta: float
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "family": self.family,
+            "cycle_count": len(self.cycle_ids),
+            "cycle_ids": list(self.cycle_ids),
+            "row_count": self.row_count,
+            "requested_notional": self.requested_notional,
+            "executable_notional": self.executable_notional,
+            "unfilled_notional": self.unfilled_notional,
+            "fee_notional": self.fee_notional,
+            "mean_fill_ratio": self.mean_fill_ratio,
+            "markout_eligible_rate": self.markout_eligible_rate,
+            "mean_fee_bps": self.mean_fee_bps,
+            "mean_spread_slippage_bps": self.mean_spread_slippage_bps,
+            "capacity_p10": self.capacity_p10,
+            "train_cycle_ids": list(self.train_cycle_ids),
+            "holdout_cycle_ids": list(self.holdout_cycle_ids),
+            "train_row_count": self.train_row_count,
+            "holdout_row_count": self.holdout_row_count,
+            "train_mean_fill_ratio": self.train_mean_fill_ratio,
+            "holdout_mean_fill_ratio": self.holdout_mean_fill_ratio,
+            "execution_quality_delta": self.execution_quality_delta,
+            "execution_quality_label": self.execution_quality_label,
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ShadowExecutionReplayRollup:
+    cycle_ids: tuple[int, ...]
+    summary_artifact_count: int
+    summary_artifact_declared_row_count: int
+    summary_artifact_loaded_row_count: int
+    summary_artifact_skipped_row_count: int
+    family_rollups: tuple[dict[str, object], ...]
+    label_counts: Mapping[str, int]
+    insufficient_family_count: int
+    evidence_complete: bool
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema": SCHEMA,
+            "version": VERSION,
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "cycle_ids": list(self.cycle_ids),
+            "family_count": len(self.family_rollups),
+            "family_rollup_cycle_count": len(self.cycle_ids),
+            "shadow_execution_replay_artifact_count": self.summary_artifact_count,
+            "shadow_execution_replay_artifact_declared_row_count": self.summary_artifact_declared_row_count,
+            "shadow_execution_replay_artifact_loaded_row_count": self.summary_artifact_loaded_row_count,
+            "shadow_execution_replay_artifact_skipped_row_count": self.summary_artifact_skipped_row_count,
+            "family_label_counts": dict(self.label_counts),
+            "insufficient_family_count": self.insufficient_family_count,
+            "family_rollups": [dict(row) for row in self.family_rollups],
+            "evidence_complete": self.evidence_complete,
+        }
+
+
+def load_shadow_execution_replay_artifacts(
+    artifacts_dir: str | Path,
+    *,
+    latest_n: int | None = None,
+) -> tuple[tuple[ShadowExecutionReplayArtifact, ...], dict[str, object]]:
+    artifacts = _load_shadow_execution_replay_artifacts(artifacts_dir, latest_n=latest_n)
+    summary = summarize_shadow_execution_replay_artifacts(artifacts)
+    return artifacts, summary
+
+
+def build_shadow_execution_replay_rollup(
+    artifacts: Sequence[ShadowExecutionReplayArtifact],
+) -> ShadowExecutionReplayRollup:
+    cycle_ids = tuple(sorted({artifact.cycle_id for artifact in artifacts}))
+    train_cycle_ids, holdout_cycle_ids = _split_cycle_ids(cycle_ids)
+
+    summary = summarize_shadow_execution_replay_artifacts(artifacts)
+    summary_artifact_count = int(summary.get("shadow_execution_replay_artifact_count", 0))
+    summary_artifact_declared_row_count = int(summary.get("shadow_execution_replay_artifact_declared_row_count", 0))
+    summary_artifact_loaded_row_count = int(summary.get("shadow_execution_replay_artifact_loaded_row_count", 0))
+    summary_artifact_skipped_row_count = int(summary.get("shadow_execution_replay_artifact_skipped_row_count", 0))
+
+    family_row_map: dict[str, list[tuple[int, Mapping[str, object]]]] = {}
+    for artifact in artifacts:
+        for row in artifact.rows:
+            family = str(row.get("family") or "").strip() or "unknown"
+            family_row_map.setdefault(family, []).append((artifact.cycle_id, row))
+
+    label_counter: Counter[str] = Counter()
+    family_rollups: list[dict[str, object]] = []
+    insufficient_family_count = 0
+
+    for family, family_rows in sorted(family_row_map.items(), key=lambda item: item[0]):
+        sorted_rows = tuple(
+            row for _, row in sorted(
+                ((cycle_id, row) for cycle_id, row in family_rows),
+                key=lambda item: (item[0], str(item[1].get("candidate_key", ""))),
+            )
+        )
+        all_cycle_ids = tuple(sorted({_row_cycle_id(row) for row in sorted_rows}))
+        family_train_cycle_ids = tuple(cycle_id for cycle_id in train_cycle_ids if cycle_id in all_cycle_ids)
+        family_holdout_cycle_ids = tuple(cycle_id for cycle_id in holdout_cycle_ids if cycle_id in all_cycle_ids)
+        train_rows = _family_cycle_rows(sorted_rows, train_cycle_ids)
+        holdout_rows = _family_cycle_rows(sorted_rows, holdout_cycle_ids)
+        requested_notional = _round6(sum(_safe_float(row.get("requested_notional")) for row in sorted_rows))
+        executable_notional = _round6(sum(_safe_float(row.get("executable_notional")) for row in sorted_rows))
+        unfilled_notional = _round6(sum(_safe_float(row.get("unfilled_notional")) for row in sorted_rows))
+        fee_notional = _round6(sum(_safe_float(row.get("fee_notional")) for row in sorted_rows))
+        mean_fill_ratio = _mean([_safe_float(row.get("fill_ratio")) for row in sorted_rows])
+        train_mean_fill_ratio = _mean([_safe_float(row.get("fill_ratio")) for row in train_rows])
+        holdout_mean_fill_ratio = _mean([_safe_float(row.get("fill_ratio")) for row in holdout_rows])
+        markout_eligible_count = sum(1 for row in sorted_rows if bool(row.get("markout_eligible")))
+        mean_fee_bps = _mean([_safe_float(row.get("fee_bps")) for row in sorted_rows])
+        mean_spread_slippage_bps = _mean([_safe_float(row.get("spread_slippage_bps")) for row in sorted_rows])
+        capacity_p10 = _percentile_ceil(
+            [_safe_float(row.get("capacity_notional")) for row in sorted_rows], 10
+        )
+        execution_quality_label = _execution_quality_label(
+            train_mean_fill_ratio,
+            holdout_mean_fill_ratio,
+            len(train_rows),
+            len(holdout_rows),
+        )
+        execution_quality_delta = _round6(holdout_mean_fill_ratio - train_mean_fill_ratio)
+        if execution_quality_label == "insufficient_window_evidence":
+            insufficient_family_count += 1
+        label_counter[execution_quality_label] += 1
+
+        family_rollups.append(
+            ShadowExecutionReplayFamilyRollup(
+                family=family,
+                cycle_ids=all_cycle_ids,
+                row_count=len(sorted_rows),
+                requested_notional=requested_notional,
+                executable_notional=executable_notional,
+                unfilled_notional=unfilled_notional,
+                fee_notional=fee_notional,
+                mean_fill_ratio=mean_fill_ratio,
+                markout_eligible_rate=(_round6(markout_eligible_count / len(sorted_rows)) if sorted_rows else 0.0),
+                mean_fee_bps=mean_fee_bps,
+                mean_spread_slippage_bps=mean_spread_slippage_bps,
+                capacity_p10=capacity_p10,
+                train_cycle_ids=family_train_cycle_ids,
+                holdout_cycle_ids=family_holdout_cycle_ids,
+                train_row_count=len(train_rows),
+                holdout_row_count=len(holdout_rows),
+                train_mean_fill_ratio=train_mean_fill_ratio,
+                holdout_mean_fill_ratio=holdout_mean_fill_ratio,
+                execution_quality_label=execution_quality_label,
+                execution_quality_delta=execution_quality_delta,
+            ).to_dict()
+        )
+
+    sorted_family_rollups = tuple(
+        sorted(
+            family_rollups,
+            key=lambda row: (
+                _EXECUTION_QUALITY_LABEL_PRIORITY.get(str(row.get("execution_quality_label", "")), 99),
+                -int(row.get("row_count", 0)),
+                str(row.get("family", "")),
+            ),
+        )
+    )
+
+    evidence_complete = bool(cycle_ids) and summary_artifact_loaded_row_count > 0 and summary_artifact_skipped_row_count == 0
+
+    return ShadowExecutionReplayRollup(
+        cycle_ids=cycle_ids,
+        summary_artifact_count=summary_artifact_count,
+        summary_artifact_declared_row_count=summary_artifact_declared_row_count,
+        summary_artifact_loaded_row_count=summary_artifact_loaded_row_count,
+        summary_artifact_skipped_row_count=summary_artifact_skipped_row_count,
+        family_rollups=tuple(sorted_family_rollups),
+        label_counts=dict(sorted((str(label), count) for label, count in label_counter.items())),
+        insufficient_family_count=insufficient_family_count,
+        evidence_complete=evidence_complete,
+    )
+
+
+def rollup_shadow_execution_replay_artifacts(
+    artifacts_dir: str | Path,
+    *,
+    latest_n: int | None = None,
+) -> ShadowExecutionReplayRollup:
+    artifacts, _ = load_shadow_execution_replay_artifacts(artifacts_dir, latest_n=latest_n)
+    return build_shadow_execution_replay_rollup(artifacts)
+
+
+def format_shadow_execution_replay_rollup_markdown(rollup: ShadowExecutionReplayRollup) -> str:
+    payload = rollup.to_dict()
+    lines = [
+        "# Shadow execution replay rollup",
+        f"- schema: {payload['schema']}",
+        f"- version: `{payload['version']}`",
+        f"- advisory_only: `{payload['advisory_only']}`",
+        f"- not_for_runtime_policy: `{payload['not_for_runtime_policy']}`",
+        f"- evidence_complete: `{payload['evidence_complete']}`",
+        f"- cycle_ids: `{','.join(str(cycle_id) for cycle_id in payload['cycle_ids']) or 'none'}`",
+        f"- artifact_count: `{payload['shadow_execution_replay_artifact_count']}`",
+        f"- artifact_loaded_rows: `{payload['shadow_execution_replay_artifact_loaded_row_count']}`",
+        f"- artifact_skipped_rows: `{payload['shadow_execution_replay_artifact_skipped_row_count']}`",
+        f"- family_count: `{payload['family_count']}`",
+        "",
+        "## Family rollups",
+    ]
+
+    for family_row in payload["family_rollups"]:
+        lines.append(
+            "- "
+            f"{family_row['family']}"
+            f" label={family_row['execution_quality_label']}"
+            f" rows={family_row['row_count']}"
+            f" fill={family_row['mean_fill_ratio']}"
+            f" train_mean={family_row['train_mean_fill_ratio']}"
+            f" holdout_mean={family_row['holdout_mean_fill_ratio']}"
+        )
+
+    if not payload["family_rollups"]:
+        lines.append("- none")
+
+    return "\n".join(lines) + "\n"
+
+
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Build an advisory-only shadow execution replay rollup.")
+    parser.add_argument("artifacts_dir", type=Path)
+    parser.add_argument("--latest-n", type=int, default=None, dest="latest_n")
+    parser.add_argument("--indent", type=int, default=2, dest="indent")
+    parser.add_argument("--format", choices=("json", "markdown"), default="json", dest="output_format")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parse_args(argv)
+    rollup = rollup_shadow_execution_replay_artifacts(args.artifacts_dir, latest_n=args.latest_n)
+    if args.output_format == "markdown":
+        print(format_shadow_execution_replay_rollup_markdown(rollup), end="")
+    else:
+        print(json.dumps(rollup.to_dict(), indent=args.indent, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

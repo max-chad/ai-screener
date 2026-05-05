@@ -19,6 +19,9 @@ from src.reporting.cycle_artifacts import (
     load_canary_evidence_manifests,
     load_cycle_artifacts,
 )
+from src.reporting.shadow_execution_replay_rollup import (
+    rollup_shadow_execution_replay_artifacts,
+)
 
 _LABEL_PRIORITY = {
     "candidate_live_canary": 0,
@@ -226,6 +229,7 @@ class MonetizationOperatorReport:
     readiness_blocker_resolution_queue: tuple[Mapping[str, object], ...]
     target_runtime_gate_diagnostics: Mapping[str, object]
     canary_evidence_manifest_diagnostics: Mapping[str, object]
+    execution_replay_oos_summary: Mapping[str, object]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -317,6 +321,7 @@ class MonetizationOperatorReport:
             "development_status_advisory_only": True,
             "development_status_not_for_runtime_policy": True,
             "development_status": dict(self.development_status),
+            **dict(self.execution_replay_oos_summary),
         }
 
 
@@ -2224,12 +2229,92 @@ def _build_development_status(
     }
 
 
+def _empty_execution_replay_oos_summary() -> dict[str, object]:
+    return {
+        "execution_replay_oos_cycle_ids": [],
+        "execution_replay_oos_cycle_count": 0,
+        "execution_replay_oos_family_count": 0,
+        "execution_replay_oos_family_label_counts": {},
+        "execution_replay_oos_insufficient_family_count": 0,
+        "execution_replay_oos_evidence_complete": False,
+        "execution_replay_oos_artifact_count": 0,
+        "execution_replay_oos_artifact_declared_row_count": 0,
+        "execution_replay_oos_artifact_loaded_row_count": 0,
+        "execution_replay_oos_artifact_skipped_row_count": 0,
+        "execution_replay_oos_top_family_rollups": [],
+        "execution_replay_oos_advisory_only": True,
+        "execution_replay_oos_not_for_runtime_policy": True,
+    }
+
+
+def _build_execution_replay_oos_summary(
+    *,
+    artifacts_dir: str | Path | None,
+    latest_n: int | None = None,
+) -> dict[str, object]:
+    if artifacts_dir is None:
+        return _empty_execution_replay_oos_summary()
+    try:
+        rollup = rollup_shadow_execution_replay_artifacts(artifacts_dir, latest_n=latest_n)
+    except Exception:
+        return _empty_execution_replay_oos_summary()
+
+    payload = rollup.to_dict()
+    raw_family_rollups = payload.get("family_rollups")
+    compact_families: list[dict[str, object]] = []
+    if isinstance(raw_family_rollups, Sequence) and not isinstance(
+        raw_family_rollups, (str, bytes, bytearray)
+    ):
+        for raw_row in raw_family_rollups[:3]:
+            if not isinstance(raw_row, Mapping):
+                continue
+            compact_families.append(
+                {
+                    "family": str(raw_row.get("family", "")),
+                    "row_count": _safe_int(raw_row.get("row_count")),
+                    "execution_quality_label": str(raw_row.get("execution_quality_label", "")),
+                    "train_cycle_ids": list(raw_row.get("train_cycle_ids", ())),
+                    "holdout_cycle_ids": list(raw_row.get("holdout_cycle_ids", ())),
+                    "train_mean_fill_ratio": raw_row.get("train_mean_fill_ratio"),
+                    "holdout_mean_fill_ratio": raw_row.get("holdout_mean_fill_ratio"),
+                    "execution_quality_delta": raw_row.get("execution_quality_delta"),
+                }
+            )
+
+    return {
+        "execution_replay_oos_cycle_ids": list(payload.get("cycle_ids", ())),
+        "execution_replay_oos_cycle_count": _safe_int(payload.get("family_rollup_cycle_count")),
+        "execution_replay_oos_family_count": _safe_int(payload.get("family_count")),
+        "execution_replay_oos_family_label_counts": dict(
+            payload.get("family_label_counts", {})
+        ),
+        "execution_replay_oos_insufficient_family_count": _safe_int(
+            payload.get("insufficient_family_count")
+        ),
+        "execution_replay_oos_evidence_complete": bool(payload.get("evidence_complete")),
+        "execution_replay_oos_artifact_count": _safe_int(payload.get("shadow_execution_replay_artifact_count")),
+        "execution_replay_oos_artifact_declared_row_count": _safe_int(
+            payload.get("shadow_execution_replay_artifact_declared_row_count")
+        ),
+        "execution_replay_oos_artifact_loaded_row_count": _safe_int(
+            payload.get("shadow_execution_replay_artifact_loaded_row_count")
+        ),
+        "execution_replay_oos_artifact_skipped_row_count": _safe_int(
+            payload.get("shadow_execution_replay_artifact_skipped_row_count")
+        ),
+        "execution_replay_oos_top_family_rollups": tuple(compact_families),
+        "execution_replay_oos_advisory_only": True,
+        "execution_replay_oos_not_for_runtime_policy": True,
+    }
+
+
 
 def build_monetization_operator_report(
     cycles: Iterable[CycleArtifact | Mapping[str, Any]],
     *,
     latest_n: int | None = None,
     canary_evidence_manifests: Iterable[CanaryEvidenceManifest | Mapping[str, Any]] = (),
+    execution_replay_oos_summary: Mapping[str, object] | None = None,
 ) -> MonetizationOperatorReport:
     normalized_cycles = _normalize_cycles(cycles, latest_n=latest_n)
     cycle_ids = tuple(_cycle_id(payload, index) for index, payload in enumerate(normalized_cycles))
@@ -2304,6 +2389,7 @@ def build_monetization_operator_report(
         target_runtime_gate_diagnostics=target_runtime_gate_diagnostics,
         canary_evidence_manifest_diagnostics=canary_evidence_manifest_diagnostics,
     )
+    execution_replay_oos_summary = dict(execution_replay_oos_summary or _empty_execution_replay_oos_summary())
 
     return MonetizationOperatorReport(
         version=1,
@@ -2339,6 +2425,7 @@ def build_monetization_operator_report(
         target_runtime_gate_diagnostics=target_runtime_gate_diagnostics,
         canary_evidence_manifest_diagnostics=canary_evidence_manifest_diagnostics,
         development_status=development_status,
+        execution_replay_oos_summary=execution_replay_oos_summary,
     )
 
 
@@ -2628,9 +2715,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     artifacts = load_cycle_artifacts(args.artifacts_dir, latest_n=args.latest_n)
     canary_evidence_manifests = load_canary_evidence_manifests(args.artifacts_dir, latest_n=args.latest_n)
+    execution_replay_oos_summary = _build_execution_replay_oos_summary(
+        artifacts_dir=args.artifacts_dir,
+        latest_n=args.latest_n,
+    )
     report = build_monetization_operator_report(
         artifacts,
         canary_evidence_manifests=canary_evidence_manifests,
+        execution_replay_oos_summary=execution_replay_oos_summary,
     )
     if args.format == "json":
         print(json.dumps(report.to_dict(), ensure_ascii=False, sort_keys=True, indent=2))
