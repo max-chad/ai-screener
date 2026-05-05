@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import math
 from typing import Any
+
+INVALID_BOOK_PRICE = "invalid_book_price"
+INVALID_BOOK_SIZE = "invalid_book_size"
 
 
 @dataclass(slots=True, frozen=True)
@@ -11,6 +15,21 @@ class TakerFeeQuote:
     fee_bps: float
     fee_notional: float
     source: str
+
+
+@dataclass(slots=True, frozen=True)
+class ProbabilityBookLevel:
+    price: float
+    size: float
+
+
+@dataclass(slots=True, frozen=True)
+class ProbabilityBookLevelValidation:
+    level: ProbabilityBookLevel | None
+    block_reason: str | None = None
+
+
+_MISSING_BOOK_FIELD = object()
 
 
 def _read_field(payload: Any, *keys: str) -> Any:
@@ -29,6 +48,89 @@ def _read_field(payload: Any, *keys: str) -> Any:
             if key in payload.__dict__:
                 return payload.__dict__.get(key)
     return None
+
+
+def _to_non_bool_finite_float(raw: Any) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
+
+
+def _raw_probability_book_level_fields(level: Any) -> tuple[Any, Any]:
+    if isinstance(level, Mapping):
+        return (
+            level.get("price", level.get("px", _MISSING_BOOK_FIELD)),
+            level.get("size", level.get("sz", level.get("quantity", _MISSING_BOOK_FIELD))),
+        )
+    if isinstance(level, (list, tuple)):
+        price = level[0] if len(level) >= 1 else _MISSING_BOOK_FIELD
+        size = level[1] if len(level) >= 2 else _MISSING_BOOK_FIELD
+        return price, size
+    return _MISSING_BOOK_FIELD, _MISSING_BOOK_FIELD
+
+
+def validate_probability_book_level(level: Any) -> ProbabilityBookLevelValidation:
+    raw_price, raw_size = _raw_probability_book_level_fields(level)
+    price = _to_non_bool_finite_float(raw_price)
+    if price is None or not (0.0 < price <= 1.0):
+        return ProbabilityBookLevelValidation(level=None, block_reason=INVALID_BOOK_PRICE)
+
+    size = _to_non_bool_finite_float(raw_size)
+    if size is None or size <= 0.0:
+        return ProbabilityBookLevelValidation(level=None, block_reason=INVALID_BOOK_SIZE)
+
+    return ProbabilityBookLevelValidation(level=ProbabilityBookLevel(price=price, size=size))
+
+
+def probability_book_level_block_reason(level: Any) -> str | None:
+    return validate_probability_book_level(level).block_reason
+
+
+def probability_book_side_block_reason(levels: Any) -> str | None:
+    if not isinstance(levels, list):
+        return INVALID_BOOK_PRICE
+
+    has_invalid_size = False
+    for level in levels:
+        reason = probability_book_level_block_reason(level)
+        if reason == INVALID_BOOK_PRICE:
+            return INVALID_BOOK_PRICE
+        if reason == INVALID_BOOK_SIZE:
+            has_invalid_size = True
+    return INVALID_BOOK_SIZE if has_invalid_size else None
+
+
+def probability_book_payload_block_reason(book: Any) -> str | None:
+    if not isinstance(book, Mapping):
+        return None
+    has_invalid_size = False
+    for key in ("bids", "asks"):
+        if key not in book:
+            continue
+        reason = probability_book_side_block_reason(book.get(key))
+        if reason == INVALID_BOOK_PRICE:
+            return INVALID_BOOK_PRICE
+        if reason == INVALID_BOOK_SIZE:
+            has_invalid_size = True
+    return INVALID_BOOK_SIZE if has_invalid_size else None
+
+
+def normalize_probability_book_levels(levels: Any, *, side: str, depth: int | None = None) -> tuple[tuple[float, float], ...]:
+    if not isinstance(levels, list):
+        return ()
+    normalized: list[tuple[float, float]] = []
+    for level in levels:
+        result = validate_probability_book_level(level)
+        if result.level is not None:
+            normalized.append((result.level.price, result.level.size))
+    normalized.sort(key=lambda item: item[0], reverse=side == "bid")
+    return tuple(normalized if depth is None else normalized[:depth])
 
 
 def _to_float_or_none(raw: Any) -> float | None:
@@ -291,4 +393,3 @@ def adverse_price_to_tick(price: float, tick_size: float, side: str) -> float:
 
 def _clamp_tick_price(price: float, tick_size: float) -> float:
     return round(max(tick_size, min(1.0 - tick_size, price)), 12)
-

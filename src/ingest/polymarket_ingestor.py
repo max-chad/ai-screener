@@ -7,6 +7,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.clients.polymarket_client import PolymarketClient
+from src.clients.polymarket_constraints import (
+    normalize_probability_book_levels,
+    probability_book_payload_block_reason,
+)
 
 _DISCOVERY_SOURCE_BUDGET_MULTIPLIER = 3
 _DISCOVERY_PAGE_SIZE = 500
@@ -248,49 +252,15 @@ def _cheap_probe_rank_key(market: dict[str, Any]) -> tuple[float, str]:
     return (-_safe_float(market.get("volume"), 0.0), _market_key(market))
 
 
-def _book_level_price(raw: Any) -> float:
-    if isinstance(raw, dict):
-        return _safe_float(raw.get("price", raw.get("px", 0.0)), 0.0)
-    if isinstance(raw, (list, tuple)) and raw:
-        return _safe_float(raw[0], 0.0)
-    return 0.0
-
-
-def _book_level_probability_price(raw: Any) -> float | None:
-    raw_price = None
-    if isinstance(raw, dict):
-        raw_price = raw.get("price", raw.get("px"))
-    elif isinstance(raw, (list, tuple)) and raw:
-        raw_price = raw[0]
-    if isinstance(raw_price, bool):
-        return None
-    try:
-        price = float(raw_price)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(price) or price <= 0.0 or price > 1.0:
-        return None
-    return price
-
-
-def _book_has_invalid_probability_price(levels: Any) -> bool:
-    if not isinstance(levels, list):
-        return False
-    return any(_book_level_probability_price(level) is None for level in levels)
-
-
 def _best_book_price(levels: Any, *, side: str) -> float:
-    if not isinstance(levels, list):
-        return 0.0
-    prices = [price for price in (_book_level_probability_price(level) for level in levels) if price is not None]
-    if not prices:
-        return 0.0
-    return max(prices) if side == "bid" else min(prices)
+    normalized = normalize_probability_book_levels(levels, side=side, depth=1)
+    return normalized[0][0] if normalized else 0.0
 
 
 def _book_quote_block_reason(book: dict[str, Any]) -> str | None:
-    if _book_has_invalid_probability_price(book.get("bids", [])) or _book_has_invalid_probability_price(book.get("asks", [])):
-        return "invalid_book_price"
+    reason = probability_book_payload_block_reason(book)
+    if reason is not None:
+        return reason
     best_bid = _best_book_price(book.get("bids", []), side="bid")
     best_ask = _best_book_price(book.get("asks", []), side="ask")
     if best_bid <= 0.0 or best_ask <= 0.0:

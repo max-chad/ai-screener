@@ -17,6 +17,7 @@ from src.agents.governance import GovernancePolicy
 from src.agents.validation_agent import ValidationAgent, ValidationPolicy
 from src.clients.hyperliquid_client import HyperliquidClient
 from src.clients.polymarket_client import PolymarketClient
+from src.clients.polymarket_constraints import validate_probability_book_level
 from src.ingest.hyperliquid_outcome_ingestor import HyperliquidOutcomeIngestReport, HyperliquidOutcomeIngestor, HyperliquidOutcomeRow
 from src.ingest.polymarket_ingestor import PolymarketIngestor
 from src.live.execution_guard import (
@@ -502,26 +503,29 @@ def _compact_json_text(raw: Any) -> str:
 
 
 def _book_level_price(raw: Any) -> float:
-    raw_price = None
-    if isinstance(raw, dict):
-        raw_price = raw.get("price", raw.get("px"))
-    elif isinstance(raw, (list, tuple)) and raw:
-        raw_price = raw[0]
-    if isinstance(raw_price, bool):
-        return 0.0
-    try:
-        price = float(raw_price)
-    except (TypeError, ValueError):
-        return 0.0
-    if not math.isfinite(price) or price <= 0.0 or price > 1.0:
-        return 0.0
-    return price
+    result = validate_probability_book_level(raw)
+    return result.level.price if result.level is not None else 0.0
+
+
+def _book_side_has_invalid_level(raw: Any) -> bool:
+    if not isinstance(raw, (list, tuple)):
+        return False
+    for level in raw:
+        if validate_probability_book_level(level).block_reason is not None:
+            return True
+    return False
 
 
 def _first_book_price(raw: Any) -> float:
-    if isinstance(raw, (list, tuple)) and raw:
+    if isinstance(raw, (list, tuple)) and raw and not _book_side_has_invalid_level(raw):
         return _book_level_price(raw[0])
     return 0.0
+
+
+def _best_book_price_from_row(raw_best: Any, raw_levels: Any) -> float:
+    if _book_side_has_invalid_level(raw_levels):
+        return 0.0
+    return _safe_float(raw_best, 0.0) or _first_book_price(raw_levels)
 
 
 def _outcome_names_text(row: Mapping[str, Any]) -> str:
@@ -2413,8 +2417,8 @@ def _build_hypotheses(
         trade_side = str(row.get("trade_side", "")).strip().lower()
         bid_book_levels = row.get("bid_book_levels", ())
         ask_book_levels = row.get("ask_book_levels", ())
-        best_bid = _safe_float(row.get("best_bid", 0.0), 0.0) or _first_book_price(bid_book_levels)
-        best_ask = _safe_float(row.get("best_ask", 0.0), 0.0) or _first_book_price(ask_book_levels)
+        best_bid = _best_book_price_from_row(row.get("best_bid", 0.0), bid_book_levels)
+        best_ask = _best_book_price_from_row(row.get("best_ask", 0.0), ask_book_levels)
         mid_price = _safe_float(row.get("mid_price", row.get("midpoint", reference_price)), reference_price)
         seed.append(
             Hypothesis(

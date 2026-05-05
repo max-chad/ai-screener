@@ -384,6 +384,59 @@ def test_full_ingest_blocks_invalid_book_level_probability_prices_before_quote_p
     assert not any("tok-inf-ask" in url for url in calls if url.startswith("https://clob.polymarket.com/midpoint"))
 
 
+def test_full_ingest_blocks_invalid_book_level_sizes_before_quote_prices() -> None:
+    calls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        calls.append(url)
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-full-invalid-book-sizes",
+                    "conditionId": "c-full-invalid-book-sizes",
+                    "clobTokenIds": '["tok-zero-bid-size", "tok-missing-ask-size", "tok-good"]',
+                    "volume": "10",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-full-invalid-book-sizes"):
+            return {"condition_id": "c-full-invalid-book-sizes", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/book"):
+            if "tok-zero-bid-size" in url:
+                return {"bids": [{"price": "0.40", "size": "0"}], "asks": [{"price": "0.44", "size": "5"}]}
+            if "tok-missing-ask-size" in url:
+                return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44"}]}
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}]}
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            return {"mid_price": "0.42"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            return {"price": "0.44"}
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.04"}
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-full-invalid-book-sizes"]
+    assert set(report.bundles[0]["token_data"]) == {"tok-good"}
+    assert report.bundles[0]["token_quote_block_reason_counts"] == {"invalid_book_size": 2}
+    assert report.endpoint_call_counts == {
+        "get_book": 3,
+        "get_clob_market_info": 1,
+        "get_midpoint": 1,
+        "get_price": 1,
+        "get_spread": 1,
+        "get_trades": 1,
+    }
+    assert not any("tok-zero-bid-size" in url for url in calls if url.startswith("https://clob.polymarket.com/midpoint"))
+    assert not any("tok-missing-ask-size" in url for url in calls if url.startswith("https://clob.polymarket.com/midpoint"))
+
+
 def test_full_ingest_reports_endpoint_error_drop_reason_when_all_quotes_fail() -> None:
     def requester(url: str, _timeout: float):
         if url.startswith("https://gamma-api.polymarket.com/markets"):
@@ -604,6 +657,40 @@ def test_wide_base_ingest_skips_invalid_book_level_probability_prices() -> None:
     assert bundle["token_id"] == "tok-good"
     assert set(bundle["token_data"].keys()) == {"tok-good"}
     assert bundle["token_quote_block_reason_counts"] == {"invalid_book_price": 1}
+    assert bundle["midpoint"] == 0.61
+    assert bundle["price"] == 0.62
+    assert round(bundle["spread"], 8) == 0.02
+
+
+def test_wide_base_ingest_skips_invalid_book_level_sizes_instead_of_deriving_quotes() -> None:
+    def requester(url: str, _timeout: float):
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-invalid-wide-book-sizes",
+                    "conditionId": "c-invalid-wide-book-sizes",
+                    "clobTokenIds": '["tok-bool-size", "tok-good"]',
+                    "volume": "10",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://clob.polymarket.com/book") and "tok-bool-size" in url:
+            return {"bids": [{"price": "0.60", "size": True}], "asks": [{"price": "0.62", "size": "5"}]}
+        if url.startswith("https://clob.polymarket.com/book") and "tok-good" in url:
+            return {"bids": [{"price": "0.60", "size": "5"}], "asks": [{"price": "0.62", "size": "5"}]}
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.ingest_with_report(limit=1, discovery_limit=1)
+
+    assert report.collection_mode == "book_only"
+    assert report.endpoint_call_counts == {"get_book": 2}
+    bundle = report.bundles[0]
+    assert bundle["token_id"] == "tok-good"
+    assert set(bundle["token_data"].keys()) == {"tok-good"}
+    assert bundle["token_quote_block_reason_counts"] == {"invalid_book_size": 1}
     assert bundle["midpoint"] == 0.61
     assert bundle["price"] == 0.62
     assert round(bundle["spread"], 8) == 0.02

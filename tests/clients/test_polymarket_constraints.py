@@ -8,6 +8,7 @@ from src.clients.polymarket_constraints import (
     estimate_taker_fee_quote,
     is_marketable_limit_order,
     normalize_market_constraints,
+    validate_probability_book_level,
 )
 
 
@@ -123,3 +124,38 @@ def test_is_marketable_limit_order_uses_top_of_book() -> None:
     assert is_marketable_limit_order(0.49, "sell", book) is True
     assert is_marketable_limit_order(0.50, "sell", book) is False
 
+
+@pytest.mark.parametrize(
+    "level",
+    [
+        pytest.param({"price": "0.42"}, id="missing-size-dict"),
+        pytest.param([0.42], id="missing-size-sequence"),
+        pytest.param({"price": "0.42", "size": "0"}, id="zero"),
+        pytest.param({"price": "0.42", "size": "-1"}, id="negative"),
+        pytest.param({"price": "0.42", "size": "nan"}, id="nan"),
+        pytest.param({"price": "0.42", "size": "inf"}, id="inf"),
+        pytest.param({"price": "0.42", "size": True}, id="bool-true"),
+        pytest.param({"price": "0.42", "size": False}, id="bool-false"),
+    ],
+)
+def test_validate_probability_book_level_rejects_invalid_sizes(level: object) -> None:
+    result = validate_probability_book_level(level)
+
+    assert result.level is None
+    assert result.block_reason == "invalid_book_size"
+
+
+def test_validate_probability_book_level_distinguishes_invalid_price_from_size() -> None:
+    result = validate_probability_book_level({"price": "1.20", "size": "5"})
+
+    assert result.level is None
+    assert result.block_reason == "invalid_book_price"
+
+
+def test_validate_probability_book_level_accepts_probability_price_and_positive_size_aliases() -> None:
+    result = validate_probability_book_level({"px": "1.0", "sz": "7.5"})
+
+    assert result.block_reason is None
+    assert result.level is not None
+    assert result.level.price == pytest.approx(1.0)
+    assert result.level.size == pytest.approx(7.5)

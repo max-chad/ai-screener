@@ -741,6 +741,83 @@ def test_build_hypotheses_does_not_promote_invalid_clob_book_level_prices() -> N
         assert hypothesis.metadata["best_ask"] == "0.64"
 
 
+def test_build_hypotheses_does_not_promote_invalid_clob_book_level_sizes() -> None:
+    rows = [
+        {
+            "id": "h-invalid-bid-size",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-invalid-bid-size",
+            "token_id": "tok-invalid-bid-size",
+            "bid_book_levels": [{"price": "0.62", "size": "0"}],
+            "ask_book_levels": [{"price": "0.64", "size": "7"}],
+            "rule": [],
+        },
+        {
+            "id": "h-invalid-ask-size",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-invalid-ask-size",
+            "token_id": "tok-invalid-ask-size",
+            "bid_book_levels": [{"price": "0.62", "size": "7"}],
+            "ask_book_levels": [{"price": "0.64"}],
+            "rule": [],
+        },
+        {
+            "id": "h-bool-size",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-bool-size",
+            "token_id": "tok-bool-size",
+            "bid_book_levels": [[0.62, True]],
+            "ask_book_levels": [[0.64, 7]],
+            "rule": [],
+        },
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 3
+    assert built[0].metadata["best_bid"] == "0.0"
+    assert built[0].metadata["best_ask"] == "0.64"
+    assert built[1].metadata["best_bid"] == "0.62"
+    assert built[1].metadata["best_ask"] == "0.0"
+    assert built[2].metadata["best_bid"] == "0.0"
+    assert built[2].metadata["best_ask"] == "0.64"
+
+
+def test_build_hypotheses_blocks_explicit_best_prices_when_any_book_level_size_is_invalid() -> None:
+    rows = [
+        {
+            "id": "h-explicit-invalid-non-top-size",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-explicit-invalid-non-top-size",
+            "token_id": "tok-explicit-invalid-non-top-size",
+            "best_bid": "0.62",
+            "best_ask": "0.64",
+            "bid_book_levels": [[0.62, 7], [0.61, 0]],
+            "ask_book_levels": [[0.64, 7]],
+            "rule": [],
+        },
+        {
+            "id": "h-explicit-invalid-ask-non-top-size",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-explicit-invalid-ask-non-top-size",
+            "token_id": "tok-explicit-invalid-ask-non-top-size",
+            "best_bid": "0.62",
+            "best_ask": "0.64",
+            "bid_book_levels": [[0.62, 7]],
+            "ask_book_levels": [[0.64, 7], [0.65, False]],
+            "rule": [],
+        },
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 2
+    assert built[0].metadata["best_bid"] == "0.0"
+    assert built[0].metadata["best_ask"] == "0.64"
+    assert built[1].metadata["best_bid"] == "0.62"
+    assert built[1].metadata["best_ask"] == "0.0"
+
+
 def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnostics() -> None:
     hypothesis = Hypothesis(
         hypothesis_id="h-ev",

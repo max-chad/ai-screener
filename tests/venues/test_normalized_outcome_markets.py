@@ -127,3 +127,35 @@ def test_polymarket_adapter_blocks_missing_or_one_sided_evidence_without_fake_qu
     assert row.quote_block_reason == "one_sided_or_empty_book"
     assert row.contract_key.settlement_source is None
     assert row.rules_text == ""
+
+
+def test_polymarket_adapter_blocks_invalid_book_size_without_partial_executable_evidence() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-invalid-size",
+            "condition_id": "cond-invalid-size",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-invalid-size"],
+            "token_outcome_map": {"tok-invalid-size": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {
+            "tok-invalid-size": {
+                "book": {
+                    "bids": [{"price": "0.49", "size": "10"}],
+                    "asks": [
+                        {"price": "0.51", "size": "0"},
+                        {"price": "0.52", "size": "8"},
+                    ],
+                }
+            }
+        },
+    }
+
+    rows = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.executable_evidence is False
+    assert row.book is None
+    assert row.quote_evidence_status == "blocked"
+    assert row.quote_block_reason == "invalid_book_size"

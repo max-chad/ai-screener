@@ -4,6 +4,7 @@ import datetime as dt
 from collections.abc import Mapping
 from typing import Any
 
+from src.clients.polymarket_constraints import probability_book_payload_block_reason
 from src.venues.models import NormalizedOrderBook, NormalizedOutcomeMarket, OutcomeContractKey
 
 
@@ -26,7 +27,11 @@ def polymarket_bundle_to_outcome_markets(bundle: Mapping[str, Any]) -> list[Norm
         data = token_data.get(token_id)
         data_map = data if isinstance(data, Mapping) else {}
         book_payload = data_map.get("book")
-        book = _book_from_payload(book_payload, token_id=token_id, snapshot_ts_ms=_snapshot_ts_ms(bundle))
+        book, quote_block_reason = _book_from_payload(
+            book_payload,
+            token_id=token_id,
+            snapshot_ts_ms=_snapshot_ts_ms(bundle),
+        )
         key = OutcomeContractKey(
             venue="polymarket",
             venue_market_id=_market_id(market),
@@ -46,6 +51,7 @@ def polymarket_bundle_to_outcome_markets(bundle: Mapping[str, Any]) -> list[Norm
                 book=book,
                 rules_text=_rules_text(market),
                 rules_source=_rules_source(market),
+                quote_block_reason=quote_block_reason,
             )
         )
     return rows
@@ -66,19 +72,30 @@ def _token_ids(market: Mapping[str, Any], token_data: Mapping[str, Any]) -> list
     return tokens
 
 
-def _book_from_payload(book_payload: Any, *, token_id: str, snapshot_ts_ms: int) -> NormalizedOrderBook | None:
+def _book_from_payload(
+    book_payload: Any,
+    *,
+    token_id: str,
+    snapshot_ts_ms: int,
+) -> tuple[NormalizedOrderBook | None, str | None]:
     if not isinstance(book_payload, Mapping):
-        return None
+        return None, None
+    block_reason = probability_book_payload_block_reason(book_payload)
+    if block_reason is not None:
+        return None, block_reason
     bids = book_payload.get("bids", [])
     asks = book_payload.get("asks", [])
     if not isinstance(bids, list) or not isinstance(asks, list):
-        return None
-    return NormalizedOrderBook.from_levels(
-        venue="polymarket",
-        asset_id=token_id,
-        bids=bids,
-        asks=asks,
-        snapshot_ts_ms=snapshot_ts_ms,
+        return None, None
+    return (
+        NormalizedOrderBook.from_levels(
+            venue="polymarket",
+            asset_id=token_id,
+            bids=bids,
+            asks=asks,
+            snapshot_ts_ms=snapshot_ts_ms,
+        ),
+        None,
     )
 
 

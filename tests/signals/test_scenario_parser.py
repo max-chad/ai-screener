@@ -398,6 +398,51 @@ def test_parse_market_features_fail_closed_on_invalid_book_level_probability_pri
     assert feature.orderbook_imbalance_ratio == 0.0
 
 
+@pytest.mark.parametrize(
+    "invalid_level",
+    [
+        pytest.param([0.49, True], id="bool"),
+        pytest.param([0.49, float("nan")], id="non-finite"),
+        pytest.param([0.49, 0.0], id="zero"),
+        pytest.param([0.49, -100], id="negative"),
+        pytest.param({"price": 0.49}, id="missing-size-dict"),
+        pytest.param([0.49], id="missing-size-sequence"),
+    ],
+)
+@pytest.mark.parametrize("invalid_side", ["bids", "asks"])
+def test_parse_market_features_fail_closed_on_invalid_book_level_sizes(
+    invalid_side: str,
+    invalid_level: object,
+) -> None:
+    book = {
+        "bids": [[0.49, 400]],
+        "asks": [[0.51, 200]],
+    }
+    book[invalid_side] = [invalid_level, book[invalid_side][0]]
+
+    features = parse_market_features(
+        [
+            {
+                "market": {"id": "m-invalid-book-size", "outcome_prices": ["0.5", "0.5"]},
+                "midpoint": 0.5,
+                "spread": 0.01,
+                "executable_outcome_parity_gap_bps": 250.0,
+                "book": book,
+            }
+        ]
+    )
+
+    assert len(features) == 1
+    feature = features[0]
+    assert feature.bid_book_levels == ()
+    assert feature.ask_book_levels == ()
+    assert feature.bid_depth_notional == 0.0
+    assert feature.ask_depth_notional == 0.0
+    assert feature.book_depth_notional == 0.0
+    assert feature.orderbook_imbalance_ratio == 0.0
+    assert feature.outcome_parity_gap_bps == 0.0
+
+
 @pytest.mark.parametrize("invalid_side", ["bids", "asks"])
 def test_parse_market_features_fail_closed_on_malformed_book_side_containers(invalid_side: str) -> None:
     book = {
@@ -611,6 +656,41 @@ def test_parse_market_features_fail_closed_on_invalid_token_book_prices_for_pari
     assert {feature.outcome_parity_gap_bps for feature in features} == {0.0}
 
 
+def test_parse_market_features_fail_closed_on_invalid_token_book_sizes_for_parity() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-invalid-token-book-size-parity",
+                    "outcomes": ["Yes", "No"],
+                    "outcome_prices": ["0.50", "0.50"],
+                    "clob_token_ids": ["tok-yes", "tok-no"],
+                },
+                "token_data": {
+                    "tok-yes": {
+                        "book": {"bids": [[0.60, 0], [0.59, 100]], "asks": [[0.60, 100]]},
+                        "midpoint": 0.55,
+                        "spread": 0.10,
+                    },
+                    "tok-no": {
+                        "book": {"bids": [[0.50, 100]], "asks": [[0.42, 100]]},
+                        "midpoint": 0.31,
+                        "spread": 0.22,
+                    },
+                },
+            }
+        ]
+    )
+
+    assert len(features) == 2
+    assert {feature.outcome_parity_gap_bps for feature in features} == {0.0}
+    by_token = {feature.token_id: feature for feature in features}
+    assert by_token["tok-yes"].book_depth_notional == 0.0
+    assert by_token["tok-yes"].bid_book_levels == ()
+    assert by_token["tok-yes"].ask_book_levels == ()
+    assert by_token["tok-no"].book_depth_notional > 0.0
+
+
 def test_parse_scenario_snapshot_fail_closes_explicit_parity_on_invalid_book_price() -> None:
     snap = parse_scenario_snapshot(
         {
@@ -625,6 +705,27 @@ def test_parse_scenario_snapshot_fail_closes_explicit_parity_on_invalid_book_pri
         }
     )
 
+    assert snap.outcome_parity_gap_bps == 0.0
+
+
+def test_parse_scenario_snapshot_fail_closes_explicit_parity_on_invalid_book_size() -> None:
+    snap = parse_scenario_snapshot(
+        {
+            "market": {"id": "m-explicit-invalid-size-parity", "outcome_prices": ["0.5", "0.5"]},
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "executable_outcome_parity_gap_bps": 250.0,
+            "book": {
+                "bids": [[0.49, 0], [0.48, 100]],
+                "asks": [[0.51, 100]],
+            },
+        }
+    )
+
+    assert snap.bid_book_levels == ()
+    assert snap.ask_book_levels == ()
+    assert snap.book_depth_notional == 0.0
+    assert snap.orderbook_imbalance_ratio == 0.0
     assert snap.outcome_parity_gap_bps == 0.0
 
 

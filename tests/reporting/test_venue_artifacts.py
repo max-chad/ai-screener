@@ -107,3 +107,34 @@ def test_venue_artifact_reports_blocked_and_degraded_rows_as_evidence_quality() 
     assert artifact["hyperliquid_schema_miss_counts"] == {"l2Book.levels": 1}
     assert artifact["rows"][0]["quote_evidence_status"] == "blocked"
     assert artifact["rows"][0]["quote_block_reason"] == "schema_miss:l2Book.levels"
+
+
+def test_venue_artifact_counts_invalid_polymarket_book_size_as_blocked_evidence() -> None:
+    polymarket_bundle = {
+        "market": {
+            "id": "pm-invalid-size",
+            "condition_id": "cond-invalid-size",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["pm-invalid-size"],
+            "token_outcome_map": {"pm-invalid-size": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {
+            "pm-invalid-size": {
+                "book": {
+                    "bids": [{"price": "0.45", "size": "10"}],
+                    "asks": [{"price": "0.47", "size": "nan"}],
+                }
+            }
+        },
+    }
+
+    artifact = build_venue_evidence_artifact(
+        polymarket_bundles=[polymarket_bundle],
+        hyperliquid_report=None,
+    )
+
+    assert artifact["executable_evidence_counts"] == {}
+    assert artifact["blocked_counts"] == {"invalid_book_size": 1}
+    assert artifact["rows"][0]["best_bid"] is None
+    assert artifact["rows"][0]["best_ask"] is None
+    assert artifact["rows"][0]["quote_block_reason"] == "invalid_book_size"
