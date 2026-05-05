@@ -1,0 +1,8 @@
+{
+  "outcomes": [
+    {
+      "id": 42,
+      "description": "class:priceBinary|underlying:HYPE|expiry:20260310-1100|targetPrice:34.5|period:3m"
+    }
+  ]
+}

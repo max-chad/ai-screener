@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import math
 from typing import Any
+
+INVALID_BOOK_PRICE = "invalid_book_price"
+INVALID_BOOK_SIZE = "invalid_book_size"
+ONE_SIDED_OR_EMPTY_BOOK = "one_sided_or_empty_book"
+CROSSED_BOOK = "crossed_book"
 
 
 @dataclass(slots=True, frozen=True)
@@ -11,6 +17,37 @@ class TakerFeeQuote:
     fee_bps: float
     fee_notional: float
     source: str
+
+
+@dataclass(slots=True, frozen=True)
+class ProbabilityBookLevel:
+    price: float
+    size: float
+
+
+@dataclass(slots=True, frozen=True)
+class ProbabilityBookLevelValidation:
+    level: ProbabilityBookLevel | None
+    block_reason: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class ProbabilityBookQuoteSummary:
+    block_reason: str | None
+    best_bid: float | None
+    best_ask: float | None
+    midpoint: float | None
+    spread: float | None
+    spread_bps: float | None
+    bid_count: int
+    ask_count: int
+
+    @property
+    def executable_quote(self) -> bool:
+        return self.block_reason is None
+
+
+_MISSING_BOOK_FIELD = object()
 
 
 def _read_field(payload: Any, *keys: str) -> Any:
@@ -29,6 +66,146 @@ def _read_field(payload: Any, *keys: str) -> Any:
             if key in payload.__dict__:
                 return payload.__dict__.get(key)
     return None
+
+
+def _to_non_bool_finite_float(raw: Any) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
+
+
+def _raw_probability_book_level_fields(level: Any) -> tuple[Any, Any]:
+    if isinstance(level, Mapping):
+        return (
+            level.get("price", level.get("px", _MISSING_BOOK_FIELD)),
+            level.get("size", level.get("sz", level.get("quantity", _MISSING_BOOK_FIELD))),
+        )
+    if isinstance(level, (list, tuple)):
+        price = level[0] if len(level) >= 1 else _MISSING_BOOK_FIELD
+        size = level[1] if len(level) >= 2 else _MISSING_BOOK_FIELD
+        return price, size
+    return _MISSING_BOOK_FIELD, _MISSING_BOOK_FIELD
+
+
+def validate_probability_book_level(level: Any) -> ProbabilityBookLevelValidation:
+    raw_price, raw_size = _raw_probability_book_level_fields(level)
+    price = _to_non_bool_finite_float(raw_price)
+    if price is None or not (0.0 < price <= 1.0):
+        return ProbabilityBookLevelValidation(level=None, block_reason=INVALID_BOOK_PRICE)
+
+    size = _to_non_bool_finite_float(raw_size)
+    if size is None or size <= 0.0:
+        return ProbabilityBookLevelValidation(level=None, block_reason=INVALID_BOOK_SIZE)
+
+    return ProbabilityBookLevelValidation(level=ProbabilityBookLevel(price=price, size=size))
+
+
+def probability_book_level_block_reason(level: Any) -> str | None:
+    return validate_probability_book_level(level).block_reason
+
+
+def probability_book_side_block_reason(levels: Any) -> str | None:
+    if not isinstance(levels, list):
+        return INVALID_BOOK_PRICE
+
+    has_invalid_size = False
+    for level in levels:
+        reason = probability_book_level_block_reason(level)
+        if reason == INVALID_BOOK_PRICE:
+            return INVALID_BOOK_PRICE
+        if reason == INVALID_BOOK_SIZE:
+            has_invalid_size = True
+    return INVALID_BOOK_SIZE if has_invalid_size else None
+
+
+def probability_book_payload_block_reason(book: Any) -> str | None:
+    if not isinstance(book, Mapping):
+        return None
+    has_invalid_size = False
+    for key in ("bids", "asks"):
+        if key not in book:
+            continue
+        reason = probability_book_side_block_reason(book.get(key))
+        if reason == INVALID_BOOK_PRICE:
+            return INVALID_BOOK_PRICE
+        if reason == INVALID_BOOK_SIZE:
+            has_invalid_size = True
+    return INVALID_BOOK_SIZE if has_invalid_size else None
+
+
+def normalize_probability_book_levels(levels: Any, *, side: str, depth: int | None = None) -> tuple[tuple[float, float], ...]:
+    if not isinstance(levels, list):
+        return ()
+    normalized: list[tuple[float, float]] = []
+    for level in levels:
+        result = validate_probability_book_level(level)
+        if result.level is not None:
+            normalized.append((result.level.price, result.level.size))
+    normalized.sort(key=lambda item: item[0], reverse=side == "bid")
+    return tuple(normalized if depth is None else normalized[:depth])
+
+
+def summarize_probability_book_quote(book: Any) -> ProbabilityBookQuoteSummary:
+    reason = probability_book_payload_block_reason(book)
+    bids = normalize_probability_book_levels(book.get("bids") if isinstance(book, Mapping) else [], side="bid")
+    asks = normalize_probability_book_levels(book.get("asks") if isinstance(book, Mapping) else [], side="ask")
+
+    if reason is not None:
+        return ProbabilityBookQuoteSummary(
+            block_reason=reason,
+            best_bid=None,
+            best_ask=None,
+            midpoint=None,
+            spread=None,
+            spread_bps=None,
+            bid_count=len(bids),
+            ask_count=len(asks),
+        )
+    if not bids or not asks:
+        return ProbabilityBookQuoteSummary(
+            block_reason=ONE_SIDED_OR_EMPTY_BOOK,
+            best_bid=None,
+            best_ask=None,
+            midpoint=None,
+            spread=None,
+            spread_bps=None,
+            bid_count=len(bids),
+            ask_count=len(asks),
+        )
+
+    best_bid = bids[0][0]
+    best_ask = asks[0][0]
+    if best_ask < best_bid:
+        return ProbabilityBookQuoteSummary(
+            block_reason=CROSSED_BOOK,
+            best_bid=None,
+            best_ask=None,
+            midpoint=None,
+            spread=None,
+            spread_bps=None,
+            bid_count=len(bids),
+            ask_count=len(asks),
+        )
+
+    midpoint = (best_bid + best_ask) / 2.0
+    spread = best_ask - best_bid
+    spread_bps = (spread / midpoint) * 10_000.0 if midpoint > 0.0 else None
+    return ProbabilityBookQuoteSummary(
+        block_reason=None,
+        best_bid=best_bid,
+        best_ask=best_ask,
+        midpoint=midpoint,
+        spread=spread,
+        spread_bps=spread_bps,
+        bid_count=len(bids),
+        ask_count=len(asks),
+    )
 
 
 def _to_float_or_none(raw: Any) -> float | None:
@@ -58,14 +235,18 @@ def _first_positive_float(payloads: tuple[Any, ...], *keys: str) -> float | None
 
 
 def extract_minimum_tick_size(*payloads: Any) -> float | None:
-    tick_size = _first_positive_float(payloads, "minimum_tick_size", "min_tick_size", "tick_size")
+    tick_size = _first_positive_float(payloads, "minimum_tick_size", "min_tick_size", "tick_size", "mts")
     if tick_size is None or tick_size <= 0.0 or tick_size >= 1.0:
         return None
     return tick_size
 
 
 def extract_minimum_order_size(*payloads: Any) -> float | None:
-    return _first_positive_float(payloads, "minimum_order_size", "min_order_size")
+    return _first_positive_float(payloads, "minimum_order_size", "min_order_size", "mos")
+
+
+def extract_order_amount_step(*payloads: Any) -> float | None:
+    return _first_positive_float(payloads, "order_amount_step", "oas")
 
 
 def extract_seconds_delay(*payloads: Any) -> float | None:
@@ -76,14 +257,29 @@ def extract_seconds_delay(*payloads: Any) -> float | None:
 
 
 def extract_maker_base_fee_bps(*payloads: Any) -> float | None:
-    value = _to_float_or_none(_read_first(payloads, "maker_base_fee", "maker_fee_bps"))
+    value = _to_float_or_none(_read_first(payloads, "maker_base_fee", "maker_fee_bps", "mbf"))
     if value is None or value < 0.0:
         return None
     return value
 
 
+def _extract_fee_data_rate_bps(*payloads: Any) -> float | None:
+    for payload in payloads:
+        fee_data = _read_field(payload, "fd", "feeData", "fee_data")
+        if not isinstance(fee_data, dict):
+            continue
+        value = _to_float_or_none(_read_field(fee_data, "r", "rate", "takerRate"))
+        if value is None or value < 0.0:
+            continue
+        return value * 10_000.0 if value <= 1.0 else value
+    return None
+
+
 def extract_taker_base_fee_bps(*payloads: Any) -> float | None:
-    value = _to_float_or_none(_read_first(payloads, "taker_base_fee", "base_fee", "taker_fee_bps"))
+    fee_data_rate = _extract_fee_data_rate_bps(*payloads)
+    if fee_data_rate is not None:
+        return fee_data_rate
+    value = _to_float_or_none(_read_first(payloads, "taker_base_fee", "base_fee", "taker_fee_bps", "tbf"))
     if value is None or value < 0.0:
         return None
     return value
@@ -126,14 +322,30 @@ def extract_clear_book_on_start(*payloads: Any) -> bool:
     return _to_bool(value)
 
 
+def extract_fees_enabled(*payloads: Any) -> bool:
+    value = _read_first(payloads, "feesEnabled", "fees_enabled")
+    return _to_bool(value)
+
+
+def extract_fee_schedule(*payloads: Any) -> dict[str, Any]:
+    for payload in payloads:
+        value = _read_field(payload, "feeSchedule", "fee_schedule")
+        if isinstance(value, dict):
+            return dict(value)
+    return {}
+
+
 def normalize_market_constraints(*payloads: Any) -> dict[str, Any]:
     rewards_min_size, rewards_max_spread = _extract_rewards(payloads)
     return {
         "minimum_tick_size": extract_minimum_tick_size(*payloads),
         "minimum_order_size": extract_minimum_order_size(*payloads),
+        "order_amount_step": extract_order_amount_step(*payloads),
         "seconds_delay": extract_seconds_delay(*payloads),
         "maker_base_fee": extract_maker_base_fee_bps(*payloads),
         "taker_base_fee": extract_taker_base_fee_bps(*payloads),
+        "fee_schedule": extract_fee_schedule(*payloads),
+        "fees_enabled": extract_fees_enabled(*payloads),
         "rewards_min_size": rewards_min_size,
         "rewards_max_spread": rewards_max_spread,
         "clear_book_on_start": extract_clear_book_on_start(*payloads),
@@ -256,4 +468,3 @@ def adverse_price_to_tick(price: float, tick_size: float, side: str) -> float:
 
 def _clamp_tick_price(price: float, tick_size: float) -> float:
     return round(max(tick_size, min(1.0 - tick_size, price)), 12)
-

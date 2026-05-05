@@ -15,7 +15,10 @@ from src.agents.coordinator import Coordinator
 from src.agents.discovery_agent import DiscoveryAgent, Hypothesis
 from src.agents.governance import GovernancePolicy
 from src.agents.validation_agent import ValidationAgent, ValidationPolicy
+from src.clients.hyperliquid_client import HyperliquidClient
 from src.clients.polymarket_client import PolymarketClient
+from src.clients.polymarket_constraints import validate_probability_book_level
+from src.ingest.hyperliquid_outcome_ingestor import HyperliquidOutcomeIngestReport, HyperliquidOutcomeIngestor, HyperliquidOutcomeRow
 from src.ingest.polymarket_ingestor import PolymarketIngestor
 from src.live.execution_guard import (
     ExecutionGuardControl,
@@ -39,7 +42,13 @@ from src.live.safe_adapter import (
     evaluate_live_order,
 )
 from src.reporting.daily_report import build_daily_operator_report
+from src.reporting.hyperliquid_probability_artifacts import build_hyperliquid_probability_artifact
+from src.reporting.hyperliquid_probability_comparison_artifacts import build_hyperliquid_probability_comparison_artifact
 from src.reporting.metrics import HypothesisMetric
+from src.reporting.venue_artifacts import build_venue_evidence_artifact, normalize_venue_evidence_rows
+from src.signals.cross_venue_matching import build_cross_venue_equivalence_artifact
+from src.signals.cross_venue_outcome_arbitrage import build_cross_venue_outcome_arbitrage_artifact
+from src.signals.hyperliquid_parity import build_hyperliquid_parity_artifact
 from src.forecast.coverage import summarize_forecast_coverage
 from src.forecast.dataset import build_forecast_training_samples
 from src.forecast.features import build_forecast_feature_vector
@@ -59,6 +68,7 @@ from src.validation.shadow_pnl import (
     shadow_trade_input_from_journal_entry,
 )
 from src.validation.calibration import CalibrationConfig
+from src.validation.cross_venue_ev import build_cross_venue_ev_artifact
 from src.validation.expected_value import (
     build_ev_counterfactual_summary,
     build_expected_value_diagnostic,
@@ -131,6 +141,14 @@ class CycleRunnerConfig:
     relaxed_paper_discovery_enabled: bool = False
     relaxed_paper_discovery_score_threshold: float = 0.60
     relaxed_paper_discovery_max_observations: int = 500
+    hyperliquid_observe_enabled: bool = False
+    hyperliquid_probability_enabled: bool = False
+    hyperliquid_probability_comparison_enabled: bool = False
+    hyperliquid_probability_comparison_uncertainty_margin_bps: float = 0.0
+    hyperliquid_probability_spot_price: float | None = None
+    hyperliquid_probability_annualized_volatility: float | None = None
+    hyperliquid_probability_now_ts_utc: float | None = None
+    hyperliquid_probability_drift: float = 0.0
 
 
 @dataclass(slots=True, frozen=True)
@@ -282,6 +300,19 @@ def _optional_positive_int_env(name: str) -> int | None:
     return value
 
 
+def _optional_float_env(name: str) -> float | None:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a finite float, got {raw!r}") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be finite, got {raw!r}")
+    return value
+
+
 def _optional_positive_cli_int(raw: Any, name: str) -> int | None:
     if raw is None:
         return None
@@ -403,6 +434,28 @@ def load_config_from_env() -> CycleRunnerConfig:
             "AI_SCREENER_RELAXED_PAPER_DISCOVERY_MAX_OBSERVATIONS",
             500,
         ),
+        hyperliquid_observe_enabled=_parse_bool(
+            os.getenv("AI_SCREENER_HYPERLIQUID_OBSERVE_ENABLED"),
+            False,
+        ),
+        hyperliquid_probability_enabled=_parse_bool(
+            os.getenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_ENABLED"),
+            False,
+        ),
+        hyperliquid_probability_comparison_enabled=_parse_bool(
+            os.getenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED"),
+            False,
+        ),
+        hyperliquid_probability_comparison_uncertainty_margin_bps=max(
+            0.0,
+            _float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS", 0.0),
+        ),
+        hyperliquid_probability_spot_price=_optional_float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE"),
+        hyperliquid_probability_annualized_volatility=_optional_float_env(
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY"
+        ),
+        hyperliquid_probability_now_ts_utc=_optional_float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC"),
+        hyperliquid_probability_drift=_float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT", 0.0),
     )
 
 
@@ -450,17 +503,29 @@ def _compact_json_text(raw: Any) -> str:
 
 
 def _book_level_price(raw: Any) -> float:
-    if isinstance(raw, dict):
-        return _safe_float(raw.get("price", raw.get("px", 0.0)), 0.0)
-    if isinstance(raw, (list, tuple)) and raw:
-        return _safe_float(raw[0], 0.0)
-    return 0.0
+    result = validate_probability_book_level(raw)
+    return result.level.price if result.level is not None else 0.0
+
+
+def _book_side_has_invalid_level(raw: Any) -> bool:
+    if not isinstance(raw, (list, tuple)):
+        return False
+    for level in raw:
+        if validate_probability_book_level(level).block_reason is not None:
+            return True
+    return False
 
 
 def _first_book_price(raw: Any) -> float:
-    if isinstance(raw, (list, tuple)) and raw:
+    if isinstance(raw, (list, tuple)) and raw and not _book_side_has_invalid_level(raw):
         return _book_level_price(raw[0])
     return 0.0
+
+
+def _best_book_price_from_row(raw_best: Any, raw_levels: Any) -> float:
+    if _book_side_has_invalid_level(raw_levels):
+        return 0.0
+    return _safe_float(raw_best, 0.0) or _first_book_price(raw_levels)
 
 
 def _outcome_names_text(row: Mapping[str, Any]) -> str:
@@ -538,6 +603,17 @@ def _coerce_offset_list(raw: Any) -> list[int]:
     return offsets
 
 
+def _coerce_text_list(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    values: list[str] = []
+    for item in raw:
+        value = str(item or "").strip()
+        if value:
+            values.append(value)
+    return values
+
+
 
 def _mean_rounded(values: list[float]) -> float:
     if not values:
@@ -556,6 +632,13 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
             if normalized:
                 blocked_reason_counts[normalized] = blocked_reason_counts.get(normalized, 0) + 1
 
+    fill_adjustment_reason_counts: dict[str, int] = {}
+    for row in observed_rows:
+        for reason in row.blocked_reasons:
+            normalized = str(reason).strip()
+            if normalized:
+                fill_adjustment_reason_counts[normalized] = fill_adjustment_reason_counts.get(normalized, 0) + 1
+
     by_family_rows: dict[str, list[ShadowTradeObservation]] = {}
     for row in observations:
         family = str(row.family).strip() or "unknown"
@@ -572,6 +655,8 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
             "blocked_count": len(family_blocked),
             "requested_notional": round(sum(row.requested_notional for row in rows), 6),
             "executable_notional": round(sum(row.executable_notional for row in rows), 6),
+            "total_fee_notional": round(sum(row.fee_notional for row in rows), 6),
+            "mean_spread_slippage_bps": _mean_rounded([row.spread_slippage_bps for row in family_observed]),
             "mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in family_observed]),
         }
 
@@ -580,8 +665,13 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
         "shadow_pnl_trade_candidate_count": len(observed_rows),
         "shadow_pnl_blocked_count": len(blocked_rows),
         "shadow_pnl_blocked_reason_counts": {key: blocked_reason_counts[key] for key in sorted(blocked_reason_counts)},
+        "shadow_pnl_fill_adjustment_reason_counts": {
+            key: fill_adjustment_reason_counts[key] for key in sorted(fill_adjustment_reason_counts)
+        },
         "shadow_pnl_total_requested_notional": round(sum(row.requested_notional for row in observations), 6),
         "shadow_pnl_total_executable_notional": round(sum(row.executable_notional for row in observations), 6),
+        "shadow_pnl_total_fee_notional": round(sum(row.fee_notional for row in observations), 6),
+        "shadow_pnl_mean_spread_slippage_bps": _mean_rounded([row.spread_slippage_bps for row in observed_rows]),
         "shadow_pnl_mean_executable_edge_bps": _mean_rounded([row.executable_edge_bps for row in observed_rows]),
         "shadow_pnl_mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in observed_rows]),
         "shadow_pnl_by_family": by_family,
@@ -2185,8 +2275,28 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "discovery_gamma_event_offsets": _coerce_offset_list(
             getattr(scan_report, "discovery_gamma_event_offsets", ())
         ),
+        "discovery_gamma_pagination_mode": str(
+            getattr(scan_report, "discovery_gamma_pagination_mode", "offset") or "offset"
+        ).strip(),
+        "discovery_gamma_keyset_missing_cursor_count": _safe_count(
+            getattr(scan_report, "discovery_gamma_keyset_missing_cursor_count", 0)
+        ),
+        "discovery_gamma_keyset_duplicate_cursor_count": _safe_count(
+            getattr(scan_report, "discovery_gamma_keyset_duplicate_cursor_count", 0)
+        ),
         "collection_mode": str(getattr(scan_report, "collection_mode", "") or "").strip(),
+        "data_mode_blocked_count": _safe_count(getattr(scan_report, "data_mode_blocked_count", 0)),
+        "data_mode_blocked_family_counts": _coerce_count_mapping(
+            getattr(scan_report, "data_mode_blocked_family_counts", {})
+        ),
+        "data_mode_blocked_reason_counts": _coerce_count_mapping(
+            getattr(scan_report, "data_mode_blocked_reason_counts", {})
+        ),
         "endpoint_call_counts": _coerce_count_mapping(getattr(scan_report, "endpoint_call_counts", {})),
+        "endpoint_error_counts": _coerce_count_mapping(getattr(scan_report, "endpoint_error_counts", {})),
+        "schema_miss_counts": _coerce_count_mapping(getattr(scan_report, "schema_miss_counts", {})),
+        "degraded": _safe_bool(getattr(scan_report, "degraded", False)),
+        "degradation_reasons": _coerce_text_list(getattr(scan_report, "degradation_reasons", ())),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
     }
@@ -2307,8 +2417,8 @@ def _build_hypotheses(
         trade_side = str(row.get("trade_side", "")).strip().lower()
         bid_book_levels = row.get("bid_book_levels", ())
         ask_book_levels = row.get("ask_book_levels", ())
-        best_bid = _safe_float(row.get("best_bid", 0.0), 0.0) or _first_book_price(bid_book_levels)
-        best_ask = _safe_float(row.get("best_ask", 0.0), 0.0) or _first_book_price(ask_book_levels)
+        best_bid = _best_book_price_from_row(row.get("best_bid", 0.0), bid_book_levels)
+        best_ask = _best_book_price_from_row(row.get("best_ask", 0.0), ask_book_levels)
         mid_price = _safe_float(row.get("mid_price", row.get("midpoint", reference_price)), reference_price)
         seed.append(
             Hypothesis(
@@ -2834,6 +2944,439 @@ def _build_runtime_drift_metrics(hypotheses: tuple[Hypothesis, ...], summary: Fe
     }
 
 
+def _round_optional(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return round(_safe_float(value, 0.0), 6)
+
+
+def _hyperliquid_book_artifact_row(row: HyperliquidOutcomeRow) -> dict[str, Any]:
+    key = row.contract_key
+    book_payload = None
+    if row.book is not None:
+        book_payload = {
+            "best_bid": _round_optional(row.book.best_bid),
+            "best_ask": _round_optional(row.book.best_ask),
+            "mid_executable": _round_optional(row.book.mid_executable),
+            "spread_bps": _round_optional(row.book.spread_bps),
+            "depth_notional_1pct": round(_safe_float(row.book.depth_notional_1pct, 0.0), 6),
+            "snapshot_ts_ms": row.book.snapshot_ts_ms,
+            "is_two_sided": row.book.is_two_sided,
+            "signal_block_reason": row.book.signal_block_reason,
+        }
+    return {
+        "venue": key.venue,
+        "venue_market_id": key.venue_market_id,
+        "venue_token_id": key.venue_token_id,
+        "asset_id": key.asset_id,
+        "normalized_event_id": key.normalized_event_id,
+        "side": key.side,
+        "underlying": key.underlying,
+        "expiry_ts_utc": key.expiry_ts_utc,
+        "target_price": key.target_price,
+        "settlement_source": key.settlement_source,
+        "contract_class": key.contract_class,
+        "executable_evidence": row.executable_evidence,
+        "block_reason": row.block_reason,
+        "book": book_payload,
+    }
+
+
+def _hyperliquid_observe_disabled_summary() -> dict[str, Any]:
+    return {
+        "hyperliquid_observe_enabled": False,
+        "hyperliquid_observe_advisory_only": True,
+        "hyperliquid_observe_not_for_runtime_policy": True,
+        "hyperliquid_observe_all_mids_executable_evidence": False,
+        "hyperliquid_observe_artifact_path": None,
+        "hyperliquid_observe_rows": 0,
+        "hyperliquid_observe_executable_evidence_rows": 0,
+        "hyperliquid_outcomes_seen": 0,
+        "hyperliquid_outcomes_parse_failed": 0,
+        "hyperliquid_books_valid": 0,
+        "hyperliquid_books_one_sided": 0,
+        "hyperliquid_books_schema_miss": 0,
+        "hyperliquid_endpoint_error_counts": {},
+        "hyperliquid_schema_miss_counts": {},
+        "hyperliquid_degraded": False,
+        "hyperliquid_degradation_reasons": [],
+    }
+
+
+def _hyperliquid_probability_disabled_summary() -> dict[str, Any]:
+    return {
+        "hyperliquid_probability_enabled": False,
+        "hyperliquid_probability_advisory_only": True,
+        "hyperliquid_probability_compare_only": True,
+        "hyperliquid_probability_not_for_runtime_policy": True,
+        "hyperliquid_probability_generates_signals": False,
+        "hyperliquid_probability_all_mids_executable_evidence": False,
+        "hyperliquid_probability_artifact_path": None,
+        "hyperliquid_probability_row_count": 0,
+        "hyperliquid_probability_available_count": 0,
+        "hyperliquid_probability_unavailable_count": 0,
+        "hyperliquid_probability_unavailable_reason_counts": {},
+    }
+
+
+def _build_hyperliquid_probability_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    report: HyperliquidOutcomeIngestReport | None,
+) -> dict[str, Any]:
+    if not config.hyperliquid_probability_enabled:
+        return _hyperliquid_probability_disabled_summary()
+
+    artifact_name = f"hyperliquid-probability-cycle-{cycle_id}.json"
+    artifact_payload = build_hyperliquid_probability_artifact(
+        report,
+        spot_price=config.hyperliquid_probability_spot_price,
+        annualized_volatility=config.hyperliquid_probability_annualized_volatility,
+        now_ts_utc=config.hyperliquid_probability_now_ts_utc,
+        drift=config.hyperliquid_probability_drift,
+    )
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "hyperliquid_probability_enabled": True,
+        "hyperliquid_probability_advisory_only": True,
+        "hyperliquid_probability_compare_only": True,
+        "hyperliquid_probability_not_for_runtime_policy": True,
+        "hyperliquid_probability_generates_signals": False,
+        "hyperliquid_probability_all_mids_executable_evidence": False,
+        "hyperliquid_probability_artifact_path": artifact_name,
+        "hyperliquid_probability_row_count": int(artifact_payload.get("row_count", 0)),
+        "hyperliquid_probability_available_count": int(artifact_payload.get("available_count", 0)),
+        "hyperliquid_probability_unavailable_count": int(artifact_payload.get("unavailable_count", 0)),
+        "hyperliquid_probability_unavailable_reason_counts": dict(artifact_payload.get("unavailable_reason_counts", {})),
+    }
+
+
+def _hyperliquid_probability_comparison_disabled_summary() -> dict[str, Any]:
+    return {
+        "hyperliquid_probability_comparison_enabled": False,
+        "hyperliquid_probability_comparison_advisory_only": True,
+        "hyperliquid_probability_comparison_compare_only": True,
+        "hyperliquid_probability_comparison_not_for_runtime_policy": True,
+        "hyperliquid_probability_comparison_generates_signals": False,
+        "hyperliquid_probability_comparison_all_mids_executable_evidence": False,
+        "hyperliquid_probability_comparison_artifact_path": None,
+        "hyperliquid_probability_comparison_uncertainty_margin_bps": 0.0,
+        "hyperliquid_probability_comparison_positive_after_cost_count": 0,
+        "hyperliquid_probability_comparison_row_count": 0,
+        "hyperliquid_probability_comparison_available_count": 0,
+        "hyperliquid_probability_comparison_unavailable_count": 0,
+        "hyperliquid_probability_comparison_unavailable_reason_counts": {},
+    }
+
+
+def _hyperliquid_probability_comparison_unavailable_summary(
+    reason: str,
+    *,
+    uncertainty_margin_bps: float = 0.0,
+) -> dict[str, Any]:
+    return {
+        "hyperliquid_probability_comparison_enabled": True,
+        "hyperliquid_probability_comparison_advisory_only": True,
+        "hyperliquid_probability_comparison_compare_only": True,
+        "hyperliquid_probability_comparison_not_for_runtime_policy": True,
+        "hyperliquid_probability_comparison_generates_signals": False,
+        "hyperliquid_probability_comparison_all_mids_executable_evidence": False,
+        "hyperliquid_probability_comparison_artifact_path": None,
+        "hyperliquid_probability_comparison_uncertainty_margin_bps": float(uncertainty_margin_bps),
+        "hyperliquid_probability_comparison_positive_after_cost_count": 0,
+        "hyperliquid_probability_comparison_row_count": 0,
+        "hyperliquid_probability_comparison_available_count": 0,
+        "hyperliquid_probability_comparison_unavailable_count": 0,
+        "hyperliquid_probability_comparison_unavailable_reason_counts": {reason: 1},
+    }
+
+
+def _load_probability_artifact_for_comparison(path: Path) -> Mapping[str, object] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, Mapping) else None
+
+
+def _build_hyperliquid_probability_comparison_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    report: HyperliquidOutcomeIngestReport | None,
+) -> dict[str, Any]:
+    if not config.hyperliquid_probability_comparison_enabled:
+        return _hyperliquid_probability_comparison_disabled_summary()
+    if not config.hyperliquid_probability_enabled:
+        return _hyperliquid_probability_comparison_unavailable_summary(
+            "source_probability_artifact_disabled",
+            uncertainty_margin_bps=config.hyperliquid_probability_comparison_uncertainty_margin_bps,
+        )
+
+    probability_artifact_name = f"hyperliquid-probability-cycle-{cycle_id}.json"
+    probability_artifact = _load_probability_artifact_for_comparison(config.artifacts_dir / probability_artifact_name)
+    if probability_artifact is None:
+        return _hyperliquid_probability_comparison_unavailable_summary(
+            "source_probability_artifact_missing",
+            uncertainty_margin_bps=config.hyperliquid_probability_comparison_uncertainty_margin_bps,
+        )
+
+    artifact_name = f"hyperliquid-probability-comparison-cycle-{cycle_id}.json"
+    artifact_payload = build_hyperliquid_probability_comparison_artifact(
+        probability_artifact,
+        report,
+        uncertainty_margin_bps=config.hyperliquid_probability_comparison_uncertainty_margin_bps,
+    )
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "hyperliquid_probability_comparison_enabled": True,
+        "hyperliquid_probability_comparison_advisory_only": True,
+        "hyperliquid_probability_comparison_compare_only": True,
+        "hyperliquid_probability_comparison_not_for_runtime_policy": True,
+        "hyperliquid_probability_comparison_generates_signals": False,
+        "hyperliquid_probability_comparison_all_mids_executable_evidence": False,
+        "hyperliquid_probability_comparison_artifact_path": artifact_name,
+        "hyperliquid_probability_comparison_uncertainty_margin_bps": float(
+            artifact_payload.get("uncertainty_margin_bps", 0.0)
+        ),
+        "hyperliquid_probability_comparison_positive_after_cost_count": int(
+            artifact_payload.get("positive_after_cost_count", 0)
+        ),
+        "hyperliquid_probability_comparison_row_count": int(artifact_payload.get("row_count", 0)),
+        "hyperliquid_probability_comparison_available_count": int(artifact_payload.get("available_count", 0)),
+        "hyperliquid_probability_comparison_unavailable_count": int(artifact_payload.get("unavailable_count", 0)),
+        "hyperliquid_probability_comparison_unavailable_reason_counts": dict(
+            artifact_payload.get("unavailable_reason_counts", {})
+        ),
+    }
+
+
+def _ingest_hyperliquid_observe(config: CycleRunnerConfig) -> HyperliquidOutcomeIngestReport | None:
+    if not config.hyperliquid_observe_enabled:
+        return None
+    try:
+        return HyperliquidOutcomeIngestor(client=HyperliquidClient()).ingest()
+    except Exception as exc:  # pragma: no cover - defensive fail-closed runtime guard
+        return HyperliquidOutcomeIngestReport(
+            rows=[],
+            hyperliquid_outcomes_seen=0,
+            hyperliquid_outcomes_parse_failed=0,
+            hyperliquid_books_valid=0,
+            hyperliquid_books_one_sided=0,
+            hyperliquid_books_schema_miss=0,
+            endpoint_error_counts={"hyperliquid_observe_exception": 1},
+            schema_miss_counts={},
+            hyperliquid_degraded=True,
+            hyperliquid_degradation_reasons=(f"hyperliquid_observe_exception:{type(exc).__name__}",),
+        )
+
+
+def _build_hyperliquid_observe_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    report: HyperliquidOutcomeIngestReport | None = None,
+) -> dict[str, Any]:
+    if not config.hyperliquid_observe_enabled:
+        return _hyperliquid_observe_disabled_summary()
+
+    artifact_name = f"hyperliquid-observe-cycle-{cycle_id}.json"
+    if report is None:
+        report = _ingest_hyperliquid_observe(config)
+    if report is None:
+        return _hyperliquid_observe_disabled_summary()
+
+    rows = [_hyperliquid_book_artifact_row(row) for row in report.rows]
+    artifact_payload = {
+        "version": 1,
+        "venue": "hyperliquid",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "all_mids_executable_evidence": False,
+        "rows": rows,
+        "endpoint_error_counts": dict(report.endpoint_error_counts),
+        "schema_miss_counts": dict(report.schema_miss_counts),
+        "degraded": report.hyperliquid_degraded,
+        "degradation_reasons": list(report.hyperliquid_degradation_reasons),
+    }
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {
+        "hyperliquid_observe_enabled": True,
+        "hyperliquid_observe_advisory_only": True,
+        "hyperliquid_observe_not_for_runtime_policy": True,
+        "hyperliquid_observe_all_mids_executable_evidence": False,
+        "hyperliquid_observe_artifact_path": artifact_name,
+        "hyperliquid_observe_rows": len(report.rows),
+        "hyperliquid_observe_executable_evidence_rows": sum(1 for row in report.rows if row.executable_evidence),
+        "hyperliquid_outcomes_seen": report.hyperliquid_outcomes_seen,
+        "hyperliquid_outcomes_parse_failed": report.hyperliquid_outcomes_parse_failed,
+        "hyperliquid_books_valid": report.hyperliquid_books_valid,
+        "hyperliquid_books_one_sided": report.hyperliquid_books_one_sided,
+        "hyperliquid_books_schema_miss": report.hyperliquid_books_schema_miss,
+        "hyperliquid_endpoint_error_counts": dict(report.endpoint_error_counts),
+        "hyperliquid_schema_miss_counts": dict(report.schema_miss_counts),
+        "hyperliquid_degraded": report.hyperliquid_degraded,
+        "hyperliquid_degradation_reasons": list(report.hyperliquid_degradation_reasons),
+    }
+
+
+def _build_venue_evidence_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    polymarket_bundles: Iterable[Mapping[str, Any]],
+    hyperliquid_report: HyperliquidOutcomeIngestReport | None,
+) -> dict[str, Any]:
+    artifact_name = f"venue-evidence-cycle-{cycle_id}.json"
+    artifact_payload = build_venue_evidence_artifact(
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "venue_evidence_artifact_path": artifact_name,
+        "venue_evidence_advisory_only": True,
+        "venue_evidence_not_for_runtime_policy": True,
+        "venue_evidence_all_mids_executable_evidence": False,
+        "venue_evidence_rows": len(artifact_payload.get("rows", [])),
+        "venue_evidence_venue_counts": dict(artifact_payload.get("venue_counts", {})),
+        "venue_evidence_executable_evidence_counts": dict(artifact_payload.get("executable_evidence_counts", {})),
+        "venue_evidence_blocked_counts": dict(artifact_payload.get("blocked_counts", {})),
+    }
+
+
+def _build_cross_venue_equivalence_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    polymarket_bundles: Iterable[Mapping[str, Any]],
+    hyperliquid_report: HyperliquidOutcomeIngestReport | None,
+) -> dict[str, Any]:
+    artifact_name = f"cross-venue-equivalence-cycle-{cycle_id}.json"
+    normalized_rows = normalize_venue_evidence_rows(
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
+    artifact_payload = build_cross_venue_equivalence_artifact(normalized_rows)
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "cross_venue_equivalence_artifact_path": artifact_name,
+        "cross_venue_equivalence_advisory_only": True,
+        "cross_venue_equivalence_not_for_runtime_policy": True,
+        "cross_venue_equivalence_generates_signals": False,
+        "cross_venue_equivalence_all_mids_executable_evidence": False,
+        "cross_venue_equivalence_rows": int(artifact_payload.get("row_count", 0)),
+        "cross_venue_equivalence_pair_count": int(artifact_payload.get("pair_count", 0)),
+        "cross_venue_equivalence_exact_pair_count": int(artifact_payload.get("exact_pair_count", 0)),
+        "cross_venue_equivalence_actionable_pair_count": int(artifact_payload.get("actionable_pair_count", 0)),
+        "cross_venue_equivalence_class_counts": dict(artifact_payload.get("class_counts", {})),
+    }
+
+
+def _build_cross_venue_outcome_arbitrage_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    polymarket_bundles: Iterable[Mapping[str, Any]],
+    hyperliquid_report: HyperliquidOutcomeIngestReport | None,
+) -> dict[str, Any]:
+    artifact_name = f"cross-venue-outcome-arbitrage-cycle-{cycle_id}.json"
+    normalized_rows = normalize_venue_evidence_rows(
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
+    as_of_ts_ms = max((row.book.snapshot_ts_ms for row in normalized_rows if row.book is not None), default=0)
+    artifact_payload = build_cross_venue_outcome_arbitrage_artifact(
+        normalized_rows,
+        min_notional=max(0.0, _safe_float(config.max_order_notional, 0.0)),
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=as_of_ts_ms,
+        taker_fee_bps=max(0.0, _safe_float(config.feedback_fee_bps, 0.0)),
+    )
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "artifact_payload": artifact_payload,
+        "summary": {
+            "cross_venue_outcome_arbitrage_artifact_path": artifact_name,
+            "cross_venue_outcome_arbitrage_advisory_only": True,
+            "cross_venue_outcome_arbitrage_not_for_runtime_policy": True,
+            "cross_venue_outcome_arbitrage_generates_signals": False,
+            "cross_venue_outcome_arbitrage_all_mids_executable_evidence": False,
+            "cross_venue_outcome_arbitrage_requires_exact_equivalence": True,
+            "cross_venue_outcome_arbitrage_pair_count": int(artifact_payload.get("pair_count", 0)),
+            "cross_venue_outcome_arbitrage_exact_pair_count": int(artifact_payload.get("exact_pair_count", 0)),
+            "cross_venue_outcome_arbitrage_row_count": int(artifact_payload.get("row_count", 0)),
+            "cross_venue_outcome_arbitrage_opportunity_count": int(artifact_payload.get("opportunity_count", 0)),
+            "cross_venue_outcome_arbitrage_blocked_count": int(artifact_payload.get("blocked_count", 0)),
+            "cross_venue_outcome_arbitrage_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+        },
+    }
+
+
+def _build_cross_venue_ev_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    cross_venue_arbitrage_artifact: Mapping[str, Any],
+) -> dict[str, Any]:
+    artifact_name = f"cross-venue-ev-cycle-{cycle_id}.json"
+    artifact_payload = build_cross_venue_ev_artifact(cross_venue_arbitrage_artifact, min_after_cost_edge_bps=0.0)
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "cross_venue_ev_artifact_path": artifact_name,
+        "cross_venue_ev_advisory_only": True,
+        "cross_venue_ev_not_for_runtime_policy": True,
+        "cross_venue_ev_generates_signals": False,
+        "cross_venue_ev_all_mids_executable_evidence": False,
+        "cross_venue_ev_requires_exact_equivalence": True,
+        "cross_venue_ev_row_count": int(artifact_payload.get("row_count", 0)),
+        "cross_venue_ev_available_count": int(artifact_payload.get("ev_available_count", 0)),
+        "cross_venue_ev_unavailable_count": int(artifact_payload.get("ev_unavailable_count", 0)),
+        "cross_venue_ev_positive_after_cost_count": int(artifact_payload.get("positive_after_cost_count", 0)),
+        "cross_venue_ev_blocked_count": int(artifact_payload.get("blocked_count", 0)),
+        "cross_venue_ev_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+    }
+
+
+def _build_hyperliquid_parity_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    polymarket_bundles: Iterable[Mapping[str, Any]],
+    hyperliquid_report: HyperliquidOutcomeIngestReport | None,
+) -> dict[str, Any]:
+    artifact_name = f"hyperliquid-parity-cycle-{cycle_id}.json"
+    normalized_rows = normalize_venue_evidence_rows(
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
+    as_of_ts_ms = max((row.book.snapshot_ts_ms for row in normalized_rows if row.book is not None), default=0)
+    artifact_payload = build_hyperliquid_parity_artifact(
+        normalized_rows,
+        min_notional=max(0.0, _safe_float(config.max_order_notional, 0.0)),
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=as_of_ts_ms,
+        taker_fee_bps=max(0.0, _safe_float(config.feedback_fee_bps, 0.0)),
+    )
+    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "hyperliquid_parity_artifact_path": artifact_name,
+        "hyperliquid_parity_advisory_only": True,
+        "hyperliquid_parity_not_for_runtime_policy": True,
+        "hyperliquid_parity_generates_signals": False,
+        "hyperliquid_parity_all_mids_executable_evidence": False,
+        "hyperliquid_parity_pair_count": int(artifact_payload.get("pair_count", 0)),
+        "hyperliquid_parity_row_count": int(artifact_payload.get("row_count", 0)),
+        "hyperliquid_parity_opportunity_count": int(artifact_payload.get("opportunity_count", 0)),
+        "hyperliquid_parity_blocked_count": int(artifact_payload.get("blocked_count", 0)),
+        "hyperliquid_parity_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+    }
+
+
 def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     config.storage_dir.mkdir(parents=True, exist_ok=True)
     config.artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -2855,6 +3398,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     if config.book_probe_limit is not None:
         scan_kwargs["book_probe_limit"] = config.book_probe_limit
     scanned = scanner.scan(limit=config.market_limit, **scan_kwargs)
+    polymarket_bundles = list(getattr(scanner, "last_ingest_bundles", []) or [])
     scan_volume_summary = _build_scan_volume_summary(scanned, getattr(scanner, "last_scan_report", None))
     journal_entries_before_cycle = storage.list_decision_journal(max_rows=config.decision_journal_history_limit)
     feedback_summary = summarize_feedback(
@@ -3094,6 +3638,13 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         if runtime_control_plane_required
         else None
     )
+    if runtime_control_plane_required and runtime_control_plane is None:
+        runtime_control_plane_readiness_blockers = ("runtime_control_plane_missing",)
+    elif runtime_control_plane_required and runtime_control_plane is not None:
+        runtime_control_plane_readiness_blockers = tuple(runtime_control_plane.readiness_blockers())
+    else:
+        runtime_control_plane_readiness_blockers = ()
+    runtime_control_plane_ready = bool(runtime_control_plane_required and not runtime_control_plane_readiness_blockers)
     seen_real_submit_order_keys: set[str] = set()
     attempted_market_exposure: dict[str, float] = {}
     attempted_family_exposure: dict[str, float] = {}
@@ -3366,13 +3917,62 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         shadow_trade_observations,
         relaxed_paper_shadow_observations,
     )
+    monetization_live_readiness_blockers = _normalized_blockers(
+        (*_monetization_live_readiness_blockers(config), *runtime_control_plane_readiness_blockers)
+    )
     monetization_scorecard_summary = _build_monetization_scorecard_summary(
         monetization_observations,
         intended_live_order_size=max(0.0, min(1.0, _safe_float(config.max_order_notional, 1.0))),
-        live_readiness_blockers=_monetization_live_readiness_blockers(config),
+        live_readiness_blockers=monetization_live_readiness_blockers,
     )
     monetization_candidate_distribution_summary = _build_monetization_candidate_distribution_summary(
         monetization_observations,
+    )
+    hyperliquid_report = _ingest_hyperliquid_observe(config)
+    hyperliquid_observe_summary = _build_hyperliquid_observe_summary(
+        config,
+        cycle_id=record.cycle_id,
+        report=hyperliquid_report,
+    )
+    hyperliquid_probability_summary = _build_hyperliquid_probability_summary(
+        config,
+        cycle_id=record.cycle_id,
+        report=hyperliquid_report,
+    )
+    hyperliquid_probability_comparison_summary = _build_hyperliquid_probability_comparison_summary(
+        config,
+        cycle_id=record.cycle_id,
+        report=hyperliquid_report,
+    )
+    venue_evidence_summary = _build_venue_evidence_summary(
+        config,
+        cycle_id=record.cycle_id,
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
+    cross_venue_equivalence_summary = _build_cross_venue_equivalence_summary(
+        config,
+        cycle_id=record.cycle_id,
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
+    cross_venue_outcome_arbitrage_result = _build_cross_venue_outcome_arbitrage_summary(
+        config,
+        cycle_id=record.cycle_id,
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
+    )
+    cross_venue_outcome_arbitrage_summary = dict(cross_venue_outcome_arbitrage_result["summary"])
+    cross_venue_ev_summary = _build_cross_venue_ev_summary(
+        config,
+        cycle_id=record.cycle_id,
+        cross_venue_arbitrage_artifact=cross_venue_outcome_arbitrage_result["artifact_payload"],
+    )
+    hyperliquid_parity_summary = _build_hyperliquid_parity_summary(
+        config,
+        cycle_id=record.cycle_id,
+        polymarket_bundles=polymarket_bundles,
+        hyperliquid_report=hyperliquid_report,
     )
 
     summary = {
@@ -3408,6 +4008,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         **relaxed_paper_shadow_pnl_summary,
         **monetization_scorecard_summary,
         **monetization_candidate_distribution_summary,
+        **hyperliquid_observe_summary,
+        **hyperliquid_probability_summary,
+        **hyperliquid_probability_comparison_summary,
+        **venue_evidence_summary,
+        **cross_venue_equivalence_summary,
+        **cross_venue_outcome_arbitrage_summary,
+        **cross_venue_ev_summary,
+        **hyperliquid_parity_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
@@ -4542,6 +5150,14 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         },
         "execution_mode": execution_config.mode,
         "executor_dry_run": execution_config.dry_run,
+        "target_adapter_runtime_enabled": config.enable_target_adapter_runtime,
+        "runtime_control_plane_required": runtime_control_plane_required,
+        "runtime_control_plane_ready": runtime_control_plane_ready,
+        "runtime_control_plane_readiness_blockers": list(runtime_control_plane_readiness_blockers),
+        "runtime_control_plane_readiness_blocker_counts": {
+            reason: runtime_control_plane_readiness_blockers.count(reason)
+            for reason in sorted(set(runtime_control_plane_readiness_blockers))
+        },
         "executor_max_live_submits_per_cycle": max_live_submits_per_cycle,
         "executor_max_live_notional_per_cycle": max_live_notional_per_cycle,
         "live_submit_attempts_in_cycle": live_submit_attempts_in_cycle,
@@ -4694,6 +5310,16 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         relaxed_paper_discovery_enabled=base.relaxed_paper_discovery_enabled,
         relaxed_paper_discovery_score_threshold=base.relaxed_paper_discovery_score_threshold,
         relaxed_paper_discovery_max_observations=base.relaxed_paper_discovery_max_observations,
+        hyperliquid_observe_enabled=base.hyperliquid_observe_enabled,
+        hyperliquid_probability_enabled=base.hyperliquid_probability_enabled,
+        hyperliquid_probability_comparison_enabled=base.hyperliquid_probability_comparison_enabled,
+        hyperliquid_probability_comparison_uncertainty_margin_bps=(
+            base.hyperliquid_probability_comparison_uncertainty_margin_bps
+        ),
+        hyperliquid_probability_spot_price=base.hyperliquid_probability_spot_price,
+        hyperliquid_probability_annualized_volatility=base.hyperliquid_probability_annualized_volatility,
+        hyperliquid_probability_now_ts_utc=base.hyperliquid_probability_now_ts_utc,
+        hyperliquid_probability_drift=base.hyperliquid_probability_drift,
     )
 
 

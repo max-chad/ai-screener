@@ -47,6 +47,62 @@ class FakePolymarketClient:
         ]
 
 
+class FeaturePayloadClient(FakePolymarketClient):
+    def __init__(
+        self,
+        *,
+        price_history: list[dict[str, object]] | None = None,
+        book: dict[str, object] | None = None,
+        trades: list[dict[str, object]] | None = None,
+    ) -> None:
+        super().__init__()
+        self.price_history = price_history
+        self.book = book
+        self.trades = trades
+
+    def get_price_history(self, token_id: str, **kwargs: object) -> list[dict[str, object]]:
+        if self.price_history is None:
+            return super().get_price_history(token_id, **kwargs)
+        self.calls.append(("get_price_history", (token_id,), kwargs))
+        return self.price_history
+
+    def get_book(self, token_id: str) -> dict[str, object]:
+        if self.book is None:
+            return super().get_book(token_id)
+        self.calls.append(("get_book", (token_id,), {}))
+        return self.book
+
+    def get_trades(self, condition_id: str, limit: int = 50) -> list[dict[str, object]]:
+        if self.trades is None:
+            return super().get_trades(condition_id, limit=limit)
+        self.calls.append(("get_trades", (condition_id,), {"limit": limit}))
+        return self.trades
+
+
+def _ready_queue_row() -> dict[str, object]:
+    return {
+        "parent_priority_tier": "P1",
+        "segment_id": "family:momentum_exhaustion_reversal",
+        "subsegment_id": "family:momentum_exhaustion_reversal|side:buy",
+        "token_id_asset_id": "tok-ready",
+        "condition_id": "cond-ready",
+        "best_shadow_outcome_horizon": "30m",
+        "best_shadow_outcome_net_markout_bps": 1282.05,
+    }
+
+
+def _single_snapshot(client: FakePolymarketClient) -> dict[str, object]:
+    payload = collect_probability_feature_snapshots(
+        [_ready_queue_row()],
+        client=client,
+        limit=1,
+        price_history_interval="1d",
+        price_history_fidelity=60,
+        trades_limit=2,
+    )
+    return payload["snapshots"][0]
+
+
 def test_collect_probability_feature_snapshots_uses_docs_aligned_token_and_condition_endpoints() -> None:
     client = FakePolymarketClient()
     queue_rows = [
@@ -110,6 +166,123 @@ def test_collect_probability_feature_snapshots_uses_docs_aligned_token_and_condi
         ("get_clob_market_info", ("cond-ready",), {}),
         ("get_trades", ("cond-ready",), {"limit": 2}),
     ]
+
+
+def test_collect_probability_feature_snapshots_blocks_invalid_book_price_without_executable_summary() -> None:
+    client = FeaturePayloadClient(
+        book={
+            "bids": [{"price": "1.20", "size": "100"}],
+            "asks": [{"price": "0.52", "size": "80"}],
+        }
+    )
+
+    row = _single_snapshot(client)
+    book = row["book_summary"]
+
+    assert book["quote_block_reason"] == "invalid_book_price"
+    assert book["executable_quote"] is False
+    assert book["best_bid"] is None
+    assert book["best_ask"] is None
+    assert book["midpoint"] is None
+    assert book["spread"] is None
+    assert book["spread_bps"] is None
+
+
+def test_collect_probability_feature_snapshots_blocks_invalid_book_size_without_executable_summary() -> None:
+    client = FeaturePayloadClient(
+        book={
+            "bids": [{"price": "0.48", "size": "0"}],
+            "asks": [{"price": "0.52", "size": "80"}],
+        }
+    )
+
+    row = _single_snapshot(client)
+    book = row["book_summary"]
+
+    assert book["quote_block_reason"] == "invalid_book_size"
+    assert book["executable_quote"] is False
+    assert book["best_bid"] is None
+    assert book["best_ask"] is None
+    assert book["midpoint"] is None
+    assert book["spread"] is None
+    assert book["spread_bps"] is None
+
+
+@pytest.mark.parametrize(
+    ("book_payload", "expected_reason"),
+    [
+        (
+            {"bids": [], "asks": [{"price": "0.52", "size": "80"}]},
+            "one_sided_or_empty_book",
+        ),
+        (
+            {
+                "bids": [{"price": "0.55", "size": "100"}],
+                "asks": [{"price": "0.52", "size": "80"}],
+            },
+            "crossed_book",
+        ),
+    ],
+)
+def test_collect_probability_feature_snapshots_reports_non_executable_book_blockers(
+    book_payload: dict[str, object],
+    expected_reason: str,
+) -> None:
+    client = FeaturePayloadClient(book=book_payload)
+
+    row = _single_snapshot(client)
+    book = row["book_summary"]
+
+    assert book["quote_block_reason"] == expected_reason
+    assert book["executable_quote"] is False
+    assert book["midpoint"] is None
+    assert book["spread"] is None
+    assert book["spread_bps"] is None
+
+
+def test_collect_probability_feature_snapshots_excludes_invalid_probability_history_rows() -> None:
+    client = FeaturePayloadClient(
+        price_history=[
+            {"t": 100, "p": "0.20"},
+            {"t": 200, "p": "1.20"},
+            {"t": 300, "p": "0.40", "size": "0"},
+            {"t": 400, "p": "0.50", "size": "3"},
+        ]
+    )
+
+    row = _single_snapshot(client)
+    history = row["price_history_summary"]
+
+    assert history["point_count"] == 4
+    assert history["finite_price_count"] == 2
+    assert history["invalid_price_count"] == 1
+    assert history["invalid_size_count"] == 1
+    assert history["first_time"] == 100
+    assert history["last_time"] == 400
+    assert history["first_price"] == pytest.approx(0.20)
+    assert history["last_price"] == pytest.approx(0.50)
+    assert history["price_change_bps"] == pytest.approx(15000.0)
+
+
+def test_collect_probability_feature_snapshots_excludes_invalid_probability_trade_rows() -> None:
+    client = FeaturePayloadClient(
+        trades=[
+            {"side": "BUY", "price": "0.51", "size": "10", "timestamp": 190},
+            {"side": "SELL", "price": "1.10", "size": "7", "timestamp": 195},
+            {"side": "BUY", "price": "0.49", "size": "0", "timestamp": 200},
+        ]
+    )
+
+    row = _single_snapshot(client)
+    trades = row["trade_flow_summary"]
+
+    assert trades["trade_count"] == 3
+    assert trades["finite_price_count"] == 1
+    assert trades["invalid_price_count"] == 1
+    assert trades["invalid_size_count"] == 1
+    assert trades["min_price"] == pytest.approx(0.51)
+    assert trades["max_price"] == pytest.approx(0.51)
+    assert trades["total_size"] == pytest.approx(10.0)
 
 
 def test_collect_probability_feature_snapshots_skips_rows_missing_identifiers_without_network_calls() -> None:

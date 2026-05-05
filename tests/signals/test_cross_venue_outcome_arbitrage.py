@@ -1,0 +1,175 @@
+from src.signals.cross_venue_outcome_arbitrage import build_cross_venue_outcome_arbitrage_artifact
+from src.venues.models import NormalizedOrderBook, NormalizedOutcomeMarket, OutcomeContractKey
+
+
+def _market(
+    *,
+    venue: str,
+    side: str,
+    bid: float | None,
+    ask: float | None,
+    depth: float = 100.0,
+    snapshot_ts_ms: int = 1_773_133_100_000,
+    settlement_source: str | None = "official_exchange_settlement",
+    rules_text: str = "Resolves against the official exchange mark at expiry.",
+    rules_source: str = "official_rules",
+    target: float | None = 34.5,
+) -> NormalizedOutcomeMarket:
+    asset_id = f"{venue}-{side}"
+    book = NormalizedOrderBook.from_levels(
+        venue=venue,
+        asset_id=asset_id,
+        bids=[] if bid is None else [{"price": str(bid), "size": str(depth)}],
+        asks=[] if ask is None else [{"price": str(ask), "size": str(depth)}],
+        snapshot_ts_ms=snapshot_ts_ms,
+    )
+    key = OutcomeContractKey(
+        venue=venue,
+        venue_market_id=f"{venue}-market",
+        venue_token_id=asset_id,
+        normalized_event_id=f"{venue}:HYPE:20260310-1100:34.5",
+        side=side,
+        underlying="HYPE",
+        expiry_ts_utc=1_773_133_200,
+        target_price=target,
+        settlement_source=settlement_source,
+        contract_class="priceBinary",
+        asset_id=asset_id,
+    )
+    return NormalizedOutcomeMarket.from_contract_key(
+        contract_key=key,
+        book=book,
+        rules_text=rules_text,
+        rules_source=rules_source,
+    )
+
+
+def test_cross_venue_outcome_arbitrage_reports_exact_buy_low_sell_high_only() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48)
+    hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53)
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+    )
+
+    assert artifact["schema"] == "cross_venue_outcome_arbitrage_v1"
+    assert artifact["advisory_only"] is True
+    assert artifact["not_for_runtime_policy"] is True
+    assert artifact["generates_signals"] is False
+    assert artifact["all_mids_executable_evidence"] is False
+    assert artifact["requires_exact_equivalence"] is True
+    assert artifact["pair_count"] == 1
+    assert artifact["exact_pair_count"] == 1
+    assert artifact["opportunity_count"] == 1
+    assert artifact["blocked_count"] == 0
+    [row] = artifact["rows"]
+    assert row["paper_trade_allowed"] is True
+    assert row["arbitrage_type"] == "buy_left_sell_right"
+    assert row["buy_venue"] == "polymarket"
+    assert row["sell_venue"] == "hyperliquid"
+    assert row["buy_price"] == 0.48
+    assert row["sell_price"] == 0.52
+    assert row["fee_cost"] == 0.0025
+    assert row["after_cost_edge"] == 0.0375
+    assert row["capacity_notional"] == 48.0
+    assert row["equivalence_class"] == "EXACT"
+    assert row["price_source"] == "best_bid_ask_depth"
+
+
+def test_cross_venue_outcome_arbitrage_blocks_low_price_books_by_notional_not_units() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.14, ask=0.15, depth=100.0)
+    hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.20, ask=0.21, depth=100.0)
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=0.0,
+    )
+
+    assert artifact["opportunity_count"] == 0
+    assert artifact["blocked_reason_counts"] == {"insufficient_capacity": 1}
+    [row] = artifact["rows"]
+    assert row["capacity_notional"] == 14.0
+
+
+def test_cross_venue_outcome_arbitrage_blocks_non_exact_equivalence_even_when_prices_cross() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48, settlement_source="polymarket_rules")
+    hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53, settlement_source="hyperliquid_outcome_meta")
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+    )
+
+    assert artifact["opportunity_count"] == 0
+    assert artifact["blocked_count"] == 1
+    assert artifact["blocked_reason_counts"] == {"non_exact_equivalence": 1}
+    [row] = artifact["rows"]
+    assert row["paper_trade_allowed"] is False
+    assert row["equivalence_class"] == "SOURCE_MISMATCH"
+    assert row["blocked_reason"] == "non_exact_equivalence"
+
+
+def test_cross_venue_outcome_arbitrage_blocks_missing_stale_wide_or_low_capacity_books() -> None:
+    cases = {
+        "missing_two_sided_book": (
+            _market(venue="polymarket", side="yes", bid=0.47, ask=None),
+            _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53),
+        ),
+        "stale_quote": (
+            _market(venue="polymarket", side="yes", bid=0.47, ask=0.48, snapshot_ts_ms=1_773_000_000_000),
+            _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53),
+        ),
+        "spread_too_wide": (
+            _market(venue="polymarket", side="yes", bid=0.40, ask=0.48),
+            _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53),
+        ),
+        "insufficient_capacity": (
+            _market(venue="polymarket", side="yes", bid=0.47, ask=0.48, depth=5.0),
+            _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53, depth=5.0),
+        ),
+    }
+
+    for expected_reason, rows in cases.items():
+        artifact = build_cross_venue_outcome_arbitrage_artifact(
+            list(rows),
+            min_notional=20.0,
+            max_spread_bps=1_000.0,
+            max_quote_age_ms=120_000,
+            as_of_ts_ms=1_773_133_110_000,
+            taker_fee_bps=25.0,
+        )
+        assert artifact["opportunity_count"] == 0
+        assert artifact["blocked_reason_counts"] == {expected_reason: 1}
+
+
+def test_cross_venue_outcome_arbitrage_ignores_same_venue_pairs_and_non_positive_edges() -> None:
+    polymarket_yes = _market(venue="polymarket", side="yes", bid=0.47, ask=0.51)
+    polymarket_no = _market(venue="polymarket", side="no", bid=0.48, ask=0.50)
+    hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.50, ask=0.52)
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket_yes, polymarket_no, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+    )
+
+    assert artifact["pair_count"] == 2
+    assert artifact["opportunity_count"] == 0
+    assert artifact["blocked_count"] == 0
+    assert artifact["rows"] == []

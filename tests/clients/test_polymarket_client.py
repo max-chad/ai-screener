@@ -132,6 +132,42 @@ def test_parse_market_preserves_market_boolean_metadata_over_event_fallbacks() -
     assert parsed["neg_risk_augmented"] is False
 
 
+def test_parse_market_preserves_tradability_metadata_and_raw_token_mapping() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "m-trade",
+            "active": "true",
+            "closed": False,
+            "archived": "false",
+            "enableOrderBook": "true",
+            "acceptingOrders": "false",
+            "feesEnabled": "true",
+            "liquidity": "123.45",
+            "volume24hr": "67.89",
+            "openInterest": "42",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.55", "0.45"]',
+            "clobTokenIds": '["tok-yes", "tok-no"]',
+        }
+    )
+
+    assert parsed["active"] is True
+    assert parsed["closed"] is False
+    assert parsed["archived"] is False
+    assert parsed["enable_order_book"] is True
+    assert parsed["accepting_orders"] is False
+    assert parsed["fees_enabled"] is True
+    assert parsed["liquidity"] == pytest.approx(123.45)
+    assert parsed["volume_24hr"] == pytest.approx(67.89)
+    assert parsed["open_interest"] == pytest.approx(42.0)
+    assert parsed["token_outcome_map"] == {
+        "tok-yes": {"outcome": "Yes", "outcome_index": 0, "outcome_price": 0.55},
+        "tok-no": {"outcome": "No", "outcome_index": 1, "outcome_price": 0.45},
+    }
+
+
 def test_client_endpoints_and_retry() -> None:
     calls = {"n": 0}
 
@@ -221,6 +257,41 @@ def test_get_clob_market_info_prefers_documented_clob_markets_endpoint_and_v2_fi
     assert requested_urls == ["https://clob.polymarket.com/clob-markets/cond-docs"]
 
 
+def test_get_midpoint_prefers_documented_mid_price_and_keeps_legacy_mid_fallback() -> None:
+    requested_urls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_urls.append(url)
+        if "legacy-token" in url:
+            return {"mid": "0.43"}
+        return {"mid_price": "0.57", "mid": "0.11"}
+
+    client = PolymarketClient(requester=requester)
+
+    assert client.get_midpoint("docs-token") == pytest.approx(0.57)
+    assert client.get_midpoint("legacy-token") == pytest.approx(0.43)
+    assert all("/midpoint" in url for url in requested_urls)
+
+
+def test_get_price_normalizes_side_to_documented_clob_enum_and_rejects_unknown_side() -> None:
+    from urllib.parse import parse_qs, urlparse
+
+    requested_sides: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_sides.append(parse_qs(urlparse(url).query)["side"][0])
+        return {"price": "0.62"}
+
+    client = PolymarketClient(requester=requester)
+
+    assert client.get_price("tok-yes", side="buy") == pytest.approx(0.62)
+    assert client.get_price("tok-yes", side="SELL") == pytest.approx(0.62)
+    with pytest.raises(ValueError, match="Invalid CLOB side"):
+        client.get_price("tok-yes", side="hold")
+
+    assert requested_sides == ["BUY", "SELL"]
+
+
 def test_get_price_history_uses_token_asset_id_as_market_query_parameter() -> None:
     requested_urls: list[str] = []
 
@@ -260,6 +331,37 @@ def test_get_markets_and_events_include_optional_offset() -> None:
     assert "offset=50" in requested_urls[0]
     assert "limit=30" in requested_urls[1]
     assert "offset=60" in requested_urls[1]
+
+
+def test_get_markets_and_events_keyset_use_cursor_endpoints() -> None:
+    requested_urls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        requested_urls.append(url)
+        if "/markets/keyset" in url:
+            return {"markets": [{"id": "m-keyset", "clobTokenIds": '["tok-yes", "tok-no"]'}], "next_cursor": "next-m"}
+        if "/events/keyset" in url:
+            return {"events": [{"id": "e-keyset", "markets": []}], "next_cursor": "next-e"}
+        return {}
+
+    client = PolymarketClient(requester=requester)
+
+    markets, market_cursor = client.get_markets_keyset(limit=25, cursor="cursor-m")
+    events, event_cursor = client.get_events_keyset(limit=30, cursor="cursor-e")
+
+    assert [market["id"] for market in markets] == ["m-keyset"]
+    assert markets[0]["clob_token_ids"] == ["tok-yes", "tok-no"]
+    assert market_cursor == "next-m"
+    assert [event["id"] for event in events] == ["e-keyset"]
+    assert event_cursor == "next-e"
+    assert "/markets/keyset" in requested_urls[0]
+    assert "limit=25" in requested_urls[0]
+    assert "cursor=cursor-m" in requested_urls[0]
+    assert "offset=" not in requested_urls[0]
+    assert "/events/keyset" in requested_urls[1]
+    assert "limit=30" in requested_urls[1]
+    assert "cursor=cursor-e" in requested_urls[1]
+    assert "offset=" not in requested_urls[1]
 
 
 def test_gamma_pagination_fetches_bounded_offsets_and_stops_on_short_page() -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 from src.validation.profitability_scorecards import (
     ProfitabilityScorecardConfig,
@@ -170,16 +171,67 @@ def test_positive_family_missing_capacity_or_readiness_remains_positive_watch() 
         _observation(cycle_id=4, family="readiness", pnl=1.3),
     ]
 
-    small, readiness = build_family_profitability_scorecards(
+    scorecards = build_family_profitability_scorecards(
         low_capacity + readiness_blocked,
-        config=_config(live_readiness_blockers=("compatibility_mode_legacy_only",)),
+        config=_config(
+            live_readiness_blockers=(
+                " compatibility_mode_legacy_only ",
+                "",
+                "compatibility_mode_legacy_only",
+                "runtime_heartbeat_unknown",
+            )
+        ),
     )
+    small, readiness = scorecards
 
     assert small.profitability_label == "positive_watch"
     assert "capacity_p10_notional" in small.gate_failures
     assert "live_readiness_clear" in small.gate_failures
     assert readiness.profitability_label == "positive_watch"
     assert "live_readiness_clear" in readiness.gate_failures
+    assert readiness.live_readiness_blockers == ("compatibility_mode_legacy_only", "runtime_heartbeat_unknown")
+    readiness_row = readiness.to_dict()
+    assert readiness_row["live_readiness_blockers"] == ["compatibility_mode_legacy_only", "runtime_heartbeat_unknown"]
+    assert readiness_row["live_readiness_blocker_counts"] == {
+        "compatibility_mode_legacy_only": 1,
+        "runtime_heartbeat_unknown": 1,
+    }
+    payload = profitability_scorecard_artifact_fields(scorecards)
+    assert payload["profitability_live_readiness_blockers"] == [
+        "compatibility_mode_legacy_only",
+        "runtime_heartbeat_unknown",
+    ]
+    assert payload["profitability_live_readiness_blocked_families"] == ["readiness", "small"]
+    assert payload["profitability_live_readiness_blocked_family_count"] == 2
+    assert payload["profitability_live_readiness_blocker_family_counts"] == {
+        "compatibility_mode_legacy_only": 2,
+        "runtime_heartbeat_unknown": 2,
+    }
+
+
+def test_scorecards_surface_execution_quality_diagnostics_without_policy_gate_changes() -> None:
+    observations = [
+        _observation(cycle_id=1, family="partial", pnl=1.0, executable_notional=1.0, requested_notional=2.0),
+        _observation(cycle_id=2, family="partial", pnl=1.1, executable_notional=1.5, requested_notional=3.0),
+        _observation(cycle_id=3, family="partial", pnl=1.2, executable_notional=2.0, requested_notional=2.0),
+        _observation(cycle_id=4, family="partial", pnl=1.3, executable_notional=2.0, requested_notional=2.0),
+    ]
+    observations[0] = replace(observations[0], blocked_reasons=("orderbook_walk_fill", "partial_fill"))
+    observations[1] = replace(observations[1], blocked_reasons=("orderbook_walk_fill", "partial_fill"))
+    observations[2] = replace(observations[2], blocked_reasons=("orderbook_walk_fill",))
+
+    [scorecard] = build_family_profitability_scorecards(observations, config=_config())
+    payload = profitability_scorecard_artifact_fields([scorecard])
+    row = payload["family_profitability_scorecards"][0]
+
+    assert scorecard.profitability_label == "candidate_live_canary"
+    assert "fill_adjustment_reason_counts" not in scorecard.gate_results
+    assert row["fill_adjustment_reason_counts"] == {"orderbook_walk_fill": 3, "partial_fill": 2}
+    assert row["partial_fill_rate"] == 0.5
+    assert row["orderbook_walk_fill_rate"] == 0.75
+    assert row["executable_notional_share"] == 0.722222
+    assert row["execution_quality_advisory_only"] is True
+    assert row["execution_quality_not_for_runtime_policy"] is True
 
 
 def test_pending_missing_outcomes_and_unobserved_markouts_are_not_zero_filled() -> None:
@@ -274,6 +326,64 @@ def test_window_stability_labels_repeated_positive_family_without_runtime_policy
     assert stable["advisory_only"] is True
     assert stable["not_for_runtime_policy"] is True
     assert json.loads(json.dumps(payload, allow_nan=False)) == payload
+
+
+def test_window_stability_surfaces_live_readiness_blockers_without_stable_positive_claim() -> None:
+    observations = [
+        _observation(cycle_id=1, family="blocked-stable", pnl=1.0),
+        _observation(cycle_id=1, family="blocked-stable", pnl=1.1, candidate_key="blocked-stable-1b"),
+        _observation(cycle_id=2, family="blocked-stable", pnl=1.2),
+        _observation(cycle_id=2, family="blocked-stable", pnl=1.0, candidate_key="blocked-stable-2b"),
+        _observation(cycle_id=3, family="blocked-stable", pnl=1.3),
+        _observation(cycle_id=3, family="blocked-stable", pnl=1.2, candidate_key="blocked-stable-3b"),
+    ]
+
+    payload = build_family_profitability_window_stability(
+        observations,
+        config=_config(
+            min_shadow_trade_candidates=6,
+            min_resolved_or_markout_samples=6,
+            live_readiness_blockers=(
+                " runtime_heartbeat_unknown ",
+                "",
+                "runtime_heartbeat_unknown",
+                "legacy_transport_active",
+            ),
+        ),
+        window_cycle_count=1,
+        min_windows=3,
+        min_resolved_or_markout_samples_per_window=2,
+        min_resolved_pnl_samples_per_window=2,
+    )
+
+    assert payload["stable_positive_net_pnl_families"] == []
+    assert payload["unstable_positive_families"] == ["blocked-stable"]
+    assert payload["window_stability_config"]["live_readiness_blockers"] == [
+        "runtime_heartbeat_unknown",
+        "legacy_transport_active",
+    ]
+    [blocked] = payload["family_window_stability_scorecards"]
+    assert blocked["stability_label"] == "unstable_positive"
+    assert blocked["gate_results"]["live_readiness_clear"] is False
+    assert "live_readiness_clear" in blocked["guardrail_failures"]
+    assert blocked["live_readiness_blockers"] == ["runtime_heartbeat_unknown", "legacy_transport_active"]
+    assert blocked["live_readiness_blocker_counts"] == {
+        "runtime_heartbeat_unknown": 1,
+        "legacy_transport_active": 1,
+    }
+    assert payload["window_stability_live_readiness_blockers"] == [
+        "runtime_heartbeat_unknown",
+        "legacy_transport_active",
+    ]
+    assert payload["window_stability_live_readiness_blocked_families"] == ["blocked-stable"]
+    assert payload["window_stability_live_readiness_blocked_family_count"] == 1
+    assert payload["window_stability_live_readiness_blocker_family_counts"] == {
+        "runtime_heartbeat_unknown": 1,
+        "legacy_transport_active": 1,
+    }
+    assert blocked["advisory_only"] is True
+    assert blocked["not_for_runtime_policy"] is True
+
 
 
 def test_window_stability_flags_strictly_decaying_positive_windows() -> None:

@@ -55,3 +55,43 @@ def test_generate_semantic_risk_monitor_rows_emits_resolution_and_divergence_row
     assert divergence_row["semantic_risk_type"] == "title_rules_divergence"
     assert divergence_row["semantic_risk_score"] == 0.9
     assert divergence_row["semantic_risk_flags"] == ["comparator_conflict"]
+
+
+def test_generate_semantic_risk_monitor_rows_scopes_token_outcome_ids() -> None:
+    rows = generate_semantic_risk_monitor_rows(
+        [
+            MarketFeature(
+                market_id="m-outcome-risk",
+                token_id="tok-yes",
+                outcome="Yes",
+                outcome_index=0,
+                outcome_side="yes",
+                question="Will CPI exceed 3% in April 2026?",
+                rules_text="Clarifications may be issued and revised data may be used.",
+                source_type="official",
+                clarification_seen=True,
+                revised_data_sensitive=True,
+                late_resolution_source_exposure=True,
+            ),
+            MarketFeature(
+                market_id="m-outcome-risk",
+                token_id="tok-no",
+                outcome="No",
+                outcome_index=1,
+                outcome_side="no",
+                question="Will CPI exceed 3% in April 2026?",
+                rules_text="Clarifications may be issued and revised data may be used.",
+                source_type="official",
+                clarification_seen=True,
+                revised_data_sensitive=True,
+                late_resolution_source_exposure=True,
+            ),
+        ]
+    )
+
+    resolution_rows = [row for row in rows if row["family"] == "semantic_resolution_risk_monitor"]
+    assert {row["id"] for row in resolution_rows} == {
+        "semantic_resolution_risk_monitor:m-outcome-risk:tok-yes",
+        "semantic_resolution_risk_monitor:m-outcome-risk:tok-no",
+    }
+    assert {row["outcome_side"] for row in resolution_rows} == {"yes", "no"}

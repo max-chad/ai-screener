@@ -42,10 +42,20 @@ class ScanReport:
     discovery_gamma_events_pages_fetched: int = 0
     discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
     discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
+    discovery_gamma_pagination_mode: str = "offset"
+    discovery_gamma_keyset_missing_cursor_count: int = 0
+    discovery_gamma_keyset_duplicate_cursor_count: int = 0
     collection_mode: str = ""
     endpoint_call_counts: dict[str, int] = field(default_factory=dict)
+    endpoint_error_counts: dict[str, int] = field(default_factory=dict)
+    schema_miss_counts: dict[str, int] = field(default_factory=dict)
+    degraded: bool = False
+    degradation_reasons: tuple[str, ...] = field(default_factory=tuple)
     scan_family_counts: dict[str, int] = field(default_factory=dict)
     scan_source_counts: dict[str, int] = field(default_factory=dict)
+    data_mode_blocked_count: int = 0
+    data_mode_blocked_family_counts: dict[str, int] = field(default_factory=dict)
+    data_mode_blocked_reason_counts: dict[str, int] = field(default_factory=dict)
 
 
 def _count_by_field(rows: list[dict], field_name: str) -> dict[str, int]:
@@ -100,6 +110,17 @@ def _coerce_text(raw: Any) -> str:
     return str(raw or "").strip()
 
 
+def _coerce_text_tuple(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    values: list[str] = []
+    for item in raw:
+        value = _coerce_text(item)
+        if value:
+            values.append(value)
+    return tuple(values)
+
+
 def _coerce_offsets(raw: Any) -> tuple[int, ...]:
     if not isinstance(raw, (list, tuple)):
         return ()
@@ -127,6 +148,43 @@ def _source_counts(rows: list[dict], source_by_market_id: dict[str, str]) -> dic
     return {key: counts[key] for key in sorted(counts)}
 
 
+_TRADE_DEPENDENT_FAMILIES = frozenset({"momentum_exhaustion_reversal"})
+
+
+def _data_mode_block_reason(row: dict[str, Any], *, collection_mode: str) -> str:
+    family = str(row.get("family", "")).strip()
+    mode = collection_mode.strip().lower()
+    if mode == "book_only" and family in _TRADE_DEPENDENT_FAMILIES:
+        return "requires_trades_in_book_only"
+    return ""
+
+
+def _apply_data_mode_gates(
+    rows: list[dict[str, Any]],
+    *,
+    collection_mode: str,
+) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, int]]:
+    kept: list[dict[str, Any]] = []
+    family_counts: Counter[str] = Counter()
+    reason_counts: Counter[str] = Counter()
+    for row in rows:
+        reason = _data_mode_block_reason(row, collection_mode=collection_mode)
+        family = str(row.get("family", "")).strip() or "unknown"
+        if reason:
+            family_counts[family] += 1
+            reason_counts[reason] += 1
+            continue
+        row = dict(row)
+        row.setdefault("data_mode_status", "usable")
+        row.setdefault("collection_mode", collection_mode.strip())
+        kept.append(row)
+    return (
+        kept,
+        {key: family_counts[key] for key in sorted(family_counts)},
+        {key: reason_counts[key] for key in sorted(reason_counts)},
+    )
+
+
 def _should_use_ingest_with_report(ingestor: IngestorProtocol, ingest_with_report: Any) -> bool:
     if not callable(ingest_with_report):
         return False
@@ -144,6 +202,7 @@ class InefficiencyScanner:
     ingestor: IngestorProtocol
     semantic_pipeline: Any | None = None
     last_scan_report: ScanReport | None = None
+    last_ingest_bundles: list[dict] = field(default_factory=list)
 
     def scan(
         self,
@@ -166,6 +225,7 @@ class InefficiencyScanner:
             bundles = list(getattr(ingest_report, "bundles", []) or [])
         else:
             bundles = self.ingestor.ingest(limit=limit)
+        self.last_ingest_bundles = [dict(bundle) for bundle in bundles if isinstance(bundle, dict)]
         features = parse_market_features(bundles)
         features = annotate_feature_semantics(features, self.semantic_pipeline)
         features = annotate_claim_graph(features)
@@ -174,6 +234,11 @@ class InefficiencyScanner:
         structural_rows = generate_structural_monitor_rows(features)
         semantic_risk_rows = generate_semantic_risk_monitor_rows(features)
         rows = [*hypotheses, *structural_rows, *semantic_risk_rows]
+        collection_mode = _coerce_text(getattr(ingest_report, "collection_mode", ""))
+        rows, data_mode_blocked_family_counts, data_mode_blocked_reason_counts = _apply_data_mode_gates(
+            rows,
+            collection_mode=collection_mode,
+        )
         source_by_market_id = getattr(ingest_report, "source_by_market_id", {}) if ingest_report is not None else {}
         if not isinstance(source_by_market_id, dict):
             source_by_market_id = {}
@@ -248,11 +313,31 @@ class InefficiencyScanner:
             discovery_gamma_event_offsets=_coerce_offsets(
                 getattr(ingest_report, "discovery_gamma_event_offsets", ())
             ),
-            collection_mode=_coerce_text(getattr(ingest_report, "collection_mode", "")),
+            discovery_gamma_pagination_mode=str(
+                getattr(ingest_report, "discovery_gamma_pagination_mode", "offset") or "offset"
+            ).strip(),
+            discovery_gamma_keyset_missing_cursor_count=_coerce_int(
+                getattr(ingest_report, "discovery_gamma_keyset_missing_cursor_count", 0)
+            ),
+            discovery_gamma_keyset_duplicate_cursor_count=_coerce_int(
+                getattr(ingest_report, "discovery_gamma_keyset_duplicate_cursor_count", 0)
+            ),
+            collection_mode=collection_mode,
             endpoint_call_counts=_coerce_count_mapping(
                 getattr(ingest_report, "endpoint_call_counts", {})
             ),
+            endpoint_error_counts=_coerce_count_mapping(
+                getattr(ingest_report, "endpoint_error_counts", {})
+            ),
+            schema_miss_counts=_coerce_count_mapping(
+                getattr(ingest_report, "schema_miss_counts", {})
+            ),
+            degraded=_coerce_bool(getattr(ingest_report, "degraded", False)),
+            degradation_reasons=_coerce_text_tuple(getattr(ingest_report, "degradation_reasons", ())),
             scan_family_counts=_count_by_field(rows, "family"),
             scan_source_counts=_source_counts(rows, {str(k): str(v) for k, v in source_by_market_id.items()}),
+            data_mode_blocked_count=sum(data_mode_blocked_family_counts.values()),
+            data_mode_blocked_family_counts=data_mode_blocked_family_counts,
+            data_mode_blocked_reason_counts=data_mode_blocked_reason_counts,
         )
         return rows

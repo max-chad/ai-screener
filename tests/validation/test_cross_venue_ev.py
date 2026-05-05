@@ -1,0 +1,114 @@
+from src.validation.cross_venue_ev import build_cross_venue_ev_artifact
+
+
+def _opportunity_row(**overrides):
+    row = {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "generates_signals": False,
+        "all_mids_executable_evidence": False,
+        "price_source": "best_bid_ask_depth",
+        "paper_trade_allowed": True,
+        "blocked_reason": None,
+        "equivalence_class": "EXACT",
+        "arbitrage_type": "buy_left_sell_right",
+        "buy_venue": "polymarket",
+        "sell_venue": "hyperliquid",
+        "buy_price": 0.48,
+        "sell_price": 0.52,
+        "fee_cost": 0.0025,
+        "after_cost_edge": 0.0375,
+        "capacity_notional": 100.0,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_cross_venue_ev_marks_exact_executable_positive_after_cost_rows() -> None:
+    artifact = build_cross_venue_ev_artifact(
+        {
+            "schema": "cross_venue_outcome_arbitrage_v1",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "requires_exact_equivalence": True,
+            "taker_fee_bps": 25.0,
+            "rows": [_opportunity_row()],
+        },
+        min_after_cost_edge_bps=10.0,
+    )
+
+    assert artifact["schema"] == "cross_venue_ev_v1"
+    assert artifact["advisory_only"] is True
+    assert artifact["not_for_runtime_policy"] is True
+    assert artifact["generates_signals"] is False
+    assert artifact["all_mids_executable_evidence"] is False
+    assert artifact["requires_exact_equivalence"] is True
+    assert artifact["source_schema"] == "cross_venue_outcome_arbitrage_v1"
+    assert artifact["row_count"] == 1
+    assert artifact["ev_available_count"] == 1
+    assert artifact["positive_after_cost_count"] == 1
+    assert artifact["blocked_count"] == 0
+    assert artifact["blocked_reason_counts"] == {}
+    [row] = artifact["rows"]
+    assert row["ev_available"] is True
+    assert row["positive_after_cost"] is True
+    assert row["blocked_reason"] is None
+    assert row["net_edge_bps"] == 375.0
+    assert row["net_edge_per_share"] == 0.0375
+    assert row["expected_net_notional_edge"] == 3.75
+    assert row["fee_model_available"] is True
+    assert row["paper_trade_allowed"] is True
+
+
+def test_cross_venue_ev_blocks_non_exact_or_non_paper_rows_without_fabricating_ev() -> None:
+    artifact = build_cross_venue_ev_artifact(
+        {
+            "schema": "cross_venue_outcome_arbitrage_v1",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "requires_exact_equivalence": True,
+            "rows": [
+                _opportunity_row(paper_trade_allowed=False, blocked_reason="non_exact_equivalence", equivalence_class="SOURCE_MISMATCH"),
+                _opportunity_row(after_cost_edge=-0.001, fee_cost=0.001),
+                _opportunity_row(fee_cost=None),
+            ],
+        },
+        min_after_cost_edge_bps=0.0,
+    )
+
+    assert artifact["ev_available_count"] == 0
+    assert artifact["positive_after_cost_count"] == 0
+    assert artifact["blocked_count"] == 3
+    assert artifact["blocked_reason_counts"] == {
+        "missing_fee_model": 1,
+        "non_exact_equivalence": 1,
+        "non_positive_after_cost_edge": 1,
+    }
+    assert [row["ev_available"] for row in artifact["rows"]] == [False, False, False]
+    assert artifact["rows"][0]["blocked_reason"] == "non_exact_equivalence"
+    assert artifact["rows"][1]["blocked_reason"] == "non_positive_after_cost_edge"
+    assert artifact["rows"][2]["blocked_reason"] == "missing_fee_model"
+
+
+def test_cross_venue_ev_requires_advisory_arbitrage_guardrails() -> None:
+    artifact = build_cross_venue_ev_artifact(
+        {
+            "schema": "cross_venue_outcome_arbitrage_v1",
+            "advisory_only": False,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "requires_exact_equivalence": True,
+            "rows": [_opportunity_row()],
+        }
+    )
+
+    assert artifact["ev_available_count"] == 0
+    assert artifact["blocked_count"] == 1
+    assert artifact["blocked_reason_counts"] == {"source_not_advisory_only": 1}
+    assert artifact["rows"][0]["blocked_reason"] == "source_not_advisory_only"
+    assert artifact["rows"][0]["not_for_runtime_policy"] is True

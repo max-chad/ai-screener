@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
 from src.clients.polymarket_client import PolymarketClient
+from src.clients.polymarket_constraints import (
+    summarize_probability_book_quote,
+)
 
 _DISCOVERY_SOURCE_BUDGET_MULTIPLIER = 3
 _DISCOVERY_PAGE_SIZE = 500
@@ -36,6 +40,9 @@ class MarketDiscoveryReport:
     discovery_gamma_events_pages_fetched: int = 0
     discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
     discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
+    discovery_gamma_pagination_mode: str = "offset"
+    discovery_gamma_keyset_missing_cursor_count: int = 0
+    discovery_gamma_keyset_duplicate_cursor_count: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -65,30 +72,57 @@ class IngestReport:
     discovery_gamma_events_pages_fetched: int = 0
     discovery_gamma_market_offsets: tuple[int, ...] = field(default_factory=tuple)
     discovery_gamma_event_offsets: tuple[int, ...] = field(default_factory=tuple)
+    discovery_gamma_pagination_mode: str = "offset"
+    discovery_gamma_keyset_missing_cursor_count: int = 0
+    discovery_gamma_keyset_duplicate_cursor_count: int = 0
     collection_mode: str = ""
     endpoint_call_counts: dict[str, int] = field(default_factory=dict)
+    endpoint_error_counts: dict[str, int] = field(default_factory=dict)
+    schema_miss_counts: dict[str, int] = field(default_factory=dict)
+    degraded: bool = False
+    degradation_reasons: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(slots=True)
 class _GammaPaginationState:
     enabled: bool
     page_size: int
+    use_keyset: bool = False
     market_offsets: list[int] = field(default_factory=list)
     event_offsets: list[int] = field(default_factory=list)
+    market_cursor: str = ""
+    event_cursor: str = ""
+    keyset_missing_cursor_count: int = 0
+    keyset_duplicate_cursor_count: int = 0
 
 
 def _market_key(market: dict[str, Any]) -> str:
     return str(market.get("id") or market.get("slug") or "").strip()
 
 
-def _usable_token_ids(market: dict[str, Any]) -> list[str]:
+def _raw_token_ids(market: dict[str, Any]) -> list[str]:
     raw_tokens = market.get("clob_token_ids", [])
     tokens: list[str] = []
     for raw in raw_tokens if isinstance(raw_tokens, list) else []:
         token_id = str(raw).strip()
-        if token_id and token_id not in tokens:
+        if token_id:
             tokens.append(token_id)
     return tokens
+
+
+def _usable_token_ids(market: dict[str, Any]) -> list[str]:
+    tokens: list[str] = []
+    for token_id in _raw_token_ids(market):
+        if token_id not in tokens:
+            tokens.append(token_id)
+    return tokens
+
+
+def _market_token_mapping_block_reason(market: dict[str, Any]) -> str | None:
+    tokens = _raw_token_ids(market)
+    if len(set(tokens)) != len(tokens):
+        return "duplicate_clob_token_ids"
+    return None
 
 
 def _usable_target(limit: int) -> int:
@@ -141,9 +175,15 @@ def _discovery_page_size() -> int:
     return _positive_int(_DISCOVERY_PAGE_SIZE, 500)
 
 
-def _new_gamma_pagination_state(limit: int) -> _GammaPaginationState:
+def _new_gamma_pagination_state(limit: int, client: Any | None = None) -> _GammaPaginationState:
     page_size = _discovery_page_size()
-    return _GammaPaginationState(enabled=_usable_target(limit) > page_size, page_size=page_size)
+    enabled = _usable_target(limit) > page_size
+    use_keyset = bool(
+        enabled
+        and callable(getattr(client, "get_markets_keyset", None))
+        and callable(getattr(client, "get_events_keyset", None))
+    )
+    return _GammaPaginationState(enabled=enabled, page_size=page_size, use_keyset=use_keyset)
 
 
 def _gamma_telemetry_from_state(state: _GammaPaginationState) -> dict[str, Any]:
@@ -154,8 +194,11 @@ def _gamma_telemetry_from_state(state: _GammaPaginationState) -> dict[str, Any]:
         "discovery_gamma_page_size": state.page_size,
         "discovery_gamma_markets_pages_fetched": len(market_offsets),
         "discovery_gamma_events_pages_fetched": len(event_offsets),
-        "discovery_gamma_market_offsets": market_offsets,
-        "discovery_gamma_event_offsets": event_offsets,
+        "discovery_gamma_market_offsets": () if state.use_keyset else market_offsets,
+        "discovery_gamma_event_offsets": () if state.use_keyset else event_offsets,
+        "discovery_gamma_pagination_mode": "keyset" if state.use_keyset else "offset",
+        "discovery_gamma_keyset_missing_cursor_count": max(0, int(state.keyset_missing_cursor_count)),
+        "discovery_gamma_keyset_duplicate_cursor_count": max(0, int(state.keyset_duplicate_cursor_count)),
     }
 
 
@@ -177,6 +220,15 @@ def _gamma_telemetry_from_report(report: Any) -> dict[str, Any]:
         ),
         "discovery_gamma_market_offsets": market_offsets,
         "discovery_gamma_event_offsets": event_offsets,
+        "discovery_gamma_pagination_mode": str(
+            getattr(report, "discovery_gamma_pagination_mode", "offset") or "offset"
+        ),
+        "discovery_gamma_keyset_missing_cursor_count": _usable_target(
+            getattr(report, "discovery_gamma_keyset_missing_cursor_count", 0)
+        ),
+        "discovery_gamma_keyset_duplicate_cursor_count": _usable_target(
+            getattr(report, "discovery_gamma_keyset_duplicate_cursor_count", 0)
+        ),
     }
 
 
@@ -199,34 +251,25 @@ def _cheap_probe_rank_key(market: dict[str, Any]) -> tuple[float, str]:
     return (-_safe_float(market.get("volume"), 0.0), _market_key(market))
 
 
-def _book_level_price(raw: Any) -> float:
-    if isinstance(raw, dict):
-        return _safe_float(raw.get("price", raw.get("px", 0.0)), 0.0)
-    if isinstance(raw, (list, tuple)) and raw:
-        return _safe_float(raw[0], 0.0)
-    return 0.0
-
-
-def _best_book_price(levels: Any, *, side: str) -> float:
-    if not isinstance(levels, list):
-        return 0.0
-    prices = [price for price in (_book_level_price(level) for level in levels) if price > 0.0]
-    if not prices:
-        return 0.0
-    return max(prices) if side == "bid" else min(prices)
+def _book_quote_block_reason(book: dict[str, Any]) -> str | None:
+    return summarize_probability_book_quote(book).block_reason
 
 
 def _derive_book_prices(book: dict[str, Any]) -> tuple[float, float, float]:
-    best_bid = _best_book_price(book.get("bids", []), side="bid")
-    best_ask = _best_book_price(book.get("asks", []), side="ask")
-    if best_bid > 0.0 and best_ask > 0.0:
-        midpoint = (best_bid + best_ask) / 2.0
-        return midpoint, best_ask, max(0.0, best_ask - best_bid)
-    if best_ask > 0.0:
-        return best_ask, best_ask, 0.0
-    if best_bid > 0.0:
-        return best_bid, best_bid, 0.0
-    return 0.0, 0.0, 0.0
+    summary = summarize_probability_book_quote(book)
+    if not summary.executable_quote:
+        return 0.0, 0.0, 0.0
+    return summary.midpoint or 0.0, summary.best_ask or 0.0, summary.spread or 0.0
+
+
+def _drop_reason_for_empty_bundle(bundle: dict[str, Any]) -> str:
+    raw_counts = bundle.get("token_quote_block_reason_counts")
+    if isinstance(raw_counts, dict):
+        for reason in sorted(raw_counts):
+            count = raw_counts.get(reason)
+            if isinstance(count, int) and count > 0:
+                return reason
+    return "no_usable_book"
 
 
 def _positive_count_mapping(raw: Counter[str] | dict[str, int] | None) -> dict[str, int]:
@@ -246,17 +289,52 @@ def _positive_count_mapping(raw: Counter[str] | dict[str, int] | None) -> dict[s
     return {key: counts[key] for key in sorted(counts)}
 
 
+def _positive_float(raw: Any) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value if value > 0.0 else None
+
+
+def _quote_probability_float_with_block_reason(raw: Any) -> tuple[float | None, str]:
+    if isinstance(raw, bool):
+        return None, "schema_miss"
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None, "schema_miss"
+    if not math.isfinite(value) or value > 1.0:
+        return None, "invalid_quote_number"
+    if value <= 0.0:
+        return None, "schema_miss"
+    return value, ""
+
+
 @dataclass(slots=True)
 class PolymarketIngestor:
     client: PolymarketClient
 
-    def _safe_call(self, fn, default):
+    def _safe_call(
+        self,
+        fn,
+        default,
+        *,
+        endpoint: str = "",
+        endpoint_error_counts: Counter[str] | None = None,
+    ):
         try:
             return fn()
         except Exception:
+            if endpoint and endpoint_error_counts is not None:
+                endpoint_error_counts[endpoint] += 1
             return default
 
-    def _call_gamma_page(self, getter: Any, *, limit: int, offset: int) -> list[dict[str, Any]]:
+    def _call_gamma_page(self, getter: Any, *, limit: int, offset: int) -> Any:
         try:
             if offset > 0:
                 rows = getter(limit=limit, offset=offset)
@@ -266,7 +344,20 @@ class PolymarketIngestor:
             if offset > 0:
                 return []
             raise
-        return rows if isinstance(rows, list) else []
+        return rows
+
+    def _call_gamma_keyset_page(self, getter: Any, *, limit: int, cursor: str) -> Any:
+        try:
+            if cursor:
+                payload = getter(limit=limit, cursor=cursor)
+            else:
+                payload = getter(limit=limit)
+        except TypeError:
+            return [], ""
+        if not isinstance(payload, tuple) or len(payload) != 2:
+            return payload
+        rows, next_cursor = payload
+        return rows, str(next_cursor or "").strip()
 
     def _iter_gamma_pages(
         self,
@@ -274,23 +365,80 @@ class PolymarketIngestor:
         source: str,
         limit: int,
         state: _GammaPaginationState,
+        endpoint_error_counts: Counter[str] | None = None,
+        schema_miss_counts: Counter[str] | None = None,
     ):
         source_limit = _usable_target(limit)
         if source_limit <= 0:
             return
 
         fetched_budget = 0
-        getter = self.client.get_markets if source == "markets" else self.client.get_events
         offsets = state.market_offsets if source == "markets" else state.event_offsets
+        if state.use_keyset:
+            keyset_getter = (
+                getattr(self.client, "get_markets_keyset")
+                if source == "markets"
+                else getattr(self.client, "get_events_keyset")
+            )
+            seen_cursors: set[str] = set()
+            while fetched_budget < source_limit:
+                page_limit = min(state.page_size, source_limit - fetched_budget)
+                cursor = state.market_cursor if source == "markets" else state.event_cursor
+                if cursor in seen_cursors and cursor:
+                    state.keyset_duplicate_cursor_count += 1
+                    break
+                if cursor:
+                    seen_cursors.add(cursor)
+                endpoint = f"gamma_{source}_keyset"
+                payload = self._safe_call(
+                    lambda: self._call_gamma_keyset_page(keyset_getter, limit=page_limit, cursor=cursor),
+                    None,
+                    endpoint=endpoint,
+                    endpoint_error_counts=endpoint_error_counts,
+                )
+                if not isinstance(payload, tuple) or len(payload) != 2:
+                    if payload is not None:
+                        self._record_schema_miss(schema_miss_counts, endpoint)
+                    page, next_cursor = [], ""
+                else:
+                    page, next_cursor = payload
+                if not isinstance(page, list):
+                    self._record_schema_miss(schema_miss_counts, endpoint)
+                    page = []
+                offsets.append(fetched_budget)
+                bounded_page = page[:page_limit]
+                yield bounded_page
+                fetched_budget += len(bounded_page)
+                if not next_cursor:
+                    if len(page) >= page_limit and fetched_budget < source_limit:
+                        state.keyset_missing_cursor_count += 1
+                    break
+                if next_cursor == cursor:
+                    state.keyset_duplicate_cursor_count += 1
+                    break
+                if source == "markets":
+                    state.market_cursor = next_cursor
+                else:
+                    state.event_cursor = next_cursor
+                if len(page) < page_limit:
+                    break
+            return
+
+        getter = self.client.get_markets if source == "markets" else self.client.get_events
         while fetched_budget < source_limit:
             page_limit = min(state.page_size, source_limit - fetched_budget)
             offset = fetched_budget
             offsets.append(offset)
+            endpoint = f"gamma_{source}"
             page = self._safe_call(
                 lambda: self._call_gamma_page(getter, limit=page_limit, offset=offset),
-                [],
+                None,
+                endpoint=endpoint,
+                endpoint_error_counts=endpoint_error_counts,
             )
             if not isinstance(page, list):
+                if page is not None:
+                    self._record_schema_miss(schema_miss_counts, endpoint)
                 page = []
             bounded_page = page[:page_limit]
             yield bounded_page
@@ -303,7 +451,7 @@ class PolymarketIngestor:
 
     def discover_markets_with_report(self, limit: int = 50) -> MarketDiscoveryReport:
         source_limit = _usable_target(limit)
-        gamma_pagination = _new_gamma_pagination_state(source_limit)
+        gamma_pagination = _new_gamma_pagination_state(source_limit, client=self.client)
         discovered: dict[str, dict[str, Any]] = {}
         source_by_market_id: dict[str, str] = {}
         primary_count = 0
@@ -363,6 +511,10 @@ class PolymarketIngestor:
         if endpoint_call_counts is not None:
             endpoint_call_counts[endpoint] += 1
 
+    def _record_schema_miss(self, schema_miss_counts: Counter[str] | None, endpoint: str) -> None:
+        if schema_miss_counts is not None:
+            schema_miss_counts[endpoint] += 1
+
     def _market_bundle_from_token_data(
         self,
         *,
@@ -370,6 +522,7 @@ class PolymarketIngestor:
         tokens: list[str],
         token_data: dict[str, dict[str, Any]],
         market_info: dict[str, Any],
+        token_quote_block_reason_counts: Counter[str] | dict[str, int] | None = None,
     ) -> dict[str, Any]:
         primary_token_id = ""
         first = None
@@ -397,6 +550,7 @@ class PolymarketIngestor:
             "price": first["price"] if first else 0.0,
             "spread": first["spread"] if first else 0.0,
             "trades": first["trades"] if first else [],
+            "token_quote_block_reason_counts": _positive_count_mapping(token_quote_block_reason_counts),
         }
 
     def _collect_market_bundle_full(
@@ -404,6 +558,8 @@ class PolymarketIngestor:
         market: dict[str, Any],
         *,
         endpoint_call_counts: Counter[str] | None = None,
+        endpoint_error_counts: Counter[str] | None = None,
+        schema_miss_counts: Counter[str] | None = None,
     ) -> dict[str, Any]:
         raw_tokens = market.get("clob_token_ids", [])
         tokens: list[str] = []
@@ -416,34 +572,88 @@ class PolymarketIngestor:
         trades = []
         if condition_id:
             self._record_endpoint_call(endpoint_call_counts, "get_trades")
-            trades = self._safe_call(lambda: self.client.get_trades(condition_id, limit=50), [])
+            trades = self._safe_call(
+                lambda: self.client.get_trades(condition_id, limit=50),
+                [],
+                endpoint="get_trades",
+                endpoint_error_counts=endpoint_error_counts,
+            )
         market_info = {}
         if condition_id:
             self._record_endpoint_call(endpoint_call_counts, "get_clob_market_info")
-            market_info = self._safe_call(lambda: self.client.get_clob_market_info(condition_id), {})
+            market_info = self._safe_call(
+                lambda: self.client.get_clob_market_info(condition_id),
+                {},
+                endpoint="get_clob_market_info",
+                endpoint_error_counts=endpoint_error_counts,
+            )
         if not isinstance(market_info, dict):
+            self._record_schema_miss(schema_miss_counts, "get_clob_market_info")
             market_info = {}
 
         token_data: dict[str, dict[str, Any]] = {}
+        token_quote_block_reason_counts: Counter[str] = Counter()
+
+        def _safe_token_call(endpoint: str, fn, default):
+            before = endpoint_error_counts.get(endpoint, 0) if endpoint_error_counts is not None else 0
+            value = self._safe_call(
+                fn,
+                default,
+                endpoint=endpoint,
+                endpoint_error_counts=endpoint_error_counts,
+            )
+            after = endpoint_error_counts.get(endpoint, 0) if endpoint_error_counts is not None else before
+            if after > before:
+                token_quote_block_reason_counts[f"endpoint_error:{endpoint}"] += after - before
+            return value
+
         for token_id in tokens:
             self._record_endpoint_call(endpoint_call_counts, "get_book")
-            book = self._safe_call(lambda: self.client.get_book(token_id), None)
+            book = _safe_token_call("get_book", lambda: self.client.get_book(token_id), None)
             if not isinstance(book, dict):
+                if book is not None:
+                    self._record_schema_miss(schema_miss_counts, "get_book")
+                    token_quote_block_reason_counts["schema_miss:get_book"] += 1
+                continue
+            quote_block_reason = _book_quote_block_reason(book)
+            if quote_block_reason is not None:
+                token_quote_block_reason_counts[quote_block_reason] += 1
                 continue
 
             self._record_endpoint_call(endpoint_call_counts, "get_midpoint")
-            midpoint = self._safe_call(lambda: self.client.get_midpoint(token_id), 0.0)
+            midpoint_raw = _safe_token_call("get_midpoint", lambda: self.client.get_midpoint(token_id), None)
+            midpoint, midpoint_block_reason = _quote_probability_float_with_block_reason(midpoint_raw)
+            if midpoint is None:
+                if midpoint_raw is not None:
+                    if midpoint_block_reason == "schema_miss":
+                        self._record_schema_miss(schema_miss_counts, "get_midpoint")
+                    token_quote_block_reason_counts[f"{midpoint_block_reason}:get_midpoint"] += 1
+                continue
             self._record_endpoint_call(endpoint_call_counts, "get_price")
-            price = self._safe_call(lambda: self.client.get_price(token_id, side="buy"), 0.0)
+            price_raw = _safe_token_call("get_price", lambda: self.client.get_price(token_id, side="BUY"), None)
+            price, price_block_reason = _quote_probability_float_with_block_reason(price_raw)
+            if price is None:
+                if price_raw is not None:
+                    if price_block_reason == "schema_miss":
+                        self._record_schema_miss(schema_miss_counts, "get_price")
+                    token_quote_block_reason_counts[f"{price_block_reason}:get_price"] += 1
+                continue
             self._record_endpoint_call(endpoint_call_counts, "get_spread")
-            spread = self._safe_call(lambda: self.client.get_spread(token_id), 0.0)
+            spread_raw = _safe_token_call("get_spread", lambda: self.client.get_spread(token_id), None)
+            spread, spread_block_reason = _quote_probability_float_with_block_reason(spread_raw)
+            if spread is None:
+                if spread_raw is not None:
+                    if spread_block_reason == "schema_miss":
+                        self._record_schema_miss(schema_miss_counts, "get_spread")
+                    token_quote_block_reason_counts[f"{spread_block_reason}:get_spread"] += 1
+                continue
 
             token_data[token_id] = {
                 "book": book,
                 "market_info": market_info,
-                "midpoint": float(midpoint),
-                "price": float(price),
-                "spread": float(spread),
+                "midpoint": midpoint,
+                "price": price,
+                "spread": spread,
                 "trades": trades if isinstance(trades, list) else [],
             }
 
@@ -452,6 +662,7 @@ class PolymarketIngestor:
             tokens=tokens,
             token_data=token_data,
             market_info=market_info,
+            token_quote_block_reason_counts=token_quote_block_reason_counts,
         )
 
     def _collect_market_bundle_book_only(
@@ -459,6 +670,8 @@ class PolymarketIngestor:
         market: dict[str, Any],
         *,
         endpoint_call_counts: Counter[str] | None = None,
+        endpoint_error_counts: Counter[str] | None = None,
+        schema_miss_counts: Counter[str] | None = None,
     ) -> dict[str, Any]:
         raw_tokens = market.get("clob_token_ids", [])
         tokens: list[str] = []
@@ -468,12 +681,27 @@ class PolymarketIngestor:
                 tokens.append(token_id)
 
         token_data: dict[str, dict[str, Any]] = {}
+        token_quote_block_reason_counts: Counter[str] = Counter()
         for token_id in tokens:
             self._record_endpoint_call(endpoint_call_counts, "get_book")
-            book = self._safe_call(lambda: self.client.get_book(token_id), None)
+            book = self._safe_call(
+                lambda: self.client.get_book(token_id),
+                None,
+                endpoint="get_book",
+                endpoint_error_counts=endpoint_error_counts,
+            )
             if not isinstance(book, dict):
+                if book is not None:
+                    self._record_schema_miss(schema_miss_counts, "get_book")
+                continue
+            quote_block_reason = _book_quote_block_reason(book)
+            if quote_block_reason is not None:
+                token_quote_block_reason_counts[quote_block_reason] += 1
                 continue
             midpoint, price, spread = _derive_book_prices(book)
+            if midpoint <= 0.0 or price <= 0.0:
+                token_quote_block_reason_counts["invalid_executable_quote"] += 1
+                continue
             token_data[token_id] = {
                 "book": book,
                 "market_info": {},
@@ -488,6 +716,7 @@ class PolymarketIngestor:
             tokens=tokens,
             token_data=token_data,
             market_info={},
+            token_quote_block_reason_counts=token_quote_block_reason_counts,
         )
 
     def collect_market_bundle(self, market: dict[str, Any]) -> dict[str, Any]:
@@ -504,6 +733,8 @@ class PolymarketIngestor:
         *,
         wide_mode: bool,
         endpoint_call_counts: Counter[str],
+        endpoint_error_counts: Counter[str],
+        schema_miss_counts: Counter[str],
     ) -> dict[str, Any]:
         if type(self).collect_market_bundle is not PolymarketIngestor.collect_market_bundle:
             return self.collect_market_bundle(market)
@@ -511,10 +742,14 @@ class PolymarketIngestor:
             return self._collect_market_bundle_book_only(
                 market,
                 endpoint_call_counts=endpoint_call_counts,
+                endpoint_error_counts=endpoint_error_counts,
+                schema_miss_counts=schema_miss_counts,
             )
         return self._collect_market_bundle_full(
             market,
             endpoint_call_counts=endpoint_call_counts,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         )
 
     def ingest(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -542,8 +777,10 @@ class PolymarketIngestor:
         target = _usable_target(limit)
         source_budget = _source_candidate_budget(target)
         candidate_budget = source_budget * 2
-        gamma_pagination = _new_gamma_pagination_state(source_budget)
+        gamma_pagination = _new_gamma_pagination_state(source_budget, client=self.client)
         endpoint_call_counts: Counter[str] = Counter()
+        endpoint_error_counts: Counter[str] = Counter()
+        schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=False)
         if target <= 0:
             return IngestReport(
@@ -595,6 +832,10 @@ class PolymarketIngestor:
             else:
                 event_count += 1
 
+            token_mapping_block_reason = _market_token_mapping_block_reason(market)
+            if token_mapping_block_reason is not None:
+                drop_reason_counts[token_mapping_block_reason] += 1
+                return True
             if not _usable_token_ids(market):
                 drop_reason_counts["no_clob_token_ids"] += 1
                 return True
@@ -605,12 +846,14 @@ class PolymarketIngestor:
                     market,
                     wide_mode=False,
                     endpoint_call_counts=endpoint_call_counts,
+                    endpoint_error_counts=endpoint_error_counts,
+                    schema_miss_counts=schema_miss_counts,
                 )
             except Exception:
                 drop_reason_counts["bundle_collection_error"] += 1
                 return True
             if not isinstance(bundle.get("token_data"), dict) or not bundle.get("token_data"):
-                drop_reason_counts["no_usable_book"] += 1
+                drop_reason_counts[_drop_reason_for_empty_bundle(bundle)] += 1
                 return True
             bundles.append(bundle)
             return len(bundles) < target
@@ -620,6 +863,8 @@ class PolymarketIngestor:
             source="markets",
             limit=source_budget,
             state=gamma_pagination,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         ):
             for market in market_page:
                 if not consider_market(market, "primary"):
@@ -636,6 +881,8 @@ class PolymarketIngestor:
                 source="events",
                 limit=source_budget,
                 state=gamma_pagination,
+                endpoint_error_counts=endpoint_error_counts,
+                schema_miss_counts=schema_miss_counts,
             ):
                 for event in event_page:
                     event_markets = event.get("markets", []) if isinstance(event.get("markets"), list) else []
@@ -668,6 +915,8 @@ class PolymarketIngestor:
             gamma_telemetry=_gamma_telemetry_from_state(gamma_pagination),
             collection_mode=collection_mode,
             endpoint_call_counts=endpoint_call_counts,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         )
 
     def _ingest_wide_target(
@@ -682,8 +931,10 @@ class PolymarketIngestor:
         if target > 0 and discovery_budget <= 0:
             discovery_budget = _source_candidate_budget(target)
         book_probe_budget = _usable_target(book_probe_limit if book_probe_limit is not None else target)
-        gamma_pagination = _new_gamma_pagination_state(discovery_budget)
+        gamma_pagination = _new_gamma_pagination_state(discovery_budget, client=self.client)
         endpoint_call_counts: Counter[str] = Counter()
+        endpoint_error_counts: Counter[str] = Counter()
+        schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=True)
         if target <= 0:
             return IngestReport(
@@ -738,6 +989,8 @@ class PolymarketIngestor:
             source="markets",
             limit=discovery_budget,
             state=gamma_pagination,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         ):
             for market in market_page:
                 if not record_market(market, "primary"):
@@ -754,6 +1007,8 @@ class PolymarketIngestor:
                 source="events",
                 limit=discovery_budget,
                 state=gamma_pagination,
+                endpoint_error_counts=endpoint_error_counts,
+                schema_miss_counts=schema_miss_counts,
             ):
                 for event in event_page:
                     event_markets = event.get("markets", []) if isinstance(event.get("markets"), list) else []
@@ -772,6 +1027,10 @@ class PolymarketIngestor:
 
         prefiltered: list[dict[str, Any]] = []
         for market in sorted(discovered.values(), key=_cheap_probe_rank_key):
+            token_mapping_block_reason = _market_token_mapping_block_reason(market)
+            if token_mapping_block_reason is not None:
+                drop_reason_counts[token_mapping_block_reason] += 1
+                continue
             if not _usable_token_ids(market):
                 drop_reason_counts["no_clob_token_ids"] += 1
                 continue
@@ -788,12 +1047,14 @@ class PolymarketIngestor:
                     market,
                     wide_mode=True,
                     endpoint_call_counts=endpoint_call_counts,
+                    endpoint_error_counts=endpoint_error_counts,
+                    schema_miss_counts=schema_miss_counts,
                 )
             except Exception:
                 drop_reason_counts["bundle_collection_error"] += 1
                 continue
             if not isinstance(bundle.get("token_data"), dict) or not bundle.get("token_data"):
-                drop_reason_counts["no_usable_book"] += 1
+                drop_reason_counts[_drop_reason_for_empty_bundle(bundle)] += 1
                 continue
             bundles.append(bundle)
 
@@ -823,6 +1084,8 @@ class PolymarketIngestor:
             book_probe_budget_exhausted=book_probe_budget_exhausted,
             collection_mode=collection_mode,
             endpoint_call_counts=endpoint_call_counts,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         )
 
     def _collect_ingest_report_from_discovery(
@@ -835,6 +1098,8 @@ class PolymarketIngestor:
         bundles: list[dict[str, Any]] = []
         drop_reason_counts: Counter[str] = Counter()
         endpoint_call_counts: Counter[str] = Counter()
+        endpoint_error_counts: Counter[str] = Counter()
+        schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=False)
         book_probe_attempts = 0
         candidate_rows_seen = 0
@@ -842,6 +1107,10 @@ class PolymarketIngestor:
             if len(bundles) >= target:
                 break
             candidate_rows_seen += 1
+            token_mapping_block_reason = _market_token_mapping_block_reason(market)
+            if token_mapping_block_reason is not None:
+                drop_reason_counts[token_mapping_block_reason] += 1
+                continue
             if not _usable_token_ids(market):
                 drop_reason_counts["no_clob_token_ids"] += 1
                 continue
@@ -851,12 +1120,14 @@ class PolymarketIngestor:
                     market,
                     wide_mode=False,
                     endpoint_call_counts=endpoint_call_counts,
+                    endpoint_error_counts=endpoint_error_counts,
+                    schema_miss_counts=schema_miss_counts,
                 )
             except Exception:
                 drop_reason_counts["bundle_collection_error"] += 1
                 continue
             if not isinstance(bundle.get("token_data"), dict) or not bundle.get("token_data"):
-                drop_reason_counts["no_usable_book"] += 1
+                drop_reason_counts[_drop_reason_for_empty_bundle(bundle)] += 1
                 continue
             bundles.append(bundle)
         return self._finalize_ingest_report(
@@ -875,6 +1146,8 @@ class PolymarketIngestor:
             gamma_telemetry=_gamma_telemetry_from_report(discovery),
             collection_mode=collection_mode,
             endpoint_call_counts=endpoint_call_counts,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
         )
 
     def _finalize_ingest_report(
@@ -899,6 +1172,8 @@ class PolymarketIngestor:
         book_probe_budget_exhausted: bool = False,
         collection_mode: str = "",
         endpoint_call_counts: Counter[str] | dict[str, int] | None = None,
+        endpoint_error_counts: Counter[str] | dict[str, int] | None = None,
+        schema_miss_counts: Counter[str] | dict[str, int] | None = None,
     ) -> IngestReport:
         shortfall = max(0, target - len(bundles))
         budget_exhausted = bool(shortfall and candidate_budget > 0 and candidate_rows_seen >= candidate_budget)
@@ -912,6 +1187,12 @@ class PolymarketIngestor:
                 exhaustion_reason_counts["event_candidates_exhausted"] += 1
             else:
                 exhaustion_reason_counts["primary_candidates_exhausted"] += 1
+        endpoint_errors = _positive_count_mapping(endpoint_error_counts)
+        schema_misses = _positive_count_mapping(schema_miss_counts)
+        degradation_reasons = tuple(
+            [f"endpoint_error:{endpoint}" for endpoint in sorted(endpoint_errors)]
+            + [f"schema_miss:{endpoint}" for endpoint in sorted(schema_misses)]
+        )
         return IngestReport(
             bundles=bundles,
             discovery_markets_primary_count=primary_count,
@@ -938,6 +1219,10 @@ class PolymarketIngestor:
             },
             collection_mode=str(collection_mode or "").strip(),
             endpoint_call_counts=_positive_count_mapping(endpoint_call_counts),
+            endpoint_error_counts=endpoint_errors,
+            schema_miss_counts=schema_misses,
+            degraded=bool(degradation_reasons),
+            degradation_reasons=degradation_reasons,
             **(gamma_telemetry or {}),
         )
 

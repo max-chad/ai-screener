@@ -13,7 +13,12 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from src.reporting.cycle_artifacts import CycleArtifact, load_cycle_artifacts
+from src.reporting.cycle_artifacts import (
+    CanaryEvidenceManifest,
+    CycleArtifact,
+    load_canary_evidence_manifests,
+    load_cycle_artifacts,
+)
 
 _LABEL_PRIORITY = {
     "candidate_live_canary": 0,
@@ -217,6 +222,10 @@ class MonetizationOperatorReport:
     probability_feature_collection_queue: tuple[Mapping[str, object], ...]
     out_of_sample_stability: tuple[Mapping[str, object], ...]
     fill_capacity_diagnostics: tuple[Mapping[str, object], ...]
+    readiness_blocker_diagnostics: Mapping[str, object]
+    readiness_blocker_resolution_queue: tuple[Mapping[str, object], ...]
+    target_runtime_gate_diagnostics: Mapping[str, object]
+    canary_evidence_manifest_diagnostics: Mapping[str, object]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -286,6 +295,24 @@ class MonetizationOperatorReport:
             "fill_capacity_diagnostic_advisory_only": True,
             "fill_capacity_diagnostic_not_for_runtime_policy": True,
             "fill_capacity_diagnostics": [dict(row) for row in self.fill_capacity_diagnostics],
+            "readiness_blocker_diagnostics_version": 1,
+            "readiness_blocker_diagnostics_advisory_only": True,
+            "readiness_blocker_diagnostics_not_for_runtime_policy": True,
+            "readiness_blocker_diagnostics": dict(self.readiness_blocker_diagnostics),
+            "readiness_blocker_resolution_queue_version": 1,
+            "readiness_blocker_resolution_queue_advisory_only": True,
+            "readiness_blocker_resolution_queue_not_for_runtime_policy": True,
+            "readiness_blocker_resolution_queue": [
+                dict(row) for row in self.readiness_blocker_resolution_queue
+            ],
+            "target_runtime_gate_diagnostics_version": 1,
+            "target_runtime_gate_diagnostics_advisory_only": True,
+            "target_runtime_gate_diagnostics_not_for_runtime_policy": True,
+            "target_runtime_gate_diagnostics": dict(self.target_runtime_gate_diagnostics),
+            "canary_evidence_manifest_diagnostics_version": 1,
+            "canary_evidence_manifest_diagnostics_advisory_only": True,
+            "canary_evidence_manifest_diagnostics_not_for_runtime_policy": True,
+            "canary_evidence_manifest_diagnostics": dict(self.canary_evidence_manifest_diagnostics),
             "development_status_version": 1,
             "development_status_advisory_only": True,
             "development_status_not_for_runtime_policy": True,
@@ -328,6 +355,12 @@ def _string_list(value: object) -> tuple[str, ...]:
         return ()
     cleaned = tuple(str(item).strip() for item in value if str(item).strip())
     return tuple(sorted(dict.fromkeys(cleaned)))
+
+
+def _int_list(value: object) -> tuple[int, ...]:
+    if not isinstance(value, (list, tuple, set)):
+        return ()
+    return tuple(_safe_int(item) for item in value)
 
 
 def _string_counter(value: object) -> Counter[str]:
@@ -497,12 +530,201 @@ def _build_safety(cycles: Sequence[Mapping[str, Any]]) -> MonetizationSafetySumm
     )
 
 
+def _readiness_summary_prefix(prefix: str, cycles: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+    blockers: set[str] = set()
+    blocked_families: set[str] = set()
+    blocker_family_counts: Counter[str] = Counter()
+    for payload in cycles:
+        blockers.update(_string_list(payload.get(f"{prefix}_live_readiness_blockers")))
+        blocked_families.update(_string_list(payload.get(f"{prefix}_live_readiness_blocked_families")))
+        blocker_family_counts.update(
+            _string_counter(payload.get(f"{prefix}_live_readiness_blocker_family_counts"))
+        )
+
+    sorted_blocked_families = sorted(blocked_families)
+    return {
+        f"{prefix}_live_readiness_blockers": sorted(blockers),
+        f"{prefix}_live_readiness_blocked_families": sorted_blocked_families,
+        f"{prefix}_live_readiness_blocked_family_count": len(sorted_blocked_families),
+        f"{prefix}_live_readiness_blocker_family_counts": _sorted_counter(blocker_family_counts),
+    }
+
+
+def _build_readiness_blocker_diagnostics(cycles: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+    diagnostics = {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "cycle_profitability_and_window_stability_readiness_summaries_v1",
+    }
+    diagnostics.update(_readiness_summary_prefix("profitability", cycles))
+    diagnostics.update(_readiness_summary_prefix("window_stability", cycles))
+    return diagnostics
+
+
+def _build_readiness_blocker_resolution_queue(
+    readiness_blocker_diagnostics: Mapping[str, object],
+) -> tuple[dict[str, object], ...]:
+    profitability_counts = _string_counter(
+        readiness_blocker_diagnostics.get("profitability_live_readiness_blocker_family_counts")
+    )
+    window_stability_counts = _string_counter(
+        readiness_blocker_diagnostics.get("window_stability_live_readiness_blocker_family_counts")
+    )
+    blockers = sorted(set(profitability_counts) | set(window_stability_counts))
+    rows: list[dict[str, object]] = []
+    for blocker in blockers:
+        profitability_count = profitability_counts[blocker]
+        window_stability_count = window_stability_counts[blocker]
+        source_sections: list[str] = []
+        if profitability_count > 0:
+            source_sections.append("profitability")
+        if window_stability_count > 0:
+            source_sections.append("window_stability")
+        rows.append(
+            {
+                "blocker": blocker,
+                "source_sections": source_sections,
+                "profitability_blocked_family_count": profitability_count,
+                "window_stability_blocked_family_count": window_stability_count,
+                "total_blocked_family_count": profitability_count + window_stability_count,
+                "resolution_action": "investigate_artifact_readiness_blocker_source",
+                "canary_policy_effect": "blocks_canary_review_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(
+        sorted(
+            rows,
+            key=lambda row: (-_safe_int(row.get("total_blocked_family_count")), str(row.get("blocker", ""))),
+        )
+    )
+
+
+def _build_target_runtime_gate_diagnostics(cycles: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+    enabled_count = 0
+    disabled_count = 0
+    missing_count = 0
+    latest: bool | None = None
+    for payload in cycles:
+        if "target_adapter_runtime_enabled" not in payload:
+            missing_count += 1
+            latest = None
+            continue
+        enabled = _safe_bool(payload.get("target_adapter_runtime_enabled"))
+        if enabled:
+            enabled_count += 1
+        else:
+            disabled_count += 1
+        latest = enabled
+
+    if latest is True:
+        latest_status = "enabled"
+    elif latest is False:
+        latest_status = "disabled"
+    else:
+        latest_status = "missing"
+
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "cycle_target_adapter_runtime_enabled_v1",
+        "cycles_with_target_adapter_runtime_enabled": enabled_count,
+        "cycles_with_target_adapter_runtime_disabled": disabled_count,
+        "cycles_missing_target_adapter_runtime_gate": missing_count,
+        "latest_target_adapter_runtime_enabled": latest,
+        "latest_target_adapter_runtime_gate_status": latest_status,
+    }
+
+
+def _build_canary_evidence_manifest_diagnostics(
+    manifests: Sequence[CanaryEvidenceManifest | Mapping[str, Any]],
+    *,
+    cycle_ids: Sequence[int] = (),
+) -> dict[str, object]:
+    normalized: list[tuple[int, str, Mapping[str, Any]]] = []
+    for index, manifest in enumerate(manifests):
+        if isinstance(manifest, CanaryEvidenceManifest):
+            normalized.append((manifest.cycle_id, str(manifest.path), manifest.payload))
+            continue
+        cycle_id = _safe_int(manifest.get("cycle_id"), default=index)
+        normalized.append((cycle_id, f"<memory:{index}>", manifest))
+    normalized.sort(key=lambda item: item[0])
+    loaded_cycle_ids = list(cycle_ids)
+    loaded_cycle_id_set = set(loaded_cycle_ids)
+    manifest_cycle_ids = [cycle_id for cycle_id, _, _ in normalized]
+    manifest_cycle_id_set = set(manifest_cycle_ids)
+    cycle_ids_without_manifest = [cycle_id for cycle_id in loaded_cycle_ids if cycle_id not in manifest_cycle_id_set]
+    manifests_without_cycle = [cycle_id for cycle_id in manifest_cycle_ids if cycle_id not in loaded_cycle_id_set]
+    latest_loaded_cycle_id = loaded_cycle_ids[-1] if loaded_cycle_ids else None
+
+    if not normalized:
+        return {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "source": "canary_evidence_manifest_v1",
+            "manifest_count": 0,
+            "manifest_cycle_ids": [],
+            "latest_manifest_cycle_id": None,
+            "latest_target_adapter_runtime_enabled": None,
+            "latest_preflight_operationally_ready": None,
+            "latest_cycle_artifact_validated": None,
+            "latest_preflight_artifact_validated": None,
+            "latest_preflight_blockers": [],
+            "latest_manifest_path": None,
+            "latest_preflight_artifact_path": None,
+            "latest_cycle_artifact_path": None,
+            "latest_loaded_cycle_id": latest_loaded_cycle_id,
+            "cycle_ids_without_canary_evidence_manifest": cycle_ids_without_manifest,
+            "manifest_cycle_ids_without_loaded_cycle_artifact": manifests_without_cycle,
+            "latest_manifest_matches_latest_cycle": False,
+        }
+
+    latest_cycle_id, latest_path, latest_payload = normalized[-1]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "canary_evidence_manifest_v1",
+        "manifest_count": len(normalized),
+        "manifest_cycle_ids": [cycle_id for cycle_id, _, _ in normalized],
+        "latest_manifest_cycle_id": latest_cycle_id,
+        "latest_target_adapter_runtime_enabled": _safe_bool(
+            latest_payload.get("target_adapter_runtime_enabled")
+        ),
+        "latest_preflight_operationally_ready": _safe_bool(
+            latest_payload.get("preflight_operationally_ready")
+        ),
+        "latest_cycle_artifact_validated": _safe_bool(latest_payload.get("cycle_artifact_validated")),
+        "latest_preflight_artifact_validated": _safe_bool(
+            latest_payload.get("preflight_artifact_validated")
+        ),
+        "latest_preflight_blockers": list(_string_list(latest_payload.get("preflight_blockers"))),
+        "latest_manifest_path": latest_path,
+        "latest_preflight_artifact_path": str(latest_payload.get("preflight_artifact_path") or ""),
+        "latest_cycle_artifact_path": str(latest_payload.get("cycle_artifact_path") or ""),
+        "latest_loaded_cycle_id": latest_loaded_cycle_id,
+        "cycle_ids_without_canary_evidence_manifest": cycle_ids_without_manifest,
+        "manifest_cycle_ids_without_loaded_cycle_artifact": manifests_without_cycle,
+        "latest_manifest_matches_latest_cycle": latest_loaded_cycle_id == latest_cycle_id,
+    }
+
+
+def _diagnostic_readiness_blockers(readiness_blocker_diagnostics: Mapping[str, object]) -> tuple[str, ...]:
+    blockers: set[str] = set()
+    blockers.update(_string_list(readiness_blocker_diagnostics.get("profitability_live_readiness_blockers")))
+    blockers.update(
+        _string_list(readiness_blocker_diagnostics.get("window_stability_live_readiness_blockers"))
+    )
+    return tuple(sorted(blockers))
+
+
 def _build_action_plan(
     *,
     candidate_live_canary_segments: Sequence[str],
     positive_watch_segments: Sequence[str],
     negative_edge_segments: Sequence[str],
     safety: MonetizationSafetySummary,
+    readiness_blocker_diagnostics: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     blockers = ["do_not_enable_live_from_report"]
     if safety.live_submit_attempts_in_cycle:
@@ -512,6 +734,8 @@ def _build_action_plan(
     if safety.live_allowed:
         blockers.append("unexpected_live_allowed_detected")
     blockers.extend(safety.live_readiness_blockers)
+    if readiness_blocker_diagnostics is not None:
+        blockers.extend(_diagnostic_readiness_blockers(readiness_blocker_diagnostics))
 
     if candidate_live_canary_segments:
         next_action = "manual_review_required_before_tiny_canary"
@@ -1853,6 +2077,21 @@ def _build_probability_feature_collection_queue(
     )
 
 
+def _diagnostic_readiness_blocker_families(
+    readiness_blocker_diagnostics: Mapping[str, object]
+) -> tuple[str, ...]:
+    families: set[str] = set()
+    families.update(
+        _string_list(readiness_blocker_diagnostics.get("profitability_live_readiness_blocked_families"))
+    )
+    families.update(
+        _string_list(
+            readiness_blocker_diagnostics.get("window_stability_live_readiness_blocked_families")
+        )
+    )
+    return tuple(sorted(families))
+
+
 def _build_development_status(
     *,
     action_plan: Mapping[str, object],
@@ -1860,6 +2099,10 @@ def _build_development_status(
     low_priority_sink_segments: Sequence[Mapping[str, object]],
     focused_subsegment_rankings: Sequence[Mapping[str, object]],
     safety: MonetizationSafetySummary,
+    readiness_blocker_diagnostics: Mapping[str, object],
+    readiness_blocker_resolution_queue: Sequence[Mapping[str, object]],
+    target_runtime_gate_diagnostics: Mapping[str, object],
+    canary_evidence_manifest_diagnostics: Mapping[str, object],
 ) -> dict[str, object]:
     primary_focus = tuple(
         row
@@ -1876,6 +2119,9 @@ def _build_development_status(
 
     probability_available = sum(_safe_int(row.get("probability_available_count")) for row in focused_top)
     positive_ev = sum(_safe_int(row.get("positive_ev_count")) for row in focused_top)
+    readiness_blockers = _diagnostic_readiness_blockers(readiness_blocker_diagnostics)
+    readiness_blocker_families = _diagnostic_readiness_blocker_families(readiness_blocker_diagnostics)
+    top_readiness_blocker = readiness_blocker_resolution_queue[0] if readiness_blocker_resolution_queue else {}
     primary_bottlenecks: list[str] = []
     if safety.live_submit_attempts_in_cycle or safety.executions_submitted or safety.live_allowed:
         primary_bottlenecks.append("unexpected_live_activity")
@@ -1887,11 +2133,31 @@ def _build_development_status(
         primary_bottlenecks.append("focused_subsegments_no_positive_ev")
     if _string_list(action_plan.get("blockers")):
         primary_bottlenecks.append("live_canary_blocked_by_safety_gates")
+    if readiness_blocker_families:
+        primary_bottlenecks.append("readiness_blockers_prevent_live_canary")
+    canary_evidence_manifest_coverage_gap_count = len(
+        _int_list(canary_evidence_manifest_diagnostics.get("cycle_ids_without_canary_evidence_manifest"))
+    ) + len(
+        _int_list(
+            canary_evidence_manifest_diagnostics.get(
+                "manifest_cycle_ids_without_loaded_cycle_artifact"
+            )
+        )
+    )
+    has_canary_evidence_manifests = _safe_int(
+        canary_evidence_manifest_diagnostics.get("manifest_count")
+    ) > 0
+    if has_canary_evidence_manifests and canary_evidence_manifest_coverage_gap_count:
+        primary_bottlenecks.append("canary_evidence_manifest_coverage_gap")
 
     operator_todos = [
         "deepen_probability_and_ev_evidence_for_primary_focus_segments",
         "rank_subsegments_by_markout_probability_and_positive_ev",
     ]
+    if readiness_blocker_families:
+        operator_todos.append("resolve_readiness_blockers_before_canary_review")
+    if has_canary_evidence_manifests and canary_evidence_manifest_coverage_gap_count:
+        operator_todos.append("reconcile_canary_evidence_manifest_coverage")
     if kill_segments:
         operator_todos.append("deprioritized_segments_suppressed_from_focus_collection")
     if short_horizon:
@@ -1906,6 +2172,10 @@ def _build_development_status(
     else:
         stage = "observe_only_evidence_collection"
         next_slice = "continue_observe_only_evidence_collection"
+    if readiness_blocker_families:
+        next_slice = "resolve_readiness_blockers_before_canary_review"
+    if has_canary_evidence_manifests and canary_evidence_manifest_coverage_gap_count:
+        next_slice = "reconcile_canary_evidence_manifest_coverage"
 
     return {
         "stage": stage,
@@ -1916,6 +2186,36 @@ def _build_development_status(
         "deprioritize_or_kill_segments": [str(row.get("segment_id", "")) for row in kill_segments],
         "low_priority_sink_segments": [str(row.get("segment_id", "")) for row in kill_segments],
         "top_focused_subsegments": [str(row.get("subsegment_id", "")) for row in focused_top],
+        "readiness_blockers": list(readiness_blockers),
+        "readiness_blocker_families": list(readiness_blocker_families),
+        "readiness_blocked_family_count": len(readiness_blocker_families),
+        "top_readiness_blocker": str(top_readiness_blocker.get("blocker", "")),
+        "top_readiness_blocker_source_sections": list(
+            _string_list(top_readiness_blocker.get("source_sections"))
+        ),
+        "top_readiness_blocker_resolution_action": str(
+            top_readiness_blocker.get("resolution_action", "")
+        ),
+        "readiness_blocker_resolution_queue_size": len(readiness_blocker_resolution_queue),
+        "latest_target_adapter_runtime_gate_status": str(
+            target_runtime_gate_diagnostics.get("latest_target_adapter_runtime_gate_status", "missing")
+        ),
+        "target_adapter_runtime_enabled_cycles": _safe_int(
+            target_runtime_gate_diagnostics.get("cycles_with_target_adapter_runtime_enabled")
+        ),
+        "target_adapter_runtime_disabled_cycles": _safe_int(
+            target_runtime_gate_diagnostics.get("cycles_with_target_adapter_runtime_disabled")
+        ),
+        "canary_evidence_manifest_count": _safe_int(
+            canary_evidence_manifest_diagnostics.get("manifest_count")
+        ),
+        "canary_evidence_manifest_coverage_gap_count": canary_evidence_manifest_coverage_gap_count,
+        "latest_canary_evidence_cycle_id": canary_evidence_manifest_diagnostics.get(
+            "latest_manifest_cycle_id"
+        ),
+        "latest_canary_evidence_preflight_ready": canary_evidence_manifest_diagnostics.get(
+            "latest_preflight_operationally_ready"
+        ),
         "operator_todos": tuple(operator_todos),
         "primary_bottlenecks": tuple(sorted(dict.fromkeys(primary_bottlenecks))),
         "evidence_basis": "advisory_cycle_artifacts_only",
@@ -1926,7 +2226,10 @@ def _build_development_status(
 
 
 def build_monetization_operator_report(
-    cycles: Iterable[CycleArtifact | Mapping[str, Any]], *, latest_n: int | None = None
+    cycles: Iterable[CycleArtifact | Mapping[str, Any]],
+    *,
+    latest_n: int | None = None,
+    canary_evidence_manifests: Iterable[CanaryEvidenceManifest | Mapping[str, Any]] = (),
 ) -> MonetizationOperatorReport:
     normalized_cycles = _normalize_cycles(cycles, latest_n=latest_n)
     cycle_ids = tuple(_cycle_id(payload, index) for index, payload in enumerate(normalized_cycles))
@@ -1954,11 +2257,21 @@ def build_monetization_operator_report(
         {"positive_horizon_watch", "short_horizon_watch"},
     )
     kill_segments = _horizon_segment_summaries_with_labels(horizon_drilldowns, {"deprioritize_or_kill"})
+    readiness_blocker_diagnostics = _build_readiness_blocker_diagnostics(normalized_cycles)
+    readiness_blocker_resolution_queue = _build_readiness_blocker_resolution_queue(
+        readiness_blocker_diagnostics
+    )
+    target_runtime_gate_diagnostics = _build_target_runtime_gate_diagnostics(normalized_cycles)
+    canary_evidence_manifest_diagnostics = _build_canary_evidence_manifest_diagnostics(
+        tuple(canary_evidence_manifests),
+        cycle_ids=cycle_ids,
+    )
     action_plan = _build_action_plan(
         candidate_live_canary_segments=candidate_live_canary_segments,
         positive_watch_segments=positive_watch_segments,
         negative_edge_segments=negative_edge_segments,
         safety=safety,
+        readiness_blocker_diagnostics=readiness_blocker_diagnostics,
     )
     canary_blockers = _report_canary_blockers(action_plan, horizon_drilldowns)
     monetization_priority_matrix = _build_monetization_priority_matrix(horizon_drilldowns)
@@ -1986,6 +2299,10 @@ def build_monetization_operator_report(
         low_priority_sink_segments=low_priority_sink_segments,
         focused_subsegment_rankings=focused_subsegment_rankings,
         safety=safety,
+        readiness_blocker_diagnostics=readiness_blocker_diagnostics,
+        readiness_blocker_resolution_queue=readiness_blocker_resolution_queue,
+        target_runtime_gate_diagnostics=target_runtime_gate_diagnostics,
+        canary_evidence_manifest_diagnostics=canary_evidence_manifest_diagnostics,
     )
 
     return MonetizationOperatorReport(
@@ -2017,6 +2334,10 @@ def build_monetization_operator_report(
         probability_feature_collection_queue=probability_feature_collection_queue,
         out_of_sample_stability=out_of_sample_stability,
         fill_capacity_diagnostics=fill_capacity_diagnostics,
+        readiness_blocker_diagnostics=readiness_blocker_diagnostics,
+        readiness_blocker_resolution_queue=readiness_blocker_resolution_queue,
+        target_runtime_gate_diagnostics=target_runtime_gate_diagnostics,
+        canary_evidence_manifest_diagnostics=canary_evidence_manifest_diagnostics,
         development_status=development_status,
     )
 
@@ -2048,11 +2369,76 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         f"- next_action: {payload['action_plan']['next_action']}",
         f"- blockers: {', '.join(payload['action_plan']['blockers'])}",
         "",
-        "Development status:",
+        "Readiness blocker diagnostics:",
+        "- profitability blocked families: "
+        f"{payload['readiness_blocker_diagnostics']['profitability_live_readiness_blocked_family_count']}",
+        "- profitability blockers: "
+        f"{', '.join(payload['readiness_blocker_diagnostics']['profitability_live_readiness_blockers']) or 'none'}",
+        "- window-stability blocked families: "
+        f"{payload['readiness_blocker_diagnostics']['window_stability_live_readiness_blocked_family_count']}",
+        "- window-stability blockers: "
+        f"{', '.join(payload['readiness_blocker_diagnostics']['window_stability_live_readiness_blockers']) or 'none'}",
+        "",
+        "Readiness blocker resolution queue:",
+    ]
+    if payload["readiness_blocker_resolution_queue"]:
+        for row in payload["readiness_blocker_resolution_queue"][:top_n]:
+            lines.append(
+                "- "
+                f"{row['blocker']}: "
+                f"total_families={row['total_blocked_family_count']}; "
+                f"sources={','.join(row['source_sections'])}; "
+                f"action={row['resolution_action']}; "
+                "advisory-only; not runtime policy"
+            )
+    else:
+        lines.append("- none")
+    lines.extend(
+        [
+            "",
+            "Target runtime gate diagnostics:",
+            "- latest_target_adapter_runtime_gate_status: "
+            f"{payload['target_runtime_gate_diagnostics']['latest_target_adapter_runtime_gate_status']}",
+            "- enabled_cycles: "
+            f"{payload['target_runtime_gate_diagnostics']['cycles_with_target_adapter_runtime_enabled']}",
+            "- disabled_cycles: "
+            f"{payload['target_runtime_gate_diagnostics']['cycles_with_target_adapter_runtime_disabled']}",
+            "- missing_gate_cycles: "
+            f"{payload['target_runtime_gate_diagnostics']['cycles_missing_target_adapter_runtime_gate']}",
+            "- advisory-only; not runtime policy",
+            "",
+            "Canary evidence manifest diagnostics:",
+            "- manifest_count: "
+            f"{payload['canary_evidence_manifest_diagnostics']['manifest_count']}",
+            "- latest_manifest_cycle_id: "
+            f"{payload['canary_evidence_manifest_diagnostics']['latest_manifest_cycle_id']}",
+            "- latest_preflight_operationally_ready: "
+            f"{str(payload['canary_evidence_manifest_diagnostics']['latest_preflight_operationally_ready']).lower()}",
+            "- latest_target_adapter_runtime_enabled: "
+            f"{str(payload['canary_evidence_manifest_diagnostics']['latest_target_adapter_runtime_enabled']).lower()}",
+            "- latest_preflight_blockers: "
+            f"{', '.join(payload['canary_evidence_manifest_diagnostics']['latest_preflight_blockers']) or 'none'}",
+            "- cycles_missing_manifest: "
+            f"{', '.join(str(cycle_id) for cycle_id in payload['canary_evidence_manifest_diagnostics']['cycle_ids_without_canary_evidence_manifest']) or 'none'}",
+            "- manifests_without_cycle: "
+            f"{', '.join(str(cycle_id) for cycle_id in payload['canary_evidence_manifest_diagnostics']['manifest_cycle_ids_without_loaded_cycle_artifact']) or 'none'}",
+            "- latest_manifest_matches_latest_cycle: "
+            f"{str(payload['canary_evidence_manifest_diagnostics']['latest_manifest_matches_latest_cycle']).lower()}",
+            "- advisory-only; not runtime policy",
+        ]
+    )
+    lines.extend(
+        [
+            "",
+            "Development status:",
         f"- stage: {payload['development_status']['stage']}",
         f"- next_engineering_slice: {payload['development_status']['next_engineering_slice']}",
         f"- primary_focus_segments: {', '.join(payload['development_status']['primary_focus_segments']) or 'none'}",
         f"- primary_bottlenecks: {', '.join(payload['development_status']['primary_bottlenecks']) or 'none'}",
+        f"- top_readiness_blocker: {payload['development_status'].get('top_readiness_blocker') or 'none'}",
+        f"- top_readiness_blocker_action: {payload['development_status'].get('top_readiness_blocker_resolution_action') or 'none'}",
+        "- latest_target_adapter_runtime_gate_status: "
+        f"{payload['development_status'].get('latest_target_adapter_runtime_gate_status') or 'missing'}",
         f"- operator_todos: {', '.join(payload['development_status'].get('operator_todos', ())) or 'none'}",
         "",
         "Horizon lists:",
@@ -2061,8 +2447,9 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
         f"- kill_segments: {', '.join(row['segment_id'] for row in payload['kill_segments']) or 'none'}",
         f"- canary_blockers: {', '.join(payload['canary_blockers'])}",
         "",
-        "Top segments:",
-    ]
+            "Top segments:",
+        ]
+    )
     if not report.segments:
         lines.append("- none")
     for row in report.segments[:top_n]:
@@ -2240,7 +2627,11 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     artifacts = load_cycle_artifacts(args.artifacts_dir, latest_n=args.latest_n)
-    report = build_monetization_operator_report(artifacts)
+    canary_evidence_manifests = load_canary_evidence_manifests(args.artifacts_dir, latest_n=args.latest_n)
+    report = build_monetization_operator_report(
+        artifacts,
+        canary_evidence_manifests=canary_evidence_manifests,
+    )
     if args.format == "json":
         print(json.dumps(report.to_dict(), ensure_ascii=False, sort_keys=True, indent=2))
     else:

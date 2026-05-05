@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -12,18 +13,22 @@ from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
 from src.live.polymarket_executor import ExecutionResult
+from src.ingest.hyperliquid_outcome_ingestor import HyperliquidOutcomeIngestReport, HyperliquidOutcomeRow
 from src.storage import DecisionJournalEntry, JsonlStorage
 from src.validation.shadow_pnl import ShadowTradeObservation
+from src.venues.models import NormalizedOrderBook, OutcomeContractKey
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
     _build_advisory_forecast_probability_map,
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
+    _build_hyperliquid_probability_comparison_summary,
     _build_hypotheses,
     _build_monetization_candidate_distribution_summary,
     _build_monetization_scorecard_summary,
     _build_rejection_diagnostics_summary,
+    _build_shadow_pnl_summary,
     _build_relaxed_paper_discovery_summary,
     _build_relaxed_paper_shadow_observations,
     _candidate_evidence_key,
@@ -700,6 +705,117 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["clarification_seen"] == "true"
     assert built[0].metadata["revised_data_sensitive"] == "false"
     assert built[0].metadata["late_resolution_source_exposure"] == "true"
+
+
+def test_build_hypotheses_does_not_promote_invalid_clob_book_level_prices() -> None:
+    invalid_bid_levels = [
+        {"price": True, "size": "5"},
+        {"price": False, "size": "5"},
+        {"price": "not-a-price", "size": "5"},
+        {"price": "nan", "size": "5"},
+        {"price": "inf", "size": "5"},
+        {"price": "0", "size": "5"},
+        {"price": "-0.01", "size": "5"},
+        {"price": "1.20", "size": "5"},
+        [True, "5"],
+        ["1.20", "5"],
+    ]
+    rows = [
+        {
+            "id": f"h-invalid-book-{idx}",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": f"m-invalid-book-{idx}",
+            "token_id": f"tok-invalid-book-{idx}",
+            "bid_book_levels": [level],
+            "ask_book_levels": [{"price": "0.64", "size": "7"}],
+            "rule": [],
+        }
+        for idx, level in enumerate(invalid_bid_levels)
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == len(invalid_bid_levels)
+    for hypothesis in built:
+        assert hypothesis.metadata["best_bid"] == "0.0"
+        assert hypothesis.metadata["best_ask"] == "0.64"
+
+
+def test_build_hypotheses_does_not_promote_invalid_clob_book_level_sizes() -> None:
+    rows = [
+        {
+            "id": "h-invalid-bid-size",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-invalid-bid-size",
+            "token_id": "tok-invalid-bid-size",
+            "bid_book_levels": [{"price": "0.62", "size": "0"}],
+            "ask_book_levels": [{"price": "0.64", "size": "7"}],
+            "rule": [],
+        },
+        {
+            "id": "h-invalid-ask-size",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-invalid-ask-size",
+            "token_id": "tok-invalid-ask-size",
+            "bid_book_levels": [{"price": "0.62", "size": "7"}],
+            "ask_book_levels": [{"price": "0.64"}],
+            "rule": [],
+        },
+        {
+            "id": "h-bool-size",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-bool-size",
+            "token_id": "tok-bool-size",
+            "bid_book_levels": [[0.62, True]],
+            "ask_book_levels": [[0.64, 7]],
+            "rule": [],
+        },
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 3
+    assert built[0].metadata["best_bid"] == "0.0"
+    assert built[0].metadata["best_ask"] == "0.64"
+    assert built[1].metadata["best_bid"] == "0.62"
+    assert built[1].metadata["best_ask"] == "0.0"
+    assert built[2].metadata["best_bid"] == "0.0"
+    assert built[2].metadata["best_ask"] == "0.64"
+
+
+def test_build_hypotheses_blocks_explicit_best_prices_when_any_book_level_size_is_invalid() -> None:
+    rows = [
+        {
+            "id": "h-explicit-invalid-non-top-size",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-explicit-invalid-non-top-size",
+            "token_id": "tok-explicit-invalid-non-top-size",
+            "best_bid": "0.62",
+            "best_ask": "0.64",
+            "bid_book_levels": [[0.62, 7], [0.61, 0]],
+            "ask_book_levels": [[0.64, 7]],
+            "rule": [],
+        },
+        {
+            "id": "h-explicit-invalid-ask-non-top-size",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m-explicit-invalid-ask-non-top-size",
+            "token_id": "tok-explicit-invalid-ask-non-top-size",
+            "best_bid": "0.62",
+            "best_ask": "0.64",
+            "bid_book_levels": [[0.62, 7]],
+            "ask_book_levels": [[0.64, 7], [0.65, False]],
+            "rule": [],
+        },
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == 2
+    assert built[0].metadata["best_bid"] == "0.0"
+    assert built[0].metadata["best_ask"] == "0.64"
+    assert built[1].metadata["best_bid"] == "0.62"
+    assert built[1].metadata["best_ask"] == "0.0"
 
 
 def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnostics() -> None:
@@ -1512,6 +1628,10 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
                 "get_spread": 4,
                 "get_trades": 2,
             },
+            endpoint_error_counts={"get_book": 1},
+            schema_miss_counts={"get_clob_market_info": 1},
+            degraded=True,
+            degradation_reasons=("endpoint_error:get_book", "schema_miss:get_clob_market_info"),
             scan_family_counts={"spread_dislocation_mean_reversion": 2},
             scan_source_counts={"primary": 1, "event": 1},
         )
@@ -1567,6 +1687,10 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
         "get_spread": 4,
         "get_trades": 2,
     }
+    assert summary["endpoint_error_counts"] == {"get_book": 1}
+    assert summary["schema_miss_counts"] == {"get_clob_market_info": 1}
+    assert summary["degraded"] is True
+    assert summary["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
     assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
 
@@ -1586,6 +1710,10 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
         "get_spread": 4,
         "get_trades": 2,
     }
+    assert payload["endpoint_error_counts"] == {"get_book": 1}
+    assert payload["schema_miss_counts"] == {"get_clob_market_info": 1}
+    assert payload["degraded"] is True
+    assert payload["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 
@@ -1625,8 +1753,14 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
             discovery_gamma_events_pages_fetched=1,
             discovery_gamma_market_offsets=(0, 500),
             discovery_gamma_event_offsets=(0,),
+            discovery_gamma_pagination_mode="keyset",
+            discovery_gamma_keyset_missing_cursor_count=1,
+            discovery_gamma_keyset_duplicate_cursor_count=2,
             collection_mode="book_only",
             endpoint_call_counts={"get_book": 50},
+            data_mode_blocked_count=3,
+            data_mode_blocked_family_counts={"momentum_exhaustion_reversal": 2, "orderbook_imbalance_reversion": 1},
+            data_mode_blocked_reason_counts={"requires_trades_in_book_only": 2, "requires_market_info_in_book_only": 1},
         )
         return []
 
@@ -1651,13 +1785,37 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
     assert summary["discovery_book_probe_budget"] == 25
     assert summary["discovery_book_probe_budget_exhausted"] is True
     assert summary["discovery_gamma_market_offsets"] == [0, 500]
+    assert summary["discovery_gamma_pagination_mode"] == "keyset"
+    assert summary["discovery_gamma_keyset_missing_cursor_count"] == 1
+    assert summary["discovery_gamma_keyset_duplicate_cursor_count"] == 2
     assert summary["collection_mode"] == "book_only"
+    assert summary["data_mode_blocked_count"] == 3
+    assert summary["data_mode_blocked_family_counts"] == {
+        "momentum_exhaustion_reversal": 2,
+        "orderbook_imbalance_reversion": 1,
+    }
+    assert summary["data_mode_blocked_reason_counts"] == {
+        "requires_market_info_in_book_only": 1,
+        "requires_trades_in_book_only": 2,
+    }
     assert summary["endpoint_call_counts"] == {"get_book": 50}
     artifact_path = config.artifacts_dir / "cycle-44.json"
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["discovery_wide_mode_enabled"] is True
     assert payload["discovery_book_probe_budget"] == 25
+    assert payload["discovery_gamma_pagination_mode"] == "keyset"
+    assert payload["discovery_gamma_keyset_missing_cursor_count"] == 1
+    assert payload["discovery_gamma_keyset_duplicate_cursor_count"] == 2
     assert payload["collection_mode"] == "book_only"
+    assert payload["data_mode_blocked_count"] == 3
+    assert payload["data_mode_blocked_family_counts"] == {
+        "momentum_exhaustion_reversal": 2,
+        "orderbook_imbalance_reversion": 1,
+    }
+    assert payload["data_mode_blocked_reason_counts"] == {
+        "requires_market_info_in_book_only": 1,
+        "requires_trades_in_book_only": 2,
+    }
     assert payload["endpoint_call_counts"] == {"get_book": 50}
 
 
@@ -3014,6 +3172,7 @@ def test_run_single_cycle_live_canary_dry_run_tracks_execution(tmp_path, monkeyp
 
     assert summary["execution_mode"] == "live_canary"
     assert summary["executor_dry_run"] is True
+    assert summary["target_adapter_runtime_enabled"] is False
     assert summary["executions_dry_run"] >= 1
     assert summary["executions_blocked"] == 0
     assert summary["executions_kill_switched"] == 0
@@ -3196,6 +3355,78 @@ def test_run_single_cycle_real_submit_uses_market_snapshot_timestamp_for_freshne
     assert summary["executions_submitted"] == 1
     assert summary["execution_reason_counts"].get("freshness_timestamp_missing", 0) == 0
     assert summary["execution_reason_counts"].get("freshness_timestamp_stale", 0) == 0
+
+
+def test_run_single_cycle_reports_runtime_control_plane_readiness_blockers_without_submit_accounting(
+    tmp_path, monkeypatch
+) -> None:
+    captured_requests = []
+    captured_runtime_control_planes = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_requests.append(request)
+        captured_runtime_control_planes.append(runtime_control_plane)
+        return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_heartbeat_unknown",))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=45,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+        enable_target_adapter_runtime=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert [request.client_order_id for request in captured_requests] == ["45:h1:0"]
+    assert captured_runtime_control_planes and captured_runtime_control_planes[0] is not None
+    assert summary["target_adapter_runtime_enabled"] is True
+    assert summary["runtime_control_plane_required"] is True
+    assert summary["runtime_control_plane_ready"] is False
+    assert summary["runtime_control_plane_readiness_blockers"] == ["runtime_heartbeat_unknown"]
+    assert summary["runtime_control_plane_readiness_blocker_counts"] == {"runtime_heartbeat_unknown": 1}
+    assert "runtime_heartbeat_unknown" in summary["monetization_live_readiness_blockers"]
+    assert summary["monetization_candidate_segments"][0]["live_readiness_blockers"] == [
+        "runtime_heartbeat_unknown"
+    ]
+    assert summary["executions_blocked"] == 1
+    assert summary["execution_reason_counts"].get("runtime_heartbeat_unknown", 0) == 1
+    assert summary["live_submit_attempts_in_cycle"] == 0
+    assert summary["live_submit_notional_attempted"] == 0.0
 
 
 def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) -> None:
@@ -4521,6 +4752,34 @@ def test_apply_cli_overrides_ignores_non_finite_max_order_notional(tmp_path) -> 
     assert overridden.relaxed_paper_discovery_max_observations == 11
 
 
+def test_apply_cli_overrides_preserves_hyperliquid_probability_comparison_margin(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        hyperliquid_probability_comparison_enabled=True,
+        hyperliquid_probability_comparison_uncertainty_margin_bps=125.5,
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        discovery_limit=None,
+        book_probe_limit=None,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    overridden = apply_cli_overrides(base, args)
+
+    assert overridden.hyperliquid_probability_comparison_enabled is True
+    assert overridden.hyperliquid_probability_comparison_uncertainty_margin_bps == 125.5
+
+
 def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
     base = CycleRunnerConfig(
         storage_dir=tmp_path / "storage",
@@ -5058,6 +5317,14 @@ def test_load_config_from_env_parses_target_adapter_runtime_opt_in(monkeypatch) 
     assert config.enable_target_adapter_runtime is True
 
 
+def test_load_config_from_env_parses_hyperliquid_probability_comparison_margin(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS", "125.5")
+
+    config = load_config_from_env()
+
+    assert config.hyperliquid_probability_comparison_uncertainty_margin_bps == 125.5
+
+
 def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_path) -> None:
     base = CycleRunnerConfig(
         storage_dir=tmp_path / "storage",
@@ -5080,6 +5347,8 @@ def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_
         storage_dir=None,
         artifacts_dir=None,
         market_limit=None,
+        discovery_limit=None,
+        book_probe_limit=None,
         cycle_id=None,
         live_enabled=False,
         disable_kill_switch=False,
@@ -5087,6 +5356,7 @@ def test_apply_cli_overrides_preserves_semantic_shadow_and_live_credentials(tmp_
         allowed_markets=None,
         execution_mode=None,
         executor_no_dry_run=False,
+        enable_target_adapter_runtime=False,
     )
 
     config = apply_cli_overrides(base, args)
@@ -5596,6 +5866,53 @@ def test_run_single_cycle_reports_structural_trade_templates_and_top_candidates(
     ]
 
 
+def test_shadow_pnl_summary_reports_execution_adjustment_costs() -> None:
+    observations = [
+        replace(
+            _shadow_obs(
+                family="execution_adjusted",
+                candidate_key="buy-partial",
+                net_pnl=None,
+                entry_edge_bps=10.0,
+                requested_notional=5.0,
+                executable_notional=2.0,
+                spread_slippage_bps=85.0,
+            ),
+            fee_notional=0.004,
+            blocked_reasons=("partial_fill", "orderbook_walk_fill"),
+        ),
+        ShadowTradeObservation(
+            cycle_id=1,
+            candidate_key="blocked",
+            market_id="market-blocked",
+            token_id="token-blocked",
+            family="execution_adjusted",
+            trade_side="buy",
+            observation_status="blocked",
+            entry_price=None,
+            simulated_fill_price=None,
+            requested_notional=1.0,
+            executable_notional=0.0,
+            fee_notional=0.0,
+            spread_slippage_bps=0.0,
+            executable_edge_bps=0.0,
+            net_entry_edge_bps=0.0,
+            blocked_reasons=("missing_book",),
+        ),
+    ]
+
+    summary = _build_shadow_pnl_summary(observations)
+
+    assert summary["shadow_pnl_total_requested_notional"] == 6.0
+    assert summary["shadow_pnl_total_executable_notional"] == 2.0
+    assert summary["shadow_pnl_total_fee_notional"] == 0.004
+    assert summary["shadow_pnl_mean_spread_slippage_bps"] == 85.0
+    assert summary["shadow_pnl_fill_adjustment_reason_counts"] == {"orderbook_walk_fill": 1, "partial_fill": 1}
+    assert summary["shadow_pnl_blocked_reason_counts"] == {"missing_book": 1}
+    assert summary["shadow_pnl_by_family"]["execution_adjusted"]["total_fee_notional"] == 0.004
+    assert summary["shadow_pnl_by_family"]["execution_adjusted"]["mean_spread_slippage_bps"] == 85.0
+
+
 def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
@@ -5649,7 +5966,10 @@ def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(
     assert summary["shadow_pnl_total_requested_notional"] == 2.0
     assert summary["shadow_pnl_total_executable_notional"] == 1.25
     assert summary["shadow_pnl_mean_executable_edge_bps"] == 125.0
-    assert summary["shadow_pnl_mean_net_entry_edge_bps"] == 125.0
+    assert summary["shadow_pnl_total_fee_notional"] == 0.0
+    assert summary["shadow_pnl_mean_spread_slippage_bps"] == 18.0
+    assert summary["shadow_pnl_fill_adjustment_reason_counts"] == {}
+    assert summary["shadow_pnl_mean_net_entry_edge_bps"] == 107.0
     assert summary["shadow_pnl_by_family"] == {
         "spread_dislocation_mean_reversion": {
             "observation_count": 2,
@@ -5657,7 +5977,9 @@ def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(
             "blocked_count": 1,
             "requested_notional": 2.0,
             "executable_notional": 1.25,
-            "mean_net_entry_edge_bps": 125.0,
+            "total_fee_notional": 0.0,
+            "mean_spread_slippage_bps": 18.0,
+            "mean_net_entry_edge_bps": 107.0,
         }
     }
 
@@ -5974,3 +6296,920 @@ def test_run_single_cycle_skips_non_finite_shadow_markout_enrichment(tmp_path, m
     assert len(cycle_one_rows) == 1
     assert cycle_one_rows[0].markout_5m_bps is None
     assert dict(cycle_one_rows[0].markout_status_by_horizon).get("5m") != "observed"
+
+
+
+def test_run_single_cycle_keeps_hyperliquid_observe_disabled_by_default(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return []
+
+    def _raise_if_hyperliquid_ingested(*args, **kwargs):
+        raise AssertionError("Hyperliquid observe ingest must stay disabled by default")
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", _raise_if_hyperliquid_ingested, raising=False)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=83,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_observe_enabled"] is False
+    assert summary["hyperliquid_observe_advisory_only"] is True
+    assert summary["hyperliquid_observe_not_for_runtime_policy"] is True
+    assert summary["hyperliquid_observe_rows"] == 0
+    assert summary["hyperliquid_observe_executable_evidence_rows"] == 0
+    assert summary["hyperliquid_observe_artifact_path"] is None
+    assert not (config.artifacts_dir / "hyperliquid-observe-cycle-83.json").exists()
+
+
+def test_run_single_cycle_writes_hyperliquid_observe_summary_and_artifact_when_enabled(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return []
+
+    key = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=42,
+        side=0,
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key.asset_id),
+        bids=[{"px": "0.497", "sz": "100"}],
+        asks=[{"px": "0.503", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[
+            HyperliquidOutcomeRow(
+                contract_key=key,
+                book=book,
+                executable_evidence=True,
+            )
+        ],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=1,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+
+    class FakeHyperliquidOutcomeIngestor:
+        def __init__(self, client):
+            self.client = client
+
+        def ingest(self) -> HyperliquidOutcomeIngestReport:
+            return report
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", FakeHyperliquidOutcomeIngestor, raising=False)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=84,
+        enable_live=False,
+        kill_switch=True,
+        hyperliquid_observe_enabled=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_observe_enabled"] is True
+    assert summary["hyperliquid_observe_advisory_only"] is True
+    assert summary["hyperliquid_observe_not_for_runtime_policy"] is True
+    assert summary["hyperliquid_observe_rows"] == 1
+    assert summary["hyperliquid_observe_executable_evidence_rows"] == 1
+    assert summary["hyperliquid_outcomes_seen"] == 1
+    assert summary["hyperliquid_books_valid"] == 1
+    assert summary["hyperliquid_degraded"] is False
+    assert summary["hyperliquid_endpoint_error_counts"] == {}
+    assert summary["hyperliquid_schema_miss_counts"] == {}
+    assert summary["hyperliquid_observe_artifact_path"] == "hyperliquid-observe-cycle-84.json"
+
+    artifact_payload = json.loads((config.artifacts_dir / "hyperliquid-observe-cycle-84.json").read_text(encoding="utf-8"))
+    assert artifact_payload["advisory_only"] is True
+    assert artifact_payload["not_for_runtime_policy"] is True
+    assert artifact_payload["all_mids_executable_evidence"] is False
+    assert artifact_payload["rows"] == [
+        {
+            "venue": "hyperliquid",
+            "venue_market_id": "42",
+            "venue_token_id": "+420",
+            "asset_id": "100000420",
+            "normalized_event_id": "hyperliquid:HYPE:20260310-1100:34.5:3m",
+            "side": "side_0",
+            "underlying": "HYPE",
+            "expiry_ts_utc": 1773133200,
+            "target_price": 34.5,
+            "settlement_source": "hyperliquid_outcome_meta",
+            "contract_class": "priceBinary",
+            "executable_evidence": True,
+            "block_reason": None,
+            "book": {
+                "best_bid": 0.497,
+                "best_ask": 0.503,
+                "mid_executable": 0.5,
+                "spread_bps": pytest.approx(120.0),
+                "depth_notional_1pct": 100.0,
+                "snapshot_ts_ms": 1773133100000,
+                "is_two_sided": True,
+                "signal_block_reason": None,
+            },
+        }
+    ]
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-84.json").read_text(encoding="utf-8"))
+    assert cycle_payload["hyperliquid_observe_rows"] == 1
+    assert cycle_payload["hyperliquid_observe_artifact_path"] == "hyperliquid-observe-cycle-84.json"
+
+
+
+def test_run_single_cycle_writes_advisory_hyperliquid_probability_artifact_when_enabled(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return []
+
+    key = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=42,
+        side=0,
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key.asset_id),
+        bids=[{"px": "0.497", "sz": "100"}],
+        asks=[{"px": "0.503", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[HyperliquidOutcomeRow(contract_key=key, book=book, executable_evidence=True)],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=1,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+
+    class FakeHyperliquidOutcomeIngestor:
+        def __init__(self, client):
+            self.client = client
+
+        def ingest(self) -> HyperliquidOutcomeIngestReport:
+            return report
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", FakeHyperliquidOutcomeIngestor, raising=False)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=841,
+        enable_live=False,
+        kill_switch=True,
+        hyperliquid_observe_enabled=True,
+        hyperliquid_probability_enabled=True,
+        hyperliquid_probability_spot_price=35.0,
+        hyperliquid_probability_annualized_volatility=0.80,
+        hyperliquid_probability_now_ts_utc=1773046800.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_probability_artifact_path"] == "hyperliquid-probability-cycle-841.json"
+    assert summary["hyperliquid_probability_advisory_only"] is True
+    assert summary["hyperliquid_probability_not_for_runtime_policy"] is True
+    assert summary["hyperliquid_probability_available_count"] == 1
+    assert summary["hyperliquid_probability_unavailable_count"] == 0
+    assert summary["hyperliquid_probability_generates_signals"] is False
+
+    payload = json.loads((config.artifacts_dir / "hyperliquid-probability-cycle-841.json").read_text(encoding="utf-8"))
+    assert payload["schema"] == "hyperliquid_probability_artifact_v1"
+    assert payload["advisory_only"] is True
+    assert payload["compare_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["generates_signals"] is False
+    assert payload["all_mids_executable_evidence"] is False
+    assert payload["available_count"] == 1
+    assert payload["unavailable_count"] == 0
+    assert payload["rows"][0]["venue"] == "hyperliquid"
+    assert payload["rows"][0]["asset_id"] == "100000420"
+    assert payload["rows"][0]["probability_diagnostic"]["schema"] == "hyperliquid_binary_price_probability_v1"
+    assert payload["rows"][0]["probability_diagnostic"]["status"] == "available"
+    assert payload["rows"][0]["probability_diagnostic"]["forecast_probability"] is not None
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-841.json").read_text(encoding="utf-8"))
+    assert cycle_payload["hyperliquid_probability_artifact_path"] == "hyperliquid-probability-cycle-841.json"
+    assert cycle_payload["hyperliquid_probability_available_count"] == 1
+
+
+def test_run_single_cycle_keeps_hyperliquid_probability_disabled_by_default(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=842,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_probability_enabled"] is False
+    assert summary["hyperliquid_probability_artifact_path"] is None
+    assert summary["hyperliquid_probability_advisory_only"] is True
+    assert summary["hyperliquid_probability_not_for_runtime_policy"] is True
+    assert summary["hyperliquid_probability_generates_signals"] is False
+    assert not (config.artifacts_dir / "hyperliquid-probability-cycle-842.json").exists()
+
+
+def test_run_single_cycle_writes_advisory_hyperliquid_probability_comparison_artifact_when_enabled(
+    tmp_path, monkeypatch
+) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return []
+
+    key = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=42,
+        side=0,
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key.asset_id),
+        bids=[{"px": "0.49", "sz": "100"}],
+        asks=[{"px": "0.51", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[HyperliquidOutcomeRow(contract_key=key, book=book, executable_evidence=True)],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=1,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+
+    class FakeHyperliquidOutcomeIngestor:
+        def __init__(self, client):
+            self.client = client
+
+        def ingest(self) -> HyperliquidOutcomeIngestReport:
+            return report
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", FakeHyperliquidOutcomeIngestor, raising=False)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=843,
+        enable_live=False,
+        kill_switch=True,
+        hyperliquid_observe_enabled=True,
+        hyperliquid_probability_enabled=True,
+        hyperliquid_probability_comparison_enabled=True,
+        hyperliquid_probability_spot_price=35.0,
+        hyperliquid_probability_annualized_volatility=0.80,
+        hyperliquid_probability_now_ts_utc=1773046800.0,
+        hyperliquid_probability_comparison_uncertainty_margin_bps=10_000.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_probability_comparison_enabled"] is True
+    assert (
+        summary["hyperliquid_probability_comparison_artifact_path"]
+        == "hyperliquid-probability-comparison-cycle-843.json"
+    )
+    assert summary["hyperliquid_probability_comparison_advisory_only"] is True
+    assert summary["hyperliquid_probability_comparison_compare_only"] is True
+    assert summary["hyperliquid_probability_comparison_not_for_runtime_policy"] is True
+    assert summary["hyperliquid_probability_comparison_generates_signals"] is False
+    assert summary["hyperliquid_probability_comparison_available_count"] == 1
+    assert summary["hyperliquid_probability_comparison_unavailable_count"] == 0
+    assert summary["hyperliquid_probability_comparison_uncertainty_margin_bps"] == 10_000.0
+    assert summary["hyperliquid_probability_comparison_positive_after_cost_count"] == 0
+
+    payload = json.loads(
+        (config.artifacts_dir / "hyperliquid-probability-comparison-cycle-843.json").read_text(encoding="utf-8")
+    )
+    assert payload["schema"] == "hyperliquid_probability_market_comparison_v1"
+    assert payload["advisory_only"] is True
+    assert payload["compare_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["generates_signals"] is False
+    assert payload["all_mids_executable_evidence"] is False
+    assert payload["available_count"] == 1
+    assert payload["uncertainty_margin_bps"] == 10_000.0
+    assert payload["positive_after_cost_count"] == 0
+    assert payload["rows"][0]["status"] == "available"
+    assert payload["rows"][0]["market_mid_probability"] == 0.5
+    assert payload["rows"][0]["price_source"] == "best_bid_ask_depth"
+    assert payload["rows"][0]["uncertainty_margin_bps"] == 10_000.0
+    assert payload["rows"][0]["positive_after_cost"] is False
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-843.json").read_text(encoding="utf-8"))
+    assert (
+        cycle_payload["hyperliquid_probability_comparison_artifact_path"]
+        == "hyperliquid-probability-comparison-cycle-843.json"
+    )
+    assert cycle_payload["hyperliquid_probability_comparison_available_count"] == 1
+    assert cycle_payload["hyperliquid_probability_comparison_uncertainty_margin_bps"] == 10_000.0
+    assert cycle_payload["hyperliquid_probability_comparison_positive_after_cost_count"] == 0
+
+
+def test_run_single_cycle_keeps_hyperliquid_probability_comparison_disabled_by_default(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=844,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_probability_comparison_enabled"] is False
+    assert summary["hyperliquid_probability_comparison_artifact_path"] is None
+    assert summary["hyperliquid_probability_comparison_advisory_only"] is True
+    assert summary["hyperliquid_probability_comparison_not_for_runtime_policy"] is True
+    assert summary["hyperliquid_probability_comparison_generates_signals"] is False
+    assert not (config.artifacts_dir / "hyperliquid-probability-comparison-cycle-844.json").exists()
+
+
+def test_run_single_cycle_requires_existing_probability_artifact_for_comparison(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=845,
+        enable_live=False,
+        kill_switch=True,
+        hyperliquid_observe_enabled=True,
+        hyperliquid_probability_enabled=False,
+        hyperliquid_probability_comparison_enabled=True,
+        hyperliquid_probability_spot_price=35.0,
+        hyperliquid_probability_annualized_volatility=0.80,
+        hyperliquid_probability_now_ts_utc=1773046800.0,
+        hyperliquid_probability_comparison_uncertainty_margin_bps=250.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_probability_enabled"] is False
+    assert summary["hyperliquid_probability_artifact_path"] is None
+    assert summary["hyperliquid_probability_comparison_enabled"] is True
+    assert summary["hyperliquid_probability_comparison_artifact_path"] is None
+    assert summary["hyperliquid_probability_comparison_row_count"] == 0
+    assert summary["hyperliquid_probability_comparison_available_count"] == 0
+    assert summary["hyperliquid_probability_comparison_unavailable_count"] == 0
+    assert summary["hyperliquid_probability_comparison_unavailable_reason_counts"] == {
+        "source_probability_artifact_disabled": 1
+    }
+    assert summary["hyperliquid_probability_comparison_uncertainty_margin_bps"] == 250.0
+    assert summary["hyperliquid_probability_comparison_generates_signals"] is False
+    assert not (config.artifacts_dir / "hyperliquid-probability-cycle-845.json").exists()
+    assert not (config.artifacts_dir / "hyperliquid-probability-comparison-cycle-845.json").exists()
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-845.json").read_text(encoding="utf-8"))
+    assert cycle_payload["hyperliquid_probability_comparison_artifact_path"] is None
+    assert cycle_payload["hyperliquid_probability_comparison_unavailable_reason_counts"] == {
+        "source_probability_artifact_disabled": 1
+    }
+    assert cycle_payload["hyperliquid_probability_comparison_uncertainty_margin_bps"] == 250.0
+
+
+def test_hyperliquid_probability_comparison_missing_source_summary_preserves_margin(tmp_path) -> None:
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=846,
+        enable_live=False,
+        kill_switch=True,
+        hyperliquid_probability_enabled=True,
+        hyperliquid_probability_comparison_enabled=True,
+        hyperliquid_probability_comparison_uncertainty_margin_bps=175.0,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    summary = _build_hyperliquid_probability_comparison_summary(config, cycle_id=846, report=None)
+
+    assert summary["hyperliquid_probability_comparison_enabled"] is True
+    assert summary["hyperliquid_probability_comparison_artifact_path"] is None
+    assert summary["hyperliquid_probability_comparison_uncertainty_margin_bps"] == 175.0
+    assert summary["hyperliquid_probability_comparison_unavailable_reason_counts"] == {
+        "source_probability_artifact_missing": 1
+    }
+    assert not (config.artifacts_dir / "hyperliquid-probability-comparison-cycle-846.json").exists()
+
+
+def test_run_single_cycle_writes_advisory_venue_evidence_artifact_from_polymarket_bundles(tmp_path, monkeypatch) -> None:
+    polymarket_bundle = {
+        "market": {
+            "id": "pm-market-1",
+            "condition_id": "cond-1",
+            "question": "Will HYPE close above 34.5 on Mar 10?",
+            "rules_text": "Resolves from official exchange settlement.",
+            "resolution_source": "polymarket_rules",
+            "end_date": "2026-03-10T11:00:00Z",
+            "clob_token_ids": ["pm-yes", "pm-no"],
+            "token_outcome_map": {
+                "pm-yes": {"outcome": "Yes", "outcome_index": 0},
+                "pm-no": {"outcome": "No", "outcome_index": 1},
+            },
+        },
+        "token_data": {
+            "pm-yes": {"book": {"bids": [{"price": "0.49", "size": "80"}], "asks": [{"price": "0.51", "size": "90"}]}},
+            "pm-no": {"book": {"bids": [{"price": "0.48", "size": "70"}], "asks": []}},
+        },
+    }
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_ingest_bundles = [polymarket_bundle]
+        return []
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=85,
+        enable_live=False,
+        kill_switch=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["venue_evidence_artifact_path"] == "venue-evidence-cycle-85.json"
+    assert summary["venue_evidence_advisory_only"] is True
+    assert summary["venue_evidence_not_for_runtime_policy"] is True
+    assert summary["venue_evidence_all_mids_executable_evidence"] is False
+    assert summary["venue_evidence_rows"] == 2
+    assert summary["venue_evidence_executable_evidence_counts"] == {"polymarket": 1}
+    assert summary["venue_evidence_blocked_counts"] == {"one_sided_or_empty_book": 1}
+
+    payload = json.loads((config.artifacts_dir / "venue-evidence-cycle-85.json").read_text(encoding="utf-8"))
+    assert payload["schema"] == "venue_evidence_v1"
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["all_mids_executable_evidence"] is False
+    assert payload["venue_counts"] == {"polymarket": 2}
+    assert payload["executable_evidence_counts"] == {"polymarket": 1}
+    assert payload["blocked_counts"] == {"one_sided_or_empty_book": 1}
+    assert payload["rows"][0]["venue"] == "polymarket"
+    assert payload["rows"][0]["venue_market_id"] == "pm-market-1"
+    assert payload["rows"][0]["venue_token_id"] == "pm-yes"
+    assert payload["rows"][0]["executable_evidence"] is True
+    assert payload["rows"][1]["quote_block_reason"] == "one_sided_or_empty_book"
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-85.json").read_text(encoding="utf-8"))
+    assert cycle_payload["venue_evidence_artifact_path"] == "venue-evidence-cycle-85.json"
+    assert cycle_payload["venue_evidence_rows"] == 2
+
+
+def test_run_single_cycle_venue_evidence_artifact_includes_hyperliquid_when_enabled(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_ingest_bundles = []
+        return []
+
+    key = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=43,
+        side=1,
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key.asset_id),
+        bids=[{"px": "0.497", "sz": "100"}],
+        asks=[{"px": "0.503", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[HyperliquidOutcomeRow(contract_key=key, book=book, executable_evidence=True)],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=1,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+
+    class FakeHyperliquidOutcomeIngestor:
+        def __init__(self, client):
+            self.client = client
+
+        def ingest(self) -> HyperliquidOutcomeIngestReport:
+            return report
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", FakeHyperliquidOutcomeIngestor, raising=False)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=86,
+        enable_live=False,
+        kill_switch=True,
+        hyperliquid_observe_enabled=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["venue_evidence_artifact_path"] == "venue-evidence-cycle-86.json"
+    assert summary["venue_evidence_rows"] == 1
+    assert summary["venue_evidence_venue_counts"] == {"hyperliquid": 1}
+    assert summary["venue_evidence_executable_evidence_counts"] == {"hyperliquid": 1}
+    payload = json.loads((config.artifacts_dir / "venue-evidence-cycle-86.json").read_text(encoding="utf-8"))
+    assert payload["rows"][0]["venue"] == "hyperliquid"
+    assert payload["hyperliquid_outcomes_seen"] == 1
+    assert payload["hyperliquid_degraded"] is False
+    assert payload["all_mids_executable_evidence"] is False
+
+def test_run_single_cycle_writes_advisory_cross_venue_equivalence_artifact(tmp_path, monkeypatch) -> None:
+    polymarket_bundle = {
+        "market": {
+            "id": "pm-market-exact",
+            "condition_id": "cond-exact",
+            "question": "Will HYPE close above 34.5 on Mar 10?",
+            "normalized_event_id": "hyperliquid:HYPE:20260310-1100:34.5:3m",
+            "underlying": "HYPE",
+            "target_price": 34.5,
+            "contract_class": "priceBinary",
+            "rules_text": "class:priceBinary|underlying:HYPE|expiry_ts_utc:1773133200|target_price:34.5|settlement_source:hyperliquid_outcome_meta",
+            "rules_source": "hyperliquid.outcomeMeta",
+            "resolution_source": "hyperliquid_outcome_meta",
+            "end_date": "2026-03-10T09:00:00Z",
+            "clob_token_ids": ["pm-yes"],
+            "token_outcome_map": {
+                "pm-yes": {"outcome": "side_0", "outcome_index": 0},
+            },
+        },
+        "token_data": {
+            "pm-yes": {"book": {"bids": [{"price": "0.49", "size": "80"}], "asks": [{"price": "0.51", "size": "90"}]}},
+        },
+    }
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_ingest_bundles = [polymarket_bundle]
+        return []
+
+    key = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=44,
+        side=0,
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key.asset_id),
+        bids=[{"px": "0.497", "sz": "100"}],
+        asks=[{"px": "0.503", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[HyperliquidOutcomeRow(contract_key=key, book=book, executable_evidence=True)],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=1,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+
+    class FakeHyperliquidOutcomeIngestor:
+        def __init__(self, client):
+            self.client = client
+
+        def ingest(self) -> HyperliquidOutcomeIngestReport:
+            return report
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", FakeHyperliquidOutcomeIngestor, raising=False)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=87,
+        enable_live=False,
+        kill_switch=True,
+        hyperliquid_observe_enabled=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["cross_venue_equivalence_artifact_path"] == "cross-venue-equivalence-cycle-87.json"
+    assert summary["cross_venue_equivalence_advisory_only"] is True
+    assert summary["cross_venue_equivalence_not_for_runtime_policy"] is True
+    assert summary["cross_venue_equivalence_generates_signals"] is False
+    assert summary["cross_venue_equivalence_all_mids_executable_evidence"] is False
+    assert summary["cross_venue_equivalence_pair_count"] == 1
+    assert summary["cross_venue_equivalence_exact_pair_count"] == 1
+    assert summary["cross_venue_equivalence_actionable_pair_count"] == 1
+    assert summary["cross_venue_equivalence_class_counts"] == {"EXACT": 1}
+
+    payload = json.loads((config.artifacts_dir / "cross-venue-equivalence-cycle-87.json").read_text(encoding="utf-8"))
+    assert payload["schema"] == "cross_venue_equivalence_v1"
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["generates_signals"] is False
+    assert payload["all_mids_executable_evidence"] is False
+    assert payload["cross_venue_trade_candidates_require_exact"] is True
+    assert payload["all_non_exact_pairs_blocked"] is True
+    assert payload["exact_pair_count"] == 1
+    assert payload["actionable_pair_count"] == 1
+    assert payload["pairs"][0]["cross_venue_trade_allowed"] is True
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-87.json").read_text(encoding="utf-8"))
+    assert cycle_payload["cross_venue_equivalence_artifact_path"] == "cross-venue-equivalence-cycle-87.json"
+    assert cycle_payload["cross_venue_equivalence_exact_pair_count"] == 1
+
+
+def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_ingest_bundles = []
+        return []
+
+    event_id = "hyperliquid:HYPE:20260310-1100:34.5:3m"
+    key0 = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=45,
+        side=0,
+        normalized_event_id=event_id,
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    key1 = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=45,
+        side=1,
+        normalized_event_id=event_id,
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    book0 = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key0.asset_id),
+        bids=[{"px": "0.47", "sz": "100"}],
+        asks=[{"px": "0.48", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    book1 = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key1.asset_id),
+        bids=[{"px": "0.49", "sz": "100"}],
+        asks=[{"px": "0.50", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[
+            HyperliquidOutcomeRow(contract_key=key0, book=book0, executable_evidence=True),
+            HyperliquidOutcomeRow(contract_key=key1, book=book1, executable_evidence=True),
+        ],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=2,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+
+    class FakeHyperliquidOutcomeIngestor:
+        def __init__(self, client):
+            self.client = client
+
+        def ingest(self) -> HyperliquidOutcomeIngestReport:
+            return report
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", FakeHyperliquidOutcomeIngestor, raising=False)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=88,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=20.0,
+        feedback_fee_bps=25.0,
+        hyperliquid_observe_enabled=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["hyperliquid_parity_artifact_path"] == "hyperliquid-parity-cycle-88.json"
+    assert summary["hyperliquid_parity_advisory_only"] is True
+    assert summary["hyperliquid_parity_not_for_runtime_policy"] is True
+    assert summary["hyperliquid_parity_generates_signals"] is False
+    assert summary["hyperliquid_parity_all_mids_executable_evidence"] is False
+    assert summary["hyperliquid_parity_pair_count"] == 1
+    assert summary["hyperliquid_parity_opportunity_count"] == 1
+    assert summary["hyperliquid_parity_blocked_count"] == 0
+
+    payload = json.loads((config.artifacts_dir / "hyperliquid-parity-cycle-88.json").read_text(encoding="utf-8"))
+    assert payload["schema"] == "hyperliquid_parity_v1"
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["generates_signals"] is False
+    assert payload["all_mids_executable_evidence"] is False
+    assert payload["opportunity_count"] == 1
+    assert payload["rows"][0]["parity_type"] == "buy_all_underround"
+    assert payload["rows"][0]["paper_trade_allowed"] is True
+    assert payload["rows"][0]["after_cost_edge"] == 0.01755
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-88.json").read_text(encoding="utf-8"))
+    assert cycle_payload["hyperliquid_parity_artifact_path"] == "hyperliquid-parity-cycle-88.json"
+    assert cycle_payload["hyperliquid_parity_opportunity_count"] == 1
+
+
+def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact(tmp_path, monkeypatch) -> None:
+    polymarket_bundle = {
+        "market": {
+            "id": "pm-market-arb",
+            "condition_id": "cond-arb",
+            "question": "Will HYPE close above 34.5 on Mar 10?",
+            "normalized_event_id": "hyperliquid:HYPE:20260310-1100:34.5:3m",
+            "underlying": "HYPE",
+            "target_price": 34.5,
+            "contract_class": "priceBinary",
+            "rules_text": "class:priceBinary|underlying:HYPE|expiry_ts_utc:1773133200|target_price:34.5|settlement_source:hyperliquid_outcome_meta",
+            "rules_source": "hyperliquid.outcomeMeta",
+            "resolution_source": "hyperliquid_outcome_meta",
+            "end_date": "2026-03-10T09:00:00Z",
+            "clob_token_ids": ["pm-yes"],
+            "token_outcome_map": {
+                "pm-yes": {"outcome": "side_0", "outcome_index": 0},
+            },
+        },
+        "token_data": {
+            "pm-yes": {"book": {"bids": [{"price": "0.47", "size": "80"}], "asks": [{"price": "0.48", "size": "90"}]}},
+        },
+        "snapshot_ts": "2026-03-10T08:58:20Z",
+    }
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_ingest_bundles = [polymarket_bundle]
+        return []
+
+    key = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=46,
+        side=0,
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id=str(key.asset_id),
+        bids=[{"px": "0.52", "sz": "100"}],
+        asks=[{"px": "0.53", "sz": "100"}],
+        snapshot_ts_ms=1773133100000,
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[HyperliquidOutcomeRow(contract_key=key, book=book, executable_evidence=True)],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=1,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+
+    class FakeHyperliquidOutcomeIngestor:
+        def __init__(self, client):
+            self.client = client
+
+        def ingest(self) -> HyperliquidOutcomeIngestReport:
+            return report
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle.HyperliquidOutcomeIngestor", FakeHyperliquidOutcomeIngestor, raising=False)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=89,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=20.0,
+        feedback_fee_bps=25.0,
+        hyperliquid_observe_enabled=True,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["cross_venue_outcome_arbitrage_artifact_path"] == "cross-venue-outcome-arbitrage-cycle-89.json"
+    assert summary["cross_venue_outcome_arbitrage_advisory_only"] is True
+    assert summary["cross_venue_outcome_arbitrage_not_for_runtime_policy"] is True
+    assert summary["cross_venue_outcome_arbitrage_generates_signals"] is False
+    assert summary["cross_venue_outcome_arbitrage_all_mids_executable_evidence"] is False
+    assert summary["cross_venue_outcome_arbitrage_requires_exact_equivalence"] is True
+    assert summary["cross_venue_outcome_arbitrage_pair_count"] == 1
+    assert summary["cross_venue_outcome_arbitrage_exact_pair_count"] == 1
+    assert summary["cross_venue_outcome_arbitrage_opportunity_count"] == 1
+    assert summary["cross_venue_outcome_arbitrage_blocked_count"] == 0
+    assert summary["cross_venue_ev_artifact_path"] == "cross-venue-ev-cycle-89.json"
+    assert summary["cross_venue_ev_advisory_only"] is True
+    assert summary["cross_venue_ev_not_for_runtime_policy"] is True
+    assert summary["cross_venue_ev_generates_signals"] is False
+    assert summary["cross_venue_ev_all_mids_executable_evidence"] is False
+    assert summary["cross_venue_ev_available_count"] == 1
+    assert summary["cross_venue_ev_positive_after_cost_count"] == 1
+    assert summary["cross_venue_ev_blocked_count"] == 0
+
+    payload = json.loads((config.artifacts_dir / "cross-venue-outcome-arbitrage-cycle-89.json").read_text(encoding="utf-8"))
+    assert payload["schema"] == "cross_venue_outcome_arbitrage_v1"
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["generates_signals"] is False
+    assert payload["all_mids_executable_evidence"] is False
+    assert payload["requires_exact_equivalence"] is True
+    assert payload["opportunity_count"] == 1
+    assert payload["rows"][0]["paper_trade_allowed"] is True
+    assert payload["rows"][0]["arbitrage_type"] == "buy_left_sell_right"
+    assert payload["rows"][0]["after_cost_edge"] == 0.0375
+    assert payload["rows"][0]["capacity_notional"] == 43.2
+
+    ev_payload = json.loads((config.artifacts_dir / "cross-venue-ev-cycle-89.json").read_text(encoding="utf-8"))
+    assert ev_payload["schema"] == "cross_venue_ev_v1"
+    assert ev_payload["advisory_only"] is True
+    assert ev_payload["not_for_runtime_policy"] is True
+    assert ev_payload["generates_signals"] is False
+    assert ev_payload["all_mids_executable_evidence"] is False
+    assert ev_payload["ev_available_count"] == 1
+    assert ev_payload["positive_after_cost_count"] == 1
+    assert ev_payload["rows"][0]["net_edge_bps"] == 375.0
+    assert ev_payload["rows"][0]["expected_net_notional_edge"] == 1.62
+
+    cycle_payload = json.loads((config.artifacts_dir / "cycle-89.json").read_text(encoding="utf-8"))
+    assert cycle_payload["cross_venue_outcome_arbitrage_artifact_path"] == "cross-venue-outcome-arbitrage-cycle-89.json"
+    assert cycle_payload["cross_venue_outcome_arbitrage_opportunity_count"] == 1
+    assert cycle_payload["cross_venue_ev_artifact_path"] == "cross-venue-ev-cycle-89.json"
+    assert cycle_payload["cross_venue_ev_positive_after_cost_count"] == 1

@@ -18,6 +18,9 @@ class HypothesisRule:
     condition_id: str
     outcomes: tuple[str, ...]
     outcome_prices: tuple[float, ...]
+    outcome: str
+    outcome_index: int
+    outcome_side: str
     clob_token_ids: tuple[str, ...]
     event_title: str
     end_date: str
@@ -180,6 +183,9 @@ def _append_rule(
             condition_id=feature.condition_id,
             outcomes=feature.outcomes,
             outcome_prices=feature.outcome_prices,
+            outcome=feature.outcome,
+            outcome_index=feature.outcome_index,
+            outcome_side=feature.outcome_side,
             clob_token_ids=feature.clob_token_ids,
             event_title=feature.event_title,
             end_date=feature.end_date,
@@ -223,9 +229,18 @@ def _append_rule(
     )
 
 
+def _hypothesis_scope(feature: MarketFeature) -> str:
+    if feature.token_id:
+        return f"{feature.market_id}:{feature.token_id}"
+    if feature.outcome_index is not None and feature.outcome_index >= 0:
+        return f"{feature.market_id}:outcome-{feature.outcome_index}"
+    return feature.market_id
+
+
 def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
     out: list[HypothesisRule] = []
     for f in features:
+        scope = _hypothesis_scope(f)
         spread_min = _scaled_threshold(5, f.liquidity_score)
         dislocation_min = _scaled_threshold(80, f.liquidity_score)
         imbalance_min = _scaled_threshold(0.60, f.liquidity_score, cap=0.95)
@@ -247,7 +262,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             _append_rule(
                 out,
                 feature=f,
-                rule_id=f"oracle-lag:{f.market_id}",
+                rule_id=f"oracle-lag:{scope}",
                 family="oracle_lag_update_lag",
                 rule={"all": [{"feature": "oracle_lag_seconds", "op": ">=", "value": 120}]},
                 thresholds=thresholds,
@@ -261,7 +276,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             _append_rule(
                 out,
                 feature=f,
-                rule_id=f"spread-mr:{f.market_id}",
+                rule_id=f"spread-mr:{scope}",
                 family="spread_dislocation_mean_reversion",
                 rule={"all": [
                     {"feature": "spread_bps", "op": ">=", "value": spread_min},
@@ -273,7 +288,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             _append_rule(
                 out,
                 feature=f,
-                rule_id=f"cross-div:{f.market_id}",
+                rule_id=f"cross-div:{scope}",
                 family="cross_market_coupling_divergence",
                 rule={"all": [{"feature": "abs(cross_market_gap_bps)", "op": ">=", "value": 90}]},
                 thresholds=thresholds,
@@ -282,7 +297,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             _append_rule(
                 out,
                 feature=f,
-                rule_id=f"cat-lag:{f.market_id}",
+                rule_id=f"cat-lag:{scope}",
                 family="catalyst_to_price_lag_window",
                 rule={"all": [
                     {"feature": "catalyst_lag_seconds", "op": "between", "value": [5, 90]},
@@ -299,7 +314,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             _append_rule(
                 out,
                 feature=f,
-                rule_id=f"ob-imbalance:{f.market_id}",
+                rule_id=f"ob-imbalance:{scope}",
                 family="orderbook_imbalance_reversion",
                 rule={"all": [
                     {"feature": "abs(orderbook_imbalance_ratio)", "op": ">=", "value": imbalance_min},
@@ -316,7 +331,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             _append_rule(
                 out,
                 feature=f,
-                rule_id=f"liq-vacuum:{f.market_id}",
+                rule_id=f"liq-vacuum:{scope}",
                 family="liquidity_vacuum_dislocation",
                 rule={"all": [
                     {"feature": "liquidity_score", "op": "<=", "value": 0.25},
@@ -333,7 +348,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             _append_rule(
                 out,
                 feature=f,
-                rule_id=f"momentum-exhaust:{f.market_id}",
+                rule_id=f"momentum-exhaust:{scope}",
                 family="momentum_exhaustion_reversal",
                 rule={"all": [
                     {"feature": "abs(short_term_momentum_bps)", "op": ">=", "value": momentum_min},
@@ -345,7 +360,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             _append_rule(
                 out,
                 feature=f,
-                rule_id=f"parity-gap:{f.market_id}",
+                rule_id=f"parity-gap:{scope}",
                 family="outcome_parity_mispricing",
                 rule={"all": [{"feature": "abs(outcome_parity_gap_bps)", "op": ">=", "value": 30}]},
                 thresholds=thresholds,
@@ -374,6 +389,9 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "condition_id": h.condition_id,
             "outcomes": list(h.outcomes),
             "outcome_prices": list(h.outcome_prices),
+            "outcome": h.outcome,
+            "outcome_index": h.outcome_index,
+            "outcome_side": h.outcome_side,
             "clob_token_ids": list(h.clob_token_ids),
             "event_title": h.event_title,
             "end_date": h.end_date,

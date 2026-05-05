@@ -313,6 +313,391 @@ def test_monetization_report_flags_unexpected_live_activity() -> None:
     assert report.to_dict()["action_plan"]["live_canary_allowed"] is False
 
 
+def test_monetization_report_surfaces_artifact_readiness_blocker_summaries() -> None:
+    first = _artifact(19, [_segment("family:blocked-a", "positive_watch")])
+    first.update(
+        {
+            "profitability_live_readiness_blockers": [
+                " runtime_heartbeat_unknown ",
+                "legacy_transport_active",
+            ],
+            "profitability_live_readiness_blocked_families": ["family:blocked-a"],
+            "profitability_live_readiness_blocked_family_count": 1,
+            "profitability_live_readiness_blocker_family_counts": {
+                "runtime_heartbeat_unknown": 1,
+                "legacy_transport_active": 1,
+            },
+            "window_stability_live_readiness_blockers": ["runtime_heartbeat_unknown"],
+            "window_stability_live_readiness_blocked_families": ["family:blocked-a"],
+            "window_stability_live_readiness_blocked_family_count": 1,
+            "window_stability_live_readiness_blocker_family_counts": {
+                "runtime_heartbeat_unknown": 1,
+            },
+        }
+    )
+    second = _artifact(20, [_segment("family:blocked-b", "positive_watch")])
+    second.update(
+        {
+            "profitability_live_readiness_blockers": [
+                "runtime_heartbeat_unknown",
+                "capacity_probe_unavailable",
+            ],
+            "profitability_live_readiness_blocked_families": ["family:blocked-b"],
+            "profitability_live_readiness_blocked_family_count": 1,
+            "profitability_live_readiness_blocker_family_counts": {
+                "runtime_heartbeat_unknown": 1,
+                "capacity_probe_unavailable": 1,
+            },
+            "window_stability_live_readiness_blockers": [
+                "legacy_transport_active",
+                "capacity_probe_unavailable",
+            ],
+            "window_stability_live_readiness_blocked_families": ["family:blocked-b"],
+            "window_stability_live_readiness_blocked_family_count": 1,
+            "window_stability_live_readiness_blocker_family_counts": {
+                "legacy_transport_active": 1,
+                "capacity_probe_unavailable": 1,
+            },
+        }
+    )
+
+    report = build_monetization_operator_report([first, second])
+    payload = report.to_dict()
+    diagnostics = payload["readiness_blocker_diagnostics"]
+
+    assert payload["readiness_blocker_diagnostics_version"] == 1
+    assert payload["readiness_blocker_diagnostics_advisory_only"] is True
+    assert payload["readiness_blocker_diagnostics_not_for_runtime_policy"] is True
+    assert diagnostics["profitability_live_readiness_blockers"] == [
+        "capacity_probe_unavailable",
+        "legacy_transport_active",
+        "runtime_heartbeat_unknown",
+    ]
+    assert diagnostics["profitability_live_readiness_blocked_families"] == [
+        "family:blocked-a",
+        "family:blocked-b",
+    ]
+    assert diagnostics["profitability_live_readiness_blocked_family_count"] == 2
+    assert diagnostics["profitability_live_readiness_blocker_family_counts"] == {
+        "capacity_probe_unavailable": 1,
+        "legacy_transport_active": 1,
+        "runtime_heartbeat_unknown": 2,
+    }
+    assert diagnostics["window_stability_live_readiness_blockers"] == [
+        "capacity_probe_unavailable",
+        "legacy_transport_active",
+        "runtime_heartbeat_unknown",
+    ]
+    assert diagnostics["window_stability_live_readiness_blocked_families"] == [
+        "family:blocked-a",
+        "family:blocked-b",
+    ]
+    assert diagnostics["window_stability_live_readiness_blocked_family_count"] == 2
+    assert diagnostics["window_stability_live_readiness_blocker_family_counts"] == {
+        "capacity_probe_unavailable": 1,
+        "legacy_transport_active": 1,
+        "runtime_heartbeat_unknown": 1,
+    }
+    assert "runtime_heartbeat_unknown" in payload["action_plan"]["blockers"]
+    assert payload["development_status"]["readiness_blocker_families"] == [
+        "family:blocked-a",
+        "family:blocked-b",
+    ]
+    assert payload["development_status"]["readiness_blockers"] == [
+        "capacity_probe_unavailable",
+        "legacy_transport_active",
+        "runtime_heartbeat_unknown",
+    ]
+    assert "readiness_blockers_prevent_live_canary" in payload["development_status"]["primary_bottlenecks"]
+    assert "resolve_readiness_blockers_before_canary_review" in payload["development_status"]["operator_todos"]
+    assert payload["development_status"]["next_engineering_slice"] == "resolve_readiness_blockers_before_canary_review"
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "Readiness blocker diagnostics:" in markdown
+    assert "profitability blocked families: 2" in markdown
+    assert "window-stability blocked families: 2" in markdown
+    assert "runtime_heartbeat_unknown" in markdown
+
+
+def test_monetization_report_builds_readiness_blocker_resolution_queue_from_artifacts() -> None:
+    first = _artifact(19, [_segment("family:blocked-a", "positive_watch")])
+    first.update(
+        {
+            "target_adapter_runtime_enabled": True,
+            "profitability_live_readiness_blockers": [
+                "runtime_heartbeat_unknown",
+                "legacy_transport_active",
+            ],
+            "profitability_live_readiness_blocked_families": ["family:blocked-a"],
+            "profitability_live_readiness_blocker_family_counts": {
+                "runtime_heartbeat_unknown": 1,
+                "legacy_transport_active": 1,
+            },
+            "window_stability_live_readiness_blockers": ["runtime_heartbeat_unknown"],
+            "window_stability_live_readiness_blocked_families": ["family:blocked-a"],
+            "window_stability_live_readiness_blocker_family_counts": {
+                "runtime_heartbeat_unknown": 1,
+            },
+        }
+    )
+    second = _artifact(20, [_segment("family:blocked-b", "positive_watch")])
+    second.update(
+        {
+            "target_adapter_runtime_enabled": False,
+            "profitability_live_readiness_blockers": [
+                "runtime_heartbeat_unknown",
+                "capacity_probe_unavailable",
+            ],
+            "profitability_live_readiness_blocked_families": ["family:blocked-b"],
+            "profitability_live_readiness_blocker_family_counts": {
+                "runtime_heartbeat_unknown": 1,
+                "capacity_probe_unavailable": 1,
+            },
+            "window_stability_live_readiness_blockers": [
+                "legacy_transport_active",
+                "capacity_probe_unavailable",
+            ],
+            "window_stability_live_readiness_blocked_families": ["family:blocked-b"],
+            "window_stability_live_readiness_blocker_family_counts": {
+                "legacy_transport_active": 1,
+                "capacity_probe_unavailable": 1,
+            },
+        }
+    )
+
+    report = build_monetization_operator_report([first, second])
+    payload = report.to_dict()
+    queue = payload["readiness_blocker_resolution_queue"]
+
+    assert payload["readiness_blocker_resolution_queue_version"] == 1
+    assert payload["readiness_blocker_resolution_queue_advisory_only"] is True
+    assert payload["readiness_blocker_resolution_queue_not_for_runtime_policy"] is True
+    assert [row["blocker"] for row in queue] == [
+        "runtime_heartbeat_unknown",
+        "capacity_probe_unavailable",
+        "legacy_transport_active",
+    ]
+    heartbeat = queue[0]
+    assert heartbeat == {
+        "blocker": "runtime_heartbeat_unknown",
+        "source_sections": ["profitability", "window_stability"],
+        "profitability_blocked_family_count": 2,
+        "window_stability_blocked_family_count": 1,
+        "total_blocked_family_count": 3,
+        "resolution_action": "investigate_artifact_readiness_blocker_source",
+        "canary_policy_effect": "blocks_canary_review_only",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+    assert payload["development_status"]["top_readiness_blocker"] == "runtime_heartbeat_unknown"
+    assert payload["development_status"]["top_readiness_blocker_source_sections"] == [
+        "profitability",
+        "window_stability",
+    ]
+    assert payload["development_status"]["top_readiness_blocker_resolution_action"] == (
+        "investigate_artifact_readiness_blocker_source"
+    )
+    assert payload["development_status"]["readiness_blocker_resolution_queue_size"] == 3
+    assert payload["development_status"]["latest_target_adapter_runtime_gate_status"] == "disabled"
+    assert payload["development_status"]["target_adapter_runtime_enabled_cycles"] == 1
+    assert payload["development_status"]["target_adapter_runtime_disabled_cycles"] == 1
+    assert payload["target_runtime_gate_diagnostics_version"] == 1
+    assert payload["target_runtime_gate_diagnostics_advisory_only"] is True
+    assert payload["target_runtime_gate_diagnostics_not_for_runtime_policy"] is True
+    assert payload["target_runtime_gate_diagnostics"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "cycle_target_adapter_runtime_enabled_v1",
+        "cycles_with_target_adapter_runtime_enabled": 1,
+        "cycles_with_target_adapter_runtime_disabled": 1,
+        "cycles_missing_target_adapter_runtime_gate": 0,
+        "latest_target_adapter_runtime_enabled": False,
+        "latest_target_adapter_runtime_gate_status": "disabled",
+    }
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "Readiness blocker resolution queue:" in markdown
+    assert "runtime_heartbeat_unknown" in markdown
+    assert "sources=profitability,window_stability" in markdown
+    assert "action=investigate_artifact_readiness_blocker_source" in markdown
+    assert "- top_readiness_blocker: runtime_heartbeat_unknown" in markdown
+    assert "- top_readiness_blocker_action: investigate_artifact_readiness_blocker_source" in markdown
+    assert "- latest_target_adapter_runtime_gate_status: disabled" in markdown
+    assert "Target runtime gate diagnostics:" in markdown
+    assert "- latest_target_adapter_runtime_gate_status: disabled" in markdown
+    assert "- enabled_cycles: 1" in markdown
+    assert "- disabled_cycles: 1" in markdown
+    assert "advisory-only; not runtime policy" in markdown
+
+
+def test_monetization_report_surfaces_canary_evidence_manifest_diagnostics() -> None:
+    cycle = _artifact(31, [_segment("family:canary", "positive_watch")])
+    cycle["target_adapter_runtime_enabled"] = True
+    manifest = {
+        "schema_version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "cycle_id": 31,
+        "execution_mode": "live_canary",
+        "executor_dry_run": True,
+        "target_adapter_runtime_enabled": True,
+        "preflight_operationally_ready": True,
+        "preflight_blockers": [],
+        "preflight_artifact_path": "/tmp/artifacts/preflight-31.json",
+        "cycle_artifact_path": "/tmp/artifacts/cycle-31.json",
+        "cycle_artifact_validated": True,
+        "preflight_artifact_validated": True,
+    }
+
+    report = build_monetization_operator_report([cycle], canary_evidence_manifests=[manifest])
+    payload = report.to_dict()
+
+    assert payload["canary_evidence_manifest_diagnostics_version"] == 1
+    assert payload["canary_evidence_manifest_diagnostics_advisory_only"] is True
+    assert payload["canary_evidence_manifest_diagnostics_not_for_runtime_policy"] is True
+    assert payload["canary_evidence_manifest_diagnostics"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "canary_evidence_manifest_v1",
+        "manifest_count": 1,
+        "manifest_cycle_ids": [31],
+        "latest_manifest_cycle_id": 31,
+        "latest_target_adapter_runtime_enabled": True,
+        "latest_preflight_operationally_ready": True,
+        "latest_cycle_artifact_validated": True,
+        "latest_preflight_artifact_validated": True,
+        "latest_preflight_blockers": [],
+        "latest_manifest_path": "<memory:0>",
+        "latest_preflight_artifact_path": "/tmp/artifacts/preflight-31.json",
+        "latest_cycle_artifact_path": "/tmp/artifacts/cycle-31.json",
+        "latest_loaded_cycle_id": 31,
+        "cycle_ids_without_canary_evidence_manifest": [],
+        "manifest_cycle_ids_without_loaded_cycle_artifact": [],
+        "latest_manifest_matches_latest_cycle": True,
+    }
+    assert payload["development_status"]["canary_evidence_manifest_count"] == 1
+    assert payload["development_status"]["latest_canary_evidence_cycle_id"] == 31
+    assert payload["development_status"]["latest_canary_evidence_preflight_ready"] is True
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "Canary evidence manifest diagnostics:" in markdown
+    assert "- manifest_count: 1" in markdown
+    assert "- latest_manifest_cycle_id: 31" in markdown
+    assert "- latest_preflight_operationally_ready: true" in markdown
+    assert "- latest_target_adapter_runtime_enabled: true" in markdown
+    assert "- advisory-only; not runtime policy" in markdown
+
+
+def test_monetization_report_flags_canary_evidence_manifest_cycle_coverage_gaps() -> None:
+    cycles = [
+        _artifact(50, [_segment("family:covered", "positive_watch")]),
+        _artifact(51, [_segment("family:missing-manifest", "positive_watch")]),
+    ]
+    manifests = [
+        {
+            "schema_version": 1,
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "cycle_id": 50,
+            "execution_mode": "live_canary",
+            "executor_dry_run": True,
+            "target_adapter_runtime_enabled": True,
+            "preflight_operationally_ready": True,
+            "preflight_blockers": [],
+            "preflight_artifact_path": "/tmp/artifacts/preflight-50.json",
+            "cycle_artifact_path": "/tmp/artifacts/cycle-50.json",
+            "cycle_artifact_validated": True,
+            "preflight_artifact_validated": True,
+        },
+        {
+            "schema_version": 1,
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "cycle_id": 52,
+            "execution_mode": "live_canary",
+            "executor_dry_run": True,
+            "target_adapter_runtime_enabled": True,
+            "preflight_operationally_ready": True,
+            "preflight_blockers": [],
+            "preflight_artifact_path": "/tmp/artifacts/preflight-52.json",
+            "cycle_artifact_path": "/tmp/artifacts/cycle-52.json",
+            "cycle_artifact_validated": True,
+            "preflight_artifact_validated": True,
+        },
+    ]
+
+    report = build_monetization_operator_report(cycles, canary_evidence_manifests=manifests)
+    diagnostics = report.to_dict()["canary_evidence_manifest_diagnostics"]
+
+    assert diagnostics["cycle_ids_without_canary_evidence_manifest"] == [51]
+    assert diagnostics["manifest_cycle_ids_without_loaded_cycle_artifact"] == [52]
+    assert diagnostics["latest_manifest_matches_latest_cycle"] is False
+    assert diagnostics["latest_loaded_cycle_id"] == 51
+    development_status = report.to_dict()["development_status"]
+    assert development_status["canary_evidence_manifest_coverage_gap_count"] == 2
+    assert "canary_evidence_manifest_coverage_gap" in development_status["primary_bottlenecks"]
+    assert "reconcile_canary_evidence_manifest_coverage" in development_status["operator_todos"]
+    assert development_status["next_engineering_slice"] == "reconcile_canary_evidence_manifest_coverage"
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "- cycles_missing_manifest: 51" in markdown
+    assert "- manifests_without_cycle: 52" in markdown
+    assert "- latest_manifest_matches_latest_cycle: false" in markdown
+
+
+def test_monetization_report_cli_loads_canary_evidence_manifests(tmp_path, capsys) -> None:
+    cycle = _artifact(41, [_segment("family:cli", "positive_watch")])
+    cycle["target_adapter_runtime_enabled"] = True
+    (tmp_path / "cycle-41.json").write_text(json.dumps(cycle), encoding="utf-8")
+    (tmp_path / "canary-evidence-41.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "cycle_id": 41,
+                "execution_mode": "live_canary",
+                "executor_dry_run": True,
+                "target_adapter_runtime_enabled": True,
+                "preflight_operationally_ready": True,
+                "preflight_blockers": [],
+                "preflight_artifact_path": str(tmp_path / "preflight-41.json"),
+                "cycle_artifact_path": str(tmp_path / "cycle-41.json"),
+                "cycle_artifact_validated": True,
+                "preflight_artifact_validated": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert main([str(tmp_path), "--latest-n", "1", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["canary_evidence_manifest_diagnostics"]["manifest_count"] == 1
+    assert payload["canary_evidence_manifest_diagnostics"]["latest_manifest_cycle_id"] == 41
+    assert payload["canary_evidence_manifest_diagnostics"]["latest_preflight_operationally_ready"] is True
+
+
+def test_monetization_report_marks_target_runtime_gate_missing_for_legacy_artifacts() -> None:
+    report = build_monetization_operator_report([_artifact(21, [_segment("family:legacy", "positive_watch")])])
+
+    payload = report.to_dict()
+
+    assert payload["target_runtime_gate_diagnostics"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "source": "cycle_target_adapter_runtime_enabled_v1",
+        "cycles_with_target_adapter_runtime_enabled": 0,
+        "cycles_with_target_adapter_runtime_disabled": 0,
+        "cycles_missing_target_adapter_runtime_gate": 1,
+        "latest_target_adapter_runtime_enabled": None,
+        "latest_target_adapter_runtime_gate_status": "missing",
+    }
+    assert payload["development_status"]["latest_target_adapter_runtime_gate_status"] == "missing"
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "- latest_target_adapter_runtime_gate_status: missing" in markdown
+
+
 def test_monetization_report_cli_reads_latest_artifacts(tmp_path, capsys) -> None:
     (tmp_path / "cycle-20.json").write_text(
         json.dumps(_artifact(20, [_segment("family:old", "negative_edge_kill")])),

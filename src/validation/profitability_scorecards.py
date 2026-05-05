@@ -87,6 +87,14 @@ class FamilyProfitabilityScorecard:
     recommended_action: str
     gate_results: dict[str, bool]
     gate_failures: tuple[str, ...]
+    fill_adjustment_reason_counts: dict[str, int]
+    partial_fill_rate: float
+    orderbook_walk_fill_rate: float
+    executable_notional_share: float
+    live_readiness_blockers: tuple[str, ...]
+    live_readiness_blocker_counts: dict[str, int]
+    execution_quality_advisory_only: bool = True
+    execution_quality_not_for_runtime_policy: bool = True
     advisory_only: bool = True
     not_for_runtime_policy: bool = True
 
@@ -114,6 +122,14 @@ class FamilyProfitabilityScorecard:
             "recommended_action": self.recommended_action,
             "gate_results": dict(self.gate_results),
             "gate_failures": list(self.gate_failures),
+            "fill_adjustment_reason_counts": dict(self.fill_adjustment_reason_counts),
+            "partial_fill_rate": self.partial_fill_rate,
+            "orderbook_walk_fill_rate": self.orderbook_walk_fill_rate,
+            "executable_notional_share": self.executable_notional_share,
+            "live_readiness_blockers": list(self.live_readiness_blockers),
+            "live_readiness_blocker_counts": dict(self.live_readiness_blocker_counts),
+            "execution_quality_advisory_only": self.execution_quality_advisory_only,
+            "execution_quality_not_for_runtime_policy": self.execution_quality_not_for_runtime_policy,
             "advisory_only": self.advisory_only,
             "not_for_runtime_policy": self.not_for_runtime_policy,
         }
@@ -425,6 +441,46 @@ def _resolved_pnls(rows: Sequence[ShadowTradeObservation]) -> list[float]:
     return [float(row.net_resolution_pnl) for row in _resolved_rows(rows) if row.net_resolution_pnl is not None]
 
 
+def _fill_adjustment_reason_counts(rows: Sequence[ShadowTradeObservation]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        for reason in row.blocked_reasons:
+            normalized = str(reason).strip()
+            if normalized:
+                counts[normalized] = counts.get(normalized, 0) + 1
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _normalized_live_readiness_blockers(blockers: Iterable[object]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for blocker in blockers:
+        text = str(blocker).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        normalized.append(text)
+    return tuple(normalized)
+
+
+def _live_readiness_blocker_counts(blockers: Iterable[object]) -> dict[str, int]:
+    return {blocker: 1 for blocker in _normalized_live_readiness_blockers(blockers)}
+
+
+def _reason_rate(reason_counts: Mapping[str, int], reason: str, *, denominator: int) -> float:
+    if denominator <= 0:
+        return 0.0
+    return _round6(max(0, int(reason_counts.get(reason, 0))) / denominator)
+
+
+def _executable_notional_share(rows: Sequence[ShadowTradeObservation]) -> float:
+    requested = sum(_non_negative(row.requested_notional) for row in rows)
+    if requested <= 0.0:
+        return 0.0
+    executable = sum(_non_negative(row.executable_notional) for row in rows)
+    return _round6(executable / requested)
+
+
 def _window_cycle_chunks(rows: Sequence[ShadowTradeObservation], *, window_cycle_count: int) -> list[tuple[int, ...]]:
     cycle_ids = sorted({row.cycle_id for row in rows})
     chunk_size = _normalized_window_cycle_count(window_cycle_count)
@@ -453,7 +509,7 @@ def _window_stability_config_dict(
         "max_drawdown_risk_cap": _non_negative(config.max_drawdown_risk_cap),
         "confidence_level": confidence_level if confidence_level is not None else DEFAULT_CONFIDENCE_LEVEL,
         "confidence_method": CONFIDENCE_METHOD,
-        "live_readiness_blockers": [str(blocker) for blocker in config.live_readiness_blockers],
+        "live_readiness_blockers": list(_normalized_live_readiness_blockers(config.live_readiness_blockers)),
     }
 
 
@@ -567,6 +623,8 @@ def _build_window_stability_scorecard(
     min_window_resolved_pnl = _normalized_min_samples(min_resolved_pnl_samples_per_window)
     intended_live_order_size = _non_negative(config.intended_live_order_size)
     max_drawdown_risk_cap = _non_negative(config.max_drawdown_risk_cap)
+    live_readiness_blockers = _normalized_live_readiness_blockers(config.live_readiness_blockers)
+    live_readiness_clear = len(live_readiness_blockers) == 0
 
     window_rollups: list[dict[str, object]] = []
     for cycle_ids in cycle_windows:
@@ -625,6 +683,7 @@ def _build_window_stability_scorecard(
         and aggregate_capacity_p10 >= intended_live_order_size,
         "min_window_capacity_p10_notional": intended_live_order_size > 0.0
         and min_window_capacity_p10 >= intended_live_order_size,
+        "live_readiness_clear": live_readiness_clear,
     }
     evidence_gate_names = (
         "min_shadow_trade_candidates",
@@ -667,9 +726,38 @@ def _build_window_stability_scorecard(
         "min_window_capacity_p10_notional": min_window_capacity_p10,
         "guardrail_failures": list(guardrail_failures),
         "gate_results": dict(gate_results),
+        "live_readiness_blockers": list(live_readiness_blockers),
+        "live_readiness_blocker_counts": _live_readiness_blocker_counts(config.live_readiness_blockers),
         "window_rollups": window_rollups,
         "advisory_only": True,
         "not_for_runtime_policy": True,
+    }
+
+
+def _window_stability_live_readiness_summary(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    blocked_families: set[str] = set()
+    blocker_order: list[str] = []
+    blocker_family_sets: dict[str, set[str]] = {}
+    for row in rows:
+        family = str(row.get("family", "")).strip()
+        blockers_value = row.get("live_readiness_blockers", ())
+        blockers = blockers_value if isinstance(blockers_value, Iterable) and not isinstance(blockers_value, (str, bytes, bytearray)) else ()
+        normalized_blockers = _normalized_live_readiness_blockers(blockers)
+        if family and normalized_blockers:
+            blocked_families.add(family)
+        for blocker in normalized_blockers:
+            if blocker not in blocker_family_sets:
+                blocker_order.append(blocker)
+                blocker_family_sets[blocker] = set()
+            if family:
+                blocker_family_sets[blocker].add(family)
+    return {
+        "window_stability_live_readiness_blockers": blocker_order,
+        "window_stability_live_readiness_blocked_families": sorted(blocked_families),
+        "window_stability_live_readiness_blocked_family_count": len(blocked_families),
+        "window_stability_live_readiness_blocker_family_counts": {
+            blocker: len(blocker_family_sets[blocker]) for blocker in blocker_order
+        },
     }
 
 
@@ -721,6 +809,7 @@ def build_family_profitability_window_stability(
             min_resolved_or_markout_samples_per_window=min_resolved_or_markout_samples_per_window,
             min_resolved_pnl_samples_per_window=min_resolved_pnl_samples_per_window,
         ),
+        **_window_stability_live_readiness_summary(scorecards),
         "family_window_stability_scorecards": scorecards,
         "stable_positive_net_pnl_families": [
             str(row["family"]) for row in scorecards if row["stability_label"] == "stable_positive"
@@ -771,12 +860,14 @@ def _build_scorecard(
     win_count = sum(1 for row in resolved if str(row.resolved_win_loss).strip().lower() == "win")
     loss_count = sum(1 for row in resolved if str(row.resolved_win_loss).strip().lower() == "loss")
     markout_values_by_horizon = {horizon: _observed_markout_values(observed, horizon) for horizon in SHADOW_MARKOUT_HORIZONS_SECONDS}
+    fill_adjustment_counts = _fill_adjustment_reason_counts(observed)
+    live_readiness_blockers = _normalized_live_readiness_blockers(config.live_readiness_blockers)
     capacity_mean = _mean(capacities)
     capacity_p10 = _p10(capacities)
     max_drawdown = _max_drawdown_proxy(pnls)
     intended_live_order_size = _non_negative(config.intended_live_order_size)
     max_drawdown_risk_cap = _non_negative(config.max_drawdown_risk_cap)
-    live_readiness_clear = len(tuple(blocker for blocker in config.live_readiness_blockers if str(blocker).strip())) == 0
+    live_readiness_clear = len(live_readiness_blockers) == 0
     gate_results = {
         "min_shadow_trade_candidates": sample_count >= max(1, int(config.min_shadow_trade_candidates)),
         "min_resolved_or_markout_samples": resolved_or_markout_sample_count >= max(1, int(config.min_resolved_or_markout_samples)),
@@ -812,6 +903,12 @@ def _build_scorecard(
         recommended_action=_ACTION_BY_LABEL[label],
         gate_results=dict(gate_results),
         gate_failures=_gate_failures(gate_results),
+        fill_adjustment_reason_counts=fill_adjustment_counts,
+        partial_fill_rate=_reason_rate(fill_adjustment_counts, "partial_fill", denominator=sample_count),
+        orderbook_walk_fill_rate=_reason_rate(fill_adjustment_counts, "orderbook_walk_fill", denominator=sample_count),
+        executable_notional_share=_executable_notional_share(observed),
+        live_readiness_blockers=live_readiness_blockers,
+        live_readiness_blocker_counts=_live_readiness_blocker_counts(config.live_readiness_blockers),
     )
 
 
@@ -842,6 +939,26 @@ def build_family_profitability_scorecards(
     )
 
 
+def _profitability_live_readiness_summary(rows: Sequence[FamilyProfitabilityScorecard]) -> dict[str, object]:
+    blocked_families = sorted({row.family for row in rows if row.live_readiness_blockers})
+    blocker_order: list[str] = []
+    blocker_family_sets: dict[str, set[str]] = {}
+    for row in rows:
+        for blocker in row.live_readiness_blockers:
+            if blocker not in blocker_family_sets:
+                blocker_order.append(blocker)
+                blocker_family_sets[blocker] = set()
+            blocker_family_sets[blocker].add(row.family)
+    return {
+        "profitability_live_readiness_blockers": blocker_order,
+        "profitability_live_readiness_blocked_families": blocked_families,
+        "profitability_live_readiness_blocked_family_count": len(blocked_families),
+        "profitability_live_readiness_blocker_family_counts": {
+            blocker: len(blocker_family_sets[blocker]) for blocker in blocker_order
+        },
+    }
+
+
 def profitability_scorecard_artifact_fields(scorecards: Sequence[FamilyProfitabilityScorecard]) -> dict[str, object]:
     rows = list(scorecards)
     return {
@@ -850,6 +967,7 @@ def profitability_scorecard_artifact_fields(scorecards: Sequence[FamilyProfitabi
         "profitability_confidence_method": CONFIDENCE_METHOD,
         "profitability_advisory_only": True,
         "profitability_not_for_runtime_policy": True,
+        **_profitability_live_readiness_summary(rows),
         "family_profitability_scorecards": [row.to_dict() for row in rows],
         "candidate_live_canary_families": [row.family for row in rows if row.profitability_label == "candidate_live_canary"],
         "negative_edge_kill_families": [row.family for row in rows if row.profitability_label == "negative_edge_kill"],

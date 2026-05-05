@@ -79,6 +79,40 @@ def test_generate_structural_monitor_rows_emits_monitor_only_rows_for_claim_grap
     assert near_row["claim_relation_peer_market_ids"] == ["m-d"]
 
 
+def test_generate_structural_monitor_rows_scopes_token_outcome_ids() -> None:
+    rows = generate_structural_monitor_rows(
+        [
+            MarketFeature(
+                market_id="m-outcome-struct",
+                token_id="tok-yes",
+                outcome="Yes",
+                outcome_index=0,
+                outcome_side="yes",
+                claim_graph_peer_market_ids=("m-peer",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.58,
+            ),
+            MarketFeature(
+                market_id="m-outcome-struct",
+                token_id="tok-no",
+                outcome="No",
+                outcome_index=1,
+                outcome_side="no",
+                claim_graph_peer_market_ids=("m-peer",),
+                claim_graph_relation_types=("exact_equivalent",),
+                reference_price=0.42,
+            ),
+        ]
+    )
+
+    exact_rows = [row for row in rows if row["family"] == "structural_exact_equivalent_monitor"]
+    assert {row["id"] for row in exact_rows} == {
+        "structural_exact_equivalent_monitor:m-outcome-struct:tok-yes",
+        "structural_exact_equivalent_monitor:m-outcome-struct:tok-no",
+    }
+    assert {row["outcome_side"] for row in exact_rows} == {"yes", "no"}
+
+
 
 def test_annotate_structural_relations_detects_complementary_actions_within_same_cluster() -> None:
     annotated = annotate_structural_relations(
