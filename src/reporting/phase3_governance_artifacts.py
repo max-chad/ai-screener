@@ -1,0 +1,340 @@
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, is_dataclass
+
+SCHEMA_VERSION = "phase3_family_governance_table_v1"
+GATE_VERSION = "phase3_profitability_replay_bridge_v1"
+
+_LABEL_ORDER = {
+    "advisory_allowlist_review": 0,
+    "advisory_kill_review": 1,
+    "advisory_suppressed": 2,
+    "advisory_positive_watch": 3,
+    "advisory_monitor_only": 4,
+    "insufficient_evidence": 5,
+}
+
+
+def _as_mapping(value: object) -> Mapping[str, object]:
+    if isinstance(value, Mapping):
+        return value
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        result = to_dict()
+        if isinstance(result, Mapping):
+            return result
+    if is_dataclass(value) and not isinstance(value, type):
+        result = asdict(value)
+        if isinstance(result, Mapping):
+            return result
+    return {}
+
+
+def _string(value: object, default: str = "") -> str:
+    if value is None:
+        return default
+    text = str(value).strip()
+    return text or default
+
+
+def _string_list(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        text = value.strip()
+        return (text,) if text else ()
+    if isinstance(value, Sequence):
+        out: list[str] = []
+        for item in value:
+            text = _string(item)
+            if text:
+                out.append(text)
+        return tuple(out)
+    return ()
+
+
+def _dedup(values: Sequence[str]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for value in values:
+        text = value.strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+    return tuple(out)
+
+
+def _normalize_family(value: object) -> str:
+    text = _string(value, "unknown")
+    while text.startswith("family:"):
+        text = text[len("family:") :]
+    return text or "unknown"
+
+
+def _coerce_rows(value: object) -> tuple[Mapping[str, object], ...]:
+    if value is None or isinstance(value, (str, bytes)):
+        return ()
+    if isinstance(value, Sequence):
+        return tuple(row for item in value if (row := _as_mapping(item)))
+    return ()
+
+
+def _source_payload(value: object) -> Mapping[str, object]:
+    return _as_mapping(value)
+
+
+def _profitability_rows(payload: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+    rows: dict[str, Mapping[str, object]] = {}
+    for row in _coerce_rows(payload.get("family_profitability_scorecards")):
+        rows[_normalize_family(row.get("family"))] = row
+    return rows
+
+
+def _replay_rows(payload: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+    rows: dict[str, Mapping[str, object]] = {}
+    for row in _coerce_rows(payload.get("family_rollups")):
+        rows[_normalize_family(row.get("family"))] = row
+    return rows
+
+
+def _bool_field(row: Mapping[str, object] | None, key: str, default: bool = False) -> bool:
+    if row is None:
+        return default
+    return row.get(key) is True
+
+
+def _row_string(row: Mapping[str, object] | None, key: str, default: str = "") -> str:
+    if row is None:
+        return default
+    return _string(row.get(key), default)
+
+
+def _row_list(row: Mapping[str, object] | None, key: str) -> tuple[str, ...]:
+    if row is None:
+        return ()
+    return _string_list(row.get(key))
+
+
+def _gate_results(*, blockers: Sequence[str]) -> dict[str, bool]:
+    blocker_set = set(blockers)
+    return {
+        "profitability_source_advisory": "profitability_source_not_advisory_only" not in blocker_set
+        and "profitability_payload_not_advisory_only" not in blocker_set,
+        "profitability_source_not_runtime": "profitability_source_not_for_runtime_policy" not in blocker_set
+        and "profitability_payload_not_for_runtime_policy" not in blocker_set,
+        "replay_source_advisory": "replay_source_not_advisory_only" not in blocker_set
+        and "replay_payload_not_advisory_only" not in blocker_set,
+        "replay_source_not_runtime": "replay_source_not_for_runtime_policy" not in blocker_set
+        and "replay_payload_not_for_runtime_policy" not in blocker_set,
+        "profitability_live_readiness_clear": "profitability_live_readiness_blocked" not in blocker_set,
+        "replay_oos_evidence_present": "missing_replay_oos_evidence" not in blocker_set,
+        "replay_oos_evidence_complete": "replay_oos_evidence_incomplete" not in blocker_set,
+        "phase2_closeout_ready": "phase2_closeout_blocked" not in blocker_set,
+        "replay_segment_candidate": "replay_segment_not_candidate_phase3_governance" not in blocker_set,
+        "family_not_suppressed": "replay_family_suppressed" not in blocker_set,
+        "not_negative_edge": "negative_resolution_profitability" not in blocker_set
+        and "negative_profitability_scorecard" not in blocker_set,
+    }
+
+
+def _label_and_action(
+    *,
+    profitability_label: str,
+    replay_segment_label: str,
+    replay_suppression_label: str,
+    blockers: Sequence[str],
+) -> tuple[str, str]:
+    blocker_set = set(blockers)
+    if (
+        "profitability_source_not_advisory_only" in blocker_set
+        or "profitability_source_not_for_runtime_policy" in blocker_set
+        or "profitability_payload_not_advisory_only" in blocker_set
+        or "profitability_payload_not_for_runtime_policy" in blocker_set
+        or "replay_source_not_advisory_only" in blocker_set
+        or "replay_source_not_for_runtime_policy" in blocker_set
+        or "replay_payload_not_advisory_only" in blocker_set
+        or "replay_payload_not_for_runtime_policy" in blocker_set
+        or "missing_profitability_scorecard" in blocker_set
+        or "missing_replay_oos_evidence" in blocker_set
+        or "missing_replay_family_rollup" in blocker_set
+        or "replay_oos_evidence_incomplete" in blocker_set
+        or "phase2_closeout_blocked" in blocker_set
+    ):
+        return "insufficient_evidence", "keep_monitor_only_pending_clean_evidence"
+    if "negative_resolution_profitability" in blocker_set or "negative_profitability_scorecard" in blocker_set:
+        return "advisory_kill_review", "advisory_review_for_kill_or_deprioritize"
+    if "replay_family_suppressed" in blocker_set:
+        return "advisory_suppressed", "advisory_suppress_pending_explicit_rehabilitation"
+    if (
+        profitability_label == "candidate_live_canary"
+        and replay_segment_label == "candidate_phase3_governance"
+        and replay_suppression_label == "not_suppressed_candidate_watch"
+        and not blocker_set
+    ):
+        return "advisory_allowlist_review", "advisory_review_for_future_allowlist_only"
+    if profitability_label in {"candidate_live_canary", "positive_watch"}:
+        return "advisory_positive_watch", "keep_paper_watch_pending_gate_clearance"
+    if profitability_label == "noisy_monitor":
+        return "advisory_monitor_only", "keep_monitor_only_for_noisy_evidence"
+    return "insufficient_evidence", "keep_monitor_only_pending_clean_evidence"
+
+
+def _build_row(
+    family: str,
+    *,
+    profitability_payload: Mapping[str, object],
+    profitability_row: Mapping[str, object] | None,
+    replay_payload: Mapping[str, object] | None,
+    replay_row: Mapping[str, object] | None,
+) -> dict[str, object]:
+    blockers: list[str] = []
+
+    if profitability_row is None:
+        blockers.append("missing_profitability_scorecard")
+    else:
+        if not _bool_field(profitability_row, "advisory_only"):
+            blockers.append("profitability_source_not_advisory_only")
+        if not _bool_field(profitability_row, "not_for_runtime_policy"):
+            blockers.append("profitability_source_not_for_runtime_policy")
+    if profitability_payload.get("profitability_advisory_only") is not True:
+        blockers.append("profitability_payload_not_advisory_only")
+    if profitability_payload.get("profitability_not_for_runtime_policy") is not True:
+        blockers.append("profitability_payload_not_for_runtime_policy")
+
+    if replay_payload is None:
+        blockers.append("missing_replay_oos_evidence")
+    else:
+        if replay_payload.get("advisory_only") is not True:
+            blockers.append("replay_payload_not_advisory_only")
+        if replay_payload.get("not_for_runtime_policy") is not True:
+            blockers.append("replay_payload_not_for_runtime_policy")
+        if replay_payload.get("evidence_complete") is not True:
+            blockers.append("replay_oos_evidence_incomplete")
+        if _string(replay_payload.get("phase2_closeout_label")) != "phase2_candidate_ready_for_phase3_governance":
+            blockers.append("phase2_closeout_blocked")
+        blockers.extend(_string_list(replay_payload.get("phase2_closeout_blockers")))
+        if replay_row is None:
+            blockers.append("missing_replay_family_rollup")
+        else:
+            if not _bool_field(replay_row, "advisory_only"):
+                blockers.append("replay_source_not_advisory_only")
+            if not _bool_field(replay_row, "not_for_runtime_policy"):
+                blockers.append("replay_source_not_for_runtime_policy")
+
+    profitability_label = _row_string(profitability_row, "profitability_label", "missing")
+    profitability_gate_failures = _row_list(profitability_row, "gate_failures")
+    profitability_live_readiness_blockers = _row_list(profitability_row, "live_readiness_blockers")
+    if profitability_label == "negative_edge_kill":
+        blockers.append("negative_profitability_scorecard")
+    if profitability_live_readiness_blockers:
+        blockers.append("profitability_live_readiness_blocked")
+    blockers.extend(profitability_gate_failures)
+    blockers.extend(profitability_live_readiness_blockers)
+
+    replay_segment_label = _row_string(replay_row, "segment_scorecard_label", "missing")
+    replay_segment_blockers = _row_list(replay_row, "segment_scorecard_blockers")
+    if replay_row is not None and replay_segment_label != "candidate_phase3_governance":
+        blockers.append("replay_segment_not_candidate_phase3_governance")
+    blockers.extend(replay_segment_blockers)
+
+    replay_suppression_label = _row_string(replay_row, "family_suppression_label", "missing")
+    replay_suppression_reasons = _row_list(replay_row, "family_suppression_reasons")
+    if replay_suppression_label == "suppress_negative_edge":
+        blockers.append("negative_resolution_profitability")
+    elif replay_row is not None and replay_suppression_label not in {
+        "not_suppressed_candidate_watch",
+        "monitor_only_pending_clean_replay",
+    }:
+        blockers.append("replay_family_suppressed")
+    blockers.extend(replay_suppression_reasons)
+
+    gate_failures = _dedup(blockers)
+    governance_label, governance_action = _label_and_action(
+        profitability_label=profitability_label,
+        replay_segment_label=replay_segment_label,
+        replay_suppression_label=replay_suppression_label,
+        blockers=gate_failures,
+    )
+
+    return {
+        "family": family,
+        "profitability_label": profitability_label,
+        "profitability_gate_failures": list(profitability_gate_failures),
+        "profitability_live_readiness_blockers": list(profitability_live_readiness_blockers),
+        "replay_paper_evidence_label": _row_string(replay_row, "paper_evidence_label", "missing"),
+        "replay_segment_scorecard_label": replay_segment_label,
+        "replay_segment_scorecard_blockers": list(replay_segment_blockers),
+        "replay_family_suppression_label": replay_suppression_label,
+        "replay_family_suppression_reasons": list(replay_suppression_reasons),
+        "replay_phase2_closeout_label": _string(
+            replay_payload.get("phase2_closeout_label") if replay_payload else None,
+            "missing",
+        ),
+        "governance_label": governance_label,
+        "governance_action": governance_action,
+        "governance_gate_results": _gate_results(blockers=gate_failures),
+        "governance_gate_failures": list(gate_failures),
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+
+
+def _sort_rows(rows: Sequence[dict[str, object]]) -> list[dict[str, object]]:
+    return sorted(
+        rows,
+        key=lambda row: (
+            _LABEL_ORDER.get(_string(row.get("governance_label")), 99),
+            _string(row.get("family")),
+        ),
+    )
+
+
+def build_phase3_governance_artifacts(
+    profitability_artifacts: object,
+    replay_oos_artifacts: object | None,
+) -> dict[str, object]:
+    """Build an advisory-only Phase 3 family governance bridge.
+
+    This function intentionally returns review/watch/kill buckets only. It must not be
+    interpreted as a runtime allowlist or readiness signal.
+    """
+
+    profitability_payload = _source_payload(profitability_artifacts)
+    replay_payload = _source_payload(replay_oos_artifacts) if replay_oos_artifacts is not None else None
+    profitability_by_family = _profitability_rows(profitability_payload)
+    replay_by_family = _replay_rows(replay_payload or {})
+    families = sorted(set(profitability_by_family) | set(replay_by_family))
+
+    rows = _sort_rows(
+        [
+            _build_row(
+                family,
+                profitability_payload=profitability_payload,
+                profitability_row=profitability_by_family.get(family),
+                replay_payload=replay_payload,
+                replay_row=replay_by_family.get(family),
+            )
+            for family in families
+        ]
+    )
+
+    def bucket(label: str) -> list[str]:
+        return [_string(row["family"]) for row in rows if row.get("governance_label") == label]
+
+    return {
+        "phase3_governance_schema_version": SCHEMA_VERSION,
+        "phase3_governance_gate_version": GATE_VERSION,
+        "phase3_governance_advisory_only": True,
+        "phase3_governance_not_for_runtime_policy": True,
+        "phase3_family_governance_rows": rows,
+        "phase3_advisory_allowlist_review_families": bucket("advisory_allowlist_review"),
+        "phase3_advisory_kill_review_families": bucket("advisory_kill_review"),
+        "phase3_advisory_suppressed_families": bucket("advisory_suppressed"),
+        "phase3_advisory_watch_families": bucket("advisory_positive_watch"),
+        "phase3_advisory_monitor_only_families": bucket("advisory_monitor_only"),
+        "phase3_insufficient_evidence_families": bucket("insufficient_evidence"),
+    }
+
+
+__all__ = ["build_phase3_governance_artifacts"]

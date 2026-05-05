@@ -914,6 +914,46 @@ def test_monetization_report_marks_target_runtime_gate_missing_for_legacy_artifa
     assert "- latest_target_adapter_runtime_gate_status: missing" in markdown
 
 
+def test_monetization_report_propagates_phase3_governance_summary() -> None:
+    report = build_monetization_operator_report(
+        [_artifact(21, [_segment("family:alpha", "candidate_live_canary")])],
+        phase3_governance_summary={
+            "advisory_only": False,
+            "not_for_runtime_policy": False,
+            "candidate_live_canary_segments": ["malicious_override"],
+            "phase3_governance_schema_version": "phase3_family_governance_table_v1",
+            "phase3_governance_gate_version": "phase3_profitability_replay_bridge_v1",
+            "phase3_governance_advisory_only": True,
+            "phase3_governance_not_for_runtime_policy": True,
+            "phase3_family_governance_rows": [
+                {
+                    "family": "alpha",
+                    "governance_label": "advisory_allowlist_review",
+                    "governance_gate_failures": [],
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                }
+            ],
+            "phase3_advisory_allowlist_review_families": ["alpha"],
+            "phase3_advisory_kill_review_families": [],
+            "phase3_advisory_suppressed_families": [],
+            "phase3_advisory_watch_families": [],
+            "phase3_advisory_monitor_only_families": [],
+            "phase3_insufficient_evidence_families": [],
+        },
+    )
+
+    payload = report.to_dict()
+
+    assert payload["phase3_governance_advisory_only"] is True
+    assert payload["phase3_governance_not_for_runtime_policy"] is True
+    assert payload["phase3_advisory_allowlist_review_families"] == ["alpha"]
+    assert payload["phase3_family_governance_rows"][0]["governance_label"] == "advisory_allowlist_review"
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["candidate_live_canary_segments"] == ["family:alpha"]
+
+
 def test_monetization_report_cli_reads_latest_artifacts(tmp_path, capsys) -> None:
     (tmp_path / "cycle-20.json").write_text(
         json.dumps(_artifact(20, [_segment("family:old", "negative_edge_kill")])),

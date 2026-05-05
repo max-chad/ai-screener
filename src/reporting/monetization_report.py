@@ -230,6 +230,7 @@ class MonetizationOperatorReport:
     target_runtime_gate_diagnostics: Mapping[str, object]
     canary_evidence_manifest_diagnostics: Mapping[str, object]
     execution_replay_oos_summary: Mapping[str, object]
+    phase3_governance_summary: Mapping[str, object]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -322,6 +323,7 @@ class MonetizationOperatorReport:
             "development_status_not_for_runtime_policy": True,
             "development_status": dict(self.development_status),
             **dict(self.execution_replay_oos_summary),
+            **{key: value for key, value in dict(self.phase3_governance_summary).items() if key.startswith("phase3_")},
         }
 
 
@@ -2229,6 +2231,22 @@ def _build_development_status(
     }
 
 
+def _empty_phase3_governance_summary() -> dict[str, object]:
+    return {
+        "phase3_governance_schema_version": "phase3_family_governance_table_v1",
+        "phase3_governance_gate_version": "phase3_profitability_replay_bridge_v1",
+        "phase3_governance_advisory_only": True,
+        "phase3_governance_not_for_runtime_policy": True,
+        "phase3_family_governance_rows": [],
+        "phase3_advisory_allowlist_review_families": [],
+        "phase3_advisory_kill_review_families": [],
+        "phase3_advisory_suppressed_families": [],
+        "phase3_advisory_watch_families": [],
+        "phase3_advisory_monitor_only_families": [],
+        "phase3_insufficient_evidence_families": [],
+    }
+
+
 def _empty_execution_replay_oos_summary() -> dict[str, object]:
     return {
         "execution_replay_oos_cycle_ids": [],
@@ -2451,6 +2469,7 @@ def build_monetization_operator_report(
     latest_n: int | None = None,
     canary_evidence_manifests: Iterable[CanaryEvidenceManifest | Mapping[str, Any]] = (),
     execution_replay_oos_summary: Mapping[str, object] | None = None,
+    phase3_governance_summary: Mapping[str, object] | None = None,
 ) -> MonetizationOperatorReport:
     normalized_cycles = _normalize_cycles(cycles, latest_n=latest_n)
     cycle_ids = tuple(_cycle_id(payload, index) for index, payload in enumerate(normalized_cycles))
@@ -2526,6 +2545,7 @@ def build_monetization_operator_report(
         canary_evidence_manifest_diagnostics=canary_evidence_manifest_diagnostics,
     )
     execution_replay_oos_summary = dict(execution_replay_oos_summary or _empty_execution_replay_oos_summary())
+    phase3_governance_summary = dict(phase3_governance_summary or _empty_phase3_governance_summary())
 
     return MonetizationOperatorReport(
         version=1,
@@ -2562,6 +2582,7 @@ def build_monetization_operator_report(
         canary_evidence_manifest_diagnostics=canary_evidence_manifest_diagnostics,
         development_status=development_status,
         execution_replay_oos_summary=execution_replay_oos_summary,
+        phase3_governance_summary=phase3_governance_summary,
     )
 
 
