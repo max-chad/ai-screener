@@ -855,6 +855,12 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_top_family_rollups"][0]["best_net_markout_after_entry_cost_bps"] == 10.0
     assert payload["execution_replay_oos_resolved_outcome_family_count"] == 1
     assert payload["execution_replay_oos_resolution_profitability_label_counts"] == {"positive_resolution_watch": 1}
+    assert payload["execution_replay_oos_segment_scorecard_label_counts"] == {"blocked_or_insufficient_segment_evidence": 1}
+    assert payload["execution_replay_oos_family_suppression_label_counts"] == {"monitor_only_pending_clean_replay": 1}
+    assert payload["execution_replay_oos_phase2_closeout_label"] == "phase2_closeout_blocked"
+    assert payload["execution_replay_oos_phase2_closeout_blockers"] == ["no_candidate_phase3_governance_family"]
+    assert payload["execution_replay_oos_phase2_closeout_advisory_only"] is True
+    assert payload["execution_replay_oos_phase2_closeout_not_for_runtime_policy"] is True
     assert payload["execution_replay_oos_resolution_profitability_advisory_only"] is True
     assert payload["execution_replay_oos_resolution_profitability_not_for_runtime_policy"] is True
     assert payload["execution_replay_oos_resolved_outcome_advisory_only"] is True
@@ -868,7 +874,21 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_top_family_rollups"][0]["resolved_outcome_win_rate"] == 0.5
     assert payload["execution_replay_oos_top_family_rollups"][0]["resolved_outcome_loss_rate"] == 0.5
     assert payload["execution_replay_oos_top_family_rollups"][0]["max_resolution_drawdown_pnl"] == 0.25
+    assert payload["execution_replay_oos_top_family_rollups"][0]["lower_confidence_bound_net_resolution_pnl"] is not None
     assert payload["execution_replay_oos_top_family_rollups"][0]["resolution_profitability_label"] == "positive_resolution_watch"
+    assert payload["execution_replay_oos_top_family_rollups"][0]["segment_scorecard_label"] == "blocked_or_insufficient_segment_evidence"
+    assert payload["execution_replay_oos_top_family_rollups"][0]["segment_scorecard_blockers"] == [
+        "lower_confidence_bound_below_zero",
+        "min_cycle_count",
+        "min_holdout_row_count",
+        "paper_evidence_not_candidate_watch",
+    ]
+    assert payload["execution_replay_oos_top_family_rollups"][0]["family_suppression_label"] == "monitor_only_pending_clean_replay"
+    assert payload["execution_replay_oos_top_family_rollups"][0]["family_suppression_reasons"] == [
+        "insufficient_clean_replay_evidence"
+    ]
+    assert payload["execution_replay_oos_top_family_rollups"][0]["family_suppression_advisory_only"] is True
+    assert payload["execution_replay_oos_top_family_rollups"][0]["family_suppression_not_for_runtime_policy"] is True
     assert payload["execution_replay_oos_top_family_rollups"][0]["resolution_profitability_advisory_only"] is True
     assert payload["execution_replay_oos_top_family_rollups"][0]["resolution_profitability_not_for_runtime_policy"] is True
     assert payload["execution_replay_oos_top_family_rollups"][0]["outcome_sources"] == ["fixture-outcome-feed"]

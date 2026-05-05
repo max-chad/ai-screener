@@ -74,6 +74,40 @@ def _load_replay_artifacts(path: Path) -> tuple[ShadowExecutionReplayArtifact, .
     return load_shadow_execution_replay_artifacts(path)
 
 
+def _resolved_payload(
+    cycle_id: int,
+    *,
+    family: str,
+    net_pnl: float,
+    fill_ratio: float = 1.0,
+    markout_bps: float = 12.0,
+    capacity_notional: float = 100.0,
+) -> dict[str, object]:
+    payload = _artifact(
+        cycle_id,
+        [
+            _replay_row(
+                cycle_id=cycle_id,
+                family=family,
+                fill_ratio=fill_ratio,
+                capacity_notional=capacity_notional,
+            )
+        ],
+    )
+    row = payload["rows"][0]
+    row["net_markout_after_entry_cost_bps_by_horizon"] = {"5m": markout_bps}
+    row["observed_markout_bps_by_horizon"] = {"5m": markout_bps + 6.0}
+    row["markout_status_by_horizon"] = {"5m": "observed"}
+    row["observed_markout_horizon_count"] = 1
+    row["resolution_status"] = "resolved"
+    row["resolved_win_loss"] = "win" if net_pnl > 0 else "loss"
+    row["net_resolution_pnl"] = net_pnl
+    row["gross_resolution_pnl"] = net_pnl + 0.05
+    row["outcome_source"] = "fixture-outcome-feed"
+    row["outcome_checked_ts"] = 1000.0 + cycle_id
+    return payload
+
+
 def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     repo_root = Path(__file__).resolve().parents[2]
     return subprocess.run(
@@ -411,6 +445,92 @@ def test_rollup_labels_negative_resolution_profitability(tmp_path: Path) -> None
     assert family["max_resolution_drawdown_pnl"] == 1.0
     assert family["resolution_profitability_label"] == "negative_resolution_edge"
     assert rollup.to_dict()["resolution_profitability_label_counts"] == {"negative_resolution_edge": 1}
+
+
+
+def test_rollup_emits_phase2_candidate_segment_scorecard_and_closeout(tmp_path: Path) -> None:
+    for cycle_id in (110, 111, 112, 113):
+        _write(
+            tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json",
+            _resolved_payload(cycle_id, family="fam-candidate", net_pnl=1.0, markout_bps=15.0),
+        )
+
+    rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
+    payload = rollup.to_dict()
+    [family] = payload["family_rollups"]
+
+    assert family["segment_scorecard_label"] == "candidate_phase3_governance"
+    assert family["segment_scorecard_blockers"] == []
+    assert family["lower_confidence_bound_net_resolution_pnl"] == 1.0
+    assert family["family_suppression_label"] == "not_suppressed_candidate_watch"
+    assert family["family_suppression_reasons"] == []
+    assert family["phase2_closeout_advisory_only"] is True
+    assert family["phase2_closeout_not_for_runtime_policy"] is True
+    assert payload["segment_scorecard_label_counts"] == {"candidate_phase3_governance": 1}
+    assert payload["family_suppression_label_counts"] == {"not_suppressed_candidate_watch": 1}
+    assert payload["phase2_closeout_label"] == "phase2_candidate_ready_for_phase3_governance"
+    assert payload["phase2_closeout_blockers"] == []
+    assert payload["phase2_closeout_advisory_only"] is True
+    assert payload["phase2_closeout_not_for_runtime_policy"] is True
+def test_rollup_suppresses_harmful_and_negative_families_advisory_only(tmp_path: Path) -> None:
+    for cycle_id in (120, 122, 124, 126):
+        _write(
+            tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json",
+            _resolved_payload(
+                cycle_id,
+                family="orderbook_imbalance_reversion",
+                net_pnl=1.0,
+                markout_bps=15.0,
+            ),
+        )
+    for cycle_id, net_pnl in ((121, -1.0), (123, -1.0), (125, -1.0), (127, -1.0)):
+        _write(
+            tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json",
+            _resolved_payload(cycle_id, family="fam-negative", net_pnl=net_pnl, markout_bps=-8.0),
+        )
+
+    payload = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+    by_family = {row["family"]: row for row in payload["family_rollups"]}
+
+    harmful = by_family["orderbook_imbalance_reversion"]
+    assert harmful["segment_scorecard_label"] == "candidate_phase3_governance"
+    assert harmful["family_suppression_label"] == "suppressed_by_default_pending_clean_replay"
+    assert harmful["family_suppression_reasons"] == ["known_broad_sink_family_requires_explicit_rehabilitation"]
+    assert harmful["family_suppression_advisory_only"] is True
+    assert harmful["family_suppression_not_for_runtime_policy"] is True
+
+    negative = by_family["fam-negative"]
+    assert negative["segment_scorecard_label"] == "blocked_or_insufficient_segment_evidence"
+    assert "lower_confidence_bound_below_zero" in negative["segment_scorecard_blockers"]
+    assert negative["family_suppression_label"] == "suppress_negative_edge"
+    assert negative["family_suppression_reasons"] == ["negative_resolution_profitability"]
+
+    assert payload["family_suppression_label_counts"] == {
+        "suppress_negative_edge": 1,
+        "suppressed_by_default_pending_clean_replay": 1,
+    }
+    assert payload["phase2_closeout_label"] == "phase2_closeout_blocked"
+    assert "suppressed_families_present" in payload["phase2_closeout_blockers"]
+
+
+def test_rollup_phase2_closeout_blocks_malformed_row_counters(tmp_path: Path) -> None:
+    for cycle_id in (130, 131, 132, 133):
+        payload = _resolved_payload(cycle_id, family="fam-counter", net_pnl=1.0, markout_bps=15.0)
+        if cycle_id == 133:
+            payload["row_count"] = 99
+        _write(tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json", payload)
+
+    payload = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+    [family] = payload["family_rollups"]
+
+    assert family["segment_scorecard_label"] == "candidate_phase3_governance"
+    assert payload["shadow_execution_replay_artifact_declared_row_count"] == 102
+    assert payload["shadow_execution_replay_artifact_loaded_row_count"] == 4
+    assert payload["shadow_execution_replay_artifact_skipped_row_count"] == 0
+    assert payload["evidence_complete"] is False
+    assert payload["phase2_closeout_label"] == "phase2_closeout_blocked"
+    assert payload["phase2_closeout_blockers"] == ["artifact_row_counter_mismatch"]
+
 
 def test_rollup_cli_is_deterministic_and_read_only(tmp_path: Path) -> None:
     _write(

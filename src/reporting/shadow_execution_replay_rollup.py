@@ -39,6 +39,19 @@ _PAPER_EVIDENCE_LABEL_PRIORITY = {
     "paper_candidate_watch": 0,
     "blocked_or_insufficient": 1,
 }
+_KNOWN_BROAD_SINK_FAMILIES = {
+    "orderbook_imbalance_reversion",
+    "spread_dislocation_mean_reversion",
+    "liquidity_vacuum_dislocation",
+}
+_SEGMENT_SCORECARD_THRESHOLDS = {
+    "min_cycle_count": 4,
+    "min_holdout_row_count": 2,
+    "min_resolved_outcome_samples": 2,
+    "min_lower_confidence_bound_net_resolution_pnl": 0.0,
+    "max_resolution_drawdown_pnl": 2.0,
+    "min_capacity_p10": 1e-9,
+}
 
 
 def _round6(value: float) -> float:
@@ -119,6 +132,89 @@ def _resolution_profitability_label(sample_count: int, total_pnl: float | None) 
     if total_pnl < 0.0:
         return "negative_resolution_edge"
     return "flat_resolution_watch"
+
+
+def _normal_lower_confidence_bound_optional(values: Sequence[float]) -> float | None:
+    finite = [float(value) for value in values if math.isfinite(value)]
+    if len(finite) < 2:
+        return None
+    mean = sum(finite) / len(finite)
+    variance = sum((value - mean) ** 2 for value in finite) / (len(finite) - 1)
+    standard_error = math.sqrt(variance) / math.sqrt(len(finite))
+    return _round6(mean - 1.645 * standard_error)
+
+
+def _segment_scorecard_label(
+    *,
+    cycle_count: int,
+    holdout_row_count: int,
+    paper_evidence_label: str,
+    resolved_outcome_sample_count: int,
+    lower_confidence_bound_net_resolution_pnl: float | None,
+    max_resolution_drawdown_pnl: float | None,
+    capacity_p10: float,
+) -> tuple[str, tuple[str, ...]]:
+    blockers: list[str] = []
+    if cycle_count < int(_SEGMENT_SCORECARD_THRESHOLDS["min_cycle_count"]):
+        blockers.append("min_cycle_count")
+    if holdout_row_count < int(_SEGMENT_SCORECARD_THRESHOLDS["min_holdout_row_count"]):
+        blockers.append("min_holdout_row_count")
+    if paper_evidence_label != "paper_candidate_watch":
+        blockers.append("paper_evidence_not_candidate_watch")
+    if resolved_outcome_sample_count < int(_SEGMENT_SCORECARD_THRESHOLDS["min_resolved_outcome_samples"]):
+        blockers.append("min_resolved_outcome_samples")
+    lcb_floor = float(_SEGMENT_SCORECARD_THRESHOLDS["min_lower_confidence_bound_net_resolution_pnl"])
+    if lower_confidence_bound_net_resolution_pnl is None:
+        blockers.append("missing_lower_confidence_bound")
+    elif lower_confidence_bound_net_resolution_pnl + 1e-12 < lcb_floor:
+        blockers.append("lower_confidence_bound_below_zero")
+    drawdown_cap = float(_SEGMENT_SCORECARD_THRESHOLDS["max_resolution_drawdown_pnl"])
+    if max_resolution_drawdown_pnl is None:
+        blockers.append("missing_resolution_drawdown")
+    elif max_resolution_drawdown_pnl > drawdown_cap + 1e-12:
+        blockers.append("resolution_drawdown_above_cap")
+    if capacity_p10 + 1e-12 < float(_SEGMENT_SCORECARD_THRESHOLDS["min_capacity_p10"]):
+        blockers.append("capacity_p10_below_floor")
+    label = "candidate_phase3_governance" if not blockers else "blocked_or_insufficient_segment_evidence"
+    return label, tuple(blockers)
+
+
+def _family_suppression_label(
+    *,
+    family: str,
+    resolution_profitability_label: str,
+    segment_scorecard_label: str,
+) -> tuple[str, tuple[str, ...]]:
+    if family in _KNOWN_BROAD_SINK_FAMILIES:
+        return (
+            "suppressed_by_default_pending_clean_replay",
+            ("known_broad_sink_family_requires_explicit_rehabilitation",),
+        )
+    if resolution_profitability_label == "negative_resolution_edge":
+        return "suppress_negative_edge", ("negative_resolution_profitability",)
+    if segment_scorecard_label == "candidate_phase3_governance":
+        return "not_suppressed_candidate_watch", ()
+    return "monitor_only_pending_clean_replay", ("insufficient_clean_replay_evidence",)
+
+
+def _phase2_closeout_label(
+    *,
+    candidate_family_count: int,
+    suppressed_family_count: int,
+    skipped_row_count: int,
+    row_counter_mismatch: bool,
+) -> tuple[str, tuple[str, ...]]:
+    blockers: list[str] = []
+    if candidate_family_count <= 0:
+        blockers.append("no_candidate_phase3_governance_family")
+    if suppressed_family_count > 0:
+        blockers.append("suppressed_families_present")
+    if skipped_row_count > 0:
+        blockers.append("artifact_skipped_rows_present")
+    if row_counter_mismatch:
+        blockers.append("artifact_row_counter_mismatch")
+    label = "phase2_candidate_ready_for_phase3_governance" if not blockers else "phase2_closeout_blocked"
+    return label, tuple(blockers)
 
 
 def _numeric_mapping(value: object) -> dict[str, float]:
@@ -209,6 +305,7 @@ def _resolved_outcome_summary(rows: Sequence[Mapping[str, object]]) -> dict[str,
         "resolved_outcome_win_rate": _rate(win_count, sample_count),
         "resolved_outcome_loss_rate": _rate(loss_count, sample_count),
         "max_resolution_drawdown_pnl": _max_drawdown_optional(pnls),
+        "lower_confidence_bound_net_resolution_pnl": _normal_lower_confidence_bound_optional(pnls),
         "resolution_profitability_label": _resolution_profitability_label(sample_count, total_pnl),
         "outcome_sources": outcome_sources,
     }
@@ -329,7 +426,12 @@ class ShadowExecutionReplayFamilyRollup:
     resolved_outcome_win_rate: float | None
     resolved_outcome_loss_rate: float | None
     max_resolution_drawdown_pnl: float | None
+    lower_confidence_bound_net_resolution_pnl: float | None
     resolution_profitability_label: str
+    segment_scorecard_label: str
+    segment_scorecard_blockers: tuple[str, ...]
+    family_suppression_label: str
+    family_suppression_reasons: tuple[str, ...]
     outcome_sources: tuple[str, ...]
 
     def to_dict(self) -> dict[str, object]:
@@ -372,7 +474,19 @@ class ShadowExecutionReplayFamilyRollup:
             "resolved_outcome_win_rate": self.resolved_outcome_win_rate,
             "resolved_outcome_loss_rate": self.resolved_outcome_loss_rate,
             "max_resolution_drawdown_pnl": self.max_resolution_drawdown_pnl,
+            "lower_confidence_bound_net_resolution_pnl": self.lower_confidence_bound_net_resolution_pnl,
             "resolution_profitability_label": self.resolution_profitability_label,
+            "segment_scorecard_label": self.segment_scorecard_label,
+            "segment_scorecard_blockers": list(self.segment_scorecard_blockers),
+            "segment_scorecard_thresholds": dict(_SEGMENT_SCORECARD_THRESHOLDS),
+            "segment_scorecard_advisory_only": True,
+            "segment_scorecard_not_for_runtime_policy": True,
+            "family_suppression_label": self.family_suppression_label,
+            "family_suppression_reasons": list(self.family_suppression_reasons),
+            "family_suppression_advisory_only": True,
+            "family_suppression_not_for_runtime_policy": True,
+            "phase2_closeout_advisory_only": True,
+            "phase2_closeout_not_for_runtime_policy": True,
             "resolution_profitability_advisory_only": True,
             "resolution_profitability_not_for_runtime_policy": True,
             "outcome_sources": list(self.outcome_sources),
@@ -404,6 +518,10 @@ class ShadowExecutionReplayRollup:
     cost_adjusted_markout_family_count: int
     resolved_outcome_family_count: int
     resolution_profitability_label_counts: Mapping[str, int]
+    segment_scorecard_label_counts: Mapping[str, int]
+    family_suppression_label_counts: Mapping[str, int]
+    phase2_closeout_label: str
+    phase2_closeout_blockers: tuple[str, ...]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -433,6 +551,17 @@ class ShadowExecutionReplayRollup:
             "resolution_profitability_label_counts": dict(self.resolution_profitability_label_counts),
             "resolution_profitability_advisory_only": True,
             "resolution_profitability_not_for_runtime_policy": True,
+            "segment_scorecard_label_counts": dict(self.segment_scorecard_label_counts),
+            "segment_scorecard_thresholds": dict(_SEGMENT_SCORECARD_THRESHOLDS),
+            "segment_scorecard_advisory_only": True,
+            "segment_scorecard_not_for_runtime_policy": True,
+            "family_suppression_label_counts": dict(self.family_suppression_label_counts),
+            "family_suppression_advisory_only": True,
+            "family_suppression_not_for_runtime_policy": True,
+            "phase2_closeout_label": self.phase2_closeout_label,
+            "phase2_closeout_blockers": list(self.phase2_closeout_blockers),
+            "phase2_closeout_advisory_only": True,
+            "phase2_closeout_not_for_runtime_policy": True,
             "paper_evidence_gate_thresholds": dict(_PAPER_EVIDENCE_THRESHOLDS),
             "paper_evidence_gate_advisory_only": True,
             "paper_evidence_gate_not_for_runtime_policy": True,
@@ -470,6 +599,10 @@ def build_shadow_execution_replay_rollup(
     label_counter: Counter[str] = Counter()
     paper_gate_counter: Counter[str] = Counter()
     resolution_profitability_counter: Counter[str] = Counter()
+    segment_scorecard_counter: Counter[str] = Counter()
+    family_suppression_counter: Counter[str] = Counter()
+    candidate_phase3_governance_family_count = 0
+    suppressed_family_count = 0
     family_rollups: list[dict[str, object]] = []
     insufficient_family_count = 0
     paper_candidate_watch_family_count = 0
@@ -530,10 +663,33 @@ def build_shadow_execution_replay_rollup(
         )
         if execution_quality_label == "insufficient_window_evidence":
             insufficient_family_count += 1
+        lower_confidence_bound_net_resolution_pnl = resolved_outcome_summary[
+            "lower_confidence_bound_net_resolution_pnl"
+        ]
+        segment_scorecard_label, segment_scorecard_blockers = _segment_scorecard_label(
+            cycle_count=len(all_cycle_ids),
+            holdout_row_count=len(holdout_rows),
+            paper_evidence_label=paper_evidence_label,
+            resolved_outcome_sample_count=int(resolved_outcome_summary["resolved_outcome_sample_count"]),
+            lower_confidence_bound_net_resolution_pnl=lower_confidence_bound_net_resolution_pnl,
+            max_resolution_drawdown_pnl=resolved_outcome_summary["max_resolution_drawdown_pnl"],
+            capacity_p10=capacity_p10,
+        )
+        family_suppression_label, family_suppression_reasons = _family_suppression_label(
+            family=family,
+            resolution_profitability_label=resolution_profitability_label,
+            segment_scorecard_label=segment_scorecard_label,
+        )
         if paper_evidence_label == "paper_candidate_watch":
             paper_candidate_watch_family_count += 1
+        if segment_scorecard_label == "candidate_phase3_governance":
+            candidate_phase3_governance_family_count += 1
+        if family_suppression_label.startswith("suppress"):
+            suppressed_family_count += 1
         label_counter[execution_quality_label] += 1
         paper_gate_counter[paper_evidence_label] += 1
+        segment_scorecard_counter[segment_scorecard_label] += 1
+        family_suppression_counter[family_suppression_label] += 1
 
         family_rollups.append(
             ShadowExecutionReplayFamilyRollup(
@@ -572,7 +728,12 @@ def build_shadow_execution_replay_rollup(
                 resolved_outcome_win_rate=resolved_outcome_summary["resolved_outcome_win_rate"],
                 resolved_outcome_loss_rate=resolved_outcome_summary["resolved_outcome_loss_rate"],
                 max_resolution_drawdown_pnl=resolved_outcome_summary["max_resolution_drawdown_pnl"],
+                lower_confidence_bound_net_resolution_pnl=lower_confidence_bound_net_resolution_pnl,
                 resolution_profitability_label=resolution_profitability_label,
+                segment_scorecard_label=segment_scorecard_label,
+                segment_scorecard_blockers=segment_scorecard_blockers,
+                family_suppression_label=family_suppression_label,
+                family_suppression_reasons=family_suppression_reasons,
                 outcome_sources=tuple(str(value) for value in resolved_outcome_summary["outcome_sources"]),
             ).to_dict()
         )
@@ -589,7 +750,21 @@ def build_shadow_execution_replay_rollup(
         )
     )
 
-    evidence_complete = bool(cycle_ids) and summary_artifact_loaded_row_count > 0 and summary_artifact_skipped_row_count == 0
+    row_counter_mismatch = summary_artifact_declared_row_count != (
+        summary_artifact_loaded_row_count + summary_artifact_skipped_row_count
+    )
+    evidence_complete = (
+        bool(cycle_ids)
+        and summary_artifact_loaded_row_count > 0
+        and summary_artifact_skipped_row_count == 0
+        and not row_counter_mismatch
+    )
+    phase2_closeout_label, phase2_closeout_blockers = _phase2_closeout_label(
+        candidate_family_count=candidate_phase3_governance_family_count,
+        suppressed_family_count=suppressed_family_count,
+        skipped_row_count=summary_artifact_skipped_row_count,
+        row_counter_mismatch=row_counter_mismatch,
+    )
 
     return ShadowExecutionReplayRollup(
         cycle_ids=cycle_ids,
@@ -608,6 +783,14 @@ def build_shadow_execution_replay_rollup(
         resolution_profitability_label_counts=dict(
             sorted((str(label), count) for label, count in resolution_profitability_counter.items())
         ),
+        segment_scorecard_label_counts=dict(
+            sorted((str(label), count) for label, count in segment_scorecard_counter.items())
+        ),
+        family_suppression_label_counts=dict(
+            sorted((str(label), count) for label, count in family_suppression_counter.items())
+        ),
+        phase2_closeout_label=phase2_closeout_label,
+        phase2_closeout_blockers=phase2_closeout_blockers,
     )
 
 

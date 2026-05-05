@@ -2252,6 +2252,12 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_cost_adjusted_markout_not_for_runtime_policy": True,
         "execution_replay_oos_resolved_outcome_family_count": 0,
         "execution_replay_oos_resolution_profitability_label_counts": {},
+        "execution_replay_oos_segment_scorecard_label_counts": {},
+        "execution_replay_oos_family_suppression_label_counts": {},
+        "execution_replay_oos_phase2_closeout_label": "phase2_closeout_blocked",
+        "execution_replay_oos_phase2_closeout_blockers": ["missing_execution_replay_artifacts"],
+        "execution_replay_oos_phase2_closeout_advisory_only": True,
+        "execution_replay_oos_phase2_closeout_not_for_runtime_policy": True,
         "execution_replay_oos_resolution_profitability_advisory_only": True,
         "execution_replay_oos_resolution_profitability_not_for_runtime_policy": True,
         "execution_replay_oos_resolved_outcome_advisory_only": True,
@@ -2318,7 +2324,24 @@ def _build_execution_replay_oos_summary(
                     "resolved_outcome_win_rate": raw_row.get("resolved_outcome_win_rate"),
                     "resolved_outcome_loss_rate": raw_row.get("resolved_outcome_loss_rate"),
                     "max_resolution_drawdown_pnl": raw_row.get("max_resolution_drawdown_pnl"),
+                    "lower_confidence_bound_net_resolution_pnl": raw_row.get(
+                        "lower_confidence_bound_net_resolution_pnl"
+                    ),
                     "resolution_profitability_label": str(raw_row.get("resolution_profitability_label", "")),
+                    "segment_scorecard_label": str(raw_row.get("segment_scorecard_label", "")),
+                    "segment_scorecard_blockers": list(_string_list(raw_row.get("segment_scorecard_blockers"))),
+                    "segment_scorecard_advisory_only": raw_row.get("segment_scorecard_advisory_only") is True,
+                    "segment_scorecard_not_for_runtime_policy": raw_row.get(
+                        "segment_scorecard_not_for_runtime_policy"
+                    )
+                    is True,
+                    "family_suppression_label": str(raw_row.get("family_suppression_label", "")),
+                    "family_suppression_reasons": list(_string_list(raw_row.get("family_suppression_reasons"))),
+                    "family_suppression_advisory_only": raw_row.get("family_suppression_advisory_only") is True,
+                    "family_suppression_not_for_runtime_policy": raw_row.get(
+                        "family_suppression_not_for_runtime_policy"
+                    )
+                    is True,
                     "resolution_profitability_advisory_only": raw_row.get("resolution_profitability_advisory_only") is True,
                     "resolution_profitability_not_for_runtime_policy": raw_row.get(
                         "resolution_profitability_not_for_runtime_policy"
@@ -2386,6 +2409,22 @@ def _build_execution_replay_oos_summary(
         "execution_replay_oos_resolution_profitability_label_counts": dict(
             payload.get("resolution_profitability_label_counts", {})
         ),
+        "execution_replay_oos_segment_scorecard_label_counts": dict(
+            payload.get("segment_scorecard_label_counts", {})
+        ),
+        "execution_replay_oos_family_suppression_label_counts": dict(
+            payload.get("family_suppression_label_counts", {})
+        ),
+        "execution_replay_oos_phase2_closeout_label": str(payload.get("phase2_closeout_label", "")),
+        "execution_replay_oos_phase2_closeout_blockers": list(
+            _string_list(payload.get("phase2_closeout_blockers"))
+        ),
+        "execution_replay_oos_phase2_closeout_advisory_only": payload.get("phase2_closeout_advisory_only")
+        is True,
+        "execution_replay_oos_phase2_closeout_not_for_runtime_policy": payload.get(
+            "phase2_closeout_not_for_runtime_policy"
+        )
+        is True,
         "execution_replay_oos_resolution_profitability_advisory_only": payload.get(
             "resolution_profitability_advisory_only"
         )
