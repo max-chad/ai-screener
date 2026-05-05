@@ -125,6 +125,46 @@ def test_replay_rows_carry_advisory_flags_and_legacy_marker() -> None:
     assert payload["legacy_advisory"] is True
 
 
+def test_replay_observation_carries_cost_adjusted_markout_proxy() -> None:
+    replay = replay_shadow_trade_observation(
+        _observation(
+            markout_5m_bps=18.0,
+            markout_30m_bps=None,
+            markout_2h_bps=-4.5,
+            markout_status_by_horizon={"5m": "observed", "2h": "observed"},
+            spread_slippage_bps=3.0,
+            ask_book_levels="[[0.43, 20.0]]",
+        )
+    )
+    payload = shadow_execution_replay_row_to_dict(replay)
+
+    assert replay.advisory_only is True
+    assert replay.not_for_runtime_policy is True
+    assert payload["observed_markout_bps_by_horizon"] == {"5m": 18.0, "2h": -4.5}
+    assert payload["net_markout_after_entry_cost_bps_by_horizon"] == {"5m": 15.0, "2h": -7.5}
+    assert payload["markout_status_by_horizon"] == {"5m": "observed", "2h": "observed"}
+    assert payload["observed_markout_horizon_count"] == 2
+    assert payload["cost_adjusted_markout_advisory_only"] is True
+    assert payload["cost_adjusted_markout_not_for_runtime_policy"] is True
+
+
+def test_replay_observation_ignores_unobserved_markout_proxy() -> None:
+    replay = replay_shadow_trade_observation(
+        _observation(
+            markout_5m_bps=100.0,
+            markout_30m_bps=50.0,
+            markout_status_by_horizon={"5m": "pending", "30m": "stale"},
+            ask_book_levels="[[0.43, 20.0]]",
+        )
+    )
+    payload = shadow_execution_replay_row_to_dict(replay)
+
+    assert payload["markout_status_by_horizon"] == {"5m": "pending", "30m": "stale"}
+    assert payload["observed_markout_bps_by_horizon"] == {}
+    assert payload["net_markout_after_entry_cost_bps_by_horizon"] == {}
+    assert payload["observed_markout_horizon_count"] == 0
+
+
 def test_execution_replay_summary_is_deterministic() -> None:
     rows = build_shadow_execution_replay(
         [

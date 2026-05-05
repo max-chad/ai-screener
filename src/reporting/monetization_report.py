@@ -2247,6 +2247,9 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_paper_evidence_gate_thresholds": {},
         "execution_replay_oos_paper_evidence_gate_advisory_only": True,
         "execution_replay_oos_paper_evidence_gate_not_for_runtime_policy": True,
+        "execution_replay_oos_cost_adjusted_markout_family_count": 0,
+        "execution_replay_oos_cost_adjusted_markout_advisory_only": True,
+        "execution_replay_oos_cost_adjusted_markout_not_for_runtime_policy": True,
         "execution_replay_oos_advisory_only": True,
         "execution_replay_oos_not_for_runtime_policy": True,
     }
@@ -2287,6 +2290,19 @@ def _build_execution_replay_oos_summary(
                     "paper_evidence_blockers": list(_string_list(raw_row.get("paper_evidence_blockers"))),
                     "paper_evidence_advisory_only": raw_row.get("paper_evidence_advisory_only") is True,
                     "paper_evidence_not_for_runtime_policy": raw_row.get("paper_evidence_not_for_runtime_policy") is True,
+                    "observed_markout_count_by_horizon": dict(raw_row.get("observed_markout_count_by_horizon", {})),
+                    "mean_net_markout_after_entry_cost_bps_by_horizon": dict(
+                        raw_row.get("mean_net_markout_after_entry_cost_bps_by_horizon", {})
+                    ),
+                    "best_net_markout_horizon": str(raw_row.get("best_net_markout_horizon", "")),
+                    "best_net_markout_after_entry_cost_bps": raw_row.get(
+                        "best_net_markout_after_entry_cost_bps"
+                    ),
+                    "cost_adjusted_markout_advisory_only": raw_row.get("cost_adjusted_markout_advisory_only") is True,
+                    "cost_adjusted_markout_not_for_runtime_policy": raw_row.get(
+                        "cost_adjusted_markout_not_for_runtime_policy"
+                    )
+                    is True,
                 }
             )
 
@@ -2327,6 +2343,17 @@ def _build_execution_replay_oos_summary(
         is True,
         "execution_replay_oos_paper_evidence_gate_not_for_runtime_policy": payload.get(
             "paper_evidence_gate_not_for_runtime_policy"
+        )
+        is True,
+        "execution_replay_oos_cost_adjusted_markout_family_count": _safe_int(
+            payload.get("cost_adjusted_markout_family_count")
+        ),
+        "execution_replay_oos_cost_adjusted_markout_advisory_only": payload.get(
+            "cost_adjusted_markout_advisory_only"
+        )
+        is True,
+        "execution_replay_oos_cost_adjusted_markout_not_for_runtime_policy": payload.get(
+            "cost_adjusted_markout_not_for_runtime_policy"
         )
         is True,
         "execution_replay_oos_advisory_only": True,

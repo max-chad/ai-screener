@@ -4,12 +4,12 @@ import math
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from src.sim.fill_simulator import OrderbookFillResult, simulate_orderbook_fill
-from src.validation.shadow_pnl import ShadowTradeInput, ShadowTradeObservation
+from src.validation.shadow_pnl import SHADOW_MARKOUT_HORIZONS_SECONDS, ShadowTradeInput, ShadowTradeObservation
 
 EXECUTION_REPLAY_VERSION = 1
 SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION = 1
@@ -96,6 +96,10 @@ class ShadowExecutionReplayRow:
     reasons: tuple[str, ...]
     fill_qualified: bool
     markout_eligible: bool
+    observed_markout_bps_by_horizon: Mapping[str, float] = field(default_factory=dict)
+    net_markout_after_entry_cost_bps_by_horizon: Mapping[str, float] = field(default_factory=dict)
+    markout_status_by_horizon: Mapping[str, str] = field(default_factory=dict)
+    observed_markout_horizon_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +181,60 @@ def _markout_eligible(
     )
 
 
+def _observed_markouts_by_horizon(row: ShadowTradeObservation) -> dict[str, float]:
+    if _text(row.observation_status).lower() != "observed":
+        return {}
+    raw_by_horizon = {
+        "5m": row.markout_5m_bps,
+        "30m": row.markout_30m_bps,
+        "2h": row.markout_2h_bps,
+        "24h": row.markout_24h_bps,
+    }
+    statuses = _markout_statuses_by_horizon(row)
+    observed: dict[str, float] = {}
+    for horizon in SHADOW_MARKOUT_HORIZONS_SECONDS:
+        if statuses.get(horizon, "").lower() != "observed":
+            continue
+        value = _optional_finite_float(raw_by_horizon.get(horizon))
+        if value is not None:
+            observed[horizon] = value
+    return observed
+
+
+def _markout_statuses_by_horizon(row: ShadowTradeObservation) -> dict[str, str]:
+    raw = row.markout_status_by_horizon
+    items: list[tuple[object, object]] = []
+    if isinstance(raw, Mapping):
+        items = list(raw.items())
+    elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, bytearray)):
+        for item in raw:
+            if isinstance(item, Mapping):
+                items.append((item.get("horizon") or item.get("key"), item.get("status") or item.get("value")))
+            elif isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray)) and len(item) >= 2:
+                items.append((item[0], item[1]))
+    normalized = {
+        str(horizon).strip(): str(status).strip()
+        for horizon, status in items
+        if str(horizon).strip() and str(status).strip()
+    }
+    ordered: dict[str, str] = {}
+    for horizon in SHADOW_MARKOUT_HORIZONS_SECONDS:
+        if horizon in normalized:
+            ordered[horizon] = normalized[horizon]
+    for horizon in sorted(set(normalized) - set(SHADOW_MARKOUT_HORIZONS_SECONDS)):
+        ordered[horizon] = normalized[horizon]
+    return ordered
+
+
+def _net_markouts_after_entry_cost(
+    markouts: Mapping[str, float],
+    *,
+    entry_cost_bps: float,
+) -> dict[str, float]:
+    cost = max(0.0, _finite_float(entry_cost_bps))
+    return {horizon: round(markout - cost, 6) for horizon, markout in markouts.items()}
+
+
 def _row_from_fill(
     *,
     fill: OrderbookFillResult,
@@ -193,6 +251,9 @@ def _row_from_fill(
     fill_qualified_min_ratio: float,
     markout_min_fill_ratio: float,
     max_quote_age_seconds: float,
+    observed_markout_bps_by_horizon: Mapping[str, float] | None = None,
+    markout_status_by_horizon: Mapping[str, str] | None = None,
+    entry_cost_bps: float | None = None,
 ) -> ShadowExecutionReplayRow:
     fill_qualified = _fill_qualified(fill, min_fill_ratio=fill_qualified_min_ratio)
     markout_eligible = _markout_eligible(
@@ -201,6 +262,9 @@ def _row_from_fill(
         min_fill_ratio=markout_min_fill_ratio,
         max_quote_age_seconds=max_quote_age_seconds,
     )
+    observed_markouts = dict(observed_markout_bps_by_horizon or {})
+    cost_bps = fill.spread_slippage_bps + fill.fee_bps if entry_cost_bps is None else entry_cost_bps
+    net_markouts = _net_markouts_after_entry_cost(observed_markouts, entry_cost_bps=cost_bps)
     return ShadowExecutionReplayRow(
         execution_replay_version=EXECUTION_REPLAY_VERSION,
         advisory_only=True,
@@ -230,6 +294,10 @@ def _row_from_fill(
         reasons=fill.reasons,
         fill_qualified=fill_qualified,
         markout_eligible=markout_eligible,
+        observed_markout_bps_by_horizon=observed_markouts,
+        net_markout_after_entry_cost_bps_by_horizon=net_markouts,
+        markout_status_by_horizon=dict(markout_status_by_horizon or {}),
+        observed_markout_horizon_count=len(observed_markouts),
     )
 
 
@@ -308,6 +376,9 @@ def replay_shadow_trade_observation(
         fill_qualified_min_ratio=fill_qualified_min_ratio,
         markout_min_fill_ratio=markout_min_fill_ratio,
         max_quote_age_seconds=max_quote_age_seconds,
+        observed_markout_bps_by_horizon=_observed_markouts_by_horizon(row),
+        markout_status_by_horizon=_markout_statuses_by_horizon(row),
+        entry_cost_bps=_finite_float(row.spread_slippage_bps) + _finite_float(row.fees_bps),
     )
 
 
@@ -405,6 +476,12 @@ def shadow_execution_replay_row_to_dict(row: ShadowExecutionReplayRow) -> dict[s
         "reasons": list(row.reasons),
         "fill_qualified": row.fill_qualified,
         "markout_eligible": row.markout_eligible,
+        "observed_markout_bps_by_horizon": dict(row.observed_markout_bps_by_horizon),
+        "net_markout_after_entry_cost_bps_by_horizon": dict(row.net_markout_after_entry_cost_bps_by_horizon),
+        "markout_status_by_horizon": dict(row.markout_status_by_horizon),
+        "observed_markout_horizon_count": row.observed_markout_horizon_count,
+        "cost_adjusted_markout_advisory_only": True,
+        "cost_adjusted_markout_not_for_runtime_policy": True,
     }
 
 

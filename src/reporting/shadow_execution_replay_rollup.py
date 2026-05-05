@@ -81,6 +81,53 @@ def _mean(values: Sequence[float]) -> float:
     return _round6(sum(values) / len(values))
 
 
+def _numeric_mapping(value: object) -> dict[str, float]:
+    if not isinstance(value, Mapping):
+        return {}
+    out: dict[str, float] = {}
+    for key, raw in value.items():
+        horizon = str(key).strip()
+        number = _safe_float(raw, default=math.nan)
+        if horizon and math.isfinite(number):
+            out[horizon] = number
+    return out
+
+
+def _markout_status_mapping(value: object) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        str(key).strip(): str(status).strip().lower()
+        for key, status in value.items()
+        if str(key).strip() and str(status).strip()
+    }
+
+
+def _eligible_net_markout_mapping(row: Mapping[str, object]) -> dict[str, float]:
+    if str(row.get("source_observation_status", "")).strip().lower() != "observed":
+        return {}
+    statuses = _markout_status_mapping(row.get("markout_status_by_horizon"))
+    raw_values = _numeric_mapping(row.get("net_markout_after_entry_cost_bps_by_horizon"))
+    return {horizon: value for horizon, value in raw_values.items() if statuses.get(horizon) == "observed"}
+
+
+def _mean_net_markout_mapping(rows: Sequence[Mapping[str, object]]) -> tuple[dict[str, int], dict[str, float]]:
+    values_by_horizon: dict[str, list[float]] = {}
+    for row in rows:
+        for horizon, value in _eligible_net_markout_mapping(row).items():
+            values_by_horizon.setdefault(horizon, []).append(value)
+    counts = {horizon: len(values) for horizon, values in sorted(values_by_horizon.items())}
+    means = {horizon: _mean(values) for horizon, values in sorted(values_by_horizon.items())}
+    return counts, means
+
+
+def _best_horizon_value(values: Mapping[str, float]) -> tuple[str, float | None]:
+    if not values:
+        return "", None
+    horizon, value = sorted(values.items(), key=lambda item: (-item[1], item[0]))[0]
+    return horizon, value
+
+
 def _percentile_ceil(values: Sequence[float], percent: float) -> float:
     if not values:
         return 0.0
@@ -183,6 +230,10 @@ class ShadowExecutionReplayFamilyRollup:
     execution_quality_delta: float
     paper_evidence_label: str
     paper_evidence_blockers: tuple[str, ...]
+    observed_markout_count_by_horizon: Mapping[str, int]
+    mean_net_markout_after_entry_cost_bps_by_horizon: Mapping[str, float]
+    best_net_markout_horizon: str
+    best_net_markout_after_entry_cost_bps: float | None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -209,6 +260,14 @@ class ShadowExecutionReplayFamilyRollup:
             "execution_quality_label": self.execution_quality_label,
             "paper_evidence_label": self.paper_evidence_label,
             "paper_evidence_blockers": list(self.paper_evidence_blockers),
+            "observed_markout_count_by_horizon": dict(self.observed_markout_count_by_horizon),
+            "mean_net_markout_after_entry_cost_bps_by_horizon": dict(
+                self.mean_net_markout_after_entry_cost_bps_by_horizon
+            ),
+            "best_net_markout_horizon": self.best_net_markout_horizon,
+            "best_net_markout_after_entry_cost_bps": self.best_net_markout_after_entry_cost_bps,
+            "cost_adjusted_markout_advisory_only": True,
+            "cost_adjusted_markout_not_for_runtime_policy": True,
             "paper_evidence_thresholds": dict(_PAPER_EVIDENCE_THRESHOLDS),
             "paper_evidence_advisory_only": True,
             "paper_evidence_not_for_runtime_policy": True,
@@ -230,6 +289,7 @@ class ShadowExecutionReplayRollup:
     evidence_complete: bool
     paper_evidence_gate_counts: Mapping[str, int]
     paper_candidate_watch_family_count: int
+    cost_adjusted_markout_family_count: int
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -250,6 +310,9 @@ class ShadowExecutionReplayRollup:
             "evidence_complete": self.evidence_complete,
             "paper_evidence_gate_counts": dict(self.paper_evidence_gate_counts),
             "paper_candidate_watch_family_count": self.paper_candidate_watch_family_count,
+            "cost_adjusted_markout_family_count": self.cost_adjusted_markout_family_count,
+            "cost_adjusted_markout_advisory_only": True,
+            "cost_adjusted_markout_not_for_runtime_policy": True,
             "paper_evidence_gate_thresholds": dict(_PAPER_EVIDENCE_THRESHOLDS),
             "paper_evidence_gate_advisory_only": True,
             "paper_evidence_gate_not_for_runtime_policy": True,
@@ -289,6 +352,7 @@ def build_shadow_execution_replay_rollup(
     family_rollups: list[dict[str, object]] = []
     insufficient_family_count = 0
     paper_candidate_watch_family_count = 0
+    cost_adjusted_markout_family_count = 0
 
     for family, family_rows in sorted(family_row_map.items(), key=lambda item: item[0]):
         sorted_rows = tuple(
@@ -323,6 +387,10 @@ def build_shadow_execution_replay_rollup(
             len(holdout_rows),
         )
         execution_quality_delta = _round6(holdout_mean_fill_ratio - train_mean_fill_ratio)
+        observed_markout_count_by_horizon, mean_net_markout_by_horizon = _mean_net_markout_mapping(sorted_rows)
+        best_net_markout_horizon, best_net_markout = _best_horizon_value(mean_net_markout_by_horizon)
+        if mean_net_markout_by_horizon:
+            cost_adjusted_markout_family_count += 1
         paper_evidence_label, paper_evidence_blockers = _paper_evidence_gate(
             cycle_count=len(all_cycle_ids),
             holdout_row_count=len(holdout_rows),
@@ -364,6 +432,10 @@ def build_shadow_execution_replay_rollup(
                 execution_quality_delta=execution_quality_delta,
                 paper_evidence_label=paper_evidence_label,
                 paper_evidence_blockers=paper_evidence_blockers,
+                observed_markout_count_by_horizon=observed_markout_count_by_horizon,
+                mean_net_markout_after_entry_cost_bps_by_horizon=mean_net_markout_by_horizon,
+                best_net_markout_horizon=best_net_markout_horizon,
+                best_net_markout_after_entry_cost_bps=best_net_markout,
             ).to_dict()
         )
 
@@ -393,6 +465,7 @@ def build_shadow_execution_replay_rollup(
         evidence_complete=evidence_complete,
         paper_evidence_gate_counts=dict(sorted((str(label), count) for label, count in paper_gate_counter.items())),
         paper_candidate_watch_family_count=paper_candidate_watch_family_count,
+        cost_adjusted_markout_family_count=cost_adjusted_markout_family_count,
     )
 
 

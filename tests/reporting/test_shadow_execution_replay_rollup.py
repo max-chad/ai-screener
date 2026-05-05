@@ -269,6 +269,53 @@ def test_rollup_paper_evidence_gate_blocks_all_families_when_rows_were_skipped(t
     assert rollup.to_dict()["paper_evidence_gate_counts"] == {"blocked_or_insufficient": 1}
 
 
+def test_rollup_summarizes_cost_adjusted_markout_proxy_by_family(tmp_path: Path) -> None:
+    rows = []
+    for cycle_id, net_5m, net_2h in ((90, 7.0, -1.0), (91, 11.0, 3.0)):
+        payload = _artifact(
+            cycle_id,
+            [_replay_row(cycle_id=cycle_id, family="fam-markout", fill_ratio=1.0, fee_bps=2.0)],
+        )
+        payload["rows"][0]["observed_markout_bps_by_horizon"] = {"5m": net_5m + 2.0, "2h": net_2h + 2.0}
+        payload["rows"][0]["net_markout_after_entry_cost_bps_by_horizon"] = {"5m": net_5m, "2h": net_2h}
+        payload["rows"][0]["markout_status_by_horizon"] = {"5m": "observed", "2h": "observed"}
+        payload["rows"][0]["observed_markout_horizon_count"] = 2
+        rows.append(payload)
+        _write(tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json", payload)
+
+    rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
+    [family] = rollup.to_dict()["family_rollups"]
+
+    assert family["observed_markout_count_by_horizon"] == {"2h": 2, "5m": 2}
+    assert family["mean_net_markout_after_entry_cost_bps_by_horizon"] == {"2h": 1.0, "5m": 9.0}
+    assert family["best_net_markout_after_entry_cost_bps"] == 9.0
+    assert family["best_net_markout_horizon"] == "5m"
+    assert rollup.to_dict()["cost_adjusted_markout_family_count"] == 1
+    assert rollup.to_dict()["cost_adjusted_markout_advisory_only"] is True
+    assert rollup.to_dict()["cost_adjusted_markout_not_for_runtime_policy"] is True
+
+
+def test_rollup_ignores_unobserved_cost_adjusted_markout_proxy(tmp_path: Path) -> None:
+    payload = _artifact(
+        92,
+        [_replay_row(cycle_id=92, family="fam-stale", fill_ratio=1.0, fee_bps=2.0)],
+    )
+    payload["rows"][0]["observed_markout_bps_by_horizon"] = {"5m": 102.0, "2h": 52.0}
+    payload["rows"][0]["net_markout_after_entry_cost_bps_by_horizon"] = {"5m": 100.0, "2h": 50.0}
+    payload["rows"][0]["markout_status_by_horizon"] = {"5m": "pending", "2h": "stale"}
+    payload["rows"][0]["observed_markout_horizon_count"] = 2
+    _write(tmp_path / "shadow-execution-replay-cycle-92.json", payload)
+
+    rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
+    [family] = rollup.to_dict()["family_rollups"]
+
+    assert family["observed_markout_count_by_horizon"] == {}
+    assert family["mean_net_markout_after_entry_cost_bps_by_horizon"] == {}
+    assert family["best_net_markout_after_entry_cost_bps"] is None
+    assert family["best_net_markout_horizon"] == ""
+    assert rollup.to_dict()["cost_adjusted_markout_family_count"] == 0
+
+
 def test_rollup_cli_is_deterministic_and_read_only(tmp_path: Path) -> None:
     _write(
         tmp_path / "shadow-execution-replay-cycle-50.json",

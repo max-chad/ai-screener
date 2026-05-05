@@ -74,9 +74,10 @@ def _execution_replay_row(
     family: str,
     fill_ratio: float,
     requested_notional: float = 12.0,
+    net_markout_by_horizon: dict[str, float] | None = None,
 ) -> dict[str, object]:
     executable_notional = requested_notional * fill_ratio
-    return {
+    row = {
         "execution_replay_version": 1,
         "advisory_only": True,
         "not_for_runtime_policy": True,
@@ -106,6 +107,14 @@ def _execution_replay_row(
         "fill_qualified": True,
         "markout_eligible": True,
     }
+    if net_markout_by_horizon is not None:
+        row["net_markout_after_entry_cost_bps_by_horizon"] = net_markout_by_horizon
+        row["observed_markout_bps_by_horizon"] = {
+            horizon: value + 6.0 for horizon, value in net_markout_by_horizon.items()
+        }
+        row["markout_status_by_horizon"] = {horizon: "observed" for horizon in net_markout_by_horizon}
+        row["observed_markout_horizon_count"] = len(net_markout_by_horizon)
+    return row
 
 
 def _execution_replay_artifact(cycle_id: int, rows: list[dict[str, object]]) -> dict[str, object]:
@@ -760,7 +769,19 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
         encoding="utf-8",
     )
     (tmp_path / "shadow-execution-replay-cycle-50.json").write_text(
-        json.dumps(_execution_replay_artifact(50, [_execution_replay_row(cycle_id=50, family="family:cli", fill_ratio=1.0)])),
+        json.dumps(
+            _execution_replay_artifact(
+                50,
+                [
+                    _execution_replay_row(
+                        cycle_id=50,
+                        family="family:cli",
+                        fill_ratio=1.0,
+                        net_markout_by_horizon={"5m": 8.0, "2h": -2.0},
+                    )
+                ],
+            )
+        ),
         encoding="utf-8",
     )
     (tmp_path / "cycle-51.json").write_text(
@@ -768,7 +789,19 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
         encoding="utf-8",
     )
     (tmp_path / "shadow-execution-replay-cycle-51.json").write_text(
-        json.dumps(_execution_replay_artifact(51, [_execution_replay_row(cycle_id=51, family="family:cli", fill_ratio=1.0)])),
+        json.dumps(
+            _execution_replay_artifact(
+                51,
+                [
+                    _execution_replay_row(
+                        cycle_id=51,
+                        family="family:cli",
+                        fill_ratio=1.0,
+                        net_markout_by_horizon={"5m": 12.0, "2h": 2.0},
+                    )
+                ],
+            )
+        ),
         encoding="utf-8",
     )
 
@@ -786,6 +819,9 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_family_label_counts"] == {"stable_positive": 1}
     assert payload["execution_replay_oos_paper_evidence_gate_counts"] == {"blocked_or_insufficient": 1}
     assert payload["execution_replay_oos_paper_candidate_watch_family_count"] == 0
+    assert payload["execution_replay_oos_cost_adjusted_markout_family_count"] == 1
+    assert payload["execution_replay_oos_cost_adjusted_markout_advisory_only"] is True
+    assert payload["execution_replay_oos_cost_adjusted_markout_not_for_runtime_policy"] is True
     assert len(payload["execution_replay_oos_top_family_rollups"]) == 1
     assert payload["execution_replay_oos_top_family_rollups"][0]["family"] == "family:cli"
     assert payload["execution_replay_oos_top_family_rollups"][0]["execution_quality_label"] == "stable_positive"
@@ -794,6 +830,15 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
         "min_cycle_count",
         "min_holdout_row_count",
     ]
+    assert payload["execution_replay_oos_top_family_rollups"][0]["observed_markout_count_by_horizon"] == {
+        "2h": 2,
+        "5m": 2,
+    }
+    assert payload["execution_replay_oos_top_family_rollups"][0][
+        "mean_net_markout_after_entry_cost_bps_by_horizon"
+    ] == {"2h": 0.0, "5m": 10.0}
+    assert payload["execution_replay_oos_top_family_rollups"][0]["best_net_markout_horizon"] == "5m"
+    assert payload["execution_replay_oos_top_family_rollups"][0]["best_net_markout_after_entry_cost_bps"] == 10.0
 
 
 def test_monetization_report_marks_target_runtime_gate_missing_for_legacy_artifacts() -> None:
