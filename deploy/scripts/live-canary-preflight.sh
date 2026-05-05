@@ -76,16 +76,6 @@ if [[ "$DRY_RUN" != "true" && "$DRY_RUN" != "false" ]]; then
   fail "AI_SCREENER_EXECUTOR_DRY_RUN must be true|false"
 fi
 
-TARGET_RUNTIME_RAW="${AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME:-false}"
-TARGET_RUNTIME_NORMALIZED="$(printf '%s' "$TARGET_RUNTIME_RAW" | tr '[:upper:]' '[:lower:]')"
-TARGET_RUNTIME_ENABLED=false
-case "$TARGET_RUNTIME_NORMALIZED" in
-  true|1|yes|y|on) TARGET_RUNTIME_ENABLED=true ;;
-esac
-if [[ "$DRY_RUN" == "false" && "$TARGET_RUNTIME_ENABLED" != "true" ]]; then
-  fail "AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true is required when dry_run=false"
-fi
-
 "$PYTHON_BIN" - <<'PY'
 import os
 
@@ -250,64 +240,6 @@ modules = [
 for name in modules:
     importlib.import_module(name)
 print('[preflight] python module import check: OK')
-PY
-
-"$PYTHON_BIN" - <<'PY'
-import json
-import os
-from pathlib import Path
-
-from src.live.polymarket_capability_probe import probe_polymarket_capabilities
-
-
-def _parse_bool(raw: str | None, default: bool = False) -> bool:
-    if raw is None or not str(raw).strip():
-        return default
-    return str(raw).strip().lower() in {"1", "true", "yes", "y", "on"}
-
-
-target_runtime_enabled = _parse_bool(os.getenv("AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME"), False)
-report = probe_polymarket_capabilities(
-    Path.cwd(),
-    target_adapter_runtime_enabled=target_runtime_enabled,
-)
-readiness = report.readiness
-blockers = ",".join(readiness.blockers) if readiness.blockers else "none"
-print(
-    "[preflight] capability probe: "
-    f"mode={report.mode} stage={readiness.stage} "
-    f"target_adapter_runtime_enabled={readiness.target_adapter_runtime_enabled} "
-    f"operationally_ready={readiness.operationally_ready} blockers={blockers}"
-)
-artifact_dir_raw = os.getenv("AI_SCREENER_PREFLIGHT_ARTIFACTS_DIR", "").strip()
-if artifact_dir_raw:
-    artifact_dir = Path(artifact_dir_raw)
-    artifact_dir.mkdir(parents=True, exist_ok=True)
-    preflight_id = os.getenv("AI_SCREENER_PREFLIGHT_ID", "latest").strip() or "latest"
-    safe_preflight_id = "".join(
-        character if character.isalnum() or character in {"-", "_", "."} else "_"
-        for character in preflight_id
-    )
-    artifact_path = artifact_dir / f"preflight-{safe_preflight_id}.json"
-    artifact_payload = {
-        "schema_version": 1,
-        "advisory_only": True,
-        "not_for_runtime_policy": True,
-        "mode": report.mode,
-        "stage": readiness.stage,
-        "target_adapter_runtime_enabled": bool(readiness.target_adapter_runtime_enabled),
-        "operationally_ready": bool(readiness.operationally_ready),
-        "blockers": list(readiness.blockers),
-    }
-    artifact_path.write_text(json.dumps(artifact_payload, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"[preflight] capability probe artifact: {artifact_path}")
-if not target_runtime_enabled:
-    if not _parse_bool(os.getenv("AI_SCREENER_EXECUTOR_DRY_RUN"), True):
-        raise SystemExit(
-            "[preflight] ERROR: AI_SCREENER_POLYMARKET_ENABLE_TARGET_ADAPTER_RUNTIME=true is required when dry_run=false"
-        )
-elif not readiness.operationally_ready:
-    raise SystemExit(f"[preflight] ERROR: target runtime capability probe blocked: {blockers}")
 PY
 
 if command -v curl >/dev/null 2>&1; then

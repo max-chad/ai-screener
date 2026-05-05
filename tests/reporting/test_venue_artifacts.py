@@ -109,6 +109,38 @@ def test_venue_artifact_reports_blocked_and_degraded_rows_as_evidence_quality() 
     assert artifact["rows"][0]["quote_block_reason"] == "schema_miss:l2Book.levels"
 
 
+def test_venue_artifact_counts_crossed_polymarket_book_as_blocked_evidence() -> None:
+    polymarket_bundle = {
+        "market": {
+            "id": "pm-crossed",
+            "condition_id": "cond-crossed",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["pm-crossed"],
+            "token_outcome_map": {"pm-crossed": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {
+            "pm-crossed": {
+                "book": {
+                    "bids": [{"price": "0.60", "size": "10"}],
+                    "asks": [{"price": "0.55", "size": "10"}],
+                }
+            }
+        },
+    }
+
+    artifact = build_venue_evidence_artifact(
+        polymarket_bundles=[polymarket_bundle],
+        hyperliquid_report=None,
+    )
+
+    assert artifact["executable_evidence_counts"] == {}
+    assert artifact["blocked_counts"] == {"crossed_book": 1}
+    assert artifact["rows"][0]["quote_evidence_status"] == "blocked"
+    assert artifact["rows"][0]["quote_block_reason"] == "crossed_book"
+    assert artifact["rows"][0]["mid_executable"] is None
+    assert artifact["rows"][0]["spread_bps"] is None
+
+
 def test_venue_artifact_counts_invalid_polymarket_book_size_as_blocked_evidence() -> None:
     polymarket_bundle = {
         "market": {

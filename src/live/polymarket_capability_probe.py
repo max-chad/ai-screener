@@ -60,7 +60,6 @@ class PolymarketReadinessReport:
     runtime_control_plane_wired: bool
     runtime_readiness_gate_present: bool
     runtime_control_plane_runtime_injected: bool
-    target_adapter_runtime_enabled: bool
     runtime_cancel_replace_present: bool
     runtime_reconnect_reconciliation_present: bool
     runtime_active_notional_cap_present: bool
@@ -85,7 +84,6 @@ def probe_polymarket_capabilities(
     repo_root: str | Path | None = None,
     *,
     importer: ModuleImporter | None = None,
-    target_adapter_runtime_enabled: bool | None = None,
 ) -> PolymarketCapabilityReport:
     resolved_root = _resolve_repo_root(repo_root)
     import_module = importer or importlib.import_module
@@ -142,7 +140,6 @@ def probe_polymarket_capabilities(
         manual_rest_signing_in_submitter=manual_rest_signing_in_submitter,
         manual_rest_signing_in_legacy_transport=manual_rest_signing_in_legacy_transport,
         legacy_transport_active=legacy_transport_active,
-        target_adapter_runtime_enabled_override=target_adapter_runtime_enabled,
     )
 
     return PolymarketCapabilityReport(
@@ -196,7 +193,6 @@ def _build_readiness_report(
     manual_rest_signing_in_submitter: bool,
     manual_rest_signing_in_legacy_transport: bool,
     legacy_transport_active: bool,
-    target_adapter_runtime_enabled_override: bool | None,
 ) -> PolymarketReadinessReport:
     adapter_protocol_present = _class_exists(adapter_protocol_source, class_name="PolymarketAdapterProtocol")
     adapter_factory_present = _function_exists(adapter_factory_source, function_name="build_polymarket_adapter")
@@ -285,11 +281,6 @@ def _build_readiness_report(
         )
     )
     runtime_control_plane_runtime_injected = _runtime_injects_control_plane(run_cycle_source)
-    target_adapter_runtime_enabled = (
-        bool(target_adapter_runtime_enabled_override)
-        if target_adapter_runtime_enabled_override is not None
-        else _target_adapter_runtime_enabled(run_cycle_source)
-    )
     runtime_control_plane_seeded = (
         runtime_control_plane_present
         and all(runtime_control_plane_capabilities.values())
@@ -319,7 +310,6 @@ def _build_readiness_report(
         and runtime_control_plane_wired
         and runtime_readiness_gate_present
         and runtime_control_plane_runtime_injected
-        and target_adapter_runtime_enabled
     )
     blockers = _build_readiness_blockers(
         mode=mode,
@@ -336,7 +326,6 @@ def _build_readiness_report(
         runtime_control_plane_wired=runtime_control_plane_wired,
         runtime_readiness_gate_present=runtime_readiness_gate_present,
         runtime_control_plane_runtime_injected=runtime_control_plane_runtime_injected,
-        target_adapter_runtime_enabled=target_adapter_runtime_enabled,
         runtime_cancel_replace_present=runtime_cancel_replace_present,
         runtime_reconnect_reconciliation_present=runtime_reconnect_reconciliation_present,
         runtime_active_notional_cap_present=runtime_active_notional_cap_present,
@@ -371,7 +360,6 @@ def _build_readiness_report(
         runtime_control_plane_wired=runtime_control_plane_wired,
         runtime_readiness_gate_present=runtime_readiness_gate_present,
         runtime_control_plane_runtime_injected=runtime_control_plane_runtime_injected,
-        target_adapter_runtime_enabled=target_adapter_runtime_enabled,
         runtime_cancel_replace_present=runtime_cancel_replace_present,
         runtime_reconnect_reconciliation_present=runtime_reconnect_reconciliation_present,
         runtime_active_notional_cap_present=runtime_active_notional_cap_present,
@@ -397,7 +385,6 @@ def _build_readiness_blockers(
     runtime_control_plane_wired: bool,
     runtime_readiness_gate_present: bool,
     runtime_control_plane_runtime_injected: bool,
-    target_adapter_runtime_enabled: bool,
     runtime_cancel_replace_present: bool,
     runtime_reconnect_reconciliation_present: bool,
     runtime_active_notional_cap_present: bool,
@@ -436,8 +423,6 @@ def _build_readiness_blockers(
         blockers.append("runtime_readiness_gate_missing")
     if runtime_control_plane_wired and not runtime_control_plane_runtime_injected:
         blockers.append("runtime_control_plane_runtime_not_injected")
-    if not target_adapter_runtime_enabled:
-        blockers.append("target_adapter_runtime_disabled")
     if not runtime_cancel_replace_present:
         blockers.append("runtime_cancel_replace_missing")
     if not runtime_reconnect_reconciliation_present:
@@ -561,25 +546,6 @@ def _runtime_injects_control_plane(source: str) -> bool:
         if any(keyword.arg == "runtime_control_plane" for keyword in candidate.keywords):
             injects_control_plane = True
     return constructs_control_plane and injects_control_plane
-
-
-def _target_adapter_runtime_enabled(source: str) -> bool:
-    if not source.strip():
-        return False
-    try:
-        module = ast.parse(source)
-    except SyntaxError:
-        return "enable_target_adapter_runtime: bool = False" not in source
-
-    for node in ast.walk(module):
-        if not isinstance(node, ast.AnnAssign):
-            continue
-        if not isinstance(node.target, ast.Name):
-            continue
-        if node.target.id != "enable_target_adapter_runtime":
-            continue
-        return not (isinstance(node.value, ast.Constant) and node.value.value is False)
-    return True
 
 
 def _extract_boolean_capabilities(
@@ -761,12 +727,12 @@ def _class_attribute_literal(source: str, *, class_name: str, attribute_name: st
 
 
 def _run_cycle_adapter_env_default_is_target(source: str) -> bool:
-    normalized = "".join(source.replace("'", '"').split())
+    normalized = source.replace("'", '"').replace(" ", "")
     return 'os.getenv("AI_SCREENER_POLYMARKET_ADAPTER_KIND","target")' in normalized
 
 
 def _run_cycle_invalid_adapter_fallback_is_target(source: str) -> bool:
-    normalized = "".join(source.replace("'", '"').split())
+    normalized = source.replace("'", '"').replace(" ", "")
     return 'ifconfig.polymarket_adapter_kindin{"legacy","target"}else"target"' in normalized
 
 

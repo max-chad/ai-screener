@@ -115,6 +115,22 @@ class NormalizedOrderBook:
                 signal_block_reason="one_sided_or_empty_book",
             )
 
+        if best_ask < best_bid:
+            return cls(
+                venue=venue,
+                asset_id=asset_id,
+                bids=bid_levels,
+                asks=ask_levels,
+                best_bid=best_bid,
+                best_ask=best_ask,
+                mid_executable=None,
+                spread_bps=None,
+                depth_notional_1pct=0.0,
+                snapshot_ts_ms=snapshot_ts_ms,
+                is_two_sided=False,
+                signal_block_reason="crossed_book",
+            )
+
         mid = (best_bid + best_ask) / 2.0
         spread_bps = ((best_ask - best_bid) / mid) * 10_000 if mid > 0 else None
         depth_notional_1pct = _depth_notional_within_one_pct(bid_levels, ask_levels, mid)

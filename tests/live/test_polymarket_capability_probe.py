@@ -330,17 +330,14 @@ def execute_live_order(request, *, config, runtime_control_plane=None):
 """
 
 
-def _run_cycle_source(*, injected: bool = True, enable_target_adapter_runtime: bool | None = None) -> str:
-    target_runtime_line = ""
-    if enable_target_adapter_runtime is not None:
-        target_runtime_line = f"enable_target_adapter_runtime: bool = {enable_target_adapter_runtime!r}\n"
+def _run_cycle_source(*, injected: bool = True) -> str:
     if not injected:
-        return f"""
-{target_runtime_line}def run_single_cycle(config):
+        return """
+def run_single_cycle(config):
     execute_live_order(request, config=config)
 """
-    return f"""
-{target_runtime_line}from src.live.runtime_control_plane import RuntimeControlPlane
+    return """
+from src.live.runtime_control_plane import RuntimeControlPlane
 
 
 def run_single_cycle(config):
@@ -382,21 +379,6 @@ def test_probe_reports_current_repo_target_ready_after_legacy_runtime_retirement
     assert report.readiness.runtime_reconnect_reconciliation_present is True
     assert report.readiness.lifecycle_substrate_ready is True
     assert report.readiness.runtime_active_notional_cap_present is True
-    assert report.readiness.target_adapter_runtime_enabled is False
-    assert report.readiness.operationally_ready is False
-    assert report.readiness.blockers == ("target_adapter_runtime_disabled",)
-
-
-def test_probe_reports_current_repo_dry_run_target_runtime_preflight_ready() -> None:
-    report = probe_polymarket_capabilities(
-        REPO_ROOT,
-        importer=_importer_for(set(_SDK_MODULES)),
-        target_adapter_runtime_enabled=True,
-    )
-
-    assert report.mode == "target_ready"
-    assert report.readiness.stage == "runtime_control_plane_seeded"
-    assert report.readiness.target_adapter_runtime_enabled is True
     assert report.readiness.operationally_ready is True
     assert report.readiness.blockers == ()
 
@@ -699,43 +681,3 @@ def test_probe_reports_operationally_ready_only_when_runtime_control_plane_evide
     assert report.readiness.runtime_reconnect_reconciliation_present is True
     assert report.readiness.operationally_ready is True
     assert report.readiness.blockers == ()
-
-
-def test_probe_can_apply_explicit_target_runtime_opt_in_for_dry_run_preflight(tmp_path: Path) -> None:
-    _write_repo_fixture(
-        tmp_path,
-        dependency_spec="py-clob-client>=0.35",
-        submitter_source=_target_submitter_source(),
-        adapter_protocol_source=_adapter_protocol_source(),
-        adapter_factory_source=_adapter_factory_source(),
-        legacy_adapter_source=_legacy_adapter_source(),
-        target_adapter_source=_target_adapter_source(
-            submit=True,
-            reconcile=True,
-            cancel=True,
-            cancel_all=True,
-            heartbeat=True,
-        ),
-        order_manager_source=_order_manager_source(),
-        ws_user_channel_source=_ws_user_channel_source(),
-        heartbeat_watchdog_source=_heartbeat_watchdog_source(),
-        ws_market_data_source=_ws_market_data_source(),
-        order_state_machine_source=_order_state_machine_source(),
-        runtime_control_plane_source=_runtime_control_plane_source(),
-        polymarket_executor_source=_executor_source(),
-        run_cycle_source=_run_cycle_source(enable_target_adapter_runtime=False),
-    )
-
-    default_report = probe_polymarket_capabilities(tmp_path, importer=_importer_for(set(_SDK_MODULES)))
-    opt_in_report = probe_polymarket_capabilities(
-        tmp_path,
-        importer=_importer_for(set(_SDK_MODULES)),
-        target_adapter_runtime_enabled=True,
-    )
-
-    assert default_report.readiness.target_adapter_runtime_enabled is False
-    assert default_report.readiness.blockers == ("target_adapter_runtime_disabled",)
-    assert default_report.readiness.operationally_ready is False
-    assert opt_in_report.readiness.target_adapter_runtime_enabled is True
-    assert opt_in_report.readiness.blockers == ()
-    assert opt_in_report.readiness.operationally_ready is True

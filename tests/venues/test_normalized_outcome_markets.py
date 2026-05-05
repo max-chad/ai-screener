@@ -129,6 +129,53 @@ def test_polymarket_adapter_blocks_missing_or_one_sided_evidence_without_fake_qu
     assert row.rules_text == ""
 
 
+def test_normalized_order_book_blocks_crossed_book_without_executable_mid() -> None:
+    book = NormalizedOrderBook.from_levels(
+        venue="polymarket",
+        asset_id="tok-crossed",
+        bids=[{"price": "0.60", "size": "10"}],
+        asks=[{"price": "0.55", "size": "10"}],
+        snapshot_ts_ms=123,
+    )
+
+    assert book.is_two_sided is False
+    assert book.signal_block_reason == "crossed_book"
+    assert book.mid_executable is None
+    assert book.spread_bps is None
+    assert book.depth_notional_1pct == 0.0
+
+
+def test_polymarket_adapter_blocks_crossed_book_without_executable_evidence() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-crossed",
+            "condition_id": "cond-crossed",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-crossed"],
+            "token_outcome_map": {"tok-crossed": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {
+            "tok-crossed": {
+                "book": {
+                    "bids": [{"price": "0.60", "size": "10"}],
+                    "asks": [{"price": "0.55", "size": "10"}],
+                }
+            }
+        },
+    }
+
+    rows = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.executable_evidence is False
+    assert row.book is not None
+    assert row.book.is_two_sided is False
+    assert row.book.mid_executable is None
+    assert row.quote_evidence_status == "blocked"
+    assert row.quote_block_reason == "crossed_book"
+
+
 def test_polymarket_adapter_blocks_invalid_book_size_without_partial_executable_evidence() -> None:
     bundle = {
         "market": {
