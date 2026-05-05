@@ -707,6 +707,40 @@ def test_build_hypotheses_propagates_directional_metadata_from_scan_rows() -> No
     assert built[0].metadata["late_resolution_source_exposure"] == "true"
 
 
+def test_build_hypotheses_does_not_promote_invalid_clob_book_level_prices() -> None:
+    invalid_bid_levels = [
+        {"price": True, "size": "5"},
+        {"price": False, "size": "5"},
+        {"price": "not-a-price", "size": "5"},
+        {"price": "nan", "size": "5"},
+        {"price": "inf", "size": "5"},
+        {"price": "0", "size": "5"},
+        {"price": "-0.01", "size": "5"},
+        {"price": "1.20", "size": "5"},
+        [True, "5"],
+        ["1.20", "5"],
+    ]
+    rows = [
+        {
+            "id": f"h-invalid-book-{idx}",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": f"m-invalid-book-{idx}",
+            "token_id": f"tok-invalid-book-{idx}",
+            "bid_book_levels": [level],
+            "ask_book_levels": [{"price": "0.64", "size": "7"}],
+            "rule": [],
+        }
+        for idx, level in enumerate(invalid_bid_levels)
+    ]
+
+    built = _build_hypotheses(rows)
+
+    assert len(built) == len(invalid_bid_levels)
+    for hypothesis in built:
+        assert hypothesis.metadata["best_bid"] == "0.0"
+        assert hypothesis.metadata["best_ask"] == "0.64"
+
+
 def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnostics() -> None:
     hypothesis = Hypothesis(
         hypothesis_id="h-ev",

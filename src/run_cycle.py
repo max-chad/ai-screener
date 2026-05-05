@@ -502,11 +502,20 @@ def _compact_json_text(raw: Any) -> str:
 
 
 def _book_level_price(raw: Any) -> float:
+    raw_price = None
     if isinstance(raw, dict):
-        return _safe_float(raw.get("price", raw.get("px", 0.0)), 0.0)
-    if isinstance(raw, (list, tuple)) and raw:
-        return _safe_float(raw[0], 0.0)
-    return 0.0
+        raw_price = raw.get("price", raw.get("px"))
+    elif isinstance(raw, (list, tuple)) and raw:
+        raw_price = raw[0]
+    if isinstance(raw_price, bool):
+        return 0.0
+    try:
+        price = float(raw_price)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(price) or price <= 0.0 or price > 1.0:
+        return 0.0
+    return price
 
 
 def _first_book_price(raw: Any) -> float:
