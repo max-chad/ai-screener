@@ -2250,6 +2250,9 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_cost_adjusted_markout_family_count": 0,
         "execution_replay_oos_cost_adjusted_markout_advisory_only": True,
         "execution_replay_oos_cost_adjusted_markout_not_for_runtime_policy": True,
+        "execution_replay_oos_resolved_outcome_family_count": 0,
+        "execution_replay_oos_resolved_outcome_advisory_only": True,
+        "execution_replay_oos_resolved_outcome_not_for_runtime_policy": True,
         "execution_replay_oos_advisory_only": True,
         "execution_replay_oos_not_for_runtime_policy": True,
     }
@@ -2303,6 +2306,14 @@ def _build_execution_replay_oos_summary(
                         "cost_adjusted_markout_not_for_runtime_policy"
                     )
                     is True,
+                    "resolved_outcome_sample_count": _safe_int(raw_row.get("resolved_outcome_sample_count")),
+                    "resolved_outcome_win_count": _safe_int(raw_row.get("resolved_outcome_win_count")),
+                    "resolved_outcome_loss_count": _safe_int(raw_row.get("resolved_outcome_loss_count")),
+                    "total_net_resolution_pnl": raw_row.get("total_net_resolution_pnl"),
+                    "mean_net_resolution_pnl": raw_row.get("mean_net_resolution_pnl"),
+                    "outcome_sources": list(_string_list(raw_row.get("outcome_sources"))),
+                    "resolved_outcome_advisory_only": raw_row.get("resolved_outcome_advisory_only") is True,
+                    "resolved_outcome_not_for_runtime_policy": raw_row.get("resolved_outcome_not_for_runtime_policy") is True,
                 }
             )
 
@@ -2354,6 +2365,15 @@ def _build_execution_replay_oos_summary(
         is True,
         "execution_replay_oos_cost_adjusted_markout_not_for_runtime_policy": payload.get(
             "cost_adjusted_markout_not_for_runtime_policy"
+        )
+        is True,
+        "execution_replay_oos_resolved_outcome_family_count": _safe_int(
+            payload.get("resolved_outcome_family_count")
+        ),
+        "execution_replay_oos_resolved_outcome_advisory_only": payload.get("resolved_outcome_advisory_only")
+        is True,
+        "execution_replay_oos_resolved_outcome_not_for_runtime_policy": payload.get(
+            "resolved_outcome_not_for_runtime_policy"
         )
         is True,
         "execution_replay_oos_advisory_only": True,

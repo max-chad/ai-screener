@@ -100,6 +100,13 @@ class ShadowExecutionReplayRow:
     net_markout_after_entry_cost_bps_by_horizon: Mapping[str, float] = field(default_factory=dict)
     markout_status_by_horizon: Mapping[str, str] = field(default_factory=dict)
     observed_markout_horizon_count: int = 0
+    resolution_status: str = ""
+    resolution_price: float | None = None
+    resolved_win_loss: str = ""
+    gross_resolution_pnl: float | None = None
+    net_resolution_pnl: float | None = None
+    outcome_source: str = ""
+    outcome_checked_ts: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +242,53 @@ def _net_markouts_after_entry_cost(
     return {horizon: round(markout - cost, 6) for horizon, markout in markouts.items()}
 
 
+def _resolved_outcome_fields(row: ShadowTradeObservation) -> dict[str, object]:
+    status = _text(row.resolution_status).lower()
+    outcome_source = _text(row.outcome_source)
+    outcome_checked_ts = max(0.0, _finite_float(row.outcome_checked_ts))
+    if status != "resolved" or _text(row.observation_status).lower() != "observed":
+        return {
+            "resolution_status": status,
+            "resolution_price": None,
+            "resolved_win_loss": "",
+            "gross_resolution_pnl": None,
+            "net_resolution_pnl": None,
+            "outcome_source": outcome_source,
+            "outcome_checked_ts": outcome_checked_ts,
+        }
+    net_pnl = _optional_finite_float(row.net_resolution_pnl)
+    gross_pnl = _optional_finite_float(row.gross_resolution_pnl)
+    resolution_price = _optional_finite_float(row.resolution_price)
+    if net_pnl is None:
+        return {
+            "resolution_status": status,
+            "resolution_price": None,
+            "resolved_win_loss": "",
+            "gross_resolution_pnl": None,
+            "net_resolution_pnl": None,
+            "outcome_source": outcome_source,
+            "outcome_checked_ts": outcome_checked_ts,
+        }
+    return {
+        "resolution_status": status,
+        "resolution_price": resolution_price,
+        "resolved_win_loss": _text(row.resolved_win_loss).lower(),
+        "gross_resolution_pnl": gross_pnl,
+        "net_resolution_pnl": net_pnl,
+        "outcome_source": outcome_source,
+        "outcome_checked_ts": outcome_checked_ts,
+    }
+
+
+def _optional_text_mapping_value(fields: Mapping[str, object], key: str) -> str:
+    return _text(fields.get(key))
+
+
+def _optional_float_mapping_value(fields: Mapping[str, object], key: str) -> float | None:
+    value = fields.get(key)
+    return value if isinstance(value, float) else None
+
+
 def _row_from_fill(
     *,
     fill: OrderbookFillResult,
@@ -254,6 +308,7 @@ def _row_from_fill(
     observed_markout_bps_by_horizon: Mapping[str, float] | None = None,
     markout_status_by_horizon: Mapping[str, str] | None = None,
     entry_cost_bps: float | None = None,
+    resolved_outcome_fields: Mapping[str, object] | None = None,
 ) -> ShadowExecutionReplayRow:
     fill_qualified = _fill_qualified(fill, min_fill_ratio=fill_qualified_min_ratio)
     markout_eligible = _markout_eligible(
@@ -263,6 +318,7 @@ def _row_from_fill(
         max_quote_age_seconds=max_quote_age_seconds,
     )
     observed_markouts = dict(observed_markout_bps_by_horizon or {})
+    outcome_fields = dict(resolved_outcome_fields or {})
     cost_bps = fill.spread_slippage_bps + fill.fee_bps if entry_cost_bps is None else entry_cost_bps
     net_markouts = _net_markouts_after_entry_cost(observed_markouts, entry_cost_bps=cost_bps)
     return ShadowExecutionReplayRow(
@@ -298,6 +354,13 @@ def _row_from_fill(
         net_markout_after_entry_cost_bps_by_horizon=net_markouts,
         markout_status_by_horizon=dict(markout_status_by_horizon or {}),
         observed_markout_horizon_count=len(observed_markouts),
+        resolution_status=_optional_text_mapping_value(outcome_fields, "resolution_status"),
+        resolution_price=_optional_float_mapping_value(outcome_fields, "resolution_price"),
+        resolved_win_loss=_optional_text_mapping_value(outcome_fields, "resolved_win_loss"),
+        gross_resolution_pnl=_optional_float_mapping_value(outcome_fields, "gross_resolution_pnl"),
+        net_resolution_pnl=_optional_float_mapping_value(outcome_fields, "net_resolution_pnl"),
+        outcome_source=_optional_text_mapping_value(outcome_fields, "outcome_source"),
+        outcome_checked_ts=_finite_float(outcome_fields.get("outcome_checked_ts")),
     )
 
 
@@ -379,6 +442,7 @@ def replay_shadow_trade_observation(
         observed_markout_bps_by_horizon=_observed_markouts_by_horizon(row),
         markout_status_by_horizon=_markout_statuses_by_horizon(row),
         entry_cost_bps=_finite_float(row.spread_slippage_bps) + _finite_float(row.fees_bps),
+        resolved_outcome_fields=_resolved_outcome_fields(row),
     )
 
 
@@ -482,6 +546,15 @@ def shadow_execution_replay_row_to_dict(row: ShadowExecutionReplayRow) -> dict[s
         "observed_markout_horizon_count": row.observed_markout_horizon_count,
         "cost_adjusted_markout_advisory_only": True,
         "cost_adjusted_markout_not_for_runtime_policy": True,
+        "resolution_status": row.resolution_status,
+        "resolution_price": row.resolution_price,
+        "resolved_win_loss": row.resolved_win_loss,
+        "gross_resolution_pnl": row.gross_resolution_pnl,
+        "net_resolution_pnl": row.net_resolution_pnl,
+        "outcome_source": row.outcome_source,
+        "outcome_checked_ts": row.outcome_checked_ts,
+        "resolved_outcome_advisory_only": True,
+        "resolved_outcome_not_for_runtime_policy": True,
     }
 
 

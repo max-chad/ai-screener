@@ -75,6 +75,8 @@ def _execution_replay_row(
     fill_ratio: float,
     requested_notional: float = 12.0,
     net_markout_by_horizon: dict[str, float] | None = None,
+    net_resolution_pnl: float | None = None,
+    resolved_win_loss: str = "win",
 ) -> dict[str, object]:
     executable_notional = requested_notional * fill_ratio
     row = {
@@ -114,6 +116,14 @@ def _execution_replay_row(
         }
         row["markout_status_by_horizon"] = {horizon: "observed" for horizon in net_markout_by_horizon}
         row["observed_markout_horizon_count"] = len(net_markout_by_horizon)
+    if net_resolution_pnl is not None:
+        row["resolution_status"] = "resolved"
+        row["resolution_price"] = 1.0 if resolved_win_loss == "win" else 0.0
+        row["resolved_win_loss"] = resolved_win_loss
+        row["gross_resolution_pnl"] = net_resolution_pnl + 0.05
+        row["net_resolution_pnl"] = net_resolution_pnl
+        row["outcome_source"] = "fixture-outcome-feed"
+        row["outcome_checked_ts"] = 1000.0 + cycle_id
     return row
 
 
@@ -778,6 +788,8 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
                         family="family:cli",
                         fill_ratio=1.0,
                         net_markout_by_horizon={"5m": 8.0, "2h": -2.0},
+                        net_resolution_pnl=1.25,
+                        resolved_win_loss="win",
                     )
                 ],
             )
@@ -798,6 +810,8 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
                         family="family:cli",
                         fill_ratio=1.0,
                         net_markout_by_horizon={"5m": 12.0, "2h": 2.0},
+                        net_resolution_pnl=-0.25,
+                        resolved_win_loss="loss",
                     )
                 ],
             )
@@ -839,6 +853,15 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     ] == {"2h": 0.0, "5m": 10.0}
     assert payload["execution_replay_oos_top_family_rollups"][0]["best_net_markout_horizon"] == "5m"
     assert payload["execution_replay_oos_top_family_rollups"][0]["best_net_markout_after_entry_cost_bps"] == 10.0
+    assert payload["execution_replay_oos_resolved_outcome_family_count"] == 1
+    assert payload["execution_replay_oos_resolved_outcome_advisory_only"] is True
+    assert payload["execution_replay_oos_resolved_outcome_not_for_runtime_policy"] is True
+    assert payload["execution_replay_oos_top_family_rollups"][0]["resolved_outcome_sample_count"] == 2
+    assert payload["execution_replay_oos_top_family_rollups"][0]["resolved_outcome_win_count"] == 1
+    assert payload["execution_replay_oos_top_family_rollups"][0]["resolved_outcome_loss_count"] == 1
+    assert payload["execution_replay_oos_top_family_rollups"][0]["total_net_resolution_pnl"] == 1.0
+    assert payload["execution_replay_oos_top_family_rollups"][0]["mean_net_resolution_pnl"] == 0.5
+    assert payload["execution_replay_oos_top_family_rollups"][0]["outcome_sources"] == ["fixture-outcome-feed"]
 
 
 def test_monetization_report_marks_target_runtime_gate_missing_for_legacy_artifacts() -> None:

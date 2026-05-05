@@ -128,6 +128,43 @@ def _best_horizon_value(values: Mapping[str, float]) -> tuple[str, float | None]
     return horizon, value
 
 
+def _strict_optional_float(value: object) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _resolved_outcome_rows(rows: Sequence[Mapping[str, object]]) -> tuple[Mapping[str, object], ...]:
+    resolved: list[Mapping[str, object]] = []
+    for row in rows:
+        if str(row.get("source_observation_status", "")).strip().lower() != "observed":
+            continue
+        if str(row.get("resolution_status", "")).strip().lower() != "resolved":
+            continue
+        if _strict_optional_float(row.get("net_resolution_pnl")) is None:
+            continue
+        resolved.append(row)
+    return tuple(resolved)
+
+
+def _resolved_outcome_summary(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    resolved = _resolved_outcome_rows(rows)
+    pnls = [value for row in resolved for value in [_strict_optional_float(row.get("net_resolution_pnl"))] if value is not None]
+    win_loss = [str(row.get("resolved_win_loss", "")).strip().lower() for row in resolved]
+    outcome_sources = sorted({str(row.get("outcome_source", "")).strip() for row in resolved if str(row.get("outcome_source", "")).strip()})
+    return {
+        "resolved_outcome_sample_count": len(resolved),
+        "resolved_outcome_win_count": sum(1 for value in win_loss if value == "win"),
+        "resolved_outcome_loss_count": sum(1 for value in win_loss if value == "loss"),
+        "total_net_resolution_pnl": _round6(sum(pnls)) if pnls else None,
+        "mean_net_resolution_pnl": _mean(pnls) if pnls else None,
+        "outcome_sources": outcome_sources,
+    }
+
+
 def _percentile_ceil(values: Sequence[float], percent: float) -> float:
     if not values:
         return 0.0
@@ -234,6 +271,12 @@ class ShadowExecutionReplayFamilyRollup:
     mean_net_markout_after_entry_cost_bps_by_horizon: Mapping[str, float]
     best_net_markout_horizon: str
     best_net_markout_after_entry_cost_bps: float | None
+    resolved_outcome_sample_count: int
+    resolved_outcome_win_count: int
+    resolved_outcome_loss_count: int
+    total_net_resolution_pnl: float | None
+    mean_net_resolution_pnl: float | None
+    outcome_sources: tuple[str, ...]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -266,6 +309,14 @@ class ShadowExecutionReplayFamilyRollup:
             ),
             "best_net_markout_horizon": self.best_net_markout_horizon,
             "best_net_markout_after_entry_cost_bps": self.best_net_markout_after_entry_cost_bps,
+            "resolved_outcome_sample_count": self.resolved_outcome_sample_count,
+            "resolved_outcome_win_count": self.resolved_outcome_win_count,
+            "resolved_outcome_loss_count": self.resolved_outcome_loss_count,
+            "total_net_resolution_pnl": self.total_net_resolution_pnl,
+            "mean_net_resolution_pnl": self.mean_net_resolution_pnl,
+            "outcome_sources": list(self.outcome_sources),
+            "resolved_outcome_advisory_only": True,
+            "resolved_outcome_not_for_runtime_policy": True,
             "cost_adjusted_markout_advisory_only": True,
             "cost_adjusted_markout_not_for_runtime_policy": True,
             "paper_evidence_thresholds": dict(_PAPER_EVIDENCE_THRESHOLDS),
@@ -290,6 +341,7 @@ class ShadowExecutionReplayRollup:
     paper_evidence_gate_counts: Mapping[str, int]
     paper_candidate_watch_family_count: int
     cost_adjusted_markout_family_count: int
+    resolved_outcome_family_count: int
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -313,6 +365,9 @@ class ShadowExecutionReplayRollup:
             "cost_adjusted_markout_family_count": self.cost_adjusted_markout_family_count,
             "cost_adjusted_markout_advisory_only": True,
             "cost_adjusted_markout_not_for_runtime_policy": True,
+            "resolved_outcome_family_count": self.resolved_outcome_family_count,
+            "resolved_outcome_advisory_only": True,
+            "resolved_outcome_not_for_runtime_policy": True,
             "paper_evidence_gate_thresholds": dict(_PAPER_EVIDENCE_THRESHOLDS),
             "paper_evidence_gate_advisory_only": True,
             "paper_evidence_gate_not_for_runtime_policy": True,
@@ -353,6 +408,7 @@ def build_shadow_execution_replay_rollup(
     insufficient_family_count = 0
     paper_candidate_watch_family_count = 0
     cost_adjusted_markout_family_count = 0
+    resolved_outcome_family_count = 0
 
     for family, family_rows in sorted(family_row_map.items(), key=lambda item: item[0]):
         sorted_rows = tuple(
@@ -389,8 +445,11 @@ def build_shadow_execution_replay_rollup(
         execution_quality_delta = _round6(holdout_mean_fill_ratio - train_mean_fill_ratio)
         observed_markout_count_by_horizon, mean_net_markout_by_horizon = _mean_net_markout_mapping(sorted_rows)
         best_net_markout_horizon, best_net_markout = _best_horizon_value(mean_net_markout_by_horizon)
+        resolved_outcome_summary = _resolved_outcome_summary(sorted_rows)
         if mean_net_markout_by_horizon:
             cost_adjusted_markout_family_count += 1
+        if int(resolved_outcome_summary["resolved_outcome_sample_count"]) > 0:
+            resolved_outcome_family_count += 1
         paper_evidence_label, paper_evidence_blockers = _paper_evidence_gate(
             cycle_count=len(all_cycle_ids),
             holdout_row_count=len(holdout_rows),
@@ -436,6 +495,12 @@ def build_shadow_execution_replay_rollup(
                 mean_net_markout_after_entry_cost_bps_by_horizon=mean_net_markout_by_horizon,
                 best_net_markout_horizon=best_net_markout_horizon,
                 best_net_markout_after_entry_cost_bps=best_net_markout,
+                resolved_outcome_sample_count=int(resolved_outcome_summary["resolved_outcome_sample_count"]),
+                resolved_outcome_win_count=int(resolved_outcome_summary["resolved_outcome_win_count"]),
+                resolved_outcome_loss_count=int(resolved_outcome_summary["resolved_outcome_loss_count"]),
+                total_net_resolution_pnl=resolved_outcome_summary["total_net_resolution_pnl"],
+                mean_net_resolution_pnl=resolved_outcome_summary["mean_net_resolution_pnl"],
+                outcome_sources=tuple(str(value) for value in resolved_outcome_summary["outcome_sources"]),
             ).to_dict()
         )
 
@@ -466,6 +531,7 @@ def build_shadow_execution_replay_rollup(
         paper_evidence_gate_counts=dict(sorted((str(label), count) for label, count in paper_gate_counter.items())),
         paper_candidate_watch_family_count=paper_candidate_watch_family_count,
         cost_adjusted_markout_family_count=cost_adjusted_markout_family_count,
+        resolved_outcome_family_count=resolved_outcome_family_count,
     )
 
 

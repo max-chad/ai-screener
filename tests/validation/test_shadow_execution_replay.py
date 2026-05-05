@@ -165,6 +165,58 @@ def test_replay_observation_ignores_unobserved_markout_proxy() -> None:
     assert payload["observed_markout_horizon_count"] == 0
 
 
+def test_replay_observation_carries_resolved_outcome_pnl_proxy() -> None:
+    replay = replay_shadow_trade_observation(
+        _observation(
+            resolution_status="resolved",
+            resolution_price=1.0,
+            resolved_win_loss="win",
+            gross_resolution_pnl=2.25,
+            net_resolution_pnl=2.10,
+            outcome_source="fixture-outcome-feed",
+            outcome_checked_ts=900.0,
+            ask_book_levels="[[0.43, 20.0]]",
+        )
+    )
+    payload = shadow_execution_replay_row_to_dict(replay)
+
+    assert replay.advisory_only is True
+    assert replay.not_for_runtime_policy is True
+    assert payload["resolution_status"] == "resolved"
+    assert payload["resolution_price"] == 1.0
+    assert payload["resolved_win_loss"] == "win"
+    assert payload["gross_resolution_pnl"] == 2.25
+    assert payload["net_resolution_pnl"] == 2.10
+    assert payload["outcome_source"] == "fixture-outcome-feed"
+    assert payload["outcome_checked_ts"] == 900.0
+    assert payload["resolved_outcome_advisory_only"] is True
+    assert payload["resolved_outcome_not_for_runtime_policy"] is True
+
+
+def test_replay_observation_ignores_unresolved_outcome_pnl_proxy() -> None:
+    replay = replay_shadow_trade_observation(
+        _observation(
+            resolution_status="pending",
+            resolution_price=1.0,
+            resolved_win_loss="win",
+            gross_resolution_pnl=2.25,
+            net_resolution_pnl=2.10,
+            outcome_source="fixture-outcome-feed",
+            outcome_checked_ts=900.0,
+            ask_book_levels="[[0.43, 20.0]]",
+        )
+    )
+    payload = shadow_execution_replay_row_to_dict(replay)
+
+    assert payload["resolution_status"] == "pending"
+    assert payload["resolution_price"] is None
+    assert payload["resolved_win_loss"] == ""
+    assert payload["gross_resolution_pnl"] is None
+    assert payload["net_resolution_pnl"] is None
+    assert payload["outcome_source"] == "fixture-outcome-feed"
+    assert payload["outcome_checked_ts"] == 900.0
+
+
 def test_execution_replay_summary_is_deterministic() -> None:
     rows = build_shadow_execution_replay(
         [
