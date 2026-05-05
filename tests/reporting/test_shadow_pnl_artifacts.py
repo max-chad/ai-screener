@@ -111,6 +111,12 @@ def test_shadow_pnl_rollup_latest_n_family_market_capacity_and_edge_distribution
     assert rollup["family_rollups"][1]["mean_net_entry_edge_bps"] == 50.0
     assert rollup["market_rollups"][0]["market_id"] == "m-1"
     assert rollup["thin_evidence_families"] == ["fam-a"]
+    assert rollup["execution_replay_summary"] | {
+        "execution_replay_version": 1,
+        "execution_replay_advisory_only": True,
+        "execution_replay_not_for_runtime_policy": True,
+        "execution_replay_total_count": 3,
+    } == rollup["execution_replay_summary"]
 
 
 def test_shadow_pnl_loader_accepts_minimal_rows_and_direct_jsonl_path(tmp_path: Path) -> None:

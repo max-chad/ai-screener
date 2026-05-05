@@ -28,6 +28,7 @@ from src.run_cycle import (
     _build_monetization_candidate_distribution_summary,
     _build_monetization_scorecard_summary,
     _build_rejection_diagnostics_summary,
+    _build_shadow_execution_replay_summary,
     _build_shadow_pnl_summary,
     _build_relaxed_paper_discovery_summary,
     _build_relaxed_paper_shadow_observations,
@@ -5911,6 +5912,64 @@ def test_shadow_pnl_summary_reports_execution_adjustment_costs() -> None:
     assert summary["shadow_pnl_blocked_reason_counts"] == {"missing_book": 1}
     assert summary["shadow_pnl_by_family"]["execution_adjusted"]["total_fee_notional"] == 0.004
     assert summary["shadow_pnl_by_family"]["execution_adjusted"]["mean_spread_slippage_bps"] == 85.0
+
+
+def test_shadow_execution_replay_summary_is_advisory_only() -> None:
+    observations = [
+        ShadowTradeObservation(
+            cycle_id=1,
+            candidate_key="full",
+            market_id="market-full",
+            token_id="token-full",
+            family="execution_adjusted",
+            trade_side="buy",
+            observation_status="observed",
+            entry_price=0.42,
+            simulated_fill_price=0.42,
+            requested_notional=5.0,
+            executable_notional=5.0,
+            fee_notional=0.0,
+            spread_slippage_bps=0.0,
+            executable_edge_bps=0.0,
+            net_entry_edge_bps=0.0,
+            blocked_reasons=(),
+            book_ts="100",
+            ask_book_levels="[[0.43, 20.0]]",
+            entry_ts=120.0,
+        ),
+        ShadowTradeObservation(
+            cycle_id=1,
+            candidate_key="missing-quote",
+            market_id="market-missing-quote",
+            token_id="token-missing-quote",
+            family="execution_adjusted",
+            trade_side="buy",
+            observation_status="observed",
+            entry_price=0.42,
+            simulated_fill_price=0.42,
+            requested_notional=5.0,
+            executable_notional=5.0,
+            fee_notional=0.0,
+            spread_slippage_bps=0.0,
+            executable_edge_bps=0.0,
+            net_entry_edge_bps=0.0,
+            blocked_reasons=(),
+            book_ts="",
+            ask_book_levels="[[0.43, 20.0]]",
+            entry_ts=120.0,
+        ),
+    ]
+
+    summary = _build_shadow_execution_replay_summary(observations)
+
+    assert summary["execution_replay_advisory_only"] is True
+    assert summary["execution_replay_not_for_runtime_policy"] is True
+    assert summary["execution_replay_total_count"] == 2
+    assert summary["execution_replay_fill_qualified_count"] == 1
+    assert summary["execution_replay_markout_eligible_count"] == 1
+    assert summary["execution_replay_blocked_count"] == 1
+    assert summary["execution_replay_quote_age_missing_count"] == 1
+    assert summary["execution_replay_reason_counts"] == {"quote_age_missing": 1}
 
 
 def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(tmp_path, monkeypatch) -> None:

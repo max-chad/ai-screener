@@ -67,6 +67,7 @@ from src.validation.shadow_pnl import (
     build_shadow_trade_observations,
     shadow_trade_input_from_journal_entry,
 )
+from src.validation.shadow_execution_replay import build_shadow_execution_replay, summarize_shadow_execution_replay
 from src.validation.calibration import CalibrationConfig
 from src.validation.cross_venue_ev import build_cross_venue_ev_artifact
 from src.validation.expected_value import (
@@ -676,6 +677,10 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
         "shadow_pnl_mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in observed_rows]),
         "shadow_pnl_by_family": by_family,
     }
+
+
+def _build_shadow_execution_replay_summary(observations: list[ShadowTradeObservation]) -> dict[str, Any]:
+    return summarize_shadow_execution_replay(build_shadow_execution_replay(observations))
 
 
 def _normalized_blockers(values: Iterable[str]) -> tuple[str, ...]:
@@ -3906,6 +3911,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         enriched_shadow_trade_observations + shadow_trade_observations + relaxed_paper_shadow_observations
     )
     shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
+    shadow_execution_replay_summary = _build_shadow_execution_replay_summary(shadow_trade_observations)
     shadow_markout_enrichment_summary = _build_shadow_markout_enrichment_summary(
         prior_observations=prior_shadow_trade_observations,
         price_observations=shadow_price_observations,
@@ -4003,6 +4009,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         ),
         **build_ev_counterfactual_summary(candidate_evidence),
         **shadow_pnl_summary,
+        **shadow_execution_replay_summary,
         **shadow_markout_enrichment_summary,
         **relaxed_paper_discovery_summary,
         **relaxed_paper_shadow_pnl_summary,

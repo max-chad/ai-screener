@@ -21,6 +21,7 @@ from src.validation.profitability_scorecards import (
     profitability_scorecard_artifact_fields,
 )
 from src.validation.shadow_pnl import ShadowTradeObservation, shadow_trade_observation_from_dict
+from src.validation.shadow_execution_replay import build_shadow_execution_replay, summarize_shadow_execution_replay
 
 _SHADOW_OBSERVATIONS_FILE = "shadow_trade_observations.jsonl"
 _MARKOUT_FIELD_BY_HORIZON = {
@@ -45,6 +46,7 @@ class ShadowPnlRollup:
     thin_evidence_families: list[str]
     markout_summary: dict[str, dict[str, float | int]]
     outcome_summary: dict[str, float | int]
+    execution_replay_summary: dict[str, object]
     profitability_fields: dict[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -61,6 +63,7 @@ class ShadowPnlRollup:
             "thin_evidence_families": list(self.thin_evidence_families),
             "markout_summary": {key: dict(value) for key, value in self.markout_summary.items()},
             "outcome_summary": dict(self.outcome_summary),
+            "execution_replay_summary": dict(self.execution_replay_summary),
             **dict(self.profitability_fields),
         }
 
@@ -371,6 +374,7 @@ def build_shadow_pnl_rollup(
         thin_evidence_families=thin_evidence_families,
         markout_summary=_markout_summary(rows),
         outcome_summary=_outcome_metrics(rows),
+        execution_replay_summary=summarize_shadow_execution_replay(build_shadow_execution_replay(rows)),
         profitability_fields=profitability_fields,
     )
 
