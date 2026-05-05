@@ -19,8 +19,9 @@ PR #20 closes a useful first foundation slice, but it should not be treated as c
 - `book_only` now gates trade/market-info dependent families;
 - token/outcome rows and token-scoped IDs reduce YES/NO mixing;
 - Gamma keyset pagination support reduces offset discovery drift.
+- CLOB read/API contract hardening now covers `mid_price`, explicit `BUY` pricing, official market fields, fee fields, endpoint/schema telemetry, invalid quote numbers, invalid/one-sided/crossed books, duplicate CLOB token IDs, and operator-facing rollups.
 
-The new DOCX audit adds important blockers that the existing plan did not cover or only covered partially:
+The new DOCX audit added important blockers that the original plan did not cover or only covered partially. The CLOB/API correctness subset above is now implemented on PR #20; the remaining roadmap should move to closeout audit and then true replay/OOS evidence rather than re-opening already-completed API correctness as the next slice:
 
 - CLOB read API schema correctness: `/midpoint` should read `mid_price`; `/price` side should be normalized to `BUY`/`SELL`;
 - one-sided books must not produce fake midpoint/spread=0 tradability;
@@ -55,12 +56,12 @@ The new DOCX audit adds important blockers that the existing plan did not cover 
 | --- | --- | --- | --- |
 | Observe-only/live safety | Explicit non-goal, no live changes | Confirms live disabled and says that is correct | Keep live disabled until roadmap exit gates pass |
 | Soft shadow economics | Adds executable ask/bid, fees/slippage/capacity telemetry beside legacy fields | Requires full orderbook-walk simulator, quote age, min order, fill ratio | Treat PR #20 as Phase 0. Add full fill simulator/replay in next P0 slice |
-| `book_only` degradation | Gates trade-dependent families and emits blocked telemetry | Adds one-sided book false spread/midpoint and data-quality concerns | Add executable quote validity/two-sided book flags and fail-closed signal gating |
-| Token/outcome model | Adds outcome rows, token-scoped IDs, monitor metadata | Requires `token_id → outcome → Gamma price` mapping and no fallback to index 0 | Keep PR #20 scaffold; add explicit mapping persistence and missing-map invalidation |
-| Discovery pagination | Adds Gamma keyset support and telemetry | Mentions duplicates/budget exhaustion/persistent universe | Keep keyset; add persistent universe/dedup and coverage metrics later |
-| CLOB API correctness | Not addressed except keyset endpoints | `mid_price`, `BUY/SELL`, CLOB fields, fee docs | New immediate P0 API/schema slice |
-| Fees | PR #20 emits fee/cost fields but still depends on current fee model | Requires official fee formula and fields | New P0 fee-contract slice with doc fixtures |
-| Error handling | Not addressed | `_safe_call` swallows failures into defaults | New P0 data-quality/error typing slice |
+| `book_only` degradation | Gates trade-dependent families and emits blocked telemetry | Adds one-sided book false spread/midpoint and data-quality concerns | Complete for current PR: executable quotes fail closed on invalid, one-sided, and crossed books |
+| Token/outcome model | Adds outcome rows, token-scoped IDs, monitor metadata | Requires `token_id → outcome → Gamma price` mapping and no fallback to index 0 | Complete for current PR scope: exact token mapping is required; ambiguous outcome price falls closed |
+| Discovery pagination | Adds Gamma keyset support, telemetry, and duplicate CLOB token blocking | Mentions duplicates/budget exhaustion/persistent universe | Current duplicate-token/drop telemetry is complete; persistent universe/dedup remains later replay infrastructure |
+| CLOB API correctness | Implements `mid_price`, explicit `BUY`, CLOB fields, fee docs/fields, invalid quote/book blocking, schema/error telemetry, and rollups | `mid_price`, `BUY/SELL`, CLOB fields, fee docs | Complete for closeout audit; do not treat as the next implementation slice unless audit finds regression |
+| Fees | PR #20 emits fee/cost fields and parses official CLOB fee metadata | Requires official fee formula and fields | Current fee-contract slice is complete for advisory evidence; full replay still needs fill-adjusted fee application |
+| Error handling | Endpoint/schema failures and invalid quote/book blockers surface as degradation evidence | `_safe_call` swallows failures into defaults | Complete for current CLOB read path; broader endpoint typing can be handled during replay/fixture hardening |
 | Strategy selection | Deferred threshold redesign | Harmful families should be killed/suppressed; momentum only weak watchlist | Add family suppression and segment scorecards after clean replay |
 | OOS proof | Deferred follow-up | Requires CI, OOS split, drawdown/capacity | Add OOS replay/paper evidence phase before any canary |
 | Live execution | Non-goal | Requires CLOB V2, order lifecycle, risk manager | Separate CLOB V2 readiness PR, still fail-closed |
@@ -86,11 +87,13 @@ Exit gate:
 - no live trading enabled;
 - PR remains framed as evidence scaffolding, not profitability proof.
 
-### Phase 1 — immediate P0 data/API correctness: stop false alpha sources
+### Phase 1 — completed P0 data/API correctness: stop false alpha sources
 
 Objective: eliminate silent schema/default-data bugs that can create fake executable edge.
 
-Recommended slices, in order:
+Status: implemented through PR #20 Slice 6.11. Remaining work for this phase is closeout audit, not another API-correctness implementation slice.
+
+Completed slices:
 
 1. **CLOB read endpoint contract tests.**
    - `get_midpoint()` reads `mid_price`, falls back to legacy `mid` with schema telemetry.
@@ -102,13 +105,13 @@ Recommended slices, in order:
    - Add tests showing non-tradable markets cannot look like normal tradable candidates.
 
 3. **Two-sided executable quote validity.**
-   - One-sided book should produce `executable_quote_valid=false`, `two_sided_book=false`, and no fake `spread=0` midpoint.
-   - Alpha families that require executable quotes should be blocked when quote validity is false.
-   - Monitor/report `one_sided_zero_spread_count`; target after fix is 0 for tradable candidates.
+   - One-sided, empty, crossed, invalid-price, and invalid-size books produce `executable_quote=false` plus a stable `quote_block_reason`, not fake midpoint/spread values.
+   - Alpha families that require executable quotes are blocked by candidate/promotion evidence when quote validity is false.
+   - Operator artifacts surface blocker reason counts so invalid books can be distinguished from quiet no-edge cycles.
 
 4. **Typed ingest/API error and data-quality flags.**
-   - Replace blanket `_safe_call(..., default)` behavior for critical endpoints with typed error records and data-quality degradation.
-   - Summary artifacts should include endpoint schema misses, API errors, stale/defaulted fields, and blocked reason counts.
+   - Critical CLOB read endpoints now emit endpoint error counts, schema miss counts, invalid quote-number blockers, and invalid book blockers instead of silently converting bad data into normal executable evidence.
+   - Summary artifacts include endpoint/schema miss telemetry and blocked reason counts for operator triage.
 
 5. **Official market constraints and fee fields.**
    - Parse `mos`, `mts`, `mbf`, `tbf`, `fd`, `oas` and long-form equivalents.
@@ -121,11 +124,18 @@ Recommended slices, in order:
    - `outcome_parity_mispricing` cannot be a trading edge when computed from Gamma `outcome_prices` alone.
    - Parity candidates require CLOB bid/ask quotes for all relevant tokens and must be blocked when any leg lacks an executable quote.
 
+7. **Evidence contract cleanup.**
+   - Duplicate CLOB token IDs fail closed before quote probing.
+   - Invalid quote numbers and invalid/one-sided/crossed books use stable blocker reasons.
+   - Operator rollups surface merged blocker/count maps without changing readiness or runtime policy.
+   - Ambiguous dislocation pricing no longer falls back to the first Gamma outcome price.
+
 Exit gate:
 
 - no ordinary alpha candidate without valid tradability metadata and two-sided executable quote;
 - API schema misses are visible in artifacts;
 - old fallback/default paths are tagged as degraded, not normal.
+- closeout audit verifies the above before moving to replay/OOS work.
 
 ### Phase 2 — full execution-aware replay and paper evidence
 
@@ -214,19 +224,15 @@ Exit gate:
 
 ## Recommended next execution order
 
-Do not jump directly to CLOB V2/live. The next best code PR after PR #20 should be:
+Do not jump directly to CLOB V2/live. The next best work after PR #20 is:
 
-1. `mid_price` + `BUY/SELL` endpoint contract tests and fix.
-2. One-sided book executable-quote validity and fail-closed gating.
-3. Market metadata + official constraint/fee field preservation.
-4. Typed API/schema error telemetry instead of silent defaults.
-5. CLOB-only executable parity gate.
-6. Full orderbook-walk fill simulator.
-7. Replay/segment scorecard pass on historical observe data.
-8. Reproducible offline fixtures/CI contract hardening.
-9. Only then CLOB V2 execution-readiness work.
+1. Closeout audit for the PR #20 CLOB/API evidence contract.
+2. Full orderbook-walk fill simulator with quote age, min order/tick, fee, capacity, and rejection reasons.
+3. Replay/segment scorecard pass on historical observe data with time-split OOS checks.
+4. Reproducible offline fixtures/CI contract hardening.
+5. Only then CLOB V2 execution-readiness work.
 
-This order closes the biggest false-alpha risks first and keeps live trading disabled while evidence quality improves.
+This order treats API correctness as complete pending audit, then moves to the true replay/OOS proof that is still missing. Live trading remains disabled while evidence quality improves.
 
 ## Validation commands for each implementation PR
 
@@ -255,7 +261,7 @@ Keep PR #20 as the first foundation PR, but add this merged roadmap so future wo
 
 ```text
 PR #20 evidence foundation
-→ API/schema + executable quote correctness
+→ closeout audit of API/schema + executable quote correctness
 → true fill-adjusted replay
 → OOS segment proof and family suppression
 → CLOB V2 fail-closed execution readiness

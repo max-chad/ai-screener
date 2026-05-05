@@ -183,6 +183,36 @@ def test_full_ingest_drops_ambiguous_duplicate_token_mapping_before_clob_quotes(
     assert all("tok-dup" not in url for url in calls)
 
 
+def test_discovery_override_ingest_drops_duplicate_token_mapping_before_clob_quotes() -> None:
+    class DuplicateDiscoveryIngestor(PolymarketIngestor):
+        def discover_markets_with_report(self, limit: int = 50) -> MarketDiscoveryReport:
+            return MarketDiscoveryReport(
+                markets=[
+                    {
+                        "id": "m-duplicate-token-override",
+                        "condition_id": "c-duplicate-token-override",
+                        "outcomes": ["Yes", "No"],
+                        "outcome_prices": [0.7, 0.3],
+                        "clob_token_ids": ["tok-dup", "tok-dup"],
+                    }
+                ],
+                discovery_markets_primary_count=1,
+                discovery_markets_event_count=0,
+                discovery_discovered_total=1,
+                source_by_market_id={"m-duplicate-token-override": "primary"},
+            )
+
+    def requester(url: str, _timeout: float):
+        raise AssertionError(f"duplicate token market should not reach CLOB probing: {url}")
+
+    report = DuplicateDiscoveryIngestor(client=PolymarketClient(requester=requester)).ingest_with_report(limit=1)
+
+    assert report.bundles == []
+    assert report.discovery_book_probe_attempts == 0
+    assert report.discovery_drop_reason_counts == {"duplicate_clob_token_ids": 1}
+    assert report.endpoint_call_counts == {}
+
+
 def test_full_ingest_reports_degraded_quote_failures_without_zero_default_tokens() -> None:
     def requester(url: str, _timeout: float):
         if url.startswith("https://gamma-api.polymarket.com/markets"):

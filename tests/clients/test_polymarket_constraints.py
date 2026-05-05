@@ -8,6 +8,7 @@ from src.clients.polymarket_constraints import (
     estimate_taker_fee_quote,
     is_marketable_limit_order,
     normalize_market_constraints,
+    summarize_probability_book_quote,
     validate_probability_book_level,
 )
 
@@ -159,3 +160,70 @@ def test_validate_probability_book_level_accepts_probability_price_and_positive_
     assert result.level is not None
     assert result.level.price == pytest.approx(1.0)
     assert result.level.size == pytest.approx(7.5)
+
+
+def test_summarize_probability_book_quote_returns_executable_best_prices_and_spread() -> None:
+    summary = summarize_probability_book_quote(
+        {
+            "bids": [{"price": "0.41", "size": "5"}, {"price": "0.43", "size": "2"}],
+            "asks": [{"price": "0.47", "size": "4"}, {"price": "0.45", "size": "3"}],
+        }
+    )
+
+    assert summary.block_reason is None
+    assert summary.executable_quote is True
+    assert summary.best_bid == pytest.approx(0.43)
+    assert summary.best_ask == pytest.approx(0.45)
+    assert summary.midpoint == pytest.approx(0.44)
+    assert summary.spread == pytest.approx(0.02)
+    assert summary.spread_bps == pytest.approx(454.5454545)
+    assert summary.bid_count == 2
+    assert summary.ask_count == 2
+
+
+@pytest.mark.parametrize(
+    ("book", "expected_reason"),
+    [
+        (
+            {
+                "bids": [{"price": "1.20", "size": "0"}],
+                "asks": [{"price": "0.45", "size": "3"}],
+            },
+            "invalid_book_price",
+        ),
+        (
+            {
+                "bids": [{"price": "0.48", "size": "0"}],
+                "asks": [{"price": "0.45", "size": "3"}],
+            },
+            "invalid_book_size",
+        ),
+        (
+            {
+                "bids": [],
+                "asks": [{"price": "0.45", "size": "3"}],
+            },
+            "one_sided_or_empty_book",
+        ),
+        (
+            {
+                "bids": [{"price": "0.48", "size": "5"}],
+                "asks": [{"price": "0.45", "size": "3"}],
+            },
+            "crossed_book",
+        ),
+    ],
+)
+def test_summarize_probability_book_quote_blocks_in_fail_closed_order(
+    book: dict[str, object],
+    expected_reason: str,
+) -> None:
+    summary = summarize_probability_book_quote(book)
+
+    assert summary.block_reason == expected_reason
+    assert summary.executable_quote is False
+    assert summary.best_bid is None
+    assert summary.best_ask is None
+    assert summary.midpoint is None
+    assert summary.spread is None
+    assert summary.spread_bps is None

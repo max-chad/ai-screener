@@ -8,8 +8,7 @@ from typing import Any
 
 from src.clients.polymarket_client import PolymarketClient
 from src.clients.polymarket_constraints import (
-    normalize_probability_book_levels,
-    probability_book_payload_block_reason,
+    summarize_probability_book_quote,
 )
 
 _DISCOVERY_SOURCE_BUDGET_MULTIPLIER = 3
@@ -252,31 +251,15 @@ def _cheap_probe_rank_key(market: dict[str, Any]) -> tuple[float, str]:
     return (-_safe_float(market.get("volume"), 0.0), _market_key(market))
 
 
-def _best_book_price(levels: Any, *, side: str) -> float:
-    normalized = normalize_probability_book_levels(levels, side=side, depth=1)
-    return normalized[0][0] if normalized else 0.0
-
-
 def _book_quote_block_reason(book: dict[str, Any]) -> str | None:
-    reason = probability_book_payload_block_reason(book)
-    if reason is not None:
-        return reason
-    best_bid = _best_book_price(book.get("bids", []), side="bid")
-    best_ask = _best_book_price(book.get("asks", []), side="ask")
-    if best_bid <= 0.0 or best_ask <= 0.0:
-        return "one_sided_or_empty_book"
-    if best_ask < best_bid:
-        return "crossed_book"
-    return None
+    return summarize_probability_book_quote(book).block_reason
 
 
 def _derive_book_prices(book: dict[str, Any]) -> tuple[float, float, float]:
-    if _book_quote_block_reason(book) is not None:
+    summary = summarize_probability_book_quote(book)
+    if not summary.executable_quote:
         return 0.0, 0.0, 0.0
-    best_bid = _best_book_price(book.get("bids", []), side="bid")
-    best_ask = _best_book_price(book.get("asks", []), side="ask")
-    midpoint = (best_bid + best_ask) / 2.0
-    return midpoint, best_ask, best_ask - best_bid
+    return summary.midpoint or 0.0, summary.best_ask or 0.0, summary.spread or 0.0
 
 
 def _drop_reason_for_empty_bundle(bundle: dict[str, Any]) -> str:
@@ -1124,6 +1107,10 @@ class PolymarketIngestor:
             if len(bundles) >= target:
                 break
             candidate_rows_seen += 1
+            token_mapping_block_reason = _market_token_mapping_block_reason(market)
+            if token_mapping_block_reason is not None:
+                drop_reason_counts[token_mapping_block_reason] += 1
+                continue
             if not _usable_token_ids(market):
                 drop_reason_counts["no_clob_token_ids"] += 1
                 continue

@@ -10,10 +10,7 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.clients.polymarket_client import PolymarketClient
-from src.clients.polymarket_constraints import (
-    normalize_probability_book_levels,
-    probability_book_payload_block_reason,
-)
+from src.clients.polymarket_constraints import summarize_probability_book_quote
 from src.reporting.cycle_artifacts import load_cycle_artifacts
 from src.reporting.monetization_report import build_monetization_operator_report
 
@@ -139,45 +136,18 @@ def _price_history_summary(rows: Sequence[Mapping[str, object]]) -> dict[str, ob
     }
 
 
-def _book_quote_block_reason(
-    book: Mapping[str, object],
-    bids: Sequence[tuple[float, float]],
-    asks: Sequence[tuple[float, float]],
-) -> str | None:
-    reason = probability_book_payload_block_reason(book)
-    if reason is not None:
-        return reason
-    if not bids or not asks:
-        return "one_sided_or_empty_book"
-    if asks[0][0] < bids[0][0]:
-        return "crossed_book"
-    return None
-
-
 def _book_summary(book: Mapping[str, object]) -> dict[str, object]:
-    bids = normalize_probability_book_levels(book.get("bids"), side="bid")
-    asks = normalize_probability_book_levels(book.get("asks"), side="ask")
-    block_reason = _book_quote_block_reason(book, bids, asks)
-    best_bid = None if block_reason is not None else bids[0][0]
-    best_ask = None if block_reason is not None else asks[0][0]
-    midpoint = None
-    spread = None
-    spread_bps = None
-    if best_bid is not None and best_ask is not None:
-        midpoint = (best_bid + best_ask) / 2.0
-        spread = best_ask - best_bid
-        if midpoint > 0:
-            spread_bps = (spread / midpoint) * 10_000.0
+    quote = summarize_probability_book_quote(book)
     return {
-        "bid_count": len(bids),
-        "ask_count": len(asks),
-        "quote_block_reason": block_reason,
-        "executable_quote": block_reason is None,
-        "best_bid": best_bid,
-        "best_ask": best_ask,
-        "midpoint": midpoint,
-        "spread": spread,
-        "spread_bps": spread_bps,
+        "bid_count": quote.bid_count,
+        "ask_count": quote.ask_count,
+        "quote_block_reason": quote.block_reason,
+        "executable_quote": quote.executable_quote,
+        "best_bid": quote.best_bid,
+        "best_ask": quote.best_ask,
+        "midpoint": quote.midpoint,
+        "spread": quote.spread,
+        "spread_bps": quote.spread_bps,
         "minimum_tick_size": _optional_float(
             book.get("minimum_tick_size", book.get("tick_size"))
         ),

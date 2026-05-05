@@ -7,6 +7,8 @@ from typing import Any
 
 INVALID_BOOK_PRICE = "invalid_book_price"
 INVALID_BOOK_SIZE = "invalid_book_size"
+ONE_SIDED_OR_EMPTY_BOOK = "one_sided_or_empty_book"
+CROSSED_BOOK = "crossed_book"
 
 
 @dataclass(slots=True, frozen=True)
@@ -27,6 +29,22 @@ class ProbabilityBookLevel:
 class ProbabilityBookLevelValidation:
     level: ProbabilityBookLevel | None
     block_reason: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class ProbabilityBookQuoteSummary:
+    block_reason: str | None
+    best_bid: float | None
+    best_ask: float | None
+    midpoint: float | None
+    spread: float | None
+    spread_bps: float | None
+    bid_count: int
+    ask_count: int
+
+    @property
+    def executable_quote(self) -> bool:
+        return self.block_reason is None
 
 
 _MISSING_BOOK_FIELD = object()
@@ -131,6 +149,63 @@ def normalize_probability_book_levels(levels: Any, *, side: str, depth: int | No
             normalized.append((result.level.price, result.level.size))
     normalized.sort(key=lambda item: item[0], reverse=side == "bid")
     return tuple(normalized if depth is None else normalized[:depth])
+
+
+def summarize_probability_book_quote(book: Any) -> ProbabilityBookQuoteSummary:
+    reason = probability_book_payload_block_reason(book)
+    bids = normalize_probability_book_levels(book.get("bids") if isinstance(book, Mapping) else [], side="bid")
+    asks = normalize_probability_book_levels(book.get("asks") if isinstance(book, Mapping) else [], side="ask")
+
+    if reason is not None:
+        return ProbabilityBookQuoteSummary(
+            block_reason=reason,
+            best_bid=None,
+            best_ask=None,
+            midpoint=None,
+            spread=None,
+            spread_bps=None,
+            bid_count=len(bids),
+            ask_count=len(asks),
+        )
+    if not bids or not asks:
+        return ProbabilityBookQuoteSummary(
+            block_reason=ONE_SIDED_OR_EMPTY_BOOK,
+            best_bid=None,
+            best_ask=None,
+            midpoint=None,
+            spread=None,
+            spread_bps=None,
+            bid_count=len(bids),
+            ask_count=len(asks),
+        )
+
+    best_bid = bids[0][0]
+    best_ask = asks[0][0]
+    if best_ask < best_bid:
+        return ProbabilityBookQuoteSummary(
+            block_reason=CROSSED_BOOK,
+            best_bid=None,
+            best_ask=None,
+            midpoint=None,
+            spread=None,
+            spread_bps=None,
+            bid_count=len(bids),
+            ask_count=len(asks),
+        )
+
+    midpoint = (best_bid + best_ask) / 2.0
+    spread = best_ask - best_bid
+    spread_bps = (spread / midpoint) * 10_000.0 if midpoint > 0.0 else None
+    return ProbabilityBookQuoteSummary(
+        block_reason=None,
+        best_bid=best_bid,
+        best_ask=best_ask,
+        midpoint=midpoint,
+        spread=spread,
+        spread_bps=spread_bps,
+        bid_count=len(bids),
+        ask_count=len(asks),
+    )
 
 
 def _to_float_or_none(raw: Any) -> float | None:

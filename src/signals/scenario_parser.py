@@ -11,6 +11,7 @@ from src.clients.polymarket_constraints import (
     normalize_market_constraints,
     normalize_probability_book_levels,
     probability_book_payload_block_reason,
+    summarize_probability_book_quote,
 )
 from src.semantics.rules_snapshot import build_rules_snapshot
 from src.signals.features import MarketFeature
@@ -76,13 +77,26 @@ def _to_bool(value: Any) -> bool:
 
 
 def _text_tuple(raw: Any) -> tuple[str, ...]:
+    return tuple(value for value in _raw_text_tuple(raw) if value)
+
+
+def _raw_text_tuple(raw: Any) -> tuple[str, ...]:
     if isinstance(raw, str):
         values = [raw]
     elif isinstance(raw, (list, tuple)):
         values = list(raw)
     else:
         return ()
-    return tuple(str(value).strip() for value in values if str(value).strip())
+    normalized: list[str] = []
+    for value in values:
+        if value is None:
+            normalized.append("")
+            continue
+        text = str(value).strip()
+        if text.lower() in {"none", "null", "nan"}:
+            text = ""
+        normalized.append(text)
+    return tuple(normalized)
 
 
 def _float_tuple(raw: Any) -> tuple[float, ...]:
@@ -130,16 +144,23 @@ def _token_data_entry(
 
 def _token_outcome_contexts(bundle: dict[str, Any], market: dict[str, Any]) -> list[TokenOutcomeContext]:
     outcomes = _text_tuple(market.get("outcomes", market.get("outcome_names", ())))
-    outcome_prices = _float_tuple(market.get("outcome_prices", market.get("outcomePrices", ())))
-    clob_token_ids = _text_tuple(market.get("clob_token_ids", market.get("clobTokenIds", ())))
-    if len(clob_token_ids) < 2 or len(outcomes) != len(clob_token_ids):
+    raw_outcome_prices = market.get("outcome_prices", market.get("outcomePrices", ()))
+    if not isinstance(raw_outcome_prices, (list, tuple)):
+        raw_outcome_prices = ()
+    clob_token_ids = _raw_text_tuple(market.get("clob_token_ids", market.get("clobTokenIds", ())))
+    usable_token_ids = tuple(token_id for token_id in clob_token_ids if token_id)
+    if len(clob_token_ids) < 2 or len(usable_token_ids) < 2 or len(outcomes) != len(clob_token_ids):
         return []
     contexts: list[TokenOutcomeContext] = []
     token_data = bundle.get("token_data")
     executable_parity_gap_bps = _executable_outcome_parity_gap_bps(token_data, clob_token_ids)
     for index, token_id in enumerate(clob_token_ids):
+        if not token_id:
+            continue
         outcome = outcomes[index]
-        outcome_price = outcome_prices[index] if index < len(outcome_prices) else 0.0
+        outcome_price = _to_float(raw_outcome_prices[index], 0.0) if index < len(raw_outcome_prices) else 0.0
+        if outcome_price <= 0.0:
+            outcome_price = 0.0
         entry = _token_data_entry(
             token_data,
             token_id=token_id,
@@ -338,13 +359,11 @@ def _normalize_book_levels(levels: Any, *, side: str, depth: int = 5) -> tuple[t
 def _best_executable_book_price(book: Any, *, side: str) -> float:
     if not isinstance(book, dict):
         return 0.0
-    if probability_book_payload_block_reason(book) is not None:
+    summary = summarize_probability_book_quote(book)
+    if not summary.executable_quote:
         return 0.0
-    levels_key = "bids" if side == "bid" else "asks"
-    levels = _normalize_book_levels(book.get(levels_key, []), side=side, depth=1)
-    if not levels:
-        return 0.0
-    return levels[0][0]
+    price = summary.best_bid if side == "bid" else summary.best_ask
+    return price or 0.0
 
 
 def _executable_outcome_parity_gap_bps(token_data: Any, clob_token_ids: tuple[str, ...]) -> float:
@@ -510,6 +529,30 @@ def _extract_token_id(bundle: dict[str, Any], market: dict[str, Any]) -> str:
     return ""
 
 
+def _extract_outcome_price(bundle: dict[str, Any], market: dict[str, Any], token_id: str) -> float:
+    explicit = _to_float(bundle.get("outcome_price"), 0.0)
+    if explicit > 0.0:
+        return explicit
+
+    if not token_id:
+        return 0.0
+
+    clob_token_ids = _raw_text_tuple(market.get("clob_token_ids", market.get("clobTokenIds", ())))
+    raw_outcome_prices = market.get("outcome_prices", market.get("outcomePrices", ()))
+    if not isinstance(raw_outcome_prices, (list, tuple)):
+        return 0.0
+
+    matching_indexes = [index for index, candidate in enumerate(clob_token_ids) if candidate == token_id]
+    if len(matching_indexes) != 1:
+        return 0.0
+
+    outcome_index = matching_indexes[0]
+    if outcome_index >= len(raw_outcome_prices):
+        return 0.0
+    outcome_price = _to_float(raw_outcome_prices[outcome_index], 0.0)
+    return outcome_price if outcome_price > 0.0 else 0.0
+
+
 def _extract_catalyst_metrics(
     bundle: dict[str, Any], market: dict[str, Any], midpoint: float
 ) -> tuple[float, float]:
@@ -578,10 +621,7 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
         midpoint=midpoint,
     )
 
-    outcome_prices = market.get("outcome_prices", [])
-    row_outcome_price = _to_float(bundle.get("outcome_price"), 0.0)
-    if row_outcome_price <= 0.0 and isinstance(outcome_prices, list) and outcome_prices:
-        row_outcome_price = _to_float(outcome_prices[0], 0.0)
+    row_outcome_price = _extract_outcome_price(bundle=bundle, market=market, token_id=token_id)
     dislocation_bps = ((midpoint - row_outcome_price) / row_outcome_price * 10_000) if row_outcome_price > 0 else 0.0
 
     book = _extract_book(bundle)

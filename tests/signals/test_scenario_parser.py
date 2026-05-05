@@ -6,6 +6,7 @@ from src.signals.scenario_parser import parse_market_features, parse_scenario_sn
 def test_parse_scenario_snapshot_extracts_microstructure_metrics() -> None:
     bundle = {
         "market": {"id": "m1", "outcome_prices": ["0.53", "0.49"]},
+        "outcome_price": 0.53,
         "midpoint": 0.50,
         "spread": 0.01,
         "oracle_lag_seconds": 145,
@@ -157,6 +158,154 @@ def test_parse_scenario_snapshot_fail_closes_on_ambiguous_token_id() -> None:
         },
     }
     assert parse_scenario_snapshot(ambiguous_token_data).token_id == ""
+
+
+def test_parse_scenario_snapshot_maps_dislocation_price_by_exact_token_id() -> None:
+    snap = parse_scenario_snapshot(
+        {
+            "market": {
+                "id": "m-token-price-map",
+                "outcome_prices": [0.9, 0.2],
+                "clob_token_ids": ["tok-yes", "tok-no"],
+            },
+            "token_id": "tok-no",
+            "midpoint": 0.25,
+            "spread": 0.01,
+        }
+    )
+
+    assert snap.token_id == "tok-no"
+    assert snap.dislocation_bps == pytest.approx(2500.0)
+
+
+def test_parse_scenario_snapshot_does_not_use_first_outcome_price_without_exact_mapping() -> None:
+    snap = parse_scenario_snapshot(
+        {
+            "market": {
+                "id": "m-ambiguous-price-map",
+                "outcome_prices": [0.9, 0.2],
+                "clob_token_ids": ["tok-yes", "tok-no"],
+            },
+            "midpoint": 0.25,
+            "spread": 0.01,
+        }
+    )
+
+    assert snap.token_id == ""
+    assert snap.dislocation_bps == 0.0
+
+
+def test_parse_scenario_snapshot_keeps_positional_outcome_price_mapping_fail_closed() -> None:
+    first_token = parse_scenario_snapshot(
+        {
+            "market": {
+                "id": "m-malformed-price-map",
+                "outcome_prices": ["bad", "0.2"],
+                "clob_token_ids": ["tok-yes", "tok-no"],
+            },
+            "token_id": "tok-yes",
+            "midpoint": 0.25,
+            "spread": 0.01,
+        }
+    )
+    second_token = parse_scenario_snapshot(
+        {
+            "market": {
+                "id": "m-malformed-price-map",
+                "outcome_prices": ["bad", "0.2"],
+                "clob_token_ids": ["tok-yes", "tok-no"],
+            },
+            "token_id": "tok-no",
+            "midpoint": 0.25,
+            "spread": 0.01,
+        }
+    )
+
+    assert first_token.token_id == "tok-yes"
+    assert first_token.dislocation_bps == 0.0
+    assert second_token.token_id == "tok-no"
+    assert second_token.dislocation_bps == pytest.approx(2500.0)
+
+
+def test_parse_market_features_keeps_token_outcome_price_mapping_positional() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-malformed-token-price-map",
+                    "outcomes": ["Yes", "No"],
+                    "outcome_prices": ["bad", "0.2"],
+                    "clob_token_ids": ["tok-yes", "tok-no"],
+                },
+                "token_data": {
+                    "tok-yes": {"midpoint": 0.25, "spread": 0.01},
+                    "tok-no": {"midpoint": 0.25, "spread": 0.01},
+                },
+            }
+        ]
+    )
+
+    by_token = {feature.token_id: feature for feature in features}
+    assert by_token["tok-yes"].reference_price == pytest.approx(0.25)
+    assert by_token["tok-yes"].dislocation_bps == 0.0
+    assert by_token["tok-no"].reference_price == pytest.approx(0.25)
+    assert by_token["tok-no"].dislocation_bps == pytest.approx(2500.0)
+
+
+def test_parse_paths_keep_empty_clob_token_slots_from_shifting_outcome_prices() -> None:
+    bundle = {
+        "market": {
+            "id": "m-empty-token-slot",
+            "outcomes": ["Yes", "No"],
+            "outcome_prices": [0.9, 0.2],
+            "clob_token_ids": ["", "tok-no"],
+        },
+        "token_id": "tok-no",
+        "midpoint": 0.25,
+        "spread": 0.01,
+    }
+
+    snap = parse_scenario_snapshot(bundle)
+    features = parse_market_features(
+        [
+            {
+                "market": bundle["market"],
+                "token_data": {"tok-no": {"midpoint": 0.25, "spread": 0.01}},
+            }
+        ]
+    )
+
+    assert snap.token_id == "tok-no"
+    assert snap.dislocation_bps == pytest.approx(2500.0)
+    assert len(features) == 1
+    assert features[0].token_id == "tok-no"
+    assert features[0].dislocation_bps == pytest.approx(2500.0)
+
+
+def test_parse_market_features_skips_blank_raw_token_slots_without_shifting_indexes() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-empty-middle-token-slot",
+                    "outcomes": ["A", "B", "C", "D"],
+                    "outcome_prices": [0.7, 0.2, 0.1, 0.6],
+                    "clob_token_ids": ["tok-a", "", None, "tok-d"],
+                },
+                "token_data": {
+                    "tok-a": {"midpoint": 0.71, "spread": 0.01},
+                    "tok-d": {"midpoint": 0.63, "spread": 0.01},
+                },
+            }
+        ]
+    )
+
+    assert [(feature.token_id, feature.outcome, feature.outcome_index) for feature in features] == [
+        ("tok-a", "A", 0),
+        ("tok-d", "D", 3),
+    ]
+    assert features[0].dislocation_bps == pytest.approx(142.857142857143)
+    assert features[1].dislocation_bps == pytest.approx(500.0)
 
 
 def test_parse_scenario_snapshot_sanitizes_non_finite_numeric_values() -> None:
@@ -691,6 +840,36 @@ def test_parse_market_features_fail_closed_on_invalid_token_book_sizes_for_parit
     assert by_token["tok-no"].book_depth_notional > 0.0
 
 
+def test_parse_market_features_fail_closed_on_crossed_token_book_for_parity() -> None:
+    features = parse_market_features(
+        [
+            {
+                "market": {
+                    "id": "m-crossed-token-book-parity",
+                    "outcomes": ["Yes", "No"],
+                    "outcome_prices": ["0.50", "0.50"],
+                    "clob_token_ids": ["tok-yes", "tok-no"],
+                },
+                "token_data": {
+                    "tok-yes": {
+                        "book": {"bids": [[0.60, 100]], "asks": [[0.55, 100]]},
+                        "midpoint": 0.575,
+                        "spread": 0.0,
+                    },
+                    "tok-no": {
+                        "book": {"bids": [[0.50, 100]], "asks": [[0.42, 100]]},
+                        "midpoint": 0.46,
+                        "spread": 0.0,
+                    },
+                },
+            }
+        ]
+    )
+
+    assert len(features) == 2
+    assert {feature.outcome_parity_gap_bps for feature in features} == {0.0}
+
+
 def test_parse_scenario_snapshot_fail_closes_explicit_parity_on_invalid_book_price() -> None:
     snap = parse_scenario_snapshot(
         {
@@ -773,6 +952,32 @@ def test_parse_scenario_snapshot_fail_closes_explicit_parity_on_incomplete_token
             },
             "token_data": {
                 "tok-yes": {"book": {"bids": [[0.60, 100]], "asks": []}},
+                "tok-no": {"book": {"bids": [[0.50, 100]], "asks": [[0.42, 100]]}},
+            },
+        }
+    )
+
+    assert snap.outcome_parity_gap_bps == 0.0
+
+
+def test_parse_scenario_snapshot_fail_closes_explicit_parity_on_crossed_token_book() -> None:
+    snap = parse_scenario_snapshot(
+        {
+            "market": {
+                "id": "m-explicit-crossed-token-parity",
+                "outcomes": ["Yes", "No"],
+                "outcome_prices": ["0.5", "0.5"],
+                "clob_token_ids": ["tok-yes", "tok-no"],
+            },
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "executable_outcome_parity_gap_bps": 250.0,
+            "book": {
+                "bids": [[0.49, 100]],
+                "asks": [[0.51, 100]],
+            },
+            "token_data": {
+                "tok-yes": {"book": {"bids": [[0.60, 100]], "asks": [[0.55, 100]]}},
                 "tok-no": {"book": {"bids": [[0.50, 100]], "asks": [[0.42, 100]]}},
             },
         }
