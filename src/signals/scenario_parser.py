@@ -10,6 +10,9 @@ from src.semantics.rules_snapshot import build_rules_snapshot
 from src.signals.features import MarketFeature
 
 
+_TRUSTED_EXECUTABLE_PARITY_KEY = object()
+
+
 @dataclass(slots=True, frozen=True)
 class ScenarioSnapshot:
     market_id: str
@@ -142,6 +145,7 @@ def _token_outcome_contexts(bundle: dict[str, Any], market: dict[str, Any]) -> l
         context_bundle["token_id"] = token_id
         context_bundle["outcome_price"] = outcome_price
         context_bundle["executable_outcome_parity_gap_bps"] = executable_parity_gap_bps
+        context_bundle[_TRUSTED_EXECUTABLE_PARITY_KEY] = True
         context_bundle["token_data"] = {token_id: entry} if entry else {}
         for key in ("spread", "book", "trades", "market_info"):
             context_bundle.pop(key, None)
@@ -258,20 +262,99 @@ def _sum_depth(levels: Any, depth: int = 5) -> float:
     return sum(_level_notional(level) for level in levels[:depth])
 
 
+_MISSING_BOOK_LEVEL_PRICE = object()
+
+
+def _raw_book_level_price(level: Any) -> Any:
+    if isinstance(level, dict):
+        return level.get("price", level.get("px", _MISSING_BOOK_LEVEL_PRICE))
+    if isinstance(level, (list, tuple)) and len(level) >= 2:
+        return level[0]
+    return _MISSING_BOOK_LEVEL_PRICE
+
+
+def _book_level_probability_price(level: Any) -> float | None:
+    raw_price = _raw_book_level_price(level)
+    if raw_price is _MISSING_BOOK_LEVEL_PRICE:
+        return None
+    if isinstance(raw_price, bool):
+        return None
+    try:
+        price = float(raw_price)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(price) or price <= 0.0 or price > 1.0:
+        return None
+    return price
+
+
+def _book_levels_have_invalid_probability_price(levels: Any) -> bool:
+    if not isinstance(levels, list):
+        return False
+    for level in levels:
+        if _book_level_probability_price(level) is None:
+            return True
+    return False
+
+
+def _book_has_invalid_probability_price(book: Any) -> bool:
+    if not isinstance(book, dict):
+        return False
+    for key in ("bids", "asks"):
+        if key in book and not isinstance(book.get(key), list):
+            return True
+    return any(_book_levels_have_invalid_probability_price(book.get(key, [])) for key in ("bids", "asks"))
+
+
+def _token_books_have_invalid_probability_price(token_data: Any, clob_token_ids: tuple[str, ...]) -> bool:
+    if len(clob_token_ids) < 2 or not isinstance(token_data, dict):
+        return False
+    for token_id in clob_token_ids:
+        entry = token_data.get(token_id)
+        if isinstance(entry, dict) and _book_has_invalid_probability_price(entry.get("book")):
+            return True
+    return False
+
+
+def _token_entry_books_have_invalid_probability_price(token_data: Any) -> bool:
+    if not isinstance(token_data, dict):
+        return False
+    return any(
+        _book_has_invalid_probability_price(entry.get("book"))
+        for entry in token_data.values()
+        if isinstance(entry, dict)
+    )
+
+
+def _token_books_are_complete_executable(token_data: Any, clob_token_ids: tuple[str, ...]) -> bool:
+    if len(clob_token_ids) < 2 or not isinstance(token_data, dict):
+        return False
+    for token_id in clob_token_ids:
+        entry = token_data.get(token_id)
+        if not isinstance(entry, dict):
+            return False
+        book = entry.get("book")
+        if _best_executable_book_price(book, side="bid") <= 0.0:
+            return False
+        if _best_executable_book_price(book, side="ask") <= 0.0:
+            return False
+    return True
+
+
 def _normalize_book_levels(levels: Any, *, side: str, depth: int = 5) -> tuple[tuple[float, float], ...]:
     if not isinstance(levels, list):
         return ()
     normalized: list[tuple[float, float]] = []
     for level in levels:
         if isinstance(level, (list, tuple)) and len(level) >= 2:
-            price = _to_float(level[0], 0.0)
+            price = _book_level_probability_price(level)
             size = abs(_to_float(level[1], 0.0))
         elif isinstance(level, dict):
-            price = _to_float(level.get("price", level.get("px", 0.0)), 0.0)
+            price = _book_level_probability_price(level)
             size = abs(_to_float(level.get("size", level.get("sz", level.get("quantity", 0.0))), 0.0))
         else:
             continue
-        if price <= 0.0 or size <= 0.0:
+        if price is None or size <= 0.0:
             continue
         normalized.append((price, size))
     reverse = side == "bid"
@@ -281,6 +364,8 @@ def _normalize_book_levels(levels: Any, *, side: str, depth: int = 5) -> tuple[t
 
 def _best_executable_book_price(book: Any, *, side: str) -> float:
     if not isinstance(book, dict):
+        return 0.0
+    if _book_has_invalid_probability_price(book):
         return 0.0
     levels_key = "bids" if side == "bid" else "asks"
     levels = _normalize_book_levels(book.get(levels_key, []), side=side, depth=1)
@@ -526,16 +611,39 @@ def parse_scenario_snapshot(bundle: dict[str, Any]) -> ScenarioSnapshot:
         row_outcome_price = _to_float(outcome_prices[0], 0.0)
     dislocation_bps = ((midpoint - row_outcome_price) / row_outcome_price * 10_000) if row_outcome_price > 0 else 0.0
 
+    book = _extract_book(bundle)
+    clob_token_ids = _text_tuple(market.get("clob_token_ids", market.get("clobTokenIds", ())))
+    book_has_invalid_probability_price = (
+        _book_has_invalid_probability_price(bundle.get("book"))
+        or _book_has_invalid_probability_price(book)
+        or _token_entry_books_have_invalid_probability_price(bundle.get("token_data"))
+    )
+    token_books_have_invalid_probability_price = _token_books_have_invalid_probability_price(
+        bundle.get("token_data"),
+        clob_token_ids,
+    )
+
     explicit_executable_parity_gap_bps = _to_float(bundle.get("executable_outcome_parity_gap_bps"), 0.0)
-    if explicit_executable_parity_gap_bps != 0.0:
+    explicit_parity_is_trusted = bundle.get(_TRUSTED_EXECUTABLE_PARITY_KEY) is True
+    token_books_block_explicit_parity = (
+        explicit_executable_parity_gap_bps != 0.0
+        and not explicit_parity_is_trusted
+        and len(clob_token_ids) >= 2
+        and not _token_books_are_complete_executable(bundle.get("token_data"), clob_token_ids)
+    )
+    if book_has_invalid_probability_price or token_books_have_invalid_probability_price or token_books_block_explicit_parity:
+        outcome_parity_gap_bps = 0.0
+    elif explicit_executable_parity_gap_bps != 0.0:
         outcome_parity_gap_bps = explicit_executable_parity_gap_bps
     else:
-        clob_token_ids = _text_tuple(market.get("clob_token_ids", market.get("clobTokenIds", ())))
         outcome_parity_gap_bps = _executable_outcome_parity_gap_bps(bundle.get("token_data"), clob_token_ids)
 
-    book = _extract_book(bundle)
-    bid_book_levels = _normalize_book_levels(book.get("bids", []), side="bid", depth=5)
-    ask_book_levels = _normalize_book_levels(book.get("asks", []), side="ask", depth=5)
+    if book_has_invalid_probability_price:
+        bid_book_levels = ()
+        ask_book_levels = ()
+    else:
+        bid_book_levels = _normalize_book_levels(book.get("bids", []), side="bid", depth=5)
+        ask_book_levels = _normalize_book_levels(book.get("asks", []), side="ask", depth=5)
     bids_depth = _sum_depth(list(bid_book_levels), depth=5)
     asks_depth = _sum_depth(list(ask_book_levels), depth=5)
     depth_total = bids_depth + asks_depth
