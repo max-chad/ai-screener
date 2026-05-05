@@ -256,16 +256,41 @@ def _book_level_price(raw: Any) -> float:
     return 0.0
 
 
+def _book_level_probability_price(raw: Any) -> float | None:
+    raw_price = None
+    if isinstance(raw, dict):
+        raw_price = raw.get("price", raw.get("px"))
+    elif isinstance(raw, (list, tuple)) and raw:
+        raw_price = raw[0]
+    if isinstance(raw_price, bool):
+        return None
+    try:
+        price = float(raw_price)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(price) or price <= 0.0 or price > 1.0:
+        return None
+    return price
+
+
+def _book_has_invalid_probability_price(levels: Any) -> bool:
+    if not isinstance(levels, list):
+        return False
+    return any(_book_level_probability_price(level) is None for level in levels)
+
+
 def _best_book_price(levels: Any, *, side: str) -> float:
     if not isinstance(levels, list):
         return 0.0
-    prices = [price for price in (_book_level_price(level) for level in levels) if price > 0.0]
+    prices = [price for price in (_book_level_probability_price(level) for level in levels) if price is not None]
     if not prices:
         return 0.0
     return max(prices) if side == "bid" else min(prices)
 
 
 def _book_quote_block_reason(book: dict[str, Any]) -> str | None:
+    if _book_has_invalid_probability_price(book.get("bids", [])) or _book_has_invalid_probability_price(book.get("asks", [])):
+        return "invalid_book_price"
     best_bid = _best_book_price(book.get("bids", []), side="bid")
     best_ask = _best_book_price(book.get("asks", []), side="ask")
     if best_bid <= 0.0 or best_ask <= 0.0:
