@@ -2251,6 +2251,9 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_cost_adjusted_markout_advisory_only": True,
         "execution_replay_oos_cost_adjusted_markout_not_for_runtime_policy": True,
         "execution_replay_oos_resolved_outcome_family_count": 0,
+        "execution_replay_oos_resolution_profitability_label_counts": {},
+        "execution_replay_oos_resolution_profitability_advisory_only": True,
+        "execution_replay_oos_resolution_profitability_not_for_runtime_policy": True,
         "execution_replay_oos_resolved_outcome_advisory_only": True,
         "execution_replay_oos_resolved_outcome_not_for_runtime_policy": True,
         "execution_replay_oos_advisory_only": True,
@@ -2311,6 +2314,16 @@ def _build_execution_replay_oos_summary(
                     "resolved_outcome_loss_count": _safe_int(raw_row.get("resolved_outcome_loss_count")),
                     "total_net_resolution_pnl": raw_row.get("total_net_resolution_pnl"),
                     "mean_net_resolution_pnl": raw_row.get("mean_net_resolution_pnl"),
+                    "median_net_resolution_pnl": raw_row.get("median_net_resolution_pnl"),
+                    "resolved_outcome_win_rate": raw_row.get("resolved_outcome_win_rate"),
+                    "resolved_outcome_loss_rate": raw_row.get("resolved_outcome_loss_rate"),
+                    "max_resolution_drawdown_pnl": raw_row.get("max_resolution_drawdown_pnl"),
+                    "resolution_profitability_label": str(raw_row.get("resolution_profitability_label", "")),
+                    "resolution_profitability_advisory_only": raw_row.get("resolution_profitability_advisory_only") is True,
+                    "resolution_profitability_not_for_runtime_policy": raw_row.get(
+                        "resolution_profitability_not_for_runtime_policy"
+                    )
+                    is True,
                     "outcome_sources": list(_string_list(raw_row.get("outcome_sources"))),
                     "resolved_outcome_advisory_only": raw_row.get("resolved_outcome_advisory_only") is True,
                     "resolved_outcome_not_for_runtime_policy": raw_row.get("resolved_outcome_not_for_runtime_policy") is True,
@@ -2370,6 +2383,17 @@ def _build_execution_replay_oos_summary(
         "execution_replay_oos_resolved_outcome_family_count": _safe_int(
             payload.get("resolved_outcome_family_count")
         ),
+        "execution_replay_oos_resolution_profitability_label_counts": dict(
+            payload.get("resolution_profitability_label_counts", {})
+        ),
+        "execution_replay_oos_resolution_profitability_advisory_only": payload.get(
+            "resolution_profitability_advisory_only"
+        )
+        is True,
+        "execution_replay_oos_resolution_profitability_not_for_runtime_policy": payload.get(
+            "resolution_profitability_not_for_runtime_policy"
+        )
+        is True,
         "execution_replay_oos_resolved_outcome_advisory_only": payload.get("resolved_outcome_advisory_only")
         is True,
         "execution_replay_oos_resolved_outcome_not_for_runtime_policy": payload.get(
