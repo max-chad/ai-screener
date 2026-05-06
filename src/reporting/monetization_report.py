@@ -1093,6 +1093,11 @@ def _positive_count_tokens(values: Mapping[str, object]) -> str:
     return ", ".join(tokens) or "none"
 
 
+def _list_tokens(values: object) -> str:
+    tokens = [str(value).strip() for value in _as_sequence(values) if str(value).strip()]
+    return ", ".join(tokens) or "none"
+
+
 def _phase3_ev_top_blocker_tokens(values: object) -> str:
     tokens: list[str] = []
     for raw_row in _as_sequence(values):
@@ -2633,12 +2638,21 @@ def _build_execution_replay_oos_summary(
 
 
 
+_PHASE4_EV_REGRESSION_REQUIRED_CASES = (
+    "phase4_compare_only_evidence_blocked",
+    "phase4_compare_only_no_trusted_ev_evidence",
+    "phase4_compare_only_policy_ev_aligned_for_review",
+    "phase4_compare_only_policy_ev_mismatch_detected",
+)
+
+
 def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[str, Any]]) -> dict[str, object]:
     totals = Counter[str]()
     blocker_counts = Counter[str]()
     positive_family_counts = Counter[str]()
     unsafe_authorization_seen = False
     status_values: list[str] = []
+    regression_status_values: list[str] = []
     reviewer_examples: list[dict[str, object]] = []
     for payload in _normalize_cycles(cycles, latest_n=None):
         totals["trusted_ev_row_count"] += _safe_int(payload.get("phase4_ev_trusted_ev_row_count"))
@@ -2688,6 +2702,7 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
             payload.get("phase4_ev_current_promoted_ev_negative_count")
         )
         payload_positive_not_promoted = _safe_int(payload.get("phase4_ev_positive_not_promoted_count"))
+        payload_mismatch = _safe_int(payload.get("phase4_ev_mismatch_count"))
         payload_untrusted = _safe_int(payload.get("phase4_ev_untrusted_or_missing_row_count"))
         authorization_keys = (
             "phase4_ev_promotion_policy_changed",
@@ -2711,12 +2726,18 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
             example_blockers["untrusted_or_missing_ev_rows_present"] = payload_untrusted
         if payload_authorization_unsafe:
             example_blockers["phase4_ev_authorization_flags_unsafe"] = 1
-        example_status = status
-        if not example_status:
-            if example_blockers or payload_untrusted > 0:
-                example_status = "phase4_compare_only_evidence_blocked"
-            elif payload_current_promoted_ev_negative > 0 or payload_positive_not_promoted > 0:
-                example_status = "phase4_compare_only_policy_ev_mismatch_detected"
+        payload_trusted = _safe_int(payload.get("phase4_ev_trusted_ev_row_count"))
+        if example_blockers or payload_untrusted > 0:
+            classified_status = "phase4_compare_only_evidence_blocked"
+        elif payload_trusted <= 0:
+            classified_status = "phase4_compare_only_no_trusted_ev_evidence"
+        elif payload_mismatch > 0 or payload_current_promoted_ev_negative > 0 or payload_positive_not_promoted > 0:
+            classified_status = "phase4_compare_only_policy_ev_mismatch_detected"
+        else:
+            classified_status = "phase4_compare_only_policy_ev_aligned_for_review"
+        example_status = status or classified_status
+        if phase4_diagnostics_present:
+            regression_status_values.append(classified_status)
         if (
             example_status
             and (
@@ -2750,6 +2771,14 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
         blocker_counts["untrusted_or_missing_ev_rows_present"] += totals[
             "untrusted_or_missing_row_count"
         ]
+
+    regression_status_counts = Counter(regression_status_values)
+    observed_regression_cases = tuple(
+        case for case in _PHASE4_EV_REGRESSION_REQUIRED_CASES if regression_status_counts.get(case, 0) > 0
+    )
+    missing_regression_cases = tuple(
+        case for case in _PHASE4_EV_REGRESSION_REQUIRED_CASES if regression_status_counts.get(case, 0) <= 0
+    )
 
     if totals["trusted_ev_row_count"] <= 0:
         status = "phase4_compare_only_no_trusted_ev_evidence"
@@ -2791,6 +2820,22 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
         "phase4_ev_positive_family_counts": _sorted_counter(positive_family_counts),
         "phase4_ev_source_status_counts": _sorted_counter(Counter(status_values)),
         "phase4_ev_reviewer_examples": reviewer_examples,
+        "phase4_ev_regression_fixture_summary": {
+            "version": 1,
+            "advisory_only": True,
+            "compare_only": True,
+            "not_for_runtime_policy": True,
+            "coverage_complete": not missing_regression_cases,
+            "required_cases": list(_PHASE4_EV_REGRESSION_REQUIRED_CASES),
+            "observed_cases": list(observed_regression_cases),
+            "missing_cases": list(missing_regression_cases),
+            "status_counts": _sorted_counter(regression_status_counts),
+            "runtime_policy_changed": False,
+            "promotion_authorized": False,
+            "live_execution_authorized": False,
+            "clob_submission_authorized": False,
+            "clob_cancellation_authorized": False,
+        },
         "phase4_ev_roadmap_position": "phase4_ev_compare_only_promotion_diagnostics",
         "phase4_ev_promotion_summary": {
             "version": 1,
@@ -2814,6 +2859,22 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
             "blocker_counts": _sorted_counter(blocker_counts),
             "positive_family_counts": _sorted_counter(positive_family_counts),
             "reviewer_examples": reviewer_examples,
+            "regression_fixture_summary": {
+                "version": 1,
+                "advisory_only": True,
+                "compare_only": True,
+                "not_for_runtime_policy": True,
+                "coverage_complete": not missing_regression_cases,
+                "required_cases": list(_PHASE4_EV_REGRESSION_REQUIRED_CASES),
+                "observed_cases": list(observed_regression_cases),
+                "missing_cases": list(missing_regression_cases),
+                "status_counts": _sorted_counter(regression_status_counts),
+                "runtime_policy_changed": False,
+                "promotion_authorized": False,
+                "live_execution_authorized": False,
+                "clob_submission_authorized": False,
+                "clob_cancellation_authorized": False,
+            },
         },
     }
 
@@ -3309,6 +3370,10 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
                 )
                 or "none"
             ),
+            "- regression_fixture_coverage: "
+            f"complete={str(_mapping(phase4_ev.get('regression_fixture_summary')).get('coverage_complete', False)).lower()} "
+            f"missing={_list_tokens(_mapping(phase4_ev.get('regression_fixture_summary')).get('missing_cases'))} "
+            f"observed={_list_tokens(_mapping(phase4_ev.get('regression_fixture_summary')).get('observed_cases'))}",
             "- scope: compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization",
             "- authorizations: "
             f"phase4_ev_promotion_policy_changed={str(phase4_ev.get('promotion_policy_changed', False)).lower()}; "

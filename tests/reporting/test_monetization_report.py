@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 
 from src.reporting.monetization_report import (
     build_monetization_operator_report,
@@ -1586,6 +1587,275 @@ def test_monetization_report_phase4_summary_surfaces_reviewer_examples() -> None
         "untrusted_or_missing=2 blockers=missing_expected_value_diagnostics=2 positive_families=beta=1"
     ) in markdown
     assert "change_runtime_policy" not in markdown.lower()
+
+
+
+
+def _phase4_cycle(
+    cycle_id: int,
+    status: str,
+    *,
+    trusted: int = 1,
+    untrusted: int = 0,
+    current_promotes: int = 0,
+    positive_candidates: int = 0,
+    overlap: int = 0,
+    current_promoted_ev_negative: int = 0,
+    positive_not_promoted: int = 0,
+    mismatch: int = 0,
+    blockers: Mapping[str, int] | None = None,
+    families: Mapping[str, int] | None = None,
+    safe_flags: bool = True,
+) -> dict[str, object]:
+    cycle = _artifact(cycle_id, [_segment(f"family_{cycle_id}", "positive_watch")])
+    cycle.update(
+        {
+            "phase4_ev_status": status,
+            "phase4_ev_trusted_ev_row_count": trusted,
+            "phase4_ev_untrusted_or_missing_row_count": untrusted,
+            "phase4_ev_current_promotes": current_promotes,
+            "phase4_ev_positive_candidates": positive_candidates,
+            "phase4_ev_overlap_count": overlap,
+            "phase4_ev_current_promoted_ev_negative_count": current_promoted_ev_negative,
+            "phase4_ev_positive_not_promoted_count": positive_not_promoted,
+            "phase4_ev_mismatch_count": mismatch,
+            "phase4_ev_blocker_counts": dict(blockers or {}),
+            "phase4_ev_positive_family_counts": dict(families or {}),
+            "phase4_ev_compare_only_advisory_only": safe_flags,
+            "phase4_ev_not_for_runtime_policy": safe_flags,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+        }
+    )
+    return cycle
+
+
+def test_monetization_report_phase4_regression_fixture_coverage_complete() -> None:
+    report = build_monetization_operator_report(
+        [
+            _phase4_cycle(
+                61,
+                "phase4_compare_only_policy_ev_aligned_for_review",
+                trusted=1,
+                current_promotes=1,
+                positive_candidates=1,
+                overlap=1,
+                families={"aligned": 1},
+            ),
+            _phase4_cycle(
+                62,
+                "phase4_compare_only_evidence_blocked",
+                trusted=1,
+                untrusted=1,
+                positive_candidates=1,
+                positive_not_promoted=1,
+                mismatch=1,
+                blockers={"missing_expected_value_diagnostics": 1},
+                families={"blocked": 1},
+            ),
+            _phase4_cycle(
+                63,
+                "phase4_compare_only_policy_ev_mismatch_detected",
+                trusted=2,
+                current_promotes=1,
+                positive_candidates=1,
+                current_promoted_ev_negative=1,
+                positive_not_promoted=1,
+                mismatch=2,
+                families={"mismatch": 1},
+            ),
+            _phase4_cycle(
+                64,
+                "phase4_compare_only_no_trusted_ev_evidence",
+                trusted=0,
+            ),
+        ]
+    )
+
+    payload = report.to_dict()
+    coverage = payload["phase4_ev_regression_fixture_summary"]
+
+    assert coverage == {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "coverage_complete": True,
+        "required_cases": [
+            "phase4_compare_only_evidence_blocked",
+            "phase4_compare_only_no_trusted_ev_evidence",
+            "phase4_compare_only_policy_ev_aligned_for_review",
+            "phase4_compare_only_policy_ev_mismatch_detected",
+        ],
+        "observed_cases": [
+            "phase4_compare_only_evidence_blocked",
+            "phase4_compare_only_no_trusted_ev_evidence",
+            "phase4_compare_only_policy_ev_aligned_for_review",
+            "phase4_compare_only_policy_ev_mismatch_detected",
+        ],
+        "missing_cases": [],
+        "status_counts": {
+            "phase4_compare_only_evidence_blocked": 1,
+            "phase4_compare_only_no_trusted_ev_evidence": 1,
+            "phase4_compare_only_policy_ev_aligned_for_review": 1,
+            "phase4_compare_only_policy_ev_mismatch_detected": 1,
+        },
+        "runtime_policy_changed": False,
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+    }
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "- regression_fixture_coverage: complete=true" in markdown
+    assert "missing=none" in markdown
+    assert "observed=phase4_compare_only_evidence_blocked" in markdown
+    assert "promotion_authorized=true" not in markdown.lower()
+    assert "live_execution_authorized=true" not in markdown.lower()
+
+
+def test_monetization_report_phase4_regression_fixture_coverage_fails_closed_when_cases_missing() -> None:
+    report = build_monetization_operator_report(
+        [
+            _phase4_cycle(
+                65,
+                "phase4_compare_only_evidence_blocked",
+                trusted=1,
+                untrusted=1,
+                blockers={"unsafe_expected_value_scope_flags": 1},
+            )
+        ]
+    )
+
+    payload = report.to_dict()
+    coverage = payload["phase4_ev_regression_fixture_summary"]
+
+    assert coverage["coverage_complete"] is False
+    assert coverage["observed_cases"] == ["phase4_compare_only_evidence_blocked"]
+    assert coverage["missing_cases"] == [
+        "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_compare_only_policy_ev_aligned_for_review",
+        "phase4_compare_only_policy_ev_mismatch_detected",
+    ]
+    assert coverage["promotion_authorized"] is False
+    assert coverage["runtime_policy_changed"] is False
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "- regression_fixture_coverage: complete=false" in markdown
+    assert "missing=phase4_compare_only_no_trusted_ev_evidence" in markdown
+    assert "promotion-ready" not in markdown.lower()
+    assert "execution-ready" not in markdown.lower()
+
+
+
+
+def test_monetization_report_phase4_regression_fixture_coverage_uses_classified_status() -> None:
+    stale_aligned = _phase4_cycle(
+        66,
+        "phase4_compare_only_policy_ev_aligned_for_review",
+        trusted=1,
+        untrusted=1,
+        current_promotes=1,
+        positive_candidates=1,
+        overlap=1,
+        families={"stale": 1},
+    )
+
+    summary = build_monetization_operator_report([stale_aligned]).to_dict()[
+        "phase4_ev_regression_fixture_summary"
+    ]
+
+    assert summary["observed_cases"] == ["phase4_compare_only_evidence_blocked"]
+    assert summary["status_counts"] == {"phase4_compare_only_evidence_blocked": 1}
+    assert "phase4_compare_only_policy_ev_aligned_for_review" in summary["missing_cases"]
+
+
+
+
+def test_monetization_report_phase4_regression_fixture_coverage_uses_mismatch_count() -> None:
+    mismatch_only = _phase4_cycle(
+        67,
+        "",
+        trusted=1,
+        mismatch=1,
+    )
+    stale_mismatch = _phase4_cycle(
+        68,
+        "phase4_compare_only_policy_ev_aligned_for_review",
+        trusted=1,
+        mismatch=1,
+    )
+
+    observed = build_monetization_operator_report([mismatch_only, stale_mismatch]).to_dict()[
+        "phase4_ev_regression_fixture_summary"
+    ]
+
+    assert observed["observed_cases"] == ["phase4_compare_only_policy_ev_mismatch_detected"]
+    assert observed["status_counts"] == {"phase4_compare_only_policy_ev_mismatch_detected": 2}
+
+
+
+
+def test_monetization_report_phase4_regression_fixture_coverage_ignores_legacy_cycles() -> None:
+    legacy = _artifact(69, [_segment("legacy", "positive_watch")])
+    aligned = _phase4_cycle(70, "phase4_compare_only_policy_ev_aligned_for_review", trusted=1)
+    blocked = _phase4_cycle(
+        71,
+        "phase4_compare_only_evidence_blocked",
+        trusted=1,
+        untrusted=1,
+        blockers={"missing_expected_value_diagnostics": 1},
+    )
+    mismatch = _phase4_cycle(
+        72,
+        "phase4_compare_only_policy_ev_mismatch_detected",
+        trusted=1,
+        mismatch=1,
+    )
+
+    summary = build_monetization_operator_report([legacy, aligned, blocked, mismatch]).to_dict()[
+        "phase4_ev_regression_fixture_summary"
+    ]
+
+    assert summary["coverage_complete"] is False
+    assert summary["missing_cases"] == ["phase4_compare_only_no_trusted_ev_evidence"]
+    assert summary["observed_cases"] == [
+        "phase4_compare_only_evidence_blocked",
+        "phase4_compare_only_policy_ev_aligned_for_review",
+        "phase4_compare_only_policy_ev_mismatch_detected",
+    ]
+
+
+
+
+def test_monetization_report_phase4_regression_fixture_coverage_blocks_unsafe_no_trusted_fixture() -> None:
+    unsafe_no_trusted = _phase4_cycle(
+        73,
+        "",
+        trusted=0,
+        safe_flags=False,
+    )
+    safe_no_trusted = _phase4_cycle(
+        74,
+        "",
+        trusted=0,
+    )
+
+    summary = build_monetization_operator_report([unsafe_no_trusted, safe_no_trusted]).to_dict()[
+        "phase4_ev_regression_fixture_summary"
+    ]
+
+    assert summary["observed_cases"] == [
+        "phase4_compare_only_evidence_blocked",
+        "phase4_compare_only_no_trusted_ev_evidence",
+    ]
+    assert summary["status_counts"] == {
+        "phase4_compare_only_evidence_blocked": 1,
+        "phase4_compare_only_no_trusted_ev_evidence": 1,
+    }
 
 
 def test_monetization_report_phase4_summary_handles_legacy_no_evidence_without_unsafe_auth_blocker() -> None:

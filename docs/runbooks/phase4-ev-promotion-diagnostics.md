@@ -72,6 +72,7 @@ Report-level summary fields:
 - `phase4_ev_promotion_summary_version`
 - `phase4_ev_source_status_counts`
 - `phase4_ev_reviewer_examples`: capped reviewer examples for the earliest cycles with evidence blockers or EV/policy mismatches.
+- `phase4_ev_regression_fixture_summary`: compare-only coverage summary for the four deterministic evidence-alignment cases.
 - `phase4_ev_roadmap_position=phase4_ev_compare_only_promotion_diagnostics`
 
 ## Monetization report section
@@ -83,10 +84,22 @@ Report-level summary fields:
 - current-promote versus EV-positive overlap and mismatch counts;
 - blocker counts and positive-family counts;
 - reviewer examples with cycle ID, review focus, mismatch counts, blockers, and positive families;
+- regression fixture coverage for aligned, evidence-blocked, mismatch, and no-trusted-EV cases;
 - a scope line: `compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization`;
 - explicit false authorization flags for promotion, live execution, CLOB submit, and CLOB cancel.
 
 If `phase4_ev_blocker_counts` is non-empty, the report status is `phase4_compare_only_evidence_blocked` even when some trusted EV rows exist. `phase4_ev_untrusted_or_missing_row_count > 0` is also treated as blocked; if a source artifact omits blocker details, the report synthesizes `untrusted_or_missing_ev_rows_present`. Source diagnostics must carry literal `phase4_ev_compare_only_advisory_only=true`, `phase4_ev_not_for_runtime_policy=true`, and false authorization flags, otherwise the report emits `phase4_ev_authorization_flags_unsafe`. This prevents a report from implying policy alignment while the EV evidence chain still has unsafe/missing rows.
+
+## Regression fixture coverage
+
+`phase4_ev_regression_fixture_summary` is a reviewer/regression closeout aid. It checks whether the report input contains deterministic examples for all four Phase 4 compare-only statuses:
+
+- `phase4_compare_only_evidence_blocked`
+- `phase4_compare_only_no_trusted_ev_evidence`
+- `phase4_compare_only_policy_ev_aligned_for_review`
+- `phase4_compare_only_policy_ev_mismatch_detected`
+
+`coverage_complete=true` only means the report/test bundle exercises all four interpretation paths. It does not authorize promotion, runtime policy, live execution, CLOB submission, or CLOB cancellation. Missing cases keep `coverage_complete=false` and should be repaired before using the report as a regression closeout artifact.
 
 ## Phase 3 closeout checklist before interpreting Phase 4
 
