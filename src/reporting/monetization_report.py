@@ -1099,6 +1099,24 @@ def _phase3_ev_top_blocker_tokens(values: object) -> str:
     return ", ".join(tokens) or "none"
 
 
+def _phase3_ev_evidence_gap_matrix_tokens(values: object, *, limit: int) -> str:
+    tokens: list[str] = []
+    for raw_row in _as_sequence(values)[:limit]:
+        row = _mapping(raw_row)
+        family = str(row.get("family", "")).strip() or "unknown"
+        status = str(row.get("reviewer_status", "blocked_before_review")).strip() or "blocked_before_review"
+        missing = tuple(
+            str(value).strip()
+            for value in _as_sequence(row.get("missing_evidence"))
+            if str(value).strip()
+        )
+        if missing:
+            tokens.append(f"{family} {status} missing={','.join(missing)}")
+    if not tokens:
+        return "none"
+    return "; ".join(tokens) + "; repair before advisory EV review"
+
+
 def _phase3_ev_review_scope_tokens(value: object) -> str:
     scope = _mapping(value)
     advisory_only = scope.get("advisory_only") is True
@@ -2898,6 +2916,8 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"{_phase3_ev_review_scope_tokens(payload.get('phase3_ev_review_scope'))}",
             "- evidence_gap_counts: "
             f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_evidence_gap_counts')))}",
+            "- evidence_gap_matrix: "
+            f"{_phase3_ev_evidence_gap_matrix_tokens(payload.get('phase3_ev_reviewer_evidence_gap_matrix'), limit=top_n)}",
             "- ready_family_count: "
             f"{payload.get('phase3_ev_reviewer_ready_family_count', 0)}",
             "- blocked_family_count: "

@@ -1343,6 +1343,7 @@ def test_monetization_report_renders_phase3_ev_governance_section_in_markdown() 
     assert "- top_blockers: none" in markdown
     assert "- scope: advisory_only=true; not_for_runtime_policy=true; human review required before any policy change; promotion_authorized=false; live_execution_authorized=false; clob_submission_authorized=false; clob_cancellation_authorized=false" in markdown
     assert "- evidence_gap_counts: none" in markdown
+    assert "- evidence_gap_matrix: none" in markdown
     assert "- ready_family_count: 1" in markdown
     assert "- blocked_family_count: 0" in markdown
     assert "- human_review_required_family_count: 1" in markdown
@@ -1391,6 +1392,66 @@ def test_monetization_report_renders_phase3_ev_scope_flags_fail_closed() -> None
     assert "not_for_runtime_policy=false" in scope_line
     assert "human review requirement missing" in scope_line
     assert "advisory-only;" not in scope_line
+
+
+def test_monetization_report_renders_phase3_ev_evidence_gap_matrix_with_fail_closed_wording() -> None:
+    report = build_monetization_operator_report(
+        [_artifact(42, [_segment("alpha", "positive_watch"), _segment("beta", "positive_watch")])],
+        phase3_ev_governance_summary={
+            "phase3_ev_governance_advisory_only": True,
+            "phase3_ev_governance_not_for_runtime_policy": True,
+            "phase3_ev_candidate_ev_governance_families": (),
+            "phase3_ev_positive_ev_watch_families": ("alpha", "beta"),
+            "phase3_ev_ev_negative_or_decaying_families": (),
+            "phase3_ev_insufficient_ev_evidence_families": (),
+            "phase3_ev_reviewer_decision_rows": (),
+            "phase3_ev_reviewer_status_counts": {"blocked_safety_flags": 1, "blocked_oos_or_leakage_evidence": 1},
+            "phase3_ev_reviewer_blocker_group_counts": {"safety_flags": 1, "oos_leakage": 1},
+            "phase3_ev_reviewer_next_action_counts": {
+                "restore_advisory_not_runtime_policy_flags_before_review": 1,
+                "repair_oos_leakage_evidence_before_ev_review": 1,
+            },
+            "phase3_ev_reviewer_top_blockers": (),
+            "phase3_ev_review_scope": {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "human_review_required_before_policy_change": True,
+                "promotion_authorized": False,
+                "live_execution_authorized": False,
+                "clob_submission_authorized": False,
+                "clob_cancellation_authorized": False,
+            },
+            "phase3_ev_reviewer_evidence_gap_counts": {
+                "advisory_only_not_runtime_policy": 1,
+                "forecast_oos_time_split": 1,
+                "forecast_leakage_clear": 1,
+            },
+            "phase3_ev_reviewer_ready_family_count": 0,
+            "phase3_ev_reviewer_blocked_family_count": 2,
+            "phase3_ev_reviewer_human_review_required_family_count": 0,
+            "phase3_ev_reviewer_evidence_gap_matrix": (
+                {
+                    "family": "alpha",
+                    "reviewer_status": "blocked_safety_flags",
+                    "missing_evidence": ("advisory_only_not_runtime_policy",),
+                },
+                {
+                    "family": "beta",
+                    "reviewer_status": "blocked_oos_or_leakage_evidence",
+                    "missing_evidence": ("forecast_oos_time_split", "forecast_leakage_clear"),
+                },
+            ),
+        },
+    )
+
+    markdown = render_monetization_operator_report_markdown(report, top_n=5)
+
+    assert "- evidence_gap_matrix: alpha blocked_safety_flags missing=advisory_only_not_runtime_policy; beta blocked_oos_or_leakage_evidence missing=forecast_oos_time_split,forecast_leakage_clear" in markdown
+    assert "repair before advisory EV review" in markdown
+    assert "policy-ready" not in markdown.lower()
+    assert "live-ready" not in markdown.lower()
+    assert "promotion_authorized=true" not in markdown.lower()
+    assert "clob_submission_authorized=true" not in markdown.lower()
 
 
 def test_monetization_report_cli_reads_latest_artifacts(tmp_path, capsys) -> None:
