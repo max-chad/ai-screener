@@ -55,6 +55,8 @@ _BLOCKER_GROUP_BY_EXACT = {
     "forecast_leakage_check_failed": "oos_leakage",
     "forecast_metrics_not_advisory_only": "safety_flags",
     "forecast_metrics_not_for_runtime_policy": "safety_flags",
+    "ev_diagnostics_not_advisory_only": "safety_flags",
+    "ev_diagnostics_not_for_runtime_policy": "safety_flags",
     "phase3_status_not_allowlist_for_candidate": "phase3_readiness",
     "missing_phase3_governance_status": "phase3_readiness",
 }
@@ -67,6 +69,27 @@ _BLOCKER_GROUP_REPORT_PRIORITY = {
     "ev": 4,
     "phase3_readiness": 5,
     "other": 6,
+}
+_EVIDENCE_CHECKLIST_KEYS = (
+    "net_ev_after_costs_positive",
+    "aggregate_lcb_positive",
+    "holdout_ev_positive",
+    "holdout_lcb_positive",
+    "forecast_metrics_complete",
+    "forecast_oos_time_split",
+    "forecast_leakage_clear",
+    "semantic_resolution_risk_clear",
+    "phase3_allowlist_ready",
+    "advisory_only_not_runtime_policy",
+)
+_REVIEW_SCOPE = {
+    "advisory_only": True,
+    "not_for_runtime_policy": True,
+    "human_review_required_before_policy_change": True,
+    "promotion_authorized": False,
+    "live_execution_authorized": False,
+    "clob_submission_authorized": False,
+    "clob_cancellation_authorized": False,
 }
 _LABEL_PRIORITY = {
     "candidate_ev_governance": 0,
@@ -229,10 +252,10 @@ def _group_blockers(blockers: Sequence[object]) -> dict[str, list[str]]:
 def _reviewer_status(label: str, blockers: Mapping[str, Sequence[str]]) -> str:
     if label == "candidate_ev_governance" and not any(blockers.values()):
         return "ready_for_phase3_ev_review"
-    if label == "ev_negative_or_decaying":
-        return "negative_or_decaying_do_not_promote"
     if blockers.get("safety_flags"):
         return "blocked_safety_flags"
+    if label == "ev_negative_or_decaying":
+        return "negative_or_decaying_do_not_promote"
     if blockers.get("semantic_resolution"):
         return "blocked_semantic_resolution_risk"
     if blockers.get("oos_leakage"):
@@ -298,8 +321,12 @@ def _reviewer_decision_row(row: Mapping[str, object]) -> dict[str, object]:
         "evidence_checklist": {
             "net_ev_after_costs_positive": _safe_float(row.get("mean_net_ev_bps")) is not None
             and _safe_float(row.get("mean_net_ev_bps")) > 0,
+            "aggregate_lcb_positive": _safe_float(row.get("lower_confidence_bound_net_ev_bps")) is not None
+            and _safe_float(row.get("lower_confidence_bound_net_ev_bps")) > 0,
             "holdout_ev_positive": _safe_float(row.get("holdout_mean_net_ev_bps")) is not None
             and _safe_float(row.get("holdout_mean_net_ev_bps")) > 0,
+            "holdout_lcb_positive": _safe_float(row.get("holdout_lower_confidence_bound_net_ev_bps")) is not None
+            and _safe_float(row.get("holdout_lower_confidence_bound_net_ev_bps")) > 0,
             "forecast_metrics_complete": _safe_bool(row.get("forecast_metrics_complete")) is True,
             "forecast_oos_time_split": _safe_bool(row.get("forecast_time_split_ok")) is True,
             "forecast_leakage_clear": _safe_bool(row.get("forecast_leakage_passed")) is True,
@@ -452,8 +479,13 @@ def build_phase3_ev_governance_artifacts(
     rows_by_family: dict[str, list[dict[str, object]]] = {}
     families_seen: set[str] = set(family_status)
     skipped_by_reason: dict[str, int] = {}
+    skipped_by_family: dict[str, list[str]] = {}
     seen_rows = 0
     accepted_rows = 0
+
+    def _record_family_skip(family: str, reason: str) -> None:
+        skipped_by_reason[reason] = skipped_by_reason.get(reason, 0) + 1
+        skipped_by_family.setdefault(family, []).append(reason)
 
     for cycle_index, payload in enumerate(normalized_cycles):
         cycle_id = _cycle_id(payload, cycle_index)
@@ -467,37 +499,25 @@ def build_phase3_ev_governance_artifacts(
 
             ev_diagnostics = _mapping(row.get("expected_value_diagnostics"))
             if not ev_diagnostics:
-                skipped_by_reason["missing_expected_value_diagnostics"] = (
-                    skipped_by_reason.get("missing_expected_value_diagnostics", 0) + 1
-                )
+                _record_family_skip(family, "missing_expected_value_diagnostics")
                 continue
 
             if ev_diagnostics.get("advisory_only") is not True:
-                skipped_by_reason["ev_diagnostics_not_advisory_only"] = (
-                    skipped_by_reason.get("ev_diagnostics_not_advisory_only", 0) + 1
-                )
+                _record_family_skip(family, "ev_diagnostics_not_advisory_only")
                 continue
             if ev_diagnostics.get("compare_only") is not True:
-                skipped_by_reason["ev_diagnostics_not_compare_only"] = (
-                    skipped_by_reason.get("ev_diagnostics_not_compare_only", 0) + 1
-                )
+                _record_family_skip(family, "ev_diagnostics_not_compare_only")
                 continue
             if ev_diagnostics.get("not_for_runtime_policy") is not True:
-                skipped_by_reason["ev_diagnostics_not_for_runtime_policy"] = (
-                    skipped_by_reason.get("ev_diagnostics_not_for_runtime_policy", 0) + 1
-                )
+                _record_family_skip(family, "ev_diagnostics_not_for_runtime_policy")
                 continue
             if ev_diagnostics.get("probability_ev_available") is not True:
-                skipped_by_reason["probability_ev_unavailable"] = (
-                    skipped_by_reason.get("probability_ev_unavailable", 0) + 1
-                )
+                _record_family_skip(family, "probability_ev_unavailable")
                 continue
 
             net_ev_bps = _safe_float(ev_diagnostics.get("net_ev_bps"))
             if net_ev_bps is None:
-                skipped_by_reason["missing_or_invalid_net_ev_bps"] = (
-                    skipped_by_reason.get("missing_or_invalid_net_ev_bps", 0) + 1
-                )
+                _record_family_skip(family, "missing_or_invalid_net_ev_bps")
                 continue
 
             forecast_brier_score = _coalesce_float(
@@ -766,6 +786,11 @@ def build_phase3_ev_governance_artifacts(
         )
 
         blockers: list[str] = []
+        family_skipped_reasons = tuple(skipped_by_family.get(family, ()))
+        if "ev_diagnostics_not_advisory_only" in family_skipped_reasons:
+            blockers.append("ev_diagnostics_not_advisory_only")
+        if "ev_diagnostics_not_for_runtime_policy" in family_skipped_reasons:
+            blockers.append("ev_diagnostics_not_for_runtime_policy")
         if ev_sample_count == 0:
             blockers.append("missing_valid_ev_evidence")
         if ev_sample_count < min_total_samples:
@@ -809,6 +834,7 @@ def build_phase3_ev_governance_artifacts(
             and forecast_time_split_ok
             and leakage_passed is True
             and not semantic_risk_issues
+            and not blockers
         ):
             ev_governance_label = "candidate_ev_governance"
         elif (
@@ -968,6 +994,38 @@ def build_phase3_ev_governance_artifacts(
             ),
         )
     )
+    reviewer_evidence_gap_counts: dict[str, int] = {key: 0 for key in _EVIDENCE_CHECKLIST_KEYS}
+    reviewer_evidence_gap_matrix: list[dict[str, object]] = []
+    for row in reviewer_rows:
+        checklist = _mapping(row.get("evidence_checklist"))
+        family = _string(row.get("family"), default="unknown")
+        if not rows_by_family.get(family):
+            missing_evidence = _EVIDENCE_CHECKLIST_KEYS
+        else:
+            family_skipped_reasons = set(skipped_by_family.get(family, ()))
+            missing = {
+                key for key in _EVIDENCE_CHECKLIST_KEYS if _safe_bool(checklist.get(key)) is not True
+            }
+            if family_skipped_reasons & {
+                "ev_diagnostics_not_advisory_only",
+                "ev_diagnostics_not_for_runtime_policy",
+            }:
+                missing.add("advisory_only_not_runtime_policy")
+            missing_evidence = tuple(key for key in _EVIDENCE_CHECKLIST_KEYS if key in missing)
+        for key in missing_evidence:
+            reviewer_evidence_gap_counts[key] += 1
+        if missing_evidence:
+            reviewer_evidence_gap_matrix.append(
+                {
+                    "family": family,
+                    "reviewer_status": _string(row.get("reviewer_status"), default="blocked_before_review"),
+                    "missing_evidence": missing_evidence,
+                }
+            )
+    reviewer_ready_family_count = reviewer_status_counts.get("ready_for_phase3_ev_review", 0)
+    reviewer_blocked_family_count = sum(
+        1 for row in reviewer_rows if str(row.get("reviewer_status", "")).startswith("blocked_")
+    )
     skipped_rows = seen_rows - accepted_rows
 
     def _bucket(target: str) -> tuple[str, ...]:
@@ -990,6 +1048,12 @@ def build_phase3_ev_governance_artifacts(
         "phase3_ev_reviewer_blocker_group_counts": dict(sorted(reviewer_blocker_group_counts.items())),
         "phase3_ev_reviewer_next_action_counts": dict(sorted(reviewer_next_action_counts.items())),
         "phase3_ev_reviewer_top_blockers": reviewer_top_blockers,
+        "phase3_ev_review_scope": dict(_REVIEW_SCOPE),
+        "phase3_ev_reviewer_evidence_gap_counts": reviewer_evidence_gap_counts,
+        "phase3_ev_reviewer_ready_family_count": reviewer_ready_family_count,
+        "phase3_ev_reviewer_blocked_family_count": reviewer_blocked_family_count,
+        "phase3_ev_reviewer_human_review_required_family_count": reviewer_ready_family_count,
+        "phase3_ev_reviewer_evidence_gap_matrix": tuple(reviewer_evidence_gap_matrix),
         "phase3_ev_rows_examined": seen_rows,
         "phase3_ev_rows_valid": accepted_rows,
         "phase3_ev_rows_skipped": skipped_rows,

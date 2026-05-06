@@ -208,7 +208,9 @@ def test_phase3_ev_governance_builds_candidate_label_with_allowlist_and_positive
     assert review_row["reviewer_next_action"] == "review_candidate_ev_evidence_before_any_policy_change"
     assert review_row["evidence_checklist"] == {
         "net_ev_after_costs_positive": True,
+        "aggregate_lcb_positive": True,
         "holdout_ev_positive": True,
+        "holdout_lcb_positive": True,
         "forecast_metrics_complete": True,
         "forecast_oos_time_split": True,
         "forecast_leakage_clear": True,
@@ -272,6 +274,31 @@ def test_phase3_ev_governance_marks_harmful_forecast_or_negative_holdout_as_nega
     [review_row] = payload["phase3_ev_reviewer_decision_rows"]
     assert review_row["reviewer_status"] == "negative_or_decaying_do_not_promote"
     assert review_row["reviewer_next_action"] == "keep_family_deprioritized_until_new_evidence"
+    assert payload["phase3_ev_reviewer_blocked_family_count"] == 0
+    assert payload["phase3_ev_reviewer_ready_family_count"] == 0
+    assert payload["phase3_ev_reviewer_human_review_required_family_count"] == 0
+
+
+def test_phase3_ev_reviewer_evidence_gap_matrix_surfaces_lcb_failures() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(10, [_candidate_row("alpha", 100.0), _candidate_row("alpha", 1.0), _candidate_row("alpha", 1.0)]),
+            _cycle(11, [_candidate_row("alpha", 1.0), _candidate_row("alpha", 1.0)]),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "negative_or_decaying_do_not_promote"
+    assert review_row["evidence_checklist"]["aggregate_lcb_positive"] is False
+    assert payload["phase3_ev_reviewer_evidence_gap_counts"]["aggregate_lcb_positive"] == 1
+    assert payload["phase3_ev_reviewer_evidence_gap_matrix"] == (
+        {
+            "family": "alpha",
+            "reviewer_status": "negative_or_decaying_do_not_promote",
+            "missing_evidence": ("aggregate_lcb_positive",),
+        },
+    )
 
 
 def test_phase3_ev_governance_candidate_requires_forecast_metrics_time_split_and_leakage() -> None:
@@ -929,6 +956,9 @@ def test_phase3_ev_governance_allows_positive_ev_watch_without_allowlist_even_wi
     [review_row] = payload["phase3_ev_reviewer_decision_rows"]
     assert review_row["reviewer_status"] == "watch_collect_more_evidence"
     assert review_row["evidence_checklist"]["forecast_metrics_complete"] is False
+    assert payload["phase3_ev_reviewer_blocked_family_count"] == 0
+    assert payload["phase3_ev_reviewer_ready_family_count"] == 0
+    assert payload["phase3_ev_reviewer_human_review_required_family_count"] == 0
 
 
 def test_phase3_ev_reviewer_queue_surfaces_semantic_risk_for_positive_watch() -> None:
@@ -1155,6 +1185,206 @@ def test_phase3_ev_reviewer_queue_builds_blocker_and_action_rollups() -> None:
             "family_count": 1,
         },
     )
+
+
+def test_phase3_ev_reviewer_queue_emits_fail_closed_evidence_gap_matrix() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row(
+                        "alpha",
+                        15.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="no_holdout",
+                    ),
+                    _candidate_row("beta", 16.0, semantic_ambiguity_blocked=True),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row(
+                        "alpha",
+                        17.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="no_holdout",
+                    ),
+                    _candidate_row("beta", 18.0, semantic_ambiguity_blocked=True),
+                ],
+            ),
+        ],
+        _phase3_watch_summary("alpha", "beta"),
+        min_total_samples=2,
+        min_holdout_samples=1,
+    )
+
+    assert payload["phase3_ev_review_scope"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "human_review_required_before_policy_change": True,
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+    }
+    assert payload["phase3_ev_reviewer_evidence_gap_counts"] == {
+        "net_ev_after_costs_positive": 0,
+        "aggregate_lcb_positive": 0,
+        "holdout_ev_positive": 0,
+        "holdout_lcb_positive": 2,
+        "forecast_metrics_complete": 1,
+        "forecast_oos_time_split": 1,
+        "forecast_leakage_clear": 0,
+        "semantic_resolution_risk_clear": 1,
+        "phase3_allowlist_ready": 2,
+        "advisory_only_not_runtime_policy": 1,
+    }
+    assert payload["phase3_ev_reviewer_ready_family_count"] == 0
+    assert payload["phase3_ev_reviewer_blocked_family_count"] == 2
+    assert payload["phase3_ev_reviewer_human_review_required_family_count"] == 0
+    assert payload["phase3_ev_reviewer_evidence_gap_matrix"] == (
+        {
+            "family": "alpha",
+            "reviewer_status": "blocked_safety_flags",
+            "missing_evidence": (
+                "holdout_lcb_positive",
+                "forecast_metrics_complete",
+                "forecast_oos_time_split",
+                "phase3_allowlist_ready",
+                "advisory_only_not_runtime_policy",
+            ),
+        },
+        {
+            "family": "beta",
+            "reviewer_status": "blocked_semantic_resolution_risk",
+            "missing_evidence": (
+                "holdout_lcb_positive",
+                "semantic_resolution_risk_clear",
+                "phase3_allowlist_ready",
+            ),
+        },
+    )
+
+
+def test_phase3_ev_reviewer_evidence_gap_matrix_fails_closed_for_skipped_only_family() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            {
+                "cycle_id": 10,
+                "candidate_evidence": [
+                    {
+                        "family": "alpha",
+                        "expected_value_diagnostics": {
+                            "advisory_only": False,
+                            "compare_only": True,
+                            "not_for_runtime_policy": True,
+                            "probability_ev_available": True,
+                            "net_ev_bps": 15.0,
+                            "positive_after_cost": True,
+                        },
+                    }
+                ],
+            }
+        ],
+        _phase3_allowlist_summary("alpha"),
+        min_total_samples=1,
+        min_holdout_samples=0,
+    )
+
+    assert payload["phase3_ev_rows_skipped_by_reason"] == {"ev_diagnostics_not_advisory_only": 1}
+    assert payload["phase3_ev_reviewer_evidence_gap_counts"] == {
+        "net_ev_after_costs_positive": 1,
+        "aggregate_lcb_positive": 1,
+        "holdout_ev_positive": 1,
+        "holdout_lcb_positive": 1,
+        "forecast_metrics_complete": 1,
+        "forecast_oos_time_split": 1,
+        "forecast_leakage_clear": 1,
+        "semantic_resolution_risk_clear": 1,
+        "phase3_allowlist_ready": 1,
+        "advisory_only_not_runtime_policy": 1,
+    }
+    assert payload["phase3_ev_reviewer_evidence_gap_matrix"] == (
+        {
+            "family": "alpha",
+            "reviewer_status": "blocked_safety_flags",
+            "missing_evidence": (
+                "net_ev_after_costs_positive",
+                "aggregate_lcb_positive",
+                "holdout_ev_positive",
+                "holdout_lcb_positive",
+                "forecast_metrics_complete",
+                "forecast_oos_time_split",
+                "forecast_leakage_clear",
+                "semantic_resolution_risk_clear",
+                "phase3_allowlist_ready",
+                "advisory_only_not_runtime_policy",
+            ),
+        },
+    )
+
+
+def test_phase3_ev_reviewer_queue_blocks_mixed_valid_and_skipped_safety_flags() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 10.0),
+                    _candidate_row("alpha", 11.0),
+                    _candidate_row("alpha", 12.0, advisory_only=False),
+                ],
+            ),
+            _cycle(11, [_candidate_row("alpha", 12.0), _candidate_row("alpha", 13.0), _candidate_row("alpha", 14.0)]),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    assert payload["phase3_ev_rows_skipped_by_reason"] == {"ev_diagnostics_not_advisory_only": 1}
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "blocked_safety_flags"
+    assert review_row["blocker_groups"]["safety_flags"] == ["ev_diagnostics_not_advisory_only"]
+    assert payload["phase3_ev_candidate_ev_governance_families"] == ()
+    assert payload["phase3_ev_governance_label_counts"]["candidate_ev_governance"] == 0
+    assert payload["phase3_ev_reviewer_ready_family_count"] == 0
+    assert payload["phase3_ev_reviewer_blocked_family_count"] == 1
+    assert payload["phase3_ev_reviewer_evidence_gap_counts"]["advisory_only_not_runtime_policy"] == 1
+    assert payload["phase3_ev_reviewer_evidence_gap_matrix"] == (
+        {
+            "family": "alpha",
+            "reviewer_status": "blocked_safety_flags",
+            "missing_evidence": ("advisory_only_not_runtime_policy",),
+        },
+    )
+
+
+def test_phase3_ev_reviewer_queue_prioritizes_safety_flags_over_negative_status() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 100.0),
+                    _candidate_row("alpha", 1.0),
+                    _candidate_row("alpha", 1.0, advisory_only=False),
+                ],
+            ),
+            _cycle(11, [_candidate_row("alpha", 1.0), _candidate_row("alpha", 1.0), _candidate_row("alpha", 1.0)]),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [family_row] = payload["phase3_ev_family_governance_rows"]
+    assert family_row["ev_governance_label"] == "ev_negative_or_decaying"
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "blocked_safety_flags"
+    assert review_row["reviewer_next_action"] == "restore_advisory_not_runtime_policy_flags_before_review"
+    assert payload["phase3_ev_reviewer_blocked_family_count"] == 1
+    assert payload["phase3_ev_reviewer_ready_family_count"] == 0
 
 
 def test_phase3_ev_governance_payload_keys_are_ev_phase3_prefixed() -> None:

@@ -1099,6 +1099,26 @@ def _phase3_ev_top_blocker_tokens(values: object) -> str:
     return ", ".join(tokens) or "none"
 
 
+def _phase3_ev_review_scope_tokens(value: object) -> str:
+    scope = _mapping(value)
+    advisory_only = scope.get("advisory_only") is True
+    not_for_runtime_policy = scope.get("not_for_runtime_policy") is True
+    human_review_clause = (
+        "human review required before any policy change"
+        if scope.get("human_review_required_before_policy_change") is True
+        else "human review requirement missing"
+    )
+    return (
+        f"advisory_only={str(advisory_only).lower()}; "
+        f"not_for_runtime_policy={str(not_for_runtime_policy).lower()}; "
+        f"{human_review_clause}; "
+        f"promotion_authorized={str(scope.get('promotion_authorized') is True).lower()}; "
+        f"live_execution_authorized={str(scope.get('live_execution_authorized') is True).lower()}; "
+        f"clob_submission_authorized={str(scope.get('clob_submission_authorized') is True).lower()}; "
+        f"clob_cancellation_authorized={str(scope.get('clob_cancellation_authorized') is True).lower()}"
+    )
+
+
 def _ordered_horizon_items(values: Mapping[str, object]) -> tuple[tuple[str, float], ...]:
     parsed: dict[str, float] = {}
     for horizon, raw in values.items():
@@ -2316,6 +2336,31 @@ def _empty_phase3_ev_governance_summary() -> dict[str, object]:
         },
         "phase3_ev_reviewer_next_action_counts": {},
         "phase3_ev_reviewer_top_blockers": [],
+        "phase3_ev_review_scope": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "human_review_required_before_policy_change": True,
+            "promotion_authorized": False,
+            "live_execution_authorized": False,
+            "clob_submission_authorized": False,
+            "clob_cancellation_authorized": False,
+        },
+        "phase3_ev_reviewer_evidence_gap_counts": {
+            "net_ev_after_costs_positive": 0,
+            "aggregate_lcb_positive": 0,
+            "holdout_ev_positive": 0,
+            "holdout_lcb_positive": 0,
+            "forecast_metrics_complete": 0,
+            "forecast_oos_time_split": 0,
+            "forecast_leakage_clear": 0,
+            "semantic_resolution_risk_clear": 0,
+            "phase3_allowlist_ready": 0,
+            "advisory_only_not_runtime_policy": 0,
+        },
+        "phase3_ev_reviewer_ready_family_count": 0,
+        "phase3_ev_reviewer_blocked_family_count": 0,
+        "phase3_ev_reviewer_human_review_required_family_count": 0,
+        "phase3_ev_reviewer_evidence_gap_matrix": [],
         "phase3_ev_rows_examined": 0,
         "phase3_ev_rows_valid": 0,
         "phase3_ev_rows_skipped": 0,
@@ -2849,6 +2894,16 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_next_action_counts')))}",
             "- top_blockers: "
             f"{_phase3_ev_top_blocker_tokens(payload.get('phase3_ev_reviewer_top_blockers'))}",
+            "- scope: "
+            f"{_phase3_ev_review_scope_tokens(payload.get('phase3_ev_review_scope'))}",
+            "- evidence_gap_counts: "
+            f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_evidence_gap_counts')))}",
+            "- ready_family_count: "
+            f"{payload.get('phase3_ev_reviewer_ready_family_count', 0)}",
+            "- blocked_family_count: "
+            f"{payload.get('phase3_ev_reviewer_blocked_family_count', 0)}",
+            "- human_review_required_family_count: "
+            f"{payload.get('phase3_ev_reviewer_human_review_required_family_count', 0)}",
         ]
     )
     reviewer_rows = payload.get("phase3_ev_reviewer_decision_rows", [])

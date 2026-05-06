@@ -37,6 +37,18 @@ Missing evidence fails closed. Ambiguous strings such as `not_oos` or `no_holdou
 - `phase3_ev_reviewer_blocker_group_counts`: count of families with blockers in each group.
 - `phase3_ev_reviewer_next_action_counts`: count of recommended next actions.
 - `phase3_ev_reviewer_top_blockers`: blocker/group/family-count rollup for prioritizing evidence repair.
+- `phase3_ev_review_scope`: explicit non-runtime contract for the queue:
+  - advisory-only;
+  - not runtime policy;
+  - human review required before any policy change;
+  - no policy promotion authorization;
+  - no live execution authorization;
+  - no CLOB submission/cancellation authorization.
+- `phase3_ev_reviewer_evidence_gap_counts`: fail-closed count of families missing each checklist item, including separate aggregate/holdout lower-confidence-bound gaps.
+- `phase3_ev_reviewer_evidence_gap_matrix`: per-family list of missing checklist items for production-like artifact regression review. Families with any skipped source row from missing safety flags stay blocked even if other rows for the same family are valid.
+- `phase3_ev_reviewer_ready_family_count`: families ready for advisory Phase 3 EV evidence review only.
+- `phase3_ev_reviewer_blocked_family_count`: families blocked before advisory EV review.
+- `phase3_ev_reviewer_human_review_required_family_count`: families requiring human advisory review before any policy change.
 
 ## Blocker groups
 

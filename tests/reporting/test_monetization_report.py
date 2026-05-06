@@ -1293,6 +1293,31 @@ def test_monetization_report_renders_phase3_ev_governance_section_in_markdown() 
                 "review_candidate_ev_evidence_before_any_policy_change": 1
             },
             "phase3_ev_reviewer_top_blockers": (),
+            "phase3_ev_review_scope": {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "human_review_required_before_policy_change": True,
+                "promotion_authorized": False,
+                "live_execution_authorized": False,
+                "clob_submission_authorized": False,
+                "clob_cancellation_authorized": False,
+            },
+            "phase3_ev_reviewer_evidence_gap_counts": {
+                "net_ev_after_costs_positive": 0,
+                "aggregate_lcb_positive": 0,
+                "holdout_ev_positive": 0,
+                "holdout_lcb_positive": 0,
+                "forecast_metrics_complete": 0,
+                "forecast_oos_time_split": 0,
+                "forecast_leakage_clear": 0,
+                "semantic_resolution_risk_clear": 0,
+                "phase3_allowlist_ready": 0,
+                "advisory_only_not_runtime_policy": 0,
+            },
+            "phase3_ev_reviewer_ready_family_count": 1,
+            "phase3_ev_reviewer_blocked_family_count": 0,
+            "phase3_ev_reviewer_human_review_required_family_count": 1,
+            "phase3_ev_reviewer_evidence_gap_matrix": (),
             "phase3_ev_governance_label_counts": {
                 "candidate_ev_governance": 1,
                 "positive_ev_watch": 0,
@@ -1316,10 +1341,58 @@ def test_monetization_report_renders_phase3_ev_governance_section_in_markdown() 
     assert "- blocker_group_counts: none" in markdown
     assert "- next_action_counts: review_candidate_ev_evidence_before_any_policy_change=1" in markdown
     assert "- top_blockers: none" in markdown
+    assert "- scope: advisory_only=true; not_for_runtime_policy=true; human review required before any policy change; promotion_authorized=false; live_execution_authorized=false; clob_submission_authorized=false; clob_cancellation_authorized=false" in markdown
+    assert "- evidence_gap_counts: none" in markdown
+    assert "- ready_family_count: 1" in markdown
+    assert "- blocked_family_count: 0" in markdown
+    assert "- human_review_required_family_count: 1" in markdown
     assert "alpha: ready_for_phase3_ev_review" in markdown
     assert "next=review_candidate_ev_evidence_before_any_policy_change" in markdown
     assert "policy-ready" not in markdown.lower()
     assert "live-ready" not in markdown.lower()
+    assert "promotion_authorized=true" not in markdown.lower()
+    assert "live_execution_authorized=true" not in markdown.lower()
+
+
+def test_monetization_report_renders_phase3_ev_scope_flags_fail_closed() -> None:
+    report = build_monetization_operator_report(
+        [_artifact(41, [_segment("alpha", "positive_watch")])],
+        phase3_ev_governance_summary={
+            "phase3_ev_reviewer_status_counts": {},
+            "phase3_ev_reviewer_blocker_group_counts": {},
+            "phase3_ev_reviewer_next_action_counts": {},
+            "phase3_ev_reviewer_top_blockers": (),
+            "phase3_ev_candidate_ev_governance_families": (),
+            "phase3_ev_positive_ev_watch_families": (),
+            "phase3_ev_ev_negative_or_decaying_families": (),
+            "phase3_ev_insufficient_ev_evidence_families": (),
+            "phase3_ev_governance_advisory_only": True,
+            "phase3_ev_governance_not_for_runtime_policy": True,
+            "phase3_ev_reviewer_evidence_gap_counts": {},
+            "phase3_ev_reviewer_ready_family_count": 0,
+            "phase3_ev_reviewer_blocked_family_count": 0,
+            "phase3_ev_reviewer_human_review_required_family_count": 0,
+            "phase3_ev_review_scope": {
+                "advisory_only": False,
+                "not_for_runtime_policy": False,
+                "human_review_required_before_policy_change": False,
+                "promotion_authorized": False,
+                "live_execution_authorized": False,
+                "clob_submission_authorized": False,
+                "clob_cancellation_authorized": False,
+            },
+        },
+    )
+
+    markdown = render_monetization_operator_report_markdown(report)
+
+    scope_line = next(line for line in markdown.splitlines() if line.startswith("- scope: "))
+    assert "advisory_only=false" in scope_line
+    assert "not_for_runtime_policy=false" in scope_line
+    assert "human review requirement missing" in scope_line
+    assert "advisory-only;" not in scope_line
+
+
 def test_monetization_report_cli_reads_latest_artifacts(tmp_path, capsys) -> None:
     (tmp_path / "cycle-20.json").write_text(
         json.dumps(_artifact(20, [_segment("family:old", "negative_edge_kill")])),
