@@ -77,6 +77,7 @@ from src.validation.calibration import CalibrationConfig
 from src.validation.cross_venue_ev import build_cross_venue_ev_artifact
 from src.validation.expected_value import (
     build_ev_counterfactual_summary,
+    build_phase4_ev_promotion_diagnostics,
     build_expected_value_diagnostic,
     build_expected_value_input_diagnostic,
 )
@@ -4066,6 +4067,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             promote_threshold=active_promote_threshold,
         ),
         **build_ev_counterfactual_summary(candidate_evidence),
+        **build_phase4_ev_promotion_diagnostics(candidate_evidence),
         **shadow_pnl_summary,
         **shadow_execution_replay_summary,
         **shadow_markout_enrichment_summary,

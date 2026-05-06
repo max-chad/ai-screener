@@ -1,0 +1,87 @@
+# Phase 4 EV promotion diagnostics — compare-only
+
+This runbook covers the first Phase 4 slice shipped in PR #21.
+
+## Roadmap position
+
+- Phase 3 is the governance/evidence bridge: net EV after costs, OOS/time-split forecast quality, leakage checks, semantic/resolution risk, and reviewer blockers.
+- Phase 4 starts only as **EV-based promotion diagnostics, compare-only**.
+- This slice does **not** change current promotion, runtime, CLOB submission, CLOB cancellation, signer, wallet, or live-trading behavior.
+
+## What the Phase 4 payload answers
+
+The cycle artifact now emits `phase4_ev_*` fields that answer:
+
+1. How many current `promote` decisions existed?
+2. How many candidates had trusted EV-positive evidence after costs?
+3. How many current promotes were EV-negative?
+4. How many EV-positive candidates were not promoted by the current policy?
+5. Which rows were ignored because EV evidence was missing, unavailable, or unsafe for policy use?
+
+The key status field is `phase4_ev_status`:
+
+- `phase4_compare_only_no_trusted_ev_evidence`: no trusted EV evidence exists yet; repair evidence before policy discussion.
+- `phase4_compare_only_evidence_blocked`: trusted EV evidence exists, but at least one row has missing/unsafe EV evidence; repair `phase4_ev_blocker_counts` before alignment review.
+- `phase4_compare_only_policy_ev_mismatch_detected`: current policy and trusted EV-positive set disagree; human review is needed before any policy change.
+- `phase4_compare_only_policy_ev_aligned_for_review`: current policy and trusted EV-positive set align in this artifact, but this still authorizes only review.
+
+## Safety contract
+
+A row is trusted for Phase 4 EV comparison only when its `expected_value_diagnostics` has all of:
+
+- `advisory_only=true`
+- `compare_only=true`
+- `not_for_runtime_policy=true`
+- `probability_ev_available=true`
+- finite `net_ev_bps`
+
+The boolean flags must be literal booleans. Serialized strings such as `"true"`, integers such as `1`, or missing values fail closed as unsafe evidence rather than being trusted.
+
+Rows missing those conditions fail closed into `phase4_ev_blocker_counts` and are not treated as EV-positive proof.
+
+The payload always emits:
+
+- `phase4_ev_compare_only_advisory_only=true`
+- `phase4_ev_not_for_runtime_policy=true`
+- `phase4_ev_promotion_policy_changed=false`
+- `phase4_ev_live_execution_authorized=false`
+- `phase4_ev_clob_submission_authorized=false`
+- `phase4_ev_clob_cancellation_authorized=false`
+
+## Fields
+
+Count fields:
+
+- `phase4_ev_trusted_ev_row_count`
+- `phase4_ev_untrusted_or_missing_row_count`
+- `phase4_ev_current_promotes`
+- `phase4_ev_positive_candidates`
+- `phase4_ev_overlap_count`
+- `phase4_ev_current_promoted_ev_negative_count`
+- `phase4_ev_positive_not_promoted_count`
+- `phase4_ev_mismatch_count`
+
+Map fields:
+
+- `phase4_ev_blocker_counts`
+- `phase4_ev_positive_family_counts`
+
+## Phase 3 closeout checklist before interpreting Phase 4
+
+Treat Phase 4 diagnostics as meaningful only after Phase 3 evidence is clean enough for review:
+
+- Phase 3 EV scope flags are advisory-only and not runtime-policy.
+- Reviewer diagnostics are present.
+- At least one family is ready for Phase 3 EV review.
+- Evidence gap counts are zero or explicitly understood.
+- No blocked families are being interpreted as Phase 4 candidates.
+- Monetization readiness blockers are absent or explicitly acknowledged.
+
+If any of the above fails, the pre-Phase-4 readiness audit should remain blocked and Phase 4 output is a debugging aid only.
+
+## Operator interpretation
+
+- Positive `phase4_ev_mismatch_count` means “review current policy versus EV evidence,” not “change policy automatically.”
+- Positive `phase4_ev_positive_candidates` means “candidate set for human review,” not “actionable alpha.”
+- Non-empty `phase4_ev_blocker_counts` means the EV proof chain is incomplete.
+- No `phase4_ev_*` field may be wired into runtime policy without a later explicit execution-readiness PR and risk review.

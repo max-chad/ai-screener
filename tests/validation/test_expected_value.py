@@ -266,3 +266,119 @@ def test_ev_counterfactual_does_not_count_zero_ev_as_negative_promote() -> None:
     assert summary["ev_counterfactual_overlap_count"] == 0
     assert summary["ev_counterfactual_current_promoted_ev_negative_count"] == 0
     assert summary["ev_counterfactual_ev_positive_not_promoted_count"] == 0
+
+
+def test_phase4_ev_promotion_diagnostics_compare_only_blocks_unsafe_or_missing_ev() -> None:
+    from src.validation.expected_value import build_phase4_ev_promotion_diagnostics
+
+    summary = build_phase4_ev_promotion_diagnostics(
+        [
+            {
+                "family": "alpha",
+                "decision": "promote",
+                "expected_value_diagnostics": {
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                    "probability_ev_available": True,
+                    "net_ev_bps": -12.5,
+                },
+            },
+            {
+                "family": "beta",
+                "decision": "monitor",
+                "expected_value_diagnostics": {
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                    "probability_ev_available": True,
+                    "net_ev_bps": 20.0,
+                },
+            },
+            {
+                "family": "unsafe",
+                "decision": "promote",
+                "expected_value_diagnostics": {
+                    "advisory_only": False,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                    "probability_ev_available": True,
+                    "net_ev_bps": 999.0,
+                },
+            },
+            {"family": "missing", "decision": "monitor"},
+        ]
+    )
+
+    assert summary["phase4_ev_compare_only_advisory_only"] is True
+    assert summary["phase4_ev_not_for_runtime_policy"] is True
+    assert summary["phase4_ev_status"] == "phase4_compare_only_evidence_blocked"
+    assert summary["phase4_ev_current_promotes"] == 2
+    assert summary["phase4_ev_trusted_ev_row_count"] == 2
+    assert summary["phase4_ev_untrusted_or_missing_row_count"] == 2
+    assert summary["phase4_ev_current_promoted_ev_negative_count"] == 1
+    assert summary["phase4_ev_positive_not_promoted_count"] == 1
+    assert summary["phase4_ev_mismatch_count"] == 2
+    assert summary["phase4_ev_positive_family_counts"] == {"beta": 1}
+    assert summary["phase4_ev_blocker_counts"] == {
+        "missing_expected_value_diagnostics": 1,
+        "unsafe_expected_value_scope_flags": 1,
+    }
+    assert summary["phase4_ev_promotion_policy_changed"] is False
+    assert summary["phase4_ev_live_execution_authorized"] is False
+    assert summary["phase4_ev_clob_submission_authorized"] is False
+    assert summary["phase4_ev_clob_cancellation_authorized"] is False
+
+
+def test_phase4_ev_promotion_diagnostics_blocks_alignment_when_any_ev_evidence_is_untrusted() -> None:
+    from src.validation.expected_value import build_phase4_ev_promotion_diagnostics
+
+    summary = build_phase4_ev_promotion_diagnostics(
+        [
+            {
+                "family": "trusted_positive",
+                "decision": "promote",
+                "expected_value_diagnostics": {
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                    "probability_ev_available": True,
+                    "net_ev_bps": 10.0,
+                },
+            },
+            {"family": "promoted_missing_ev", "decision": "promote"},
+        ]
+    )
+
+    assert summary["phase4_ev_mismatch_count"] == 0
+    assert summary["phase4_ev_untrusted_or_missing_row_count"] == 1
+    assert summary["phase4_ev_blocker_counts"] == {"missing_expected_value_diagnostics": 1}
+    assert summary["phase4_ev_status"] == "phase4_compare_only_evidence_blocked"
+    assert summary["phase4_ev_next_action"] == "repair_expected_value_evidence_before_alignment_review"
+    assert summary["phase4_ev_promotion_policy_changed"] is False
+
+
+def test_phase4_ev_promotion_diagnostics_requires_literal_ev_safety_booleans() -> None:
+    from src.validation.expected_value import build_phase4_ev_promotion_diagnostics
+
+    summary = build_phase4_ev_promotion_diagnostics(
+        [
+            {
+                "family": "serialized_true",
+                "decision": "promote",
+                "expected_value_diagnostics": {
+                    "advisory_only": "true",
+                    "compare_only": "true",
+                    "not_for_runtime_policy": "true",
+                    "probability_ev_available": "true",
+                    "net_ev_bps": 10.0,
+                },
+            }
+        ]
+    )
+
+    assert summary["phase4_ev_trusted_ev_row_count"] == 0
+    assert summary["phase4_ev_untrusted_or_missing_row_count"] == 1
+    assert summary["phase4_ev_blocker_counts"] == {"unsafe_expected_value_scope_flags": 1}
+    assert summary["phase4_ev_status"] == "phase4_compare_only_no_trusted_ev_evidence"
+    assert summary["phase4_ev_promotion_policy_changed"] is False

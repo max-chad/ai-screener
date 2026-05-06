@@ -63,6 +63,14 @@ _OPTIONAL_NUMERIC_TOTAL_FIELDS = (
     "ev_counterfactual_overlap_count",
     "ev_counterfactual_current_promoted_ev_negative_count",
     "ev_counterfactual_ev_positive_not_promoted_count",
+    "phase4_ev_trusted_ev_row_count",
+    "phase4_ev_untrusted_or_missing_row_count",
+    "phase4_ev_current_promotes",
+    "phase4_ev_positive_candidates",
+    "phase4_ev_overlap_count",
+    "phase4_ev_current_promoted_ev_negative_count",
+    "phase4_ev_positive_not_promoted_count",
+    "phase4_ev_mismatch_count",
 )
 
 _COUNT_MAP_FIELDS = (
@@ -76,6 +84,8 @@ _COUNT_MAP_FIELDS = (
 )
 _OPTIONAL_COUNT_MAP_FIELDS = (
     "ev_counterfactual_family_counts",
+    "phase4_ev_blocker_counts",
+    "phase4_ev_positive_family_counts",
     "endpoint_error_counts",
     "schema_miss_counts",
 )
@@ -157,6 +167,14 @@ class CycleArtifactRollup:
     ev_counterfactual_overlap_count: int
     ev_counterfactual_current_promoted_ev_negative_count: int
     ev_counterfactual_ev_positive_not_promoted_count: int
+    phase4_ev_trusted_ev_row_count: int
+    phase4_ev_untrusted_or_missing_row_count: int
+    phase4_ev_current_promotes: int
+    phase4_ev_positive_candidates: int
+    phase4_ev_overlap_count: int
+    phase4_ev_current_promoted_ev_negative_count: int
+    phase4_ev_positive_not_promoted_count: int
+    phase4_ev_mismatch_count: int
     discovery_drop_reason_counts: Mapping[str, int]
     discovery_exhaustion_reason_counts: Mapping[str, int]
     scan_family_counts: Mapping[str, int]
@@ -165,6 +183,8 @@ class CycleArtifactRollup:
     shadow_counterfactual_recovered_family_counts: Mapping[str, int]
     shadow_counterfactual_still_blocked_reason_counts: Mapping[str, int]
     ev_counterfactual_family_counts: Mapping[str, int]
+    phase4_ev_blocker_counts: Mapping[str, int]
+    phase4_ev_positive_family_counts: Mapping[str, int]
     endpoint_error_counts: Mapping[str, int]
     schema_miss_counts: Mapping[str, int]
     degradation_trigger_counts: Mapping[str, int]
@@ -212,6 +232,14 @@ class CycleArtifactRollup:
             "ev_counterfactual_ev_positive_not_promoted_count": (
                 self.ev_counterfactual_ev_positive_not_promoted_count
             ),
+            "phase4_ev_trusted_ev_row_count": self.phase4_ev_trusted_ev_row_count,
+            "phase4_ev_untrusted_or_missing_row_count": self.phase4_ev_untrusted_or_missing_row_count,
+            "phase4_ev_current_promotes": self.phase4_ev_current_promotes,
+            "phase4_ev_positive_candidates": self.phase4_ev_positive_candidates,
+            "phase4_ev_overlap_count": self.phase4_ev_overlap_count,
+            "phase4_ev_current_promoted_ev_negative_count": self.phase4_ev_current_promoted_ev_negative_count,
+            "phase4_ev_positive_not_promoted_count": self.phase4_ev_positive_not_promoted_count,
+            "phase4_ev_mismatch_count": self.phase4_ev_mismatch_count,
             "discovery_drop_reason_counts": dict(self.discovery_drop_reason_counts),
             "discovery_exhaustion_reason_counts": dict(self.discovery_exhaustion_reason_counts),
             "scan_family_counts": dict(self.scan_family_counts),
@@ -224,6 +252,8 @@ class CycleArtifactRollup:
                 self.shadow_counterfactual_still_blocked_reason_counts
             ),
             "ev_counterfactual_family_counts": dict(self.ev_counterfactual_family_counts),
+            "phase4_ev_blocker_counts": dict(self.phase4_ev_blocker_counts),
+            "phase4_ev_positive_family_counts": dict(self.phase4_ev_positive_family_counts),
             "endpoint_error_counts": dict(self.endpoint_error_counts),
             "schema_miss_counts": dict(self.schema_miss_counts),
             "degradation_trigger_counts": dict(self.degradation_trigger_counts),
@@ -382,6 +412,14 @@ def build_cycle_artifact_rollup(
         ev_counterfactual_ev_positive_not_promoted_count=totals[
             "ev_counterfactual_ev_positive_not_promoted_count"
         ],
+        phase4_ev_trusted_ev_row_count=totals["phase4_ev_trusted_ev_row_count"],
+        phase4_ev_untrusted_or_missing_row_count=totals["phase4_ev_untrusted_or_missing_row_count"],
+        phase4_ev_current_promotes=totals["phase4_ev_current_promotes"],
+        phase4_ev_positive_candidates=totals["phase4_ev_positive_candidates"],
+        phase4_ev_overlap_count=totals["phase4_ev_overlap_count"],
+        phase4_ev_current_promoted_ev_negative_count=totals["phase4_ev_current_promoted_ev_negative_count"],
+        phase4_ev_positive_not_promoted_count=totals["phase4_ev_positive_not_promoted_count"],
+        phase4_ev_mismatch_count=totals["phase4_ev_mismatch_count"],
         discovery_drop_reason_counts=merged_maps["discovery_drop_reason_counts"],
         discovery_exhaustion_reason_counts=merged_maps["discovery_exhaustion_reason_counts"],
         scan_family_counts=merged_maps["scan_family_counts"],
@@ -394,6 +432,8 @@ def build_cycle_artifact_rollup(
             "shadow_counterfactual_still_blocked_reason_counts"
         ],
         ev_counterfactual_family_counts=merged_maps["ev_counterfactual_family_counts"],
+        phase4_ev_blocker_counts=merged_maps["phase4_ev_blocker_counts"],
+        phase4_ev_positive_family_counts=merged_maps["phase4_ev_positive_family_counts"],
         endpoint_error_counts=merged_maps["endpoint_error_counts"],
         schema_miss_counts=merged_maps["schema_miss_counts"],
         degradation_trigger_counts=_sorted_positive_counts(degradation_trigger_counts),

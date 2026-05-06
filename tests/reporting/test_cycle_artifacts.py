@@ -82,6 +82,16 @@ def _complete_artifact(cycle_id: int, **overrides: object) -> dict[str, object]:
         "ev_counterfactual_current_promoted_ev_negative_count": 0,
         "ev_counterfactual_ev_positive_not_promoted_count": 0,
         "ev_counterfactual_family_counts": {},
+        "phase4_ev_trusted_ev_row_count": 0,
+        "phase4_ev_untrusted_or_missing_row_count": 0,
+        "phase4_ev_current_promotes": 0,
+        "phase4_ev_positive_candidates": 0,
+        "phase4_ev_overlap_count": 0,
+        "phase4_ev_current_promoted_ev_negative_count": 0,
+        "phase4_ev_positive_not_promoted_count": 0,
+        "phase4_ev_mismatch_count": 0,
+        "phase4_ev_blocker_counts": {},
+        "phase4_ev_positive_family_counts": {},
     }
     payload.update(overrides)
     if "candidate_evidence" in payload:
@@ -1972,3 +1982,23 @@ def test_per_candidate_evidence_rollup_summarizes_expected_value_input_diagnosti
         "momentum": 1,
     }
     assert ev_input["expected_value_input_available_price_missing_probability_count"] == 1
+
+
+def test_cycle_artifact_rollup_aggregates_phase4_ev_compare_only_fields() -> None:
+    from src.reporting.cycle_artifacts import build_cycle_artifact_rollup
+
+    rollup = build_cycle_artifact_rollup(
+        [
+            _complete_artifact(31, phase4_ev_trusted_ev_row_count=2, phase4_ev_mismatch_count=1, phase4_ev_blocker_counts={"unsafe_expected_value_scope_flags": 1}, phase4_ev_positive_family_counts={"alpha": 1}),
+            _complete_artifact(32, phase4_ev_trusted_ev_row_count=3, phase4_ev_mismatch_count=2, phase4_ev_blocker_counts={"missing_expected_value_diagnostics": 2}, phase4_ev_positive_family_counts={"alpha": 1, "beta": 1}),
+        ]
+    )
+
+    payload = rollup.to_dict()
+    assert payload["phase4_ev_trusted_ev_row_count"] == 5
+    assert payload["phase4_ev_mismatch_count"] == 3
+    assert payload["phase4_ev_blocker_counts"] == {
+        "missing_expected_value_diagnostics": 2,
+        "unsafe_expected_value_scope_flags": 1,
+    }
+    assert payload["phase4_ev_positive_family_counts"] == {"alpha": 2, "beta": 1}

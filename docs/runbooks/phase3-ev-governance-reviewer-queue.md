@@ -76,6 +76,17 @@ Missing evidence fails closed. Ambiguous strings such as `not_oos` or `no_holdou
 - `ready_for_phase4_planning_review_only`: Phase 3 evidence has no current reviewer blockers and may be discussed in a Phase 4 planning review only; still no execution authorization.
 - `blocked_before_phase4_planning`: repair the listed Phase 3/readiness blockers before Phase 4 planning. Unsafe/missing Phase 3 advisory scope flags always block this checkpoint.
 
+## Phase 3 closeout into Phase 4
+
+PR #21 treats Phase 3 as closed for the current reporting/governance scope when:
+
+- EV governance rows expose net EV after costs and fail closed on missing costs/forecast/OOS/leakage evidence.
+- Reviewer queue statuses distinguish `ready_for_phase3_ev_review`, `human_review_required`, `blocked_before_phase3_ev_review`, and `negative_or_decaying_do_not_promote`.
+- The pre-Phase-4 readiness audit stays blocked until reviewer diagnostics, evidence gaps, monetization readiness blockers, and runtime-gate/canary-manifest checks are clean.
+- Phase 4 diagnostics are interpreted only as compare-only reporting; they never authorize promotion, CLOB submit/cancel, or live execution.
+
+The first Phase 4 runbook is `docs/runbooks/phase4-ev-promotion-diagnostics.md`.
+
 ## Operator checklist
 
 Before escalating a family beyond advisory review, verify from artifacts and report output:
