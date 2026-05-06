@@ -84,7 +84,7 @@ Report-level summary fields:
 - current-promote versus EV-positive overlap and mismatch counts;
 - blocker counts and positive-family counts;
 - reviewer examples with cycle ID, review focus, mismatch counts, blockers, and positive families;
-- regression fixture coverage for aligned, evidence-blocked, mismatch, and no-trusted-EV cases;
+- regression fixture coverage for aligned, evidence-blocked, mismatch, and no-trusted-EV cases, including `coverage_status`, `next_action`, and production-like Phase 4 cycle count;
 - a scope line: `compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization`;
 - explicit false authorization flags for promotion, live execution, CLOB submit, and CLOB cancel.
 
@@ -100,6 +100,14 @@ If `phase4_ev_blocker_counts` is non-empty, the report status is `phase4_compare
 - `phase4_compare_only_policy_ev_mismatch_detected`
 
 `coverage_complete=true` only means the report/test bundle exercises all four interpretation paths. It does not authorize promotion, runtime policy, live execution, CLOB submission, or CLOB cancellation. Missing cases keep `coverage_complete=false` and should be repaired before using the report as a regression closeout artifact.
+
+For CLI/report snapshot regression, the same summary also emits:
+
+- `coverage_status`: `phase4_ev_regression_fixture_coverage_complete` or `phase4_ev_regression_fixture_coverage_incomplete`.
+- `next_action`: `continue_phase4_cli_snapshot_regression` when all four cases are present, otherwise `add_missing_phase4_regression_fixture_cases`.
+- `production_like_cycle_count`: number of loaded `cycle-*.json` artifacts that actually contain `phase4_ev_*` diagnostics; legacy cycles are ignored for fixture coverage so old artifacts do not masquerade as Phase 4 closeout evidence.
+
+The markdown line `regression_fixture_coverage` is intentionally stable for snapshot assertions and includes complete/status/next/production-like-cycle/missing/observed tokens. It is still compare-only and reporting-only.
 
 ## Phase 3 closeout checklist before interpreting Phase 4
 

@@ -1683,6 +1683,9 @@ def test_monetization_report_phase4_regression_fixture_coverage_complete() -> No
         "compare_only": True,
         "not_for_runtime_policy": True,
         "coverage_complete": True,
+        "coverage_status": "phase4_ev_regression_fixture_coverage_complete",
+        "next_action": "continue_phase4_cli_snapshot_regression",
+        "production_like_cycle_count": 4,
         "required_cases": [
             "phase4_compare_only_evidence_blocked",
             "phase4_compare_only_no_trusted_ev_evidence",
@@ -1857,6 +1860,87 @@ def test_monetization_report_phase4_regression_fixture_coverage_blocks_unsafe_no
         "phase4_compare_only_no_trusted_ev_evidence": 1,
     }
 
+
+
+
+def test_monetization_report_cli_renders_phase4_production_like_fixture_snapshot_json(tmp_path, capsys) -> None:
+    fixtures = [
+        _phase4_cycle(
+            81,
+            "phase4_compare_only_policy_ev_aligned_for_review",
+            trusted=1,
+            current_promotes=1,
+            positive_candidates=1,
+            overlap=1,
+            families={"aligned": 1},
+        ),
+        _phase4_cycle(
+            82,
+            "phase4_compare_only_evidence_blocked",
+            trusted=1,
+            untrusted=1,
+            blockers={"missing_expected_value_diagnostics": 1},
+            families={"blocked": 1},
+        ),
+        _phase4_cycle(
+            83,
+            "phase4_compare_only_policy_ev_mismatch_detected",
+            trusted=1,
+            mismatch=1,
+            families={"mismatch": 1},
+        ),
+        _phase4_cycle(84, "phase4_compare_only_no_trusted_ev_evidence", trusted=0),
+    ]
+    for fixture in fixtures:
+        (tmp_path / f"cycle-{fixture['cycle_id']}.json").write_text(json.dumps(fixture), encoding="utf-8")
+
+    assert main([str(tmp_path), "--latest-n", "4", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    fixture_summary = payload["phase4_ev_regression_fixture_summary"]
+    nested_fixture_summary = payload["phase4_ev_promotion_summary"]["regression_fixture_summary"]
+
+    assert fixture_summary["coverage_complete"] is True
+    assert fixture_summary["coverage_status"] == "phase4_ev_regression_fixture_coverage_complete"
+    assert fixture_summary["next_action"] == "continue_phase4_cli_snapshot_regression"
+    assert fixture_summary["production_like_cycle_count"] == 4
+    assert nested_fixture_summary == fixture_summary
+    assert payload["phase4_ev_promotion_summary"]["status"] == "phase4_compare_only_evidence_blocked"
+    assert payload["phase4_ev_promotion_summary"]["promotion_policy_changed"] is False
+    assert payload["phase4_ev_promotion_summary"]["live_execution_authorized"] is False
+    assert payload["phase4_ev_promotion_summary"]["clob_submission_authorized"] is False
+    assert payload["phase4_ev_promotion_summary"]["clob_cancellation_authorized"] is False
+
+
+def test_monetization_report_cli_renders_phase4_fixture_snapshot_markdown_next_action(tmp_path, capsys) -> None:
+    aligned = _phase4_cycle(
+        85,
+        "phase4_compare_only_policy_ev_aligned_for_review",
+        trusted=1,
+        current_promotes=1,
+        positive_candidates=1,
+        overlap=1,
+    )
+    blocked = _phase4_cycle(
+        86,
+        "phase4_compare_only_evidence_blocked",
+        trusted=1,
+        untrusted=1,
+        blockers={"missing_expected_value_diagnostics": 1},
+    )
+    for fixture in (aligned, blocked):
+        (tmp_path / f"cycle-{fixture['cycle_id']}.json").write_text(json.dumps(fixture), encoding="utf-8")
+
+    assert main([str(tmp_path), "--latest-n", "2", "--format", "markdown"]) == 0
+
+    markdown = capsys.readouterr().out
+    assert "- regression_fixture_coverage: complete=false" in markdown
+    assert "status=phase4_ev_regression_fixture_coverage_incomplete" in markdown
+    assert "next=add_missing_phase4_regression_fixture_cases" in markdown
+    assert "production_like_cycles=2" in markdown
+    assert "missing=phase4_compare_only_no_trusted_ev_evidence" in markdown
+    forbidden_ready_tokens = [f"{prefix}-ready" for prefix in ("promotion", "live", "execution", "clob")]
+    assert all(token not in markdown.lower() for token in forbidden_ready_tokens)
 
 def test_monetization_report_phase4_summary_handles_legacy_no_evidence_without_unsafe_auth_blocker() -> None:
     report = build_monetization_operator_report([_artifact(48, [_segment("alpha", "positive_watch")])])

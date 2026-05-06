@@ -2653,6 +2653,7 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
     unsafe_authorization_seen = False
     status_values: list[str] = []
     regression_status_values: list[str] = []
+    production_like_cycle_count = 0
     reviewer_examples: list[dict[str, object]] = []
     for payload in _normalize_cycles(cycles, latest_n=None):
         totals["trusted_ev_row_count"] += _safe_int(payload.get("phase4_ev_trusted_ev_row_count"))
@@ -2737,6 +2738,7 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
             classified_status = "phase4_compare_only_policy_ev_aligned_for_review"
         example_status = status or classified_status
         if phase4_diagnostics_present:
+            production_like_cycle_count += 1
             regression_status_values.append(classified_status)
         if (
             example_status
@@ -2778,6 +2780,18 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
     )
     missing_regression_cases = tuple(
         case for case in _PHASE4_EV_REGRESSION_REQUIRED_CASES if regression_status_counts.get(case, 0) <= 0
+    )
+
+    regression_fixture_coverage_complete = not missing_regression_cases
+    regression_fixture_coverage_status = (
+        "phase4_ev_regression_fixture_coverage_complete"
+        if regression_fixture_coverage_complete
+        else "phase4_ev_regression_fixture_coverage_incomplete"
+    )
+    regression_fixture_next_action = (
+        "continue_phase4_cli_snapshot_regression"
+        if regression_fixture_coverage_complete
+        else "add_missing_phase4_regression_fixture_cases"
     )
 
     if totals["trusted_ev_row_count"] <= 0:
@@ -2825,7 +2839,10 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
             "advisory_only": True,
             "compare_only": True,
             "not_for_runtime_policy": True,
-            "coverage_complete": not missing_regression_cases,
+            "coverage_complete": regression_fixture_coverage_complete,
+            "coverage_status": regression_fixture_coverage_status,
+            "next_action": regression_fixture_next_action,
+            "production_like_cycle_count": production_like_cycle_count,
             "required_cases": list(_PHASE4_EV_REGRESSION_REQUIRED_CASES),
             "observed_cases": list(observed_regression_cases),
             "missing_cases": list(missing_regression_cases),
@@ -2864,7 +2881,10 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
                 "advisory_only": True,
                 "compare_only": True,
                 "not_for_runtime_policy": True,
-                "coverage_complete": not missing_regression_cases,
+                "coverage_complete": regression_fixture_coverage_complete,
+                "coverage_status": regression_fixture_coverage_status,
+                "next_action": regression_fixture_next_action,
+                "production_like_cycle_count": production_like_cycle_count,
                 "required_cases": list(_PHASE4_EV_REGRESSION_REQUIRED_CASES),
                 "observed_cases": list(observed_regression_cases),
                 "missing_cases": list(missing_regression_cases),
@@ -3372,6 +3392,9 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             ),
             "- regression_fixture_coverage: "
             f"complete={str(_mapping(phase4_ev.get('regression_fixture_summary')).get('coverage_complete', False)).lower()} "
+            f"status={_mapping(phase4_ev.get('regression_fixture_summary')).get('coverage_status', 'phase4_ev_regression_fixture_coverage_incomplete')} "
+            f"next={_mapping(phase4_ev.get('regression_fixture_summary')).get('next_action', 'add_missing_phase4_regression_fixture_cases')} "
+            f"production_like_cycles={_safe_int(_mapping(phase4_ev.get('regression_fixture_summary')).get('production_like_cycle_count'))} "
             f"missing={_list_tokens(_mapping(phase4_ev.get('regression_fixture_summary')).get('missing_cases'))} "
             f"observed={_list_tokens(_mapping(phase4_ev.get('regression_fixture_summary')).get('observed_cases'))}",
             "- scope: compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization",
