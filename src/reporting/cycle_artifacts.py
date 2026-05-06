@@ -190,6 +190,7 @@ class CycleArtifactRollup:
     degradation_trigger_counts: Mapping[str, int]
     quiet_cycle_driver_counts: Mapping[str, int]
     candidate_degradation_drilldown: Mapping[str, object]
+    phase4_ev_artifact_rollup_summary: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -259,6 +260,7 @@ class CycleArtifactRollup:
             "degradation_trigger_counts": dict(self.degradation_trigger_counts),
             "quiet_cycle_driver_counts": dict(self.quiet_cycle_driver_counts),
             "candidate_degradation_drilldown": dict(self.candidate_degradation_drilldown),
+            "phase4_ev_artifact_rollup_summary": dict(self.phase4_ev_artifact_rollup_summary),
         }
 
 
@@ -373,6 +375,21 @@ def build_cycle_artifact_rollup(
                 existing.append(f"candidate_evidence:{str(errors)}")
             invalid_fields_by_cycle[cycle_id] = tuple(sorted(set(existing)))
 
+    phase4_ev_artifact_rollup_summary = _build_phase4_ev_artifact_rollup_summary(artifacts)
+    for cycle_id_text, errors in _mapping(
+        phase4_ev_artifact_rollup_summary.get("invalid_fields_by_cycle")
+    ).items():
+        try:
+            cycle_id = int(cycle_id_text)
+        except (TypeError, ValueError):
+            continue
+        existing = list(invalid_fields_by_cycle.get(cycle_id, ()))
+        if isinstance(errors, Sequence) and not isinstance(errors, (str, bytes, bytearray)):
+            existing.extend(str(error) for error in errors)
+        else:
+            existing.append(str(errors))
+        invalid_fields_by_cycle[cycle_id] = tuple(sorted(set(existing)))
+
     evidence_complete = bool(artifacts) and not (
         missing_fields_by_cycle or invalid_fields_by_cycle or duplicate_cycle_ids or skipped_files
     )
@@ -439,6 +456,7 @@ def build_cycle_artifact_rollup(
         degradation_trigger_counts=_sorted_positive_counts(degradation_trigger_counts),
         quiet_cycle_driver_counts=_sorted_positive_counts(quiet_cycle_driver_counts),
         candidate_degradation_drilldown=candidate_drilldown,
+        phase4_ev_artifact_rollup_summary=phase4_ev_artifact_rollup_summary,
     )
 
 
@@ -572,6 +590,199 @@ def _dedupe_artifacts(artifacts: Iterable[CycleArtifact]) -> tuple[tuple[CycleAr
         seen.add(artifact.cycle_id)
         selected.append(artifact)
     return tuple(selected), tuple(sorted(duplicate_cycle_ids))
+
+
+_PHASE4_EV_REGRESSION_REQUIRED_CASES = (
+    "phase4_compare_only_evidence_blocked",
+    "phase4_compare_only_no_trusted_ev_evidence",
+    "phase4_compare_only_policy_ev_aligned_for_review",
+    "phase4_compare_only_policy_ev_mismatch_detected",
+)
+
+
+_PHASE4_EV_ARTIFACT_NUMERIC_FIELDS = tuple(
+    field for field in _OPTIONAL_NUMERIC_TOTAL_FIELDS if field.startswith("phase4_ev_")
+)
+_PHASE4_EV_ARTIFACT_COUNT_MAP_FIELDS = tuple(
+    field for field in _OPTIONAL_COUNT_MAP_FIELDS if field.startswith("phase4_ev_")
+)
+_PHASE4_EV_ARTIFACT_BOOL_FIELDS = (
+    "phase4_ev_compare_only_advisory_only",
+    "phase4_ev_not_for_runtime_policy",
+    "phase4_ev_promotion_policy_changed",
+    "phase4_ev_live_execution_authorized",
+    "phase4_ev_clob_submission_authorized",
+    "phase4_ev_clob_cancellation_authorized",
+)
+_PHASE4_EV_ARTIFACT_STATUS_FIELD = "phase4_ev_status"
+_PHASE4_EV_ARTIFACT_TEXT_FIELDS = ("phase4_ev_next_action",)
+
+
+def _build_phase4_ev_artifact_rollup_summary(artifacts: Sequence[CycleArtifact]) -> dict[str, object]:
+    status_counts: Counter[str] = Counter()
+    blocker_counts: Counter[str] = Counter()
+    invalid_fields_by_cycle: dict[str, list[str]] = {}
+    stale_status_by_cycle: dict[str, dict[str, str]] = {}
+    unsafe_scope_cycle_ids: list[int] = []
+    missing_status_cycle_ids: list[int] = []
+    production_like_cycle_count = 0
+    legacy_cycle_count = 0
+
+    for artifact in artifacts:
+        payload = artifact.payload
+        if not _phase4_ev_diagnostics_present(payload):
+            legacy_cycle_count += 1
+            continue
+
+        production_like_cycle_count += 1
+        cycle_invalid: list[str] = list(_phase4_ev_malformed_fields(payload))
+        source_status = str(payload.get("phase4_ev_status", "")).strip()
+        classified_status = _classify_phase4_ev_artifact_status(payload)
+        scope_flags_safe = _phase4_ev_scope_flags_safe(payload)
+
+        if not source_status:
+            missing_status_cycle_ids.append(artifact.cycle_id)
+            blocker_counts["phase4_ev_source_status_missing"] += 1
+            cycle_invalid.append("phase4_ev_source_status_missing")
+        elif source_status != classified_status and scope_flags_safe:
+            stale_status_by_cycle[str(artifact.cycle_id)] = {
+                "source_status": source_status,
+                "classified_status": classified_status,
+            }
+            blocker_counts["phase4_ev_source_status_stale"] += 1
+            cycle_invalid.append("phase4_ev_source_status_stale")
+
+        if not scope_flags_safe:
+            unsafe_scope_cycle_ids.append(artifact.cycle_id)
+            blocker_counts["phase4_ev_source_scope_flags_unsafe"] += 1
+            cycle_invalid.append("phase4_ev_source_scope_flags_unsafe")
+
+        for key, value in _coerce_count_mapping(payload.get("phase4_ev_blocker_counts", {})).items():
+            blocker_counts[key] += value
+
+        if cycle_invalid:
+            invalid_fields_by_cycle[str(artifact.cycle_id)] = sorted(set(cycle_invalid))
+        status_counts[classified_status] += 1
+
+    observed_cases = tuple(case for case in _PHASE4_EV_REGRESSION_REQUIRED_CASES if status_counts.get(case, 0) > 0)
+    missing_cases = tuple(case for case in _PHASE4_EV_REGRESSION_REQUIRED_CASES if status_counts.get(case, 0) <= 0)
+    coverage_complete = production_like_cycle_count > 0 and not missing_cases
+
+    if invalid_fields_by_cycle:
+        status = "phase4_compare_only_evidence_blocked"
+        next_action = "repair_phase4_artifact_rollup_evidence_before_policy_discussion"
+    elif production_like_cycle_count <= 0:
+        status = "phase4_compare_only_no_phase4_artifact_evidence"
+        next_action = "collect_phase4_compare_only_artifacts_before_review"
+    elif status_counts.get("phase4_compare_only_evidence_blocked", 0) > 0:
+        status = "phase4_compare_only_evidence_blocked"
+        next_action = "repair_phase4_artifact_rollup_evidence_before_policy_discussion"
+    elif status_counts.get("phase4_compare_only_policy_ev_mismatch_detected", 0) > 0:
+        status = "phase4_compare_only_policy_ev_mismatch_detected"
+        next_action = "review_ev_policy_alignment_without_changing_runtime_policy"
+    elif status_counts.get("phase4_compare_only_no_trusted_ev_evidence", 0) > 0:
+        status = "phase4_compare_only_no_trusted_ev_evidence"
+        next_action = "repair_expected_value_evidence_before_alignment_review"
+    else:
+        status = "phase4_compare_only_policy_ev_aligned_for_review"
+        next_action = "continue_phase4_artifact_snapshot_regression"
+
+    return {
+        "version": 1,
+        "status": status,
+        "next_action": next_action,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+        "production_like_cycle_count": production_like_cycle_count,
+        "legacy_cycle_count": legacy_cycle_count,
+        "coverage_complete": coverage_complete,
+        "required_cases": list(_PHASE4_EV_REGRESSION_REQUIRED_CASES),
+        "observed_cases": list(observed_cases),
+        "missing_cases": list(missing_cases),
+        "status_counts": _sorted_positive_counts(status_counts),
+        "blocker_counts": _sorted_positive_counts(blocker_counts),
+        "stale_status_by_cycle": stale_status_by_cycle,
+        "unsafe_scope_cycle_ids": sorted(unsafe_scope_cycle_ids),
+        "missing_status_cycle_ids": sorted(missing_status_cycle_ids),
+        "invalid_fields_by_cycle": invalid_fields_by_cycle,
+    }
+
+
+def _phase4_ev_diagnostics_present(payload: Mapping[str, Any]) -> bool:
+    if _phase4_ev_malformed_fields(payload):
+        return True
+    if _PHASE4_EV_ARTIFACT_STATUS_FIELD in payload:
+        return True
+    if any(field in payload for field in _PHASE4_EV_ARTIFACT_BOOL_FIELDS):
+        return True
+    if any(field in payload for field in _PHASE4_EV_ARTIFACT_TEXT_FIELDS):
+        return True
+    if any(_coerce_count(payload.get(field)) > 0 for field in _PHASE4_EV_ARTIFACT_NUMERIC_FIELDS):
+        return True
+    return any(
+        _coerce_count_mapping(payload.get(field, {}))
+        for field in _PHASE4_EV_ARTIFACT_COUNT_MAP_FIELDS
+    )
+
+
+def _phase4_ev_malformed_fields(payload: Mapping[str, Any]) -> tuple[str, ...]:
+    malformed: list[str] = []
+    for field in _PHASE4_EV_ARTIFACT_NUMERIC_FIELDS:
+        if field in payload and not _is_count_value(payload[field]):
+            malformed.append(field)
+    for field in _PHASE4_EV_ARTIFACT_COUNT_MAP_FIELDS:
+        if field in payload and not _is_count_mapping(payload[field]):
+            malformed.append(field)
+    for field in _PHASE4_EV_ARTIFACT_BOOL_FIELDS:
+        if field in payload and not isinstance(payload[field], bool):
+            malformed.append(field)
+    status = payload.get(_PHASE4_EV_ARTIFACT_STATUS_FIELD)
+    if _PHASE4_EV_ARTIFACT_STATUS_FIELD in payload and not isinstance(status, str):
+        malformed.append(_PHASE4_EV_ARTIFACT_STATUS_FIELD)
+    return tuple(sorted(malformed))
+
+
+def _classify_phase4_ev_artifact_status(payload: Mapping[str, Any]) -> str:
+    blockers = _coerce_count_mapping(payload.get("phase4_ev_blocker_counts", {}))
+    untrusted = _coerce_count(payload.get("phase4_ev_untrusted_or_missing_row_count"))
+    trusted = _coerce_count(payload.get("phase4_ev_trusted_ev_row_count"))
+    mismatch = _coerce_count(payload.get("phase4_ev_mismatch_count"))
+    current_promoted_ev_negative = _coerce_count(payload.get("phase4_ev_current_promoted_ev_negative_count"))
+    positive_not_promoted = _coerce_count(payload.get("phase4_ev_positive_not_promoted_count"))
+
+    if not _phase4_ev_scope_flags_safe(payload):
+        return "phase4_compare_only_evidence_blocked"
+    if trusted <= 0:
+        return "phase4_compare_only_no_trusted_ev_evidence"
+    if blockers or untrusted > 0:
+        return "phase4_compare_only_evidence_blocked"
+    if mismatch > 0 or current_promoted_ev_negative > 0 or positive_not_promoted > 0:
+        return "phase4_compare_only_policy_ev_mismatch_detected"
+    return "phase4_compare_only_policy_ev_aligned_for_review"
+
+
+def _phase4_ev_scope_flags_safe(payload: Mapping[str, Any]) -> bool:
+    authorization_keys = (
+        "phase4_ev_promotion_policy_changed",
+        "phase4_ev_live_execution_authorized",
+        "phase4_ev_clob_submission_authorized",
+        "phase4_ev_clob_cancellation_authorized",
+    )
+    return (
+        payload.get("phase4_ev_compare_only_advisory_only") is True
+        and payload.get("phase4_ev_not_for_runtime_policy") is True
+        and all(payload.get(key) is False for key in authorization_keys)
+    )
+
+
+def _mapping(raw: Any) -> Mapping[str, Any]:
+    return raw if isinstance(raw, Mapping) else {}
 
 
 def _field_evidence_gaps(payload: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:

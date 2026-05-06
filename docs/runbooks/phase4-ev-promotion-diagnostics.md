@@ -73,6 +73,7 @@ Report-level summary fields:
 - `phase4_ev_source_status_counts`
 - `phase4_ev_reviewer_examples`: capped reviewer examples for the earliest cycles with evidence blockers or EV/policy mismatches.
 - `phase4_ev_regression_fixture_summary`: compare-only coverage summary for the four deterministic evidence-alignment cases.
+- `phase4_ev_artifact_rollup_summary`: cycle-artifact rollup closeout summary for stale/missing/malformed Phase 4 payload evidence.
 - `phase4_ev_roadmap_position=phase4_ev_compare_only_promotion_diagnostics`
 
 ## Monetization report section
@@ -108,6 +109,19 @@ For CLI/report snapshot regression, the same summary also emits:
 - `production_like_cycle_count`: number of loaded `cycle-*.json` artifacts that actually contain `phase4_ev_*` diagnostics; legacy cycles are ignored for fixture coverage so old artifacts do not masquerade as Phase 4 closeout evidence.
 
 The markdown line `regression_fixture_coverage` is intentionally stable for snapshot assertions and includes complete/status/next/production-like-cycle/missing/observed tokens. It is still compare-only and reporting-only.
+
+## Artifact rollup closeout
+
+`cycle_artifacts` also emits `phase4_ev_artifact_rollup_summary` when aggregating `cycle-*.json` windows. This summary is intentionally stricter than raw numeric totals:
+
+- legacy artifacts with only zero/default Phase 4 optional counts are counted as `legacy_cycle_count` and do not masquerade as Phase 4 evidence;
+- production-like Phase 4 artifacts must carry a source `phase4_ev_status` plus literal advisory/not-runtime flags and false authorization flags;
+- if the source status disagrees with the rollup-classified status, the cycle is listed under `stale_status_by_cycle` and `invalid_fields_by_cycle`;
+- stringy or missing scope flags produce `phase4_ev_source_scope_flags_unsafe`, and malformed stringy booleans are also surfaced by field name;
+- missing source status produces `phase4_ev_source_status_missing`;
+- a damaged payload that retains only current non-count Phase 4 text such as `phase4_ev_next_action` is still production-like and fails closed rather than being treated as legacy.
+
+Any stale/missing/unsafe Phase 4 source evidence makes `evidence_complete=false` at the artifact-rollup layer. This is a regression/reporting guard only: it does not authorize promotion, runtime policy, live execution, CLOB submission, or CLOB cancellation.
 
 ## Phase 3 closeout checklist before interpreting Phase 4
 
