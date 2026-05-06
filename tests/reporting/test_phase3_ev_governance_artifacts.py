@@ -1076,6 +1076,87 @@ def test_phase3_ev_governance_old_one_cycle_evidence_is_insufficient() -> None:
     assert payload["phase3_ev_insufficient_ev_evidence_families"] == ("alpha",)
 
 
+def test_phase3_ev_reviewer_queue_builds_blocker_and_action_rollups() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row(
+                        "alpha",
+                        15.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="not_oos",
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        16.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="not_oos",
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        13.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="not_oos",
+                    ),
+                    _candidate_row("beta", 18.0, semantic_ambiguity_blocked=True),
+                    _candidate_row("beta", 19.0, semantic_ambiguity_blocked=True),
+                    _candidate_row("beta", 17.0, semantic_ambiguity_blocked=True),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row(
+                        "alpha",
+                        17.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="not_oos",
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        18.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="not_oos",
+                    ),
+                    _candidate_row("beta", 18.0, semantic_ambiguity_blocked=True),
+                    _candidate_row("beta", 19.0, semantic_ambiguity_blocked=True),
+                ],
+            ),
+        ],
+        _phase3_watch_summary("alpha", "beta"),
+    )
+
+    assert payload["phase3_ev_reviewer_blocker_group_counts"] == {
+        "ev": 0,
+        "forecast_quality": 0,
+        "oos_leakage": 1,
+        "semantic_resolution": 1,
+        "phase3_readiness": 0,
+        "safety_flags": 1,
+        "other": 0,
+    }
+    assert payload["phase3_ev_reviewer_next_action_counts"] == {
+        "resolve_semantic_resolution_risk_before_ev_review": 1,
+        "restore_advisory_not_runtime_policy_flags_before_review": 1,
+    }
+    assert payload["phase3_ev_reviewer_top_blockers"][:3] == (
+        {"blocker": "forecast_metrics_not_advisory_only", "group": "safety_flags", "family_count": 1},
+        {"blocker": "semantic_resolution_risk_not_clear", "group": "semantic_resolution", "family_count": 1},
+        {
+            "blocker": "forecast_time_split_mode_missing_or_invalid",
+            "group": "oos_leakage",
+            "family_count": 1,
+        },
+    )
+
+
 def test_phase3_ev_governance_payload_keys_are_ev_phase3_prefixed() -> None:
     payload = build_phase3_ev_governance_artifacts(
         [

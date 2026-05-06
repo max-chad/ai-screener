@@ -59,6 +59,15 @@ _BLOCKER_GROUP_BY_EXACT = {
     "missing_phase3_governance_status": "phase3_readiness",
 }
 
+_BLOCKER_GROUP_REPORT_PRIORITY = {
+    "safety_flags": 0,
+    "semantic_resolution": 1,
+    "oos_leakage": 2,
+    "forecast_quality": 3,
+    "ev": 4,
+    "phase3_readiness": 5,
+    "other": 6,
+}
 _LABEL_PRIORITY = {
     "candidate_ev_governance": 0,
     "positive_ev_watch": 1,
@@ -932,6 +941,33 @@ def build_phase3_ev_governance_artifacts(
 
     reviewer_rows = tuple(_reviewer_decision_row(row) for row in sorted_rows)
     reviewer_status_counts = Counter(_string(row["reviewer_status"]) for row in reviewer_rows)
+    reviewer_next_action_counts = Counter(_string(row["reviewer_next_action"]) for row in reviewer_rows)
+    reviewer_blocker_group_counts: dict[str, int] = {group: 0 for group in _BLOCKER_GROUPS}
+    reviewer_blocker_family_sets: dict[tuple[str, str], set[str]] = {}
+    for row in reviewer_rows:
+        family = _string(row.get("family"), default="unknown")
+        blocker_groups = _mapping(row.get("blocker_groups"))
+        for group in _BLOCKER_GROUPS:
+            blockers = tuple(_string(value) for value in _as_sequence(blocker_groups.get(group)) if _string(value))
+            if blockers:
+                reviewer_blocker_group_counts[group] += 1
+            for blocker in blockers:
+                reviewer_blocker_family_sets.setdefault((group, blocker), set()).add(family)
+    reviewer_top_blockers = tuple(
+        {
+            "blocker": blocker,
+            "group": group,
+            "family_count": len(families),
+        }
+        for (group, blocker), families in sorted(
+            reviewer_blocker_family_sets.items(),
+            key=lambda item: (
+                -len(item[1]),
+                _BLOCKER_GROUP_REPORT_PRIORITY.get(item[0][0], 99),
+                item[0][1],
+            ),
+        )
+    )
     skipped_rows = seen_rows - accepted_rows
 
     def _bucket(target: str) -> tuple[str, ...]:
@@ -951,6 +987,9 @@ def build_phase3_ev_governance_artifacts(
         "phase3_ev_governance_label_counts": ev_label_counts,
         "phase3_ev_reviewer_decision_rows": reviewer_rows,
         "phase3_ev_reviewer_status_counts": dict(sorted(reviewer_status_counts.items())),
+        "phase3_ev_reviewer_blocker_group_counts": dict(sorted(reviewer_blocker_group_counts.items())),
+        "phase3_ev_reviewer_next_action_counts": dict(sorted(reviewer_next_action_counts.items())),
+        "phase3_ev_reviewer_top_blockers": reviewer_top_blockers,
         "phase3_ev_rows_examined": seen_rows,
         "phase3_ev_rows_valid": accepted_rows,
         "phase3_ev_rows_skipped": skipped_rows,

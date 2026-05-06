@@ -1072,6 +1072,33 @@ def _mapping(value: object) -> Mapping[str, object]:
     return {}
 
 
+def _as_sequence(value: object) -> tuple[object, ...]:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return tuple(value)
+    return ()
+
+
+def _positive_count_tokens(values: Mapping[str, object]) -> str:
+    tokens = [
+        f"{key}={count}"
+        for key, raw_count in sorted(values.items())
+        if (count := _safe_int(raw_count)) > 0
+    ]
+    return ", ".join(tokens) or "none"
+
+
+def _phase3_ev_top_blocker_tokens(values: object) -> str:
+    tokens: list[str] = []
+    for raw_row in _as_sequence(values):
+        row = _mapping(raw_row)
+        blocker = str(row.get("blocker", "")).strip()
+        group = str(row.get("group", "other")).strip() or "other"
+        count = _safe_int(row.get("family_count"))
+        if blocker and count > 0:
+            tokens.append(f"{group}:{blocker}={count}")
+    return ", ".join(tokens) or "none"
+
+
 def _ordered_horizon_items(values: Mapping[str, object]) -> tuple[tuple[str, float], ...]:
     parsed: dict[str, float] = {}
     for horizon, raw in values.items():
@@ -2278,6 +2305,17 @@ def _empty_phase3_ev_governance_summary() -> dict[str, object]:
         },
         "phase3_ev_reviewer_decision_rows": [],
         "phase3_ev_reviewer_status_counts": {},
+        "phase3_ev_reviewer_blocker_group_counts": {
+            "ev": 0,
+            "forecast_quality": 0,
+            "oos_leakage": 0,
+            "semantic_resolution": 0,
+            "phase3_readiness": 0,
+            "safety_flags": 0,
+            "other": 0,
+        },
+        "phase3_ev_reviewer_next_action_counts": {},
+        "phase3_ev_reviewer_top_blockers": [],
         "phase3_ev_rows_examined": 0,
         "phase3_ev_rows_valid": 0,
         "phase3_ev_rows_skipped": 0,
@@ -2803,6 +2841,14 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"- not_for_runtime_policy: {str(payload['phase3_ev_governance_not_for_runtime_policy']).lower()}",
             "",
             "Phase 3 EV reviewer queue:",
+            "- status_counts: "
+            f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_status_counts')))}",
+            "- blocker_group_counts: "
+            f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_blocker_group_counts')))}",
+            "- next_action_counts: "
+            f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_next_action_counts')))}",
+            "- top_blockers: "
+            f"{_phase3_ev_top_blocker_tokens(payload.get('phase3_ev_reviewer_top_blockers'))}",
         ]
     )
     reviewer_rows = payload.get("phase3_ev_reviewer_decision_rows", [])

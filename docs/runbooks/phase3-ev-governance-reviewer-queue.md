@@ -1,0 +1,72 @@
+# Phase 3 EV governance reviewer queue
+
+This runbook documents the Phase 3 expected-value reviewer queue emitted by the monetization operator report.
+
+## Scope
+
+- The queue is advisory/reporting-only.
+- It is not runtime policy.
+- It does not authorize live execution, policy promotion, CLOB submission, cancellation, or any exchange action.
+- A `candidate_ev_governance` family only means "ready for human/advisory Phase 3 EV evidence review" after report gates pass.
+
+## Required evidence before advisory EV review
+
+A family must keep explicit evidence for all of the following before the queue can classify it as `ready_for_phase3_ev_review`:
+
+- Net EV after costs is positive on aggregate and holdout evidence.
+- Lower confidence bounds are positive on aggregate and holdout evidence.
+- Forecast-quality evidence is complete:
+  - Brier improvement versus baseline;
+  - log-loss improvement versus baseline;
+  - enough OOS forecast metric samples;
+  - enough calibration buckets.
+- Forecast evidence is out-of-sample/time ordered:
+  - accepted split labels are exact normalized OOS/time-split tokens;
+  - ordered train/evaluation cycle IDs must satisfy `evaluation_cycle_id > train_window_end_cycle_id`.
+- Leakage checks are explicitly present and passed.
+- Semantic and resolution ambiguity/risk vetoes are clear.
+- Source artifacts keep explicit advisory-only and not-for-runtime-policy flags.
+- Phase 3 governance status is already allowlist-review ready.
+
+Missing evidence fails closed. Ambiguous strings such as `not_oos` or `no_holdout` do not satisfy OOS evidence.
+
+## Reviewer queue fields
+
+- `phase3_ev_reviewer_decision_rows`: one row per family with status, next action, grouped blockers, and evidence checklist booleans.
+- `phase3_ev_reviewer_status_counts`: count of families per reviewer status.
+- `phase3_ev_reviewer_blocker_group_counts`: count of families with blockers in each group.
+- `phase3_ev_reviewer_next_action_counts`: count of recommended next actions.
+- `phase3_ev_reviewer_top_blockers`: blocker/group/family-count rollup for prioritizing evidence repair.
+
+## Blocker groups
+
+- `safety_flags`: advisory-only / not-for-runtime-policy evidence is missing or false.
+- `semantic_resolution`: semantic ambiguity or resolution-risk veto is present.
+- `oos_leakage`: OOS/time-split/leakage evidence is missing, invalid, or failed.
+- `forecast_quality`: forecast metric, sample, or calibration evidence is incomplete or harmful.
+- `ev`: net EV after costs, holdout, or confidence-bound evidence is insufficient or non-positive.
+- `phase3_readiness`: Phase 3 governance status is missing or not allowlist-review ready.
+- `other`: any uncategorized blocker.
+
+## Status interpretation
+
+- `ready_for_phase3_ev_review`: advisory human review candidate only; still not policy-ready or live-ready.
+- `blocked_safety_flags`: repair advisory/runtime-policy safety flags before considering evidence.
+- `blocked_semantic_resolution_risk`: resolve semantic/resolution ambiguity before EV review.
+- `blocked_oos_or_leakage_evidence`: repair OOS/time-split/leakage evidence.
+- `blocked_before_review`: repair forecast-quality or uncategorized blockers.
+- `blocked_ev_evidence`: collect more net-EV-after-cost evidence.
+- `blocked_phase3_readiness`: repair Phase 3 governance readiness evidence.
+- `watch_collect_more_evidence`: positive EV watch only; collect more evidence, do not promote.
+- `negative_or_decaying_do_not_promote`: keep deprioritized until new evidence changes the family state.
+
+## Operator checklist
+
+Before escalating a family beyond advisory review, verify from artifacts and report output:
+
+- [ ] `phase3_ev_governance_advisory_only == true`
+- [ ] `phase3_ev_governance_not_for_runtime_policy == true`
+- [ ] `phase3_ev_reviewer_status_counts` contains the expected statuses.
+- [ ] `phase3_ev_reviewer_top_blockers` is empty for the family under review.
+- [ ] The family row evidence checklist is fully true.
+- [ ] Runtime/live policy files were not changed by the reporting slice.
