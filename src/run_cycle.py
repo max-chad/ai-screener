@@ -2242,6 +2242,41 @@ def _build_candidate_evidence(
     return evidence
 
 
+def _build_phase4_ev_operator_closeout_summary(
+    diagnostics: Mapping[str, Any],
+) -> dict[str, Any]:
+    status = str(diagnostics.get("phase4_ev_status", "")).strip()
+    next_action = str(diagnostics.get("phase4_ev_next_action", "")).strip()
+    if not status:
+        closeout_status = "phase4_ev_operator_closeout_blocked"
+        next_action = "repair_missing_phase4_ev_status_before_policy_discussion"
+    elif status in {
+        "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_compare_only_evidence_blocked",
+    }:
+        closeout_status = "phase4_ev_operator_closeout_blocked"
+    elif status == "phase4_compare_only_policy_ev_mismatch_detected":
+        closeout_status = "phase4_ev_operator_closeout_review_required"
+    elif status == "phase4_compare_only_policy_ev_aligned_for_review":
+        closeout_status = "phase4_ev_operator_closeout_human_review_only"
+    else:
+        closeout_status = "phase4_ev_operator_closeout_blocked"
+        next_action = "repair_unknown_phase4_ev_status_before_policy_discussion"
+
+    return {
+        "phase4_ev_operator_closeout_version": 1,
+        "phase4_ev_operator_closeout_advisory_only": True,
+        "phase4_ev_operator_closeout_not_for_runtime_policy": True,
+        "phase4_ev_operator_closeout_source_status": status or "missing",
+        "phase4_ev_operator_closeout_status": closeout_status,
+        "phase4_ev_operator_closeout_next_action": next_action or "repair_phase4_ev_evidence_before_policy_discussion",
+        "phase4_ev_operator_closeout_runtime_policy_changed": False,
+        "phase4_ev_operator_closeout_live_execution_authorized": False,
+        "phase4_ev_operator_closeout_clob_submission_authorized": False,
+        "phase4_ev_operator_closeout_clob_cancellation_authorized": False,
+    }
+
+
 def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) -> dict[str, Any]:
     scan_family_counts = _coerce_count_mapping(getattr(scan_report, "scan_family_counts", {}))
     if not scan_family_counts:
@@ -4040,6 +4075,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         hyperliquid_report=hyperliquid_report,
     )
 
+    phase4_ev_promotion_diagnostics = build_phase4_ev_promotion_diagnostics(candidate_evidence)
+
     summary = {
         "cycle_id": record.cycle_id,
         "scanned_hypotheses": len(scanned),
@@ -4067,7 +4104,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             promote_threshold=active_promote_threshold,
         ),
         **build_ev_counterfactual_summary(candidate_evidence),
-        **build_phase4_ev_promotion_diagnostics(candidate_evidence),
+        **phase4_ev_promotion_diagnostics,
+        **_build_phase4_ev_operator_closeout_summary(phase4_ev_promotion_diagnostics),
         **shadow_pnl_summary,
         **shadow_execution_replay_summary,
         **shadow_markout_enrichment_summary,

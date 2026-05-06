@@ -24,6 +24,7 @@ from src.ingest.hyperliquid_outcome_ingestor import HyperliquidOutcomeIngestRepo
 from src.storage import DecisionJournalEntry, JsonlStorage
 from src.validation.shadow_pnl import ShadowTradeObservation
 from src.venues.models import NormalizedOrderBook, OutcomeContractKey
+from src.reporting.cycle_artifacts import rollup_cycle_artifacts
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
@@ -32,6 +33,7 @@ from src.run_cycle import (
     _build_forecast_gate_relaxation_summary,
     _build_hyperliquid_probability_comparison_summary,
     _build_hypotheses,
+    _build_phase4_ev_operator_closeout_summary,
     _build_monetization_candidate_distribution_summary,
     _build_monetization_scorecard_summary,
     _build_rejection_diagnostics_summary,
@@ -1569,6 +1571,55 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert journal_rows[0].clarification_seen is True
     assert journal_rows[0].revised_data_sensitive is False
     assert journal_rows[0].late_resolution_source_exposure is True
+    assert payload["phase4_ev_status"] == "phase4_compare_only_no_trusted_ev_evidence"
+    assert payload["phase4_ev_operator_closeout_status"] == "phase4_ev_operator_closeout_blocked"
+    assert payload["phase4_ev_operator_closeout_advisory_only"] is True
+    assert payload["phase4_ev_operator_closeout_not_for_runtime_policy"] is True
+    assert payload["phase4_ev_operator_closeout_runtime_policy_changed"] is False
+    assert payload["phase4_ev_operator_closeout_live_execution_authorized"] is False
+    assert payload["phase4_ev_operator_closeout_clob_submission_authorized"] is False
+    assert payload["phase4_ev_operator_closeout_clob_cancellation_authorized"] is False
+    assert payload["phase4_ev_operator_closeout_next_action"] == (
+        "repair_expected_value_evidence_before_policy_discussion"
+    )
+
+    rollup = rollup_cycle_artifacts(config.artifacts_dir)
+    phase4_rollup = rollup.phase4_ev_artifact_rollup_summary
+    assert phase4_rollup["production_like_cycle_count"] == 1
+    assert phase4_rollup["status_counts"] == {"phase4_compare_only_no_trusted_ev_evidence": 1}
+    assert phase4_rollup["status"] == "phase4_compare_only_no_trusted_ev_evidence"
+
+
+def test_phase4_ev_operator_closeout_summary_maps_statuses_without_authorization() -> None:
+    cases = {
+        "phase4_compare_only_no_trusted_ev_evidence": "phase4_ev_operator_closeout_blocked",
+        "phase4_compare_only_evidence_blocked": "phase4_ev_operator_closeout_blocked",
+        "phase4_compare_only_policy_ev_mismatch_detected": "phase4_ev_operator_closeout_review_required",
+        "phase4_compare_only_policy_ev_aligned_for_review": "phase4_ev_operator_closeout_human_review_only",
+        "unexpected_status": "phase4_ev_operator_closeout_blocked",
+    }
+    for source_status, closeout_status in cases.items():
+        summary = _build_phase4_ev_operator_closeout_summary(
+            {
+                "phase4_ev_status": source_status,
+                "phase4_ev_next_action": "continue_human_review_no_runtime_policy_change",
+            }
+        )
+        assert summary["phase4_ev_operator_closeout_source_status"] == source_status
+        assert summary["phase4_ev_operator_closeout_status"] == closeout_status
+        assert summary["phase4_ev_operator_closeout_advisory_only"] is True
+        assert summary["phase4_ev_operator_closeout_not_for_runtime_policy"] is True
+        assert summary["phase4_ev_operator_closeout_runtime_policy_changed"] is False
+        assert summary["phase4_ev_operator_closeout_live_execution_authorized"] is False
+        assert summary["phase4_ev_operator_closeout_clob_submission_authorized"] is False
+        assert summary["phase4_ev_operator_closeout_clob_cancellation_authorized"] is False
+
+    missing = _build_phase4_ev_operator_closeout_summary({})
+    assert missing["phase4_ev_operator_closeout_status"] == "phase4_ev_operator_closeout_blocked"
+    assert missing["phase4_ev_operator_closeout_source_status"] == "missing"
+    assert missing["phase4_ev_operator_closeout_next_action"] == (
+        "repair_missing_phase4_ev_status_before_policy_discussion"
+    )
 
 
 def test_run_single_cycle_uses_bounded_decision_journal_history(tmp_path, monkeypatch) -> None:

@@ -74,6 +74,7 @@ Report-level summary fields:
 - `phase4_ev_reviewer_examples`: capped reviewer examples for the earliest cycles with evidence blockers or EV/policy mismatches.
 - `phase4_ev_regression_fixture_summary`: compare-only coverage summary for the four deterministic evidence-alignment cases.
 - `phase4_ev_artifact_rollup_summary`: cycle-artifact rollup closeout summary for stale/missing/malformed Phase 4 payload evidence.
+- `phase4_ev_operator_closeout_*`: emitted `run_cycle` operator-closeout fields that mirror the compare-only Phase 4 status into blocked/review-only labels without granting runtime authority.
 - `phase4_ev_roadmap_position=phase4_ev_compare_only_promotion_diagnostics`
 
 ## Monetization report section
@@ -122,6 +123,24 @@ The markdown line `regression_fixture_coverage` is intentionally stable for snap
 - a damaged payload that retains only current non-count Phase 4 text such as `phase4_ev_next_action` is still production-like and fails closed rather than being treated as legacy.
 
 Any stale/missing/unsafe Phase 4 source evidence makes `evidence_complete=false` at the artifact-rollup layer. This is a regression/reporting guard only: it does not authorize promotion, runtime policy, live execution, CLOB submission, or CLOB cancellation.
+
+## Emitted run-cycle operator closeout
+
+`run_cycle` emits `phase4_ev_operator_closeout_*` alongside the compare-only Phase 4 diagnostics in every `cycle-*.json` artifact. These fields are a stable operator/reviewer closeout surface:
+
+- no trusted EV evidence or evidence-blocked diagnostics -> `phase4_ev_operator_closeout_blocked`;
+- policy/EV mismatch -> `phase4_ev_operator_closeout_review_required`;
+- policy/EV aligned -> `phase4_ev_operator_closeout_human_review_only`;
+- missing or unknown source status -> blocked with a repair `next_action`.
+
+The closeout fields are deliberately redundant with the source Phase 4 status so downstream rollups and reports can detect stale/malformed emissions. They always include explicit non-authorization flags:
+
+- `phase4_ev_operator_closeout_runtime_policy_changed=false`
+- `phase4_ev_operator_closeout_live_execution_authorized=false`
+- `phase4_ev_operator_closeout_clob_submission_authorized=false`
+- `phase4_ev_operator_closeout_clob_cancellation_authorized=false`
+
+These fields are not policy gates and do not change live execution behavior. They are reporting-only breadcrumbs for comparing freshly emitted artifacts with artifact rollups and monetization reports.
 
 ## Phase 3 closeout checklist before interpreting Phase 4
 
