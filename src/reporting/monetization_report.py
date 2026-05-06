@@ -19,6 +19,12 @@ from src.reporting.cycle_artifacts import (
     load_canary_evidence_manifests,
     load_cycle_artifacts,
 )
+from src.reporting.phase3_ev_governance_artifacts import (
+    build_phase3_ev_governance_artifacts,
+)
+from src.reporting.phase3_governance_artifacts import (
+    build_phase3_governance_artifacts,
+)
 from src.reporting.shadow_execution_replay_rollup import (
     rollup_shadow_execution_replay_artifacts,
 )
@@ -2316,19 +2322,26 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
     }
 
 
-def _build_execution_replay_oos_summary(
+def _build_execution_replay_oos_rollup_payload(
     *,
     artifacts_dir: str | Path | None,
     latest_n: int | None = None,
-) -> dict[str, object]:
+) -> dict[str, object] | None:
     if artifacts_dir is None:
-        return _empty_execution_replay_oos_summary()
+        return None
     try:
         rollup = rollup_shadow_execution_replay_artifacts(artifacts_dir, latest_n=latest_n)
     except Exception:
+        return None
+    return rollup.to_dict()
+
+
+def _build_execution_replay_oos_summary_from_payload(
+    payload: Mapping[str, object] | None,
+) -> dict[str, object]:
+    if payload is None:
         return _empty_execution_replay_oos_summary()
 
-    payload = rollup.to_dict()
     raw_family_rollups = payload.get("family_rollups")
     compact_families: list[dict[str, object]] = []
     if isinstance(raw_family_rollups, Sequence) and not isinstance(
@@ -2491,6 +2504,98 @@ def _build_execution_replay_oos_summary(
         "execution_replay_oos_advisory_only": True,
         "execution_replay_oos_not_for_runtime_policy": True,
     }
+
+
+def _build_execution_replay_oos_summary(
+    *,
+    artifacts_dir: str | Path | None,
+    latest_n: int | None = None,
+) -> dict[str, object]:
+    return _build_execution_replay_oos_summary_from_payload(
+        _build_execution_replay_oos_rollup_payload(artifacts_dir=artifacts_dir, latest_n=latest_n)
+    )
+
+
+def _build_phase3_governance_summaries(
+    *,
+    cycles: Iterable[CycleArtifact | Mapping[str, Any]],
+    execution_replay_rollup_payload: Mapping[str, object] | None,
+) -> tuple[dict[str, object], dict[str, object]]:
+    normalized_cycles = _normalize_cycles(cycles, latest_n=None)
+    family_payload_map: dict[str, tuple[int, dict[str, object]]] = {}
+    profitability_advisory_only = True
+    profitability_not_for_runtime_policy = True
+
+    for index, payload in enumerate(normalized_cycles):
+        raw_segments = payload.get("monetization_candidate_segments")
+        if not isinstance(raw_segments, Sequence) or isinstance(raw_segments, (str, bytes, bytearray)):
+            continue
+
+        cycle_live_readiness_blockers = _string_list(payload.get("monetization_live_readiness_blockers"))
+        cycle_advisory_only = payload.get("monetization_advisory_only")
+        if cycle_advisory_only is not True:
+            profitability_advisory_only = False
+        cycle_not_for_runtime_policy = payload.get("monetization_not_for_runtime_policy")
+        if cycle_not_for_runtime_policy is not True:
+            profitability_not_for_runtime_policy = False
+
+        for raw_row in raw_segments:
+            if not isinstance(raw_row, Mapping):
+                continue
+            family = str(raw_row.get("segment_id", "")).strip()
+            if not family:
+                continue
+            row_advisory_only = raw_row.get("advisory_only")
+            if not isinstance(row_advisory_only, bool):
+                row_advisory_only = cycle_advisory_only is True
+            row_not_for_runtime_policy = raw_row.get("not_for_runtime_policy")
+            if not isinstance(row_not_for_runtime_policy, bool):
+                row_not_for_runtime_policy = cycle_not_for_runtime_policy is True
+
+            row_live_readiness_blockers = _string_list(raw_row.get("live_readiness_blockers"))
+            if not row_live_readiness_blockers:
+                row_live_readiness_blockers = cycle_live_readiness_blockers
+
+            family_payload_map[family] = (index, {
+                "family": family,
+                "profitability_label": str(raw_row.get("profitability_label", "insufficient_evidence")).strip()
+                or "insufficient_evidence",
+                "gate_failures": _string_list(raw_row.get("gate_failures")),
+                "live_readiness_blockers": row_live_readiness_blockers,
+                "advisory_only": row_advisory_only,
+                "not_for_runtime_policy": row_not_for_runtime_policy,
+            })
+
+    family_payload_rows = tuple(
+        payload
+        for _, payload in sorted(family_payload_map.values(), key=lambda item: str(item[1].get("family", "")))
+    )
+
+    profitability_artifacts: dict[str, object] = {
+        "profitability_advisory_only": profitability_advisory_only,
+        "profitability_not_for_runtime_policy": profitability_not_for_runtime_policy,
+        "family_profitability_scorecards": family_payload_rows,
+    }
+
+    replay_oos_payload: Mapping[str, object] | None = execution_replay_rollup_payload
+
+    try:
+        phase3_governance_summary = build_phase3_governance_artifacts(
+            profitability_artifacts,
+            replay_oos_payload,
+        )
+    except Exception:
+        phase3_governance_summary = _empty_phase3_governance_summary()
+
+    try:
+        phase3_ev_governance_summary = build_phase3_ev_governance_artifacts(
+            normalized_cycles,
+            phase3_governance_summary,
+        )
+    except Exception:
+        phase3_ev_governance_summary = _empty_phase3_ev_governance_summary()
+
+    return phase3_governance_summary, phase3_ev_governance_summary
 
 
 
@@ -2916,14 +3021,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     artifacts = load_cycle_artifacts(args.artifacts_dir, latest_n=args.latest_n)
     canary_evidence_manifests = load_canary_evidence_manifests(args.artifacts_dir, latest_n=args.latest_n)
-    execution_replay_oos_summary = _build_execution_replay_oos_summary(
+    execution_replay_oos_payload = _build_execution_replay_oos_rollup_payload(
         artifacts_dir=args.artifacts_dir,
         latest_n=args.latest_n,
+    )
+    execution_replay_oos_summary = _build_execution_replay_oos_summary_from_payload(
+        execution_replay_oos_payload
+    )
+    phase3_governance_summary, phase3_ev_governance_summary = _build_phase3_governance_summaries(
+        cycles=artifacts,
+        execution_replay_rollup_payload=execution_replay_oos_payload,
     )
     report = build_monetization_operator_report(
         artifacts,
         canary_evidence_manifests=canary_evidence_manifests,
         execution_replay_oos_summary=execution_replay_oos_summary,
+        phase3_governance_summary=phase3_governance_summary,
+        phase3_ev_governance_summary=phase3_ev_governance_summary,
     )
     if args.format == "json":
         print(json.dumps(report.to_dict(), ensure_ascii=False, sort_keys=True, indent=2))

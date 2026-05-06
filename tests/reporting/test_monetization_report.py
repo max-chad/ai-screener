@@ -140,6 +140,24 @@ def _execution_replay_artifact(cycle_id: int, rows: list[dict[str, object]]) -> 
     }
 
 
+def _ev_candidate_row(
+    family: str,
+    net_ev_bps: float,
+) -> dict[str, object]:
+    return {
+        "family": family,
+        "expected_value_diagnostics": {
+            "advisory_only": True,
+            "compare_only": True,
+            "not_for_runtime_policy": True,
+            "probability_ev_available": True,
+            "net_ev_bps": net_ev_bps,
+            "positive_after_cost": net_ev_bps > 0,
+            "forecast_quality_label": "forecast_positive",
+        },
+    }
+
+
 def test_monetization_operator_report_rolls_up_labels_and_safety() -> None:
     report = build_monetization_operator_report(
         [
@@ -892,6 +910,195 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_top_family_rollups"][0]["resolution_profitability_advisory_only"] is True
     assert payload["execution_replay_oos_top_family_rollups"][0]["resolution_profitability_not_for_runtime_policy"] is True
     assert payload["execution_replay_oos_top_family_rollups"][0]["outcome_sources"] == ["fixture-outcome-feed"]
+
+
+def test_monetization_report_cli_builds_phase3_governance_summaries(tmp_path, capsys) -> None:
+    cycle_ids = (50, 51, 52, 53)
+
+    for cycle_id in cycle_ids:
+        segment = _segment("family:alpha", "candidate_live_canary")
+        segment["gate_failures"] = []
+        cycle = _artifact(
+            cycle_id,
+            [segment],
+            candidate_evidence=[
+                _ev_candidate_row("family:alpha", 10.0 + cycle_id * 0.1),
+                _ev_candidate_row("family:alpha", 12.0 + cycle_id * 0.1),
+            ],
+        )
+        cycle["monetization_live_readiness_blockers"] = []
+        (tmp_path / f"cycle-{cycle_id}.json").write_text(json.dumps(cycle), encoding="utf-8")
+        (tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json").write_text(
+            json.dumps(
+                _execution_replay_artifact(
+                    cycle_id,
+                    [
+                        _execution_replay_row(
+                            cycle_id=cycle_id,
+                            family="family:alpha",
+                            fill_ratio=1.0,
+                            net_markout_by_horizon={"5m": 10.0, "2h": 12.0},
+                            net_resolution_pnl=1.0,
+                        )
+                    ],
+                )
+            ),
+            encoding="utf-8",
+        )
+
+    assert main([str(tmp_path), "--latest-n", "4", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["phase3_advisory_allowlist_review_families"] == ["alpha"]
+    assert payload["phase3_ev_candidate_ev_governance_families"] == ["alpha"]
+    assert payload["phase3_governance_advisory_only"] is True
+    assert payload["phase3_governance_not_for_runtime_policy"] is True
+    assert payload["phase3_ev_governance_advisory_only"] is True
+    assert payload["phase3_ev_governance_not_for_runtime_policy"] is True
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["execution_replay_oos_evidence_complete"] is True
+    assert payload["execution_replay_oos_phase2_closeout_label"] == "phase2_candidate_ready_for_phase3_governance"
+    assert set(
+        key for key in payload if key.startswith("ev_") and not key.startswith("phase3_ev_")
+    ) == set()
+
+
+def test_monetization_report_cli_preserves_cycle_readiness_blockers_for_phase3_bridge(tmp_path, capsys) -> None:
+    cycle_ids = (60, 61, 62, 63)
+
+    for cycle_id in cycle_ids:
+        segment = _segment("family:alpha", "candidate_live_canary")
+        segment["gate_failures"] = []
+        segment.pop("live_readiness_blockers", None)
+        cycle = _artifact(
+            cycle_id,
+            [segment],
+            candidate_evidence=[
+                _ev_candidate_row("family:alpha", 10.0 + cycle_id * 0.1),
+                _ev_candidate_row("family:alpha", 12.0 + cycle_id * 0.1),
+            ],
+        )
+        cycle["monetization_live_readiness_blockers"] = ["legacy_transport_active"]
+        (tmp_path / f"cycle-{cycle_id}.json").write_text(json.dumps(cycle), encoding="utf-8")
+        (tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json").write_text(
+            json.dumps(
+                _execution_replay_artifact(
+                    cycle_id,
+                    [
+                        _execution_replay_row(
+                            cycle_id=cycle_id,
+                            family="family:alpha",
+                            fill_ratio=1.0,
+                            net_markout_by_horizon={"5m": 10.0, "2h": 12.0},
+                            net_resolution_pnl=1.0,
+                        )
+                    ],
+                )
+            ),
+            encoding="utf-8",
+        )
+
+    assert main([str(tmp_path), "--latest-n", "4", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["governance_label"] == "advisory_positive_watch"
+    assert "profitability_live_readiness_blocked" in row["governance_gate_failures"]
+    assert row["profitability_live_readiness_blockers"] == ["legacy_transport_active"]
+    assert payload["phase3_ev_candidate_ev_governance_families"] == []
+    assert payload["phase3_ev_positive_ev_watch_families"] == ["alpha"]
+
+
+def test_monetization_report_cli_fails_closed_when_phase3_source_flags_missing(tmp_path, capsys) -> None:
+    cycle_ids = (70, 71, 72, 73)
+
+    for cycle_id in cycle_ids:
+        segment = _segment("family:alpha", "candidate_live_canary")
+        segment["gate_failures"] = []
+        cycle = _artifact(
+            cycle_id,
+            [segment],
+            candidate_evidence=[
+                _ev_candidate_row("family:alpha", 10.0 + cycle_id * 0.1),
+                _ev_candidate_row("family:alpha", 12.0 + cycle_id * 0.1),
+            ],
+        )
+        cycle["monetization_live_readiness_blockers"] = []
+        cycle.pop("monetization_advisory_only")
+        cycle.pop("monetization_not_for_runtime_policy")
+        (tmp_path / f"cycle-{cycle_id}.json").write_text(json.dumps(cycle), encoding="utf-8")
+        (tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json").write_text(
+            json.dumps(
+                _execution_replay_artifact(
+                    cycle_id,
+                    [
+                        _execution_replay_row(
+                            cycle_id=cycle_id,
+                            family="family:alpha",
+                            fill_ratio=1.0,
+                            net_markout_by_horizon={"5m": 10.0, "2h": 12.0},
+                            net_resolution_pnl=1.0,
+                        )
+                    ],
+                )
+            ),
+            encoding="utf-8",
+        )
+
+    assert main([str(tmp_path), "--latest-n", "4", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["governance_label"] == "insufficient_evidence"
+    assert "profitability_source_not_advisory_only" in row["governance_gate_failures"]
+    assert "profitability_source_not_for_runtime_policy" in row["governance_gate_failures"]
+    assert "profitability_payload_not_advisory_only" in row["governance_gate_failures"]
+    assert "profitability_payload_not_for_runtime_policy" in row["governance_gate_failures"]
+    assert payload["phase3_ev_candidate_ev_governance_families"] == []
+
+
+def test_monetization_report_cli_renders_phase3_ev_governance_section_from_artifacts(tmp_path, capsys) -> None:
+    cycle_ids = (50, 51, 52, 53)
+
+    for cycle_id in cycle_ids:
+        segment = _segment("family:alpha", "candidate_live_canary")
+        segment["gate_failures"] = []
+        cycle = _artifact(
+            cycle_id,
+            [segment],
+            candidate_evidence=[
+                _ev_candidate_row("family:alpha", 10.0 + cycle_id * 0.1),
+                _ev_candidate_row("family:alpha", 12.0 + cycle_id * 0.1),
+            ],
+        )
+        cycle["monetization_live_readiness_blockers"] = []
+        (tmp_path / f"cycle-{cycle_id}.json").write_text(json.dumps(cycle), encoding="utf-8")
+        (tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json").write_text(
+            json.dumps(
+                _execution_replay_artifact(
+                    cycle_id,
+                    [
+                        _execution_replay_row(
+                            cycle_id=cycle_id,
+                            family="family:alpha",
+                            fill_ratio=1.0,
+                            net_markout_by_horizon={"5m": 10.0, "2h": 12.0},
+                            net_resolution_pnl=1.0,
+                        )
+                    ],
+                )
+            ),
+            encoding="utf-8",
+        )
+
+    assert main([str(tmp_path), "--latest-n", "4", "--format", "markdown"]) == 0
+
+    markdown = capsys.readouterr().out
+    assert "Phase 3 EV governance:" in markdown
+    assert "candidate_ev_governance_families: alpha" in markdown
 
 
 def test_monetization_report_marks_target_runtime_gate_missing_for_legacy_artifacts() -> None:
