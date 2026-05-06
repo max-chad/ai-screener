@@ -238,6 +238,7 @@ class MonetizationOperatorReport:
     execution_replay_oos_summary: Mapping[str, object]
     phase3_governance_summary: Mapping[str, object]
     phase3_ev_governance_summary: Mapping[str, object]
+    phase4_ev_promotion_summary: Mapping[str, object]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -335,6 +336,11 @@ class MonetizationOperatorReport:
                 key: value
                 for key, value in dict(self.phase3_ev_governance_summary).items()
                 if key.startswith("phase3_ev_") or key.startswith("phase3_ev_governance_")
+            },
+            **{
+                key: value
+                for key, value in dict(self.phase4_ev_promotion_summary).items()
+                if key.startswith("phase4_ev_")
             },
         }
 
@@ -2626,6 +2632,124 @@ def _build_execution_replay_oos_summary(
     )
 
 
+
+def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[str, Any]]) -> dict[str, object]:
+    totals = Counter[str]()
+    blocker_counts = Counter[str]()
+    positive_family_counts = Counter[str]()
+    unsafe_authorization_seen = False
+    status_values: list[str] = []
+    for payload in _normalize_cycles(cycles, latest_n=None):
+        totals["trusted_ev_row_count"] += _safe_int(payload.get("phase4_ev_trusted_ev_row_count"))
+        totals["untrusted_or_missing_row_count"] += _safe_int(
+            payload.get("phase4_ev_untrusted_or_missing_row_count")
+        )
+        totals["current_promotes"] += _safe_int(payload.get("phase4_ev_current_promotes"))
+        totals["positive_candidates"] += _safe_int(payload.get("phase4_ev_positive_candidates"))
+        totals["overlap_count"] += _safe_int(payload.get("phase4_ev_overlap_count"))
+        totals["current_promoted_ev_negative_count"] += _safe_int(
+            payload.get("phase4_ev_current_promoted_ev_negative_count")
+        )
+        totals["positive_not_promoted_count"] += _safe_int(
+            payload.get("phase4_ev_positive_not_promoted_count")
+        )
+        totals["mismatch_count"] += _safe_int(payload.get("phase4_ev_mismatch_count"))
+        for key, value in _mapping(payload.get("phase4_ev_blocker_counts")).items():
+            count = _safe_int(value)
+            if count > 0:
+                blocker_counts[str(key)] += count
+        for key, value in _mapping(payload.get("phase4_ev_positive_family_counts")).items():
+            count = _safe_int(value)
+            if count > 0:
+                positive_family_counts[str(key)] += count
+        status = str(payload.get("phase4_ev_status", "")).strip()
+        if status:
+            status_values.append(status)
+        authorization_keys = (
+            "phase4_ev_promotion_policy_changed",
+            "phase4_ev_live_execution_authorized",
+            "phase4_ev_clob_submission_authorized",
+            "phase4_ev_clob_cancellation_authorized",
+        )
+        phase4_diagnostics_present = any(str(key).startswith("phase4_ev_") for key in payload)
+        if phase4_diagnostics_present:
+            source_scope_safe = (
+                payload.get("phase4_ev_compare_only_advisory_only") is True
+                and payload.get("phase4_ev_not_for_runtime_policy") is True
+            )
+            unsafe_authorization_seen = unsafe_authorization_seen or not source_scope_safe or any(
+                payload.get(key) is not False for key in authorization_keys
+            )
+
+    if totals["untrusted_or_missing_row_count"] > 0 and not blocker_counts:
+        blocker_counts["untrusted_or_missing_ev_rows_present"] += totals[
+            "untrusted_or_missing_row_count"
+        ]
+
+    if totals["trusted_ev_row_count"] <= 0:
+        status = "phase4_compare_only_no_trusted_ev_evidence"
+        next_action = "repair_expected_value_evidence_before_alignment_review"
+    elif blocker_counts:
+        status = "phase4_compare_only_evidence_blocked"
+        next_action = "repair_expected_value_evidence_before_alignment_review"
+    elif totals["mismatch_count"] > 0:
+        status = "phase4_compare_only_policy_ev_mismatch_detected"
+        next_action = "review_ev_policy_alignment_without_changing_runtime_policy"
+    else:
+        status = "phase4_compare_only_policy_ev_aligned_for_review"
+        next_action = "continue_phase4_compare_only_observation"
+    if unsafe_authorization_seen:
+        blocker_counts["phase4_ev_authorization_flags_unsafe"] += 1
+        status = "phase4_compare_only_evidence_blocked"
+        next_action = "repair_expected_value_evidence_before_alignment_review"
+
+    return {
+        "phase4_ev_promotion_summary_version": 1,
+        "phase4_ev_status": status,
+        "phase4_ev_next_action": next_action,
+        "phase4_ev_advisory_only": True,
+        "phase4_ev_compare_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
+        "phase4_ev_trusted_ev_row_count": totals["trusted_ev_row_count"],
+        "phase4_ev_untrusted_or_missing_row_count": totals["untrusted_or_missing_row_count"],
+        "phase4_ev_current_promotes": totals["current_promotes"],
+        "phase4_ev_positive_candidates": totals["positive_candidates"],
+        "phase4_ev_overlap_count": totals["overlap_count"],
+        "phase4_ev_current_promoted_ev_negative_count": totals["current_promoted_ev_negative_count"],
+        "phase4_ev_positive_not_promoted_count": totals["positive_not_promoted_count"],
+        "phase4_ev_mismatch_count": totals["mismatch_count"],
+        "phase4_ev_blocker_counts": _sorted_counter(blocker_counts),
+        "phase4_ev_positive_family_counts": _sorted_counter(positive_family_counts),
+        "phase4_ev_source_status_counts": _sorted_counter(Counter(status_values)),
+        "phase4_ev_roadmap_position": "phase4_ev_compare_only_promotion_diagnostics",
+        "phase4_ev_promotion_summary": {
+            "version": 1,
+            "status": status,
+            "next_action": next_action,
+            "advisory_only": True,
+            "compare_only": True,
+            "not_for_runtime_policy": True,
+            "promotion_policy_changed": False,
+            "live_execution_authorized": False,
+            "clob_submission_authorized": False,
+            "clob_cancellation_authorized": False,
+            "trusted_ev_row_count": totals["trusted_ev_row_count"],
+            "untrusted_or_missing_row_count": totals["untrusted_or_missing_row_count"],
+            "current_promotes": totals["current_promotes"],
+            "positive_candidates": totals["positive_candidates"],
+            "overlap_count": totals["overlap_count"],
+            "current_promoted_ev_negative_count": totals["current_promoted_ev_negative_count"],
+            "positive_not_promoted_count": totals["positive_not_promoted_count"],
+            "mismatch_count": totals["mismatch_count"],
+            "blocker_counts": _sorted_counter(blocker_counts),
+            "positive_family_counts": _sorted_counter(positive_family_counts),
+        },
+    }
+
 def _build_phase3_governance_summaries(
     *,
     cycles: Iterable[CycleArtifact | Mapping[str, Any]],
@@ -2780,6 +2904,7 @@ def build_monetization_operator_report(
     )
     out_of_sample_stability = _build_out_of_sample_stability(normalized_cycles, horizon_drilldowns)
     fill_capacity_diagnostics = _build_fill_capacity_diagnostics(focused_subsegment_rankings)
+    phase4_ev_promotion_summary = _build_phase4_ev_promotion_summary(normalized_cycles)
     development_status = _build_development_status(
         action_plan=action_plan,
         monetization_priority_matrix=monetization_priority_matrix,
@@ -2917,6 +3042,7 @@ def build_monetization_operator_report(
         execution_replay_oos_summary=execution_replay_oos_summary,
         phase3_governance_summary=phase3_governance_summary,
         phase3_ev_governance_summary=phase3_ev_governance_summary,
+        phase4_ev_promotion_summary=phase4_ev_promotion_summary,
     )
 
 
@@ -3063,6 +3189,35 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"promotion_authorized={str(pre_phase4.get('promotion_authorized', False)).lower()}; "
             f"clob_submission_authorized={str(pre_phase4.get('clob_submission_authorized', False)).lower()}; "
             f"clob_cancellation_authorized={str(pre_phase4.get('clob_cancellation_authorized', False)).lower()}",
+        ]
+    )
+
+    phase4_ev = _mapping(payload.get("phase4_ev_promotion_summary"))
+    lines.extend(
+        [
+            "",
+            "Phase 4 EV promotion diagnostics:",
+            f"- status: {phase4_ev.get('status', 'phase4_compare_only_no_trusted_ev_evidence')}",
+            f"- next_action: {phase4_ev.get('next_action', 'repair_expected_value_evidence_before_alignment_review')}",
+            "- counts: "
+            f"trusted_ev_rows={_safe_int(phase4_ev.get('trusted_ev_row_count'))}; "
+            f"untrusted_or_missing_rows={_safe_int(phase4_ev.get('untrusted_or_missing_row_count'))}; "
+            f"current_promotes={_safe_int(phase4_ev.get('current_promotes'))}; "
+            f"ev_positive_candidates={_safe_int(phase4_ev.get('positive_candidates'))}; "
+            f"overlap={_safe_int(phase4_ev.get('overlap_count'))}; "
+            f"mismatches={_safe_int(phase4_ev.get('mismatch_count'))}; "
+            f"current_promoted_ev_negative={_safe_int(phase4_ev.get('current_promoted_ev_negative_count'))}; "
+            f"ev_positive_not_promoted={_safe_int(phase4_ev.get('positive_not_promoted_count'))}",
+            "- blockers: "
+            f"{_positive_count_tokens(_mapping(phase4_ev.get('blocker_counts')))}",
+            "- positive_family_counts: "
+            f"{_positive_count_tokens(_mapping(phase4_ev.get('positive_family_counts')))}",
+            "- scope: compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization",
+            "- authorizations: "
+            f"phase4_ev_promotion_policy_changed={str(phase4_ev.get('promotion_policy_changed', False)).lower()}; "
+            f"phase4_ev_live_execution_authorized={str(phase4_ev.get('live_execution_authorized', False)).lower()}; "
+            f"phase4_ev_clob_submission_authorized={str(phase4_ev.get('clob_submission_authorized', False)).lower()}; "
+            f"phase4_ev_clob_cancellation_authorized={str(phase4_ev.get('clob_cancellation_authorized', False)).lower()}",
         ]
     )
     lines.extend(

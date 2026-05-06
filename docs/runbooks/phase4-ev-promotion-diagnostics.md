@@ -66,6 +66,26 @@ Map fields:
 - `phase4_ev_blocker_counts`
 - `phase4_ev_positive_family_counts`
 
+Report-level summary fields:
+
+- `phase4_ev_promotion_summary`: operator-facing nested summary rendered by the monetization report.
+- `phase4_ev_promotion_summary_version`
+- `phase4_ev_source_status_counts`
+- `phase4_ev_roadmap_position=phase4_ev_compare_only_promotion_diagnostics`
+
+## Monetization report section
+
+`render_monetization_operator_report_markdown(...)` includes `Phase 4 EV promotion diagnostics:` after the pre-Phase-4 audit. The section renders:
+
+- status and next action;
+- trusted/untrusted EV counts;
+- current-promote versus EV-positive overlap and mismatch counts;
+- blocker counts and positive-family counts;
+- a scope line: `compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization`;
+- explicit false authorization flags for promotion, live execution, CLOB submit, and CLOB cancel.
+
+If `phase4_ev_blocker_counts` is non-empty, the report status is `phase4_compare_only_evidence_blocked` even when some trusted EV rows exist. `phase4_ev_untrusted_or_missing_row_count > 0` is also treated as blocked; if a source artifact omits blocker details, the report synthesizes `untrusted_or_missing_ev_rows_present`. Source diagnostics must carry literal `phase4_ev_compare_only_advisory_only=true`, `phase4_ev_not_for_runtime_policy=true`, and false authorization flags, otherwise the report emits `phase4_ev_authorization_flags_unsafe`. This prevents a report from implying policy alignment while the EV evidence chain still has unsafe/missing rows.
+
 ## Phase 3 closeout checklist before interpreting Phase 4
 
 Treat Phase 4 diagnostics as meaningful only after Phase 3 evidence is clean enough for review:
