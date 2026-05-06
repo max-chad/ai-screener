@@ -87,6 +87,7 @@ Report-level summary fields:
 - blocker counts and positive-family counts;
 - reviewer examples with cycle ID, review focus, mismatch counts, blockers, and positive families;
 - regression fixture coverage for aligned, evidence-blocked, mismatch, and no-trusted-EV cases, including `coverage_status`, `next_action`, and production-like Phase 4 cycle count;
+- operator-closeout consistency status for stale/mismatched generated closeout fields, including checked-cycle count, issue counts, and reviewer examples;
 - a scope line: `compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization`;
 - explicit false authorization flags for promotion, live execution, CLOB submit, and CLOB cancel.
 
@@ -141,6 +142,25 @@ The closeout fields are deliberately redundant with the source Phase 4 status so
 - `phase4_ev_operator_closeout_clob_cancellation_authorized=false`
 
 These fields are not policy gates and do not change live execution behavior. They are reporting-only breadcrumbs for comparing freshly emitted artifacts with artifact rollups and monetization reports.
+
+## Report/rollup consistency closeout
+
+The monetization report nests `operator_closeout_consistency_summary` under `phase4_ev_promotion_summary`. This summary compares each source cycle's `phase4_ev_status` with its emitted `phase4_ev_operator_closeout_*` fields and fails closed when the generated closeout is missing, stale, or malformed. Any source payload with `phase4_ev_*` keys is checked, including partial payloads that only have blocker counts, next-action text, or scope flags.
+
+Fail-closed report-level issues include:
+
+- `phase4_ev_operator_closeout_source_status_missing`
+- `phase4_ev_operator_closeout_source_status_mismatch`
+- `phase4_ev_operator_closeout_status_missing`
+- `phase4_ev_operator_closeout_status_mismatch`
+- `phase4_ev_operator_closeout_missing`
+- `phase4_ev_operator_closeout_next_action_missing`
+- `phase4_ev_operator_closeout_next_action_mismatch`
+- `phase4_ev_operator_closeout_authorization_flags_unsafe`
+
+If any issue is present, `phase4_ev_promotion_summary.status` becomes `phase4_compare_only_evidence_blocked`, `phase4_ev_blocker_counts.phase4_ev_operator_closeout_inconsistent` is incremented, and the report `next_action` becomes `repair_phase4_operator_closeout_emission_before_report_review`. This prevents a stale emitted closeout from making an aggregate report look aligned for review.
+
+A clean consistency summary has `status=phase4_ev_operator_closeout_consistent`. That still means only “the emitted closeout matches the compare-only diagnostic status”; it does not authorize promotion, live execution, runtime policy changes, CLOB submission, or CLOB cancellation.
 
 ## Phase 3 closeout checklist before interpreting Phase 4
 

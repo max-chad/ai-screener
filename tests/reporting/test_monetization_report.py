@@ -1401,10 +1401,43 @@ def test_monetization_report_renders_phase3_ev_scope_flags_fail_closed() -> None
     assert "advisory-only;" not in scope_line
 
 
+def _phase4_operator_closeout_fields(status: str) -> dict[str, object]:
+    if status in {
+        "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_compare_only_evidence_blocked",
+    }:
+        closeout = "phase4_ev_operator_closeout_blocked"
+    elif status == "phase4_compare_only_policy_ev_mismatch_detected":
+        closeout = "phase4_ev_operator_closeout_review_required"
+    elif status == "phase4_compare_only_policy_ev_aligned_for_review":
+        closeout = "phase4_ev_operator_closeout_human_review_only"
+    else:
+        closeout = "phase4_ev_operator_closeout_blocked"
+    if status == "phase4_compare_only_policy_ev_mismatch_detected":
+        next_action = "review_ev_policy_alignment_without_changing_runtime_policy"
+    elif status == "phase4_compare_only_policy_ev_aligned_for_review":
+        next_action = "continue_phase4_compare_only_observation"
+    else:
+        next_action = "repair_expected_value_evidence_before_alignment_review"
+    return {
+        "phase4_ev_operator_closeout_source_status": status,
+        "phase4_ev_operator_closeout_status": closeout,
+        "phase4_ev_operator_closeout_next_action": next_action,
+        "phase4_ev_operator_closeout_advisory_only": True,
+        "phase4_ev_operator_closeout_not_for_runtime_policy": True,
+        "phase4_ev_operator_closeout_runtime_policy_changed": False,
+        "phase4_ev_operator_closeout_live_execution_authorized": False,
+        "phase4_ev_operator_closeout_clob_submission_authorized": False,
+        "phase4_ev_operator_closeout_clob_cancellation_authorized": False,
+    }
+
+
 def test_monetization_report_renders_phase4_ev_compare_only_summary() -> None:
     first = _artifact(46, [_segment("alpha", "positive_watch")])
     first.update(
         {
+            "phase4_ev_status": "phase4_compare_only_evidence_blocked",
+            **_phase4_operator_closeout_fields("phase4_compare_only_evidence_blocked"),
             "phase4_ev_trusted_ev_row_count": 2,
             "phase4_ev_untrusted_or_missing_row_count": 1,
             "phase4_ev_current_promotes": 1,
@@ -1426,6 +1459,8 @@ def test_monetization_report_renders_phase4_ev_compare_only_summary() -> None:
     second = _artifact(47, [_segment("beta", "candidate_live_canary")])
     second.update(
         {
+            "phase4_ev_status": "phase4_compare_only_policy_ev_mismatch_detected",
+            **_phase4_operator_closeout_fields("phase4_compare_only_policy_ev_mismatch_detected"),
             "phase4_ev_trusted_ev_row_count": 1,
             "phase4_ev_untrusted_or_missing_row_count": 0,
             "phase4_ev_current_promotes": 1,
@@ -1630,6 +1665,232 @@ def _phase4_cycle(
         }
     )
     return cycle
+
+
+def test_monetization_report_phase4_operator_closeout_consistency_blocks_stale_emissions() -> None:
+    stale_source = _phase4_cycle(
+        81,
+        "phase4_compare_only_policy_ev_aligned_for_review",
+        trusted=1,
+        current_promotes=1,
+        positive_candidates=1,
+        overlap=1,
+        families={"aligned": 1},
+    )
+    stale_source.update(
+        {
+            "phase4_ev_operator_closeout_source_status": "phase4_compare_only_evidence_blocked",
+            "phase4_ev_operator_closeout_status": "phase4_ev_operator_closeout_human_review_only",
+            "phase4_ev_operator_closeout_next_action": "continue_phase4_compare_only_observation",
+            "phase4_ev_operator_closeout_advisory_only": True,
+            "phase4_ev_operator_closeout_not_for_runtime_policy": True,
+            "phase4_ev_operator_closeout_runtime_policy_changed": False,
+            "phase4_ev_operator_closeout_live_execution_authorized": False,
+            "phase4_ev_operator_closeout_clob_submission_authorized": False,
+            "phase4_ev_operator_closeout_clob_cancellation_authorized": False,
+        }
+    )
+    unsafe_closeout = _phase4_cycle(
+        82,
+        "phase4_compare_only_no_trusted_ev_evidence",
+        trusted=0,
+    )
+    unsafe_closeout.update(
+        {
+            "phase4_ev_operator_closeout_source_status": "phase4_compare_only_no_trusted_ev_evidence",
+            "phase4_ev_operator_closeout_status": "phase4_ev_operator_closeout_blocked",
+            "phase4_ev_operator_closeout_next_action": "repair_expected_value_evidence_before_alignment_review",
+            "phase4_ev_operator_closeout_advisory_only": "true",
+            "phase4_ev_operator_closeout_not_for_runtime_policy": True,
+            "phase4_ev_operator_closeout_runtime_policy_changed": False,
+            "phase4_ev_operator_closeout_live_execution_authorized": False,
+            "phase4_ev_operator_closeout_clob_submission_authorized": False,
+            "phase4_ev_operator_closeout_clob_cancellation_authorized": False,
+        }
+    )
+
+    report = build_monetization_operator_report([stale_source, unsafe_closeout])
+    payload = report.to_dict()
+    summary = payload["phase4_ev_promotion_summary"]
+    consistency = summary["operator_closeout_consistency_summary"]
+
+    assert summary["status"] == "phase4_compare_only_evidence_blocked"
+    assert summary["blocker_counts"]["phase4_ev_operator_closeout_inconsistent"] == 2
+    assert consistency["status"] == "phase4_ev_operator_closeout_repair_required"
+    assert consistency["checked_cycle_count"] == 2
+    assert consistency["issue_counts"] == {
+        "phase4_ev_operator_closeout_authorization_flags_unsafe": 1,
+        "phase4_ev_operator_closeout_source_status_mismatch": 1,
+    }
+    assert consistency["reviewer_examples"] == [
+        {
+            "cycle_id": 81,
+            "phase4_ev_status": "phase4_compare_only_policy_ev_aligned_for_review",
+            "operator_closeout_source_status": "phase4_compare_only_evidence_blocked",
+            "operator_closeout_status": "phase4_ev_operator_closeout_human_review_only",
+            "operator_closeout_next_action": "continue_phase4_compare_only_observation",
+            "expected_operator_closeout_status": "phase4_ev_operator_closeout_human_review_only",
+            "expected_operator_closeout_next_action": "continue_phase4_compare_only_observation",
+            "issues": ["phase4_ev_operator_closeout_source_status_mismatch"],
+            "next_action": "repair_phase4_operator_closeout_emission_before_report_review",
+        },
+        {
+            "cycle_id": 82,
+            "phase4_ev_status": "phase4_compare_only_no_trusted_ev_evidence",
+            "operator_closeout_source_status": "phase4_compare_only_no_trusted_ev_evidence",
+            "operator_closeout_status": "phase4_ev_operator_closeout_blocked",
+            "operator_closeout_next_action": "repair_expected_value_evidence_before_alignment_review",
+            "expected_operator_closeout_status": "phase4_ev_operator_closeout_blocked",
+            "expected_operator_closeout_next_action": "repair_expected_value_evidence_before_alignment_review",
+            "issues": ["phase4_ev_operator_closeout_authorization_flags_unsafe"],
+            "next_action": "repair_phase4_operator_closeout_emission_before_report_review",
+        },
+    ]
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "- operator_closeout_consistency: status=phase4_ev_operator_closeout_repair_required" in markdown
+    assert "issues=phase4_ev_operator_closeout_authorization_flags_unsafe=1, phase4_ev_operator_closeout_source_status_mismatch=1" in markdown
+    assert "cycle=81" in markdown
+    assert "phase4_ev_operator_closeout_runtime_policy_changed=true" not in markdown.lower()
+
+
+def test_monetization_report_phase4_operator_closeout_consistency_fails_closed_when_emission_missing() -> None:
+    cycle = _phase4_cycle(
+        84,
+        "phase4_compare_only_policy_ev_aligned_for_review",
+        trusted=1,
+        current_promotes=1,
+        positive_candidates=1,
+        overlap=1,
+    )
+
+    report = build_monetization_operator_report([cycle])
+    summary = report.to_dict()["phase4_ev_promotion_summary"]
+    consistency = summary["operator_closeout_consistency_summary"]
+
+    assert summary["status"] == "phase4_compare_only_evidence_blocked"
+    assert summary["blocker_counts"]["phase4_ev_operator_closeout_inconsistent"] == 5
+    assert consistency["status"] == "phase4_ev_operator_closeout_repair_required"
+    assert consistency["issue_counts"] == {
+        "phase4_ev_operator_closeout_authorization_flags_unsafe": 1,
+        "phase4_ev_operator_closeout_missing": 1,
+        "phase4_ev_operator_closeout_source_status_missing": 1,
+        "phase4_ev_operator_closeout_status_missing": 1,
+        "phase4_ev_operator_closeout_next_action_missing": 1,
+    }
+    assert consistency["reviewer_examples"][0]["issues"] == [
+        "phase4_ev_operator_closeout_missing",
+        "phase4_ev_operator_closeout_source_status_missing",
+        "phase4_ev_operator_closeout_status_missing",
+        "phase4_ev_operator_closeout_next_action_missing",
+        "phase4_ev_operator_closeout_authorization_flags_unsafe",
+    ]
+
+
+def test_monetization_report_phase4_operator_closeout_consistency_fails_closed_on_partial_phase4_payload() -> None:
+    cycle = _artifact(85, [_segment("alpha", "positive_watch")])
+    cycle.update(
+        {
+            "phase4_ev_blocker_counts": {"missing_expected_value_diagnostics": 1},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+        }
+    )
+
+    summary = build_monetization_operator_report([cycle]).to_dict()["phase4_ev_promotion_summary"]
+    consistency = summary["operator_closeout_consistency_summary"]
+
+    assert summary["status"] == "phase4_compare_only_evidence_blocked"
+    assert summary["blocker_counts"]["phase4_ev_operator_closeout_inconsistent"] == 6
+    assert consistency["checked_cycle_count"] == 1
+    assert consistency["issue_counts"] == {
+        "phase4_ev_operator_closeout_authorization_flags_unsafe": 1,
+        "phase4_ev_operator_closeout_missing": 1,
+        "phase4_ev_operator_closeout_phase4_status_missing": 1,
+        "phase4_ev_operator_closeout_source_status_missing": 1,
+        "phase4_ev_operator_closeout_status_missing": 1,
+        "phase4_ev_operator_closeout_next_action_missing": 1,
+    }
+
+
+def test_monetization_report_phase4_operator_closeout_consistency_blocks_stale_next_action() -> None:
+    cycle = _artifact(86, [_segment("alpha", "positive_watch")])
+    cycle.update(
+        {
+            "phase4_ev_status": "phase4_compare_only_policy_ev_mismatch_detected",
+            "phase4_ev_next_action": "review_ev_policy_alignment_without_changing_runtime_policy",
+            "phase4_ev_trusted_ev_row_count": 1,
+            "phase4_ev_untrusted_or_missing_row_count": 0,
+            "phase4_ev_current_promotes": 1,
+            "phase4_ev_positive_candidates": 2,
+            "phase4_ev_overlap_count": 1,
+            "phase4_ev_current_promoted_ev_negative_count": 0,
+            "phase4_ev_positive_not_promoted_count": 1,
+            "phase4_ev_mismatch_count": 1,
+            "phase4_ev_blocker_counts": {},
+            "phase4_ev_positive_family_counts": {"alpha": 2},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+            "phase4_ev_operator_closeout_status": "phase4_ev_operator_closeout_review_required",
+            "phase4_ev_operator_closeout_source_status": "phase4_compare_only_policy_ev_mismatch_detected",
+            "phase4_ev_operator_closeout_next_action": "continue_phase4_compare_only_observation",
+            "phase4_ev_operator_closeout_advisory_only": True,
+            "phase4_ev_operator_closeout_not_for_runtime_policy": True,
+            "phase4_ev_operator_closeout_runtime_policy_changed": False,
+            "phase4_ev_operator_closeout_live_execution_authorized": False,
+            "phase4_ev_operator_closeout_clob_submission_authorized": False,
+            "phase4_ev_operator_closeout_clob_cancellation_authorized": False,
+        }
+    )
+
+    summary = build_monetization_operator_report([cycle]).to_dict()["phase4_ev_promotion_summary"]
+    consistency = summary["operator_closeout_consistency_summary"]
+
+    assert summary["status"] == "phase4_compare_only_evidence_blocked"
+    assert summary["blocker_counts"]["phase4_ev_operator_closeout_inconsistent"] == 1
+    assert consistency["issue_counts"] == {"phase4_ev_operator_closeout_next_action_mismatch": 1}
+    assert consistency["reviewer_examples"][0]["expected_operator_closeout_next_action"] == (
+        "review_ev_policy_alignment_without_changing_runtime_policy"
+    )
+
+
+def test_monetization_report_phase4_operator_closeout_consistency_passes_generated_closeout() -> None:
+    generated = _phase4_cycle(
+        83,
+        "phase4_compare_only_policy_ev_mismatch_detected",
+        trusted=1,
+        current_promotes=1,
+        positive_candidates=1,
+        mismatch=1,
+    )
+    generated.update(
+        {
+            "phase4_ev_operator_closeout_source_status": "phase4_compare_only_policy_ev_mismatch_detected",
+            "phase4_ev_operator_closeout_status": "phase4_ev_operator_closeout_review_required",
+            "phase4_ev_operator_closeout_next_action": "review_ev_policy_alignment_without_changing_runtime_policy",
+            "phase4_ev_operator_closeout_advisory_only": True,
+            "phase4_ev_operator_closeout_not_for_runtime_policy": True,
+            "phase4_ev_operator_closeout_runtime_policy_changed": False,
+            "phase4_ev_operator_closeout_live_execution_authorized": False,
+            "phase4_ev_operator_closeout_clob_submission_authorized": False,
+            "phase4_ev_operator_closeout_clob_cancellation_authorized": False,
+        }
+    )
+
+    report = build_monetization_operator_report([generated])
+    consistency = report.to_dict()["phase4_ev_promotion_summary"]["operator_closeout_consistency_summary"]
+
+    assert consistency["status"] == "phase4_ev_operator_closeout_consistent"
+    assert consistency["issue_counts"] == {}
+    assert consistency["reviewer_examples"] == []
 
 
 def test_monetization_report_phase4_regression_fixture_coverage_complete() -> None:
@@ -1958,6 +2219,7 @@ def test_monetization_report_phase4_summary_uses_canonical_aligned_status() -> N
     cycle.update(
         {
             "phase4_ev_status": "phase4_compare_only_policy_ev_aligned_for_review",
+            **_phase4_operator_closeout_fields("phase4_compare_only_policy_ev_aligned_for_review"),
             "phase4_ev_trusted_ev_row_count": 1,
             "phase4_ev_untrusted_or_missing_row_count": 0,
             "phase4_ev_current_promotes": 1,
@@ -1988,6 +2250,7 @@ def test_monetization_report_phase4_summary_blocks_unsafe_source_scope_flags() -
     cycle.update(
         {
             "phase4_ev_status": "phase4_compare_only_policy_ev_aligned_for_review",
+            **_phase4_operator_closeout_fields("phase4_compare_only_policy_ev_aligned_for_review"),
             "phase4_ev_trusted_ev_row_count": 1,
             "phase4_ev_untrusted_or_missing_row_count": 0,
             "phase4_ev_current_promotes": 1,
@@ -2018,6 +2281,7 @@ def test_monetization_report_phase4_summary_blocks_untrusted_rows_without_blocke
     cycle.update(
         {
             "phase4_ev_status": "phase4_compare_only_policy_ev_aligned_for_review",
+            **_phase4_operator_closeout_fields("phase4_compare_only_policy_ev_aligned_for_review"),
             "phase4_ev_trusted_ev_row_count": 1,
             "phase4_ev_untrusted_or_missing_row_count": 2,
             "phase4_ev_current_promotes": 1,

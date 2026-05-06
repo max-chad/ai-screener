@@ -2646,6 +2646,140 @@ _PHASE4_EV_REGRESSION_REQUIRED_CASES = (
 )
 
 
+def _expected_phase4_ev_operator_closeout_status(status: str) -> str:
+    if status in {
+        "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_compare_only_evidence_blocked",
+    }:
+        return "phase4_ev_operator_closeout_blocked"
+    if status == "phase4_compare_only_policy_ev_mismatch_detected":
+        return "phase4_ev_operator_closeout_review_required"
+    if status == "phase4_compare_only_policy_ev_aligned_for_review":
+        return "phase4_ev_operator_closeout_human_review_only"
+    return "phase4_ev_operator_closeout_blocked"
+
+
+def _expected_phase4_ev_operator_closeout_next_action(
+    status: str,
+    source_next_action: str,
+) -> str:
+    if source_next_action:
+        return source_next_action
+    if status == "phase4_compare_only_policy_ev_mismatch_detected":
+        return "review_ev_policy_alignment_without_changing_runtime_policy"
+    if status == "phase4_compare_only_policy_ev_aligned_for_review":
+        return "continue_phase4_compare_only_observation"
+    if status in {
+        "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_compare_only_evidence_blocked",
+    }:
+        return "repair_expected_value_evidence_before_alignment_review"
+    return "repair_phase4_ev_evidence_before_policy_discussion"
+
+
+def _phase4_ev_operator_closeout_present(payload: Mapping[str, Any]) -> bool:
+    return any(str(key).startswith("phase4_ev_operator_closeout_") for key in payload)
+
+
+def _phase4_ev_report_diagnostics_present(payload: Mapping[str, Any]) -> bool:
+    return any(str(key).startswith("phase4_ev_") for key in payload)
+
+
+def _build_phase4_ev_operator_closeout_consistency_summary(
+    cycles: Iterable[Mapping[str, Any]],
+) -> dict[str, object]:
+    issue_counts = Counter[str]()
+    reviewer_examples: list[dict[str, object]] = []
+    checked_cycle_count = 0
+    for payload in cycles:
+        if not _phase4_ev_report_diagnostics_present(payload):
+            continue
+        closeout_present = _phase4_ev_operator_closeout_present(payload)
+        checked_cycle_count += 1
+        cycle_id = _safe_int(payload.get("cycle_id"))
+        phase4_status = str(payload.get("phase4_ev_status", "")).strip()
+        phase4_next_action = str(payload.get("phase4_ev_next_action", "")).strip()
+        source_status = str(payload.get("phase4_ev_operator_closeout_source_status", "")).strip()
+        closeout_status = str(payload.get("phase4_ev_operator_closeout_status", "")).strip()
+        closeout_next_action = str(payload.get("phase4_ev_operator_closeout_next_action", "")).strip()
+        expected_closeout_status = _expected_phase4_ev_operator_closeout_status(phase4_status)
+        expected_closeout_next_action = _expected_phase4_ev_operator_closeout_next_action(
+            phase4_status,
+            phase4_next_action,
+        )
+        issues: list[str] = []
+        if not closeout_present:
+            issues.append("phase4_ev_operator_closeout_missing")
+        if not phase4_status:
+            issues.append("phase4_ev_operator_closeout_phase4_status_missing")
+        if not source_status:
+            issues.append("phase4_ev_operator_closeout_source_status_missing")
+        elif source_status != phase4_status:
+            issues.append("phase4_ev_operator_closeout_source_status_mismatch")
+        if not closeout_status:
+            issues.append("phase4_ev_operator_closeout_status_missing")
+        elif closeout_status != expected_closeout_status:
+            issues.append("phase4_ev_operator_closeout_status_mismatch")
+        if not closeout_next_action:
+            issues.append("phase4_ev_operator_closeout_next_action_missing")
+        elif closeout_next_action != expected_closeout_next_action:
+            issues.append("phase4_ev_operator_closeout_next_action_mismatch")
+        scope_safe = (
+            payload.get("phase4_ev_operator_closeout_advisory_only") is True
+            and payload.get("phase4_ev_operator_closeout_not_for_runtime_policy") is True
+            and payload.get("phase4_ev_operator_closeout_runtime_policy_changed") is False
+            and payload.get("phase4_ev_operator_closeout_live_execution_authorized") is False
+            and payload.get("phase4_ev_operator_closeout_clob_submission_authorized") is False
+            and payload.get("phase4_ev_operator_closeout_clob_cancellation_authorized") is False
+        )
+        if not scope_safe:
+            issues.append("phase4_ev_operator_closeout_authorization_flags_unsafe")
+        if issues:
+            for issue in issues:
+                issue_counts[issue] += 1
+            if len(reviewer_examples) < 5:
+                reviewer_examples.append(
+                    {
+                        "cycle_id": cycle_id,
+                        "phase4_ev_status": phase4_status,
+                        "operator_closeout_source_status": source_status,
+                        "operator_closeout_status": closeout_status,
+                        "operator_closeout_next_action": closeout_next_action,
+                        "expected_operator_closeout_status": expected_closeout_status,
+                        "expected_operator_closeout_next_action": expected_closeout_next_action,
+                        "issues": issues,
+                        "next_action": "repair_phase4_operator_closeout_emission_before_report_review",
+                    }
+                )
+
+    status = (
+        "phase4_ev_operator_closeout_repair_required"
+        if issue_counts
+        else "phase4_ev_operator_closeout_consistent"
+    )
+    next_action = (
+        "repair_phase4_operator_closeout_emission_before_report_review"
+        if issue_counts
+        else "continue_phase4_compare_only_observation"
+    )
+    return {
+        "version": 1,
+        "status": status,
+        "next_action": next_action,
+        "checked_cycle_count": checked_cycle_count,
+        "issue_counts": _sorted_counter(issue_counts),
+        "reviewer_examples": reviewer_examples,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+    }
+
+
 def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[str, Any]]) -> dict[str, object]:
     totals = Counter[str]()
     blocker_counts = Counter[str]()
@@ -2793,6 +2927,12 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
         if regression_fixture_coverage_complete
         else "add_missing_phase4_regression_fixture_cases"
     )
+    operator_closeout_consistency_summary = _build_phase4_ev_operator_closeout_consistency_summary(
+        _normalize_cycles(cycles, latest_n=None)
+    )
+    operator_closeout_inconsistent = bool(
+        operator_closeout_consistency_summary.get("issue_counts")
+    )
 
     if totals["trusted_ev_row_count"] <= 0:
         status = "phase4_compare_only_no_trusted_ev_evidence"
@@ -2810,6 +2950,11 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
         blocker_counts["phase4_ev_authorization_flags_unsafe"] += 1
         status = "phase4_compare_only_evidence_blocked"
         next_action = "repair_expected_value_evidence_before_alignment_review"
+    if operator_closeout_inconsistent:
+        issue_total = sum(_safe_int(value) for value in _mapping(operator_closeout_consistency_summary.get("issue_counts")).values())
+        blocker_counts["phase4_ev_operator_closeout_inconsistent"] += max(issue_total, 1)
+        status = "phase4_compare_only_evidence_blocked"
+        next_action = "repair_phase4_operator_closeout_emission_before_report_review"
 
     return {
         "phase4_ev_promotion_summary_version": 1,
@@ -2876,6 +3021,7 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
             "blocker_counts": _sorted_counter(blocker_counts),
             "positive_family_counts": _sorted_counter(positive_family_counts),
             "reviewer_examples": reviewer_examples,
+            "operator_closeout_consistency_summary": operator_closeout_consistency_summary,
             "regression_fixture_summary": {
                 "version": 1,
                 "advisory_only": True,
@@ -3397,6 +3543,32 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"production_like_cycles={_safe_int(_mapping(phase4_ev.get('regression_fixture_summary')).get('production_like_cycle_count'))} "
             f"missing={_list_tokens(_mapping(phase4_ev.get('regression_fixture_summary')).get('missing_cases'))} "
             f"observed={_list_tokens(_mapping(phase4_ev.get('regression_fixture_summary')).get('observed_cases'))}",
+            "- operator_closeout_consistency: "
+            f"status={_mapping(phase4_ev.get('operator_closeout_consistency_summary')).get('status', 'phase4_ev_operator_closeout_consistent')} "
+            f"checked={_safe_int(_mapping(phase4_ev.get('operator_closeout_consistency_summary')).get('checked_cycle_count'))} "
+            f"issues={_positive_count_tokens(_mapping(_mapping(phase4_ev.get('operator_closeout_consistency_summary')).get('issue_counts')))} "
+            "examples="
+            + (
+                "; ".join(
+                    "cycle={cycle_id} phase4_status={phase4_ev_status} closeout={operator_closeout_status} "
+                    "expected={expected_operator_closeout_status} issues={issues}".format(
+                        cycle_id=_safe_int(_mapping(example).get("cycle_id")),
+                        phase4_ev_status=_mapping(example).get("phase4_ev_status", "missing"),
+                        operator_closeout_status=_mapping(example).get(
+                            "operator_closeout_status", "missing"
+                        ),
+                        expected_operator_closeout_status=_mapping(example).get(
+                            "expected_operator_closeout_status", "missing"
+                        ),
+                        issues=_list_tokens(_mapping(example).get("issues")),
+                    )
+                    for example in _mapping(phase4_ev.get("operator_closeout_consistency_summary")).get(
+                        "reviewer_examples", []
+                    )
+                    if isinstance(example, Mapping)
+                )
+                or "none"
+            ),
             "- scope: compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization",
             "- authorizations: "
             f"phase4_ev_promotion_policy_changed={str(phase4_ev.get('promotion_policy_changed', False)).lower()}; "
