@@ -46,6 +46,7 @@ Missing evidence fails closed. Ambiguous strings such as `not_oos` or `no_holdou
   - no CLOB submission/cancellation authorization.
 - `phase3_ev_reviewer_evidence_gap_counts`: fail-closed count of families missing each checklist item, including separate aggregate/holdout lower-confidence-bound gaps.
 - `phase3_ev_reviewer_evidence_gap_matrix`: per-family list of missing checklist items for production-like artifact regression review. Families with any skipped source row from missing safety flags stay blocked even if other rows for the same family are valid. The markdown report renders the top rows as `family status missing=<gap,...>; repair before advisory EV review` so a reviewer can triage concrete repairs without reading raw JSON.
+- `phase3_ev_wording_guardrail`: markdown-only reminder that no report section grants policy/live/promotion/CLOB authorization and positive EV-like signals still require the complete advisory evidence chain before review.
 - `phase3_ev_reviewer_ready_family_count`: families ready for advisory Phase 3 EV evidence review only.
 - `phase3_ev_reviewer_blocked_family_count`: families blocked before advisory EV review.
 - `phase3_ev_reviewer_human_review_required_family_count`: families requiring human advisory review before any policy change.

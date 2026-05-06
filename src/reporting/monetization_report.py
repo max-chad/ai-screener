@@ -1117,6 +1117,13 @@ def _phase3_ev_evidence_gap_matrix_tokens(values: object, *, limit: int) -> str:
     return "; ".join(tokens) + "; repair before advisory EV review"
 
 
+def _phase3_ev_wording_guardrail_tokens() -> str:
+    return (
+        "no policy/live/promotion/CLOB authorization from this report; "
+        "positive EV-like signals require complete advisory evidence chain before review"
+    )
+
+
 def _phase3_ev_review_scope_tokens(value: object) -> str:
     scope = _mapping(value)
     advisory_only = scope.get("advisory_only") is True
@@ -2918,6 +2925,8 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_evidence_gap_counts')))}",
             "- evidence_gap_matrix: "
             f"{_phase3_ev_evidence_gap_matrix_tokens(payload.get('phase3_ev_reviewer_evidence_gap_matrix'), limit=top_n)}",
+            "- wording_guardrail: "
+            f"{_phase3_ev_wording_guardrail_tokens()}",
             "- ready_family_count: "
             f"{payload.get('phase3_ev_reviewer_ready_family_count', 0)}",
             "- blocked_family_count: "

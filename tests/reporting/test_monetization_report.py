@@ -1344,6 +1344,7 @@ def test_monetization_report_renders_phase3_ev_governance_section_in_markdown() 
     assert "- scope: advisory_only=true; not_for_runtime_policy=true; human review required before any policy change; promotion_authorized=false; live_execution_authorized=false; clob_submission_authorized=false; clob_cancellation_authorized=false" in markdown
     assert "- evidence_gap_counts: none" in markdown
     assert "- evidence_gap_matrix: none" in markdown
+    assert "- wording_guardrail: no policy/live/promotion/CLOB authorization from this report; positive EV-like signals require complete advisory evidence chain before review" in markdown
     assert "- ready_family_count: 1" in markdown
     assert "- blocked_family_count: 0" in markdown
     assert "- human_review_required_family_count: 1" in markdown
@@ -1448,10 +1449,116 @@ def test_monetization_report_renders_phase3_ev_evidence_gap_matrix_with_fail_clo
 
     assert "- evidence_gap_matrix: alpha blocked_safety_flags missing=advisory_only_not_runtime_policy; beta blocked_oos_or_leakage_evidence missing=forecast_oos_time_split,forecast_leakage_clear" in markdown
     assert "repair before advisory EV review" in markdown
-    assert "policy-ready" not in markdown.lower()
-    assert "live-ready" not in markdown.lower()
-    assert "promotion_authorized=true" not in markdown.lower()
-    assert "clob_submission_authorized=true" not in markdown.lower()
+    assert "- wording_guardrail: no policy/live/promotion/CLOB authorization from this report; positive EV-like signals require complete advisory evidence chain before review" in markdown
+    assert "positive_ev_watch_families: alpha, beta" in markdown
+    forbidden_phrases = (
+        "policy-ready",
+        "live-ready",
+        "ready for live",
+        "ready for policy",
+        "promote to live",
+        "authorize clob",
+    )
+    lowered = markdown.lower()
+    for phrase in forbidden_phrases:
+        assert phrase not in lowered
+    assert "promotion_authorized=true" not in lowered
+    assert "clob_submission_authorized=true" not in lowered
+
+
+def test_monetization_report_full_phase3_ev_output_never_promotes_positive_watch() -> None:
+    report = build_monetization_operator_report(
+        [
+            _artifact(
+                50,
+                [
+                    _segment("family:tempting_positive", "positive_watch"),
+                    _segment("family:blocked", "positive_watch"),
+                ],
+            )
+        ],
+        phase3_ev_governance_summary={
+            "phase3_ev_governance_advisory_only": True,
+            "phase3_ev_governance_not_for_runtime_policy": True,
+            "phase3_ev_candidate_ev_governance_families": (),
+            "phase3_ev_positive_ev_watch_families": ("tempting_positive", "blocked"),
+            "phase3_ev_ev_negative_or_decaying_families": (),
+            "phase3_ev_insufficient_ev_evidence_families": (),
+            "phase3_ev_reviewer_decision_rows": [
+                {
+                    "family": "tempting_positive",
+                    "ev_governance_label": "positive_ev_watch",
+                    "reviewer_status": "watch_collect_more_evidence",
+                    "reviewer_next_action": "collect_more_phase3_ev_evidence_before_review",
+                    "blocker_groups": {"ev": ["insufficient_holdout_lcb_positive"]},
+                },
+                {
+                    "family": "blocked",
+                    "ev_governance_label": "positive_ev_watch",
+                    "reviewer_status": "blocked_before_review",
+                    "reviewer_next_action": "repair_blockers_before_ev_review",
+                    "blocker_groups": {"forecast_quality": ["missing_brier_or_log_loss_improvement"]},
+                },
+            ],
+            "phase3_ev_reviewer_status_counts": {
+                "watch_collect_more_evidence": 1,
+                "blocked_before_review": 1,
+            },
+            "phase3_ev_reviewer_blocker_group_counts": {"ev": 1, "forecast_quality": 1},
+            "phase3_ev_reviewer_next_action_counts": {
+                "collect_more_phase3_ev_evidence_before_review": 1,
+                "repair_blockers_before_ev_review": 1,
+            },
+            "phase3_ev_reviewer_top_blockers": (),
+            "phase3_ev_review_scope": {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "human_review_required_before_policy_change": True,
+                "promotion_authorized": False,
+                "live_execution_authorized": False,
+                "clob_submission_authorized": False,
+                "clob_cancellation_authorized": False,
+            },
+            "phase3_ev_reviewer_evidence_gap_counts": {
+                "holdout_lcb_positive": 1,
+                "forecast_metrics_complete": 1,
+            },
+            "phase3_ev_reviewer_ready_family_count": 0,
+            "phase3_ev_reviewer_blocked_family_count": 1,
+            "phase3_ev_reviewer_human_review_required_family_count": 0,
+            "phase3_ev_reviewer_evidence_gap_matrix": (
+                {
+                    "family": "tempting_positive",
+                    "reviewer_status": "watch_collect_more_evidence",
+                    "missing_evidence": ("holdout_lcb_positive",),
+                },
+                {
+                    "family": "blocked",
+                    "reviewer_status": "blocked_before_review",
+                    "missing_evidence": ("forecast_metrics_complete",),
+                },
+            ),
+        },
+    )
+
+    markdown = render_monetization_operator_report_markdown(report, top_n=10)
+    lowered = markdown.lower()
+
+    assert "positive_ev_watch_families: tempting_positive, blocked" in markdown
+    assert "positive EV-like signals require complete advisory evidence chain before review" in markdown
+    assert "tempting_positive watch_collect_more_evidence missing=holdout_lcb_positive" in markdown
+    assert "blocked blocked_before_review missing=forecast_metrics_complete" in markdown
+    assert "candidate_ev_governance_families: none" in markdown
+    for forbidden_phrase in (
+        "policy-ready",
+        "live-ready",
+        "ready for live",
+        "ready for policy",
+        "promote to live",
+        "authorize clob",
+        "approved for execution",
+    ):
+        assert forbidden_phrase not in lowered
 
 
 def test_monetization_report_cli_reads_latest_artifacts(tmp_path, capsys) -> None:
