@@ -954,6 +954,102 @@ def test_monetization_report_propagates_phase3_governance_summary() -> None:
     assert payload["candidate_live_canary_segments"] == ["family:alpha"]
 
 
+def test_monetization_report_defaults_phase3_ev_governance_summary() -> None:
+    report = build_monetization_operator_report([_artifact(21, [_segment("family:alpha", "candidate_live_canary")])])
+
+    payload = report.to_dict()
+
+    assert payload["phase3_ev_governance_schema_version"] == "phase3_family_ev_governance_table_v1"
+    assert payload["phase3_ev_governance_gate_version"] == "phase3_expected_value_governance_v1"
+    assert payload["phase3_ev_governance_advisory_only"] is True
+    assert payload["phase3_ev_governance_not_for_runtime_policy"] is True
+    assert payload["phase3_ev_family_governance_rows"] == []
+    assert payload["phase3_ev_candidate_ev_governance_families"] == []
+    assert payload["phase3_ev_positive_ev_watch_families"] == []
+    assert payload["phase3_ev_ev_negative_or_decaying_families"] == []
+    assert payload["phase3_ev_insufficient_ev_evidence_families"] == []
+
+
+def test_monetization_report_propagates_phase3_ev_governance_summary() -> None:
+    report = build_monetization_operator_report(
+        [_artifact(21, [_segment("family:alpha", "candidate_live_canary")])],
+        phase3_ev_governance_summary={
+            "phase3_ev_governance_advisory_only": True,
+            "phase3_ev_governance_not_for_runtime_policy": True,
+            "phase3_ev_family_governance_rows": [
+                {
+                    "family": "alpha",
+                    "ev_sample_count": 5,
+                    "train_sample_count": 3,
+                    "holdout_sample_count": 2,
+                    "mean_net_ev_bps": 10.0,
+                    "median_net_ev_bps": 10.0,
+                    "holdout_mean_net_ev_bps": 10.0,
+                    "lower_confidence_bound_net_ev_bps": 10.0,
+                    "holdout_lower_confidence_bound_net_ev_bps": 10.0,
+                    "positive_after_cost_count": 5,
+                    "negative_after_cost_count": 0,
+                    "forecast_quality_label": "forecast_positive",
+                    "ev_governance_label": "candidate_ev_governance",
+                    "ev_governance_blockers": ("blocked",),
+                }
+            ],
+            "phase3_ev_candidate_ev_governance_families": ("alpha",),
+            "phase3_ev_positive_ev_watch_families": (),
+            "phase3_ev_ev_negative_or_decaying_families": (),
+            "phase3_ev_insufficient_ev_evidence_families": (),
+            "phase3_ev_governance_label_counts": {
+                "candidate_ev_governance": 1,
+                "positive_ev_watch": 0,
+                "ev_negative_or_decaying": 0,
+                "insufficient_ev_evidence": 0,
+            },
+            "phase3_ev_rows_examined": 5,
+            "phase3_ev_rows_valid": 5,
+            "phase3_ev_rows_skipped": 0,
+            "phase3_ev_rows_skipped_by_reason": {},
+            "phase3_ev_governance_thresholds": {"min_total_samples": 5, "min_holdout_samples": 2},
+        },
+    )
+
+    payload = report.to_dict()
+
+    assert payload["phase3_ev_governance_advisory_only"] is True
+    assert payload["phase3_ev_governance_not_for_runtime_policy"] is True
+    assert payload["phase3_ev_family_governance_rows"][0]["ev_governance_label"] == "candidate_ev_governance"
+    assert payload["phase3_ev_candidate_ev_governance_families"] == ("alpha",)
+    assert payload["phase3_ev_governance_label_counts"]["candidate_ev_governance"] == 1
+
+
+def test_monetization_report_renders_phase3_ev_governance_section_in_markdown() -> None:
+    report = build_monetization_operator_report(
+        [_artifact(21, [_segment("family:alpha", "candidate_live_canary")])],
+        phase3_ev_governance_summary={
+            "phase3_ev_governance_advisory_only": True,
+            "phase3_ev_governance_not_for_runtime_policy": True,
+            "phase3_ev_candidate_ev_governance_families": ("alpha",),
+            "phase3_ev_positive_ev_watch_families": (),
+            "phase3_ev_ev_negative_or_decaying_families": (),
+            "phase3_ev_insufficient_ev_evidence_families": (),
+            "phase3_ev_family_governance_rows": [],
+            "phase3_ev_governance_label_counts": {
+                "candidate_ev_governance": 1,
+                "positive_ev_watch": 0,
+                "ev_negative_or_decaying": 0,
+                "insufficient_ev_evidence": 0,
+            },
+            "phase3_ev_rows_examined": 1,
+            "phase3_ev_rows_valid": 1,
+            "phase3_ev_rows_skipped": 0,
+            "phase3_ev_rows_skipped_by_reason": {},
+            "phase3_ev_governance_thresholds": {"min_total_samples": 5, "min_holdout_samples": 2},
+        },
+    )
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "Phase 3 EV governance:" in markdown
+    assert "candidate_ev_governance_families: alpha" in markdown
+    assert "advisory_only: true" in markdown
 def test_monetization_report_cli_reads_latest_artifacts(tmp_path, capsys) -> None:
     (tmp_path / "cycle-20.json").write_text(
         json.dumps(_artifact(20, [_segment("family:old", "negative_edge_kill")])),

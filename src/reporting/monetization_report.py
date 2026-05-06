@@ -231,6 +231,7 @@ class MonetizationOperatorReport:
     canary_evidence_manifest_diagnostics: Mapping[str, object]
     execution_replay_oos_summary: Mapping[str, object]
     phase3_governance_summary: Mapping[str, object]
+    phase3_ev_governance_summary: Mapping[str, object]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -324,6 +325,11 @@ class MonetizationOperatorReport:
             "development_status": dict(self.development_status),
             **dict(self.execution_replay_oos_summary),
             **{key: value for key, value in dict(self.phase3_governance_summary).items() if key.startswith("phase3_")},
+            **{
+                key: value
+                for key, value in dict(self.phase3_ev_governance_summary).items()
+                if key.startswith("phase3_ev_") or key.startswith("phase3_ev_governance_")
+            },
         }
 
 
@@ -2247,6 +2253,31 @@ def _empty_phase3_governance_summary() -> dict[str, object]:
     }
 
 
+def _empty_phase3_ev_governance_summary() -> dict[str, object]:
+    return {
+        "phase3_ev_governance_schema_version": "phase3_family_ev_governance_table_v1",
+        "phase3_ev_governance_gate_version": "phase3_expected_value_governance_v1",
+        "phase3_ev_governance_advisory_only": True,
+        "phase3_ev_governance_not_for_runtime_policy": True,
+        "phase3_ev_family_governance_rows": [],
+        "phase3_ev_candidate_ev_governance_families": [],
+        "phase3_ev_positive_ev_watch_families": [],
+        "phase3_ev_ev_negative_or_decaying_families": [],
+        "phase3_ev_insufficient_ev_evidence_families": [],
+        "phase3_ev_governance_label_counts": {
+            "candidate_ev_governance": 0,
+            "positive_ev_watch": 0,
+            "ev_negative_or_decaying": 0,
+            "insufficient_ev_evidence": 0,
+        },
+        "phase3_ev_rows_examined": 0,
+        "phase3_ev_rows_valid": 0,
+        "phase3_ev_rows_skipped": 0,
+        "phase3_ev_rows_skipped_by_reason": {},
+        "phase3_ev_governance_thresholds": {"min_total_samples": 5, "min_holdout_samples": 2},
+    }
+
+
 def _empty_execution_replay_oos_summary() -> dict[str, object]:
     return {
         "execution_replay_oos_cycle_ids": [],
@@ -2470,6 +2501,7 @@ def build_monetization_operator_report(
     canary_evidence_manifests: Iterable[CanaryEvidenceManifest | Mapping[str, Any]] = (),
     execution_replay_oos_summary: Mapping[str, object] | None = None,
     phase3_governance_summary: Mapping[str, object] | None = None,
+    phase3_ev_governance_summary: Mapping[str, object] | None = None,
 ) -> MonetizationOperatorReport:
     normalized_cycles = _normalize_cycles(cycles, latest_n=latest_n)
     cycle_ids = tuple(_cycle_id(payload, index) for index, payload in enumerate(normalized_cycles))
@@ -2546,6 +2578,9 @@ def build_monetization_operator_report(
     )
     execution_replay_oos_summary = dict(execution_replay_oos_summary or _empty_execution_replay_oos_summary())
     phase3_governance_summary = dict(phase3_governance_summary or _empty_phase3_governance_summary())
+    phase3_ev_governance_summary = dict(
+        phase3_ev_governance_summary or _empty_phase3_ev_governance_summary()
+    )
 
     return MonetizationOperatorReport(
         version=1,
@@ -2583,6 +2618,7 @@ def build_monetization_operator_report(
         development_status=development_status,
         execution_replay_oos_summary=execution_replay_oos_summary,
         phase3_governance_summary=phase3_governance_summary,
+        phase3_ev_governance_summary=phase3_ev_governance_summary,
     )
 
 
@@ -2650,6 +2686,14 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             "- missing_gate_cycles: "
             f"{payload['target_runtime_gate_diagnostics']['cycles_missing_target_adapter_runtime_gate']}",
             "- advisory-only; not runtime policy",
+            "",
+            "Phase 3 EV governance:",
+            f"- candidate_ev_governance_families: {', '.join(payload['phase3_ev_candidate_ev_governance_families']) or 'none'}",
+            f"- positive_ev_watch_families: {', '.join(payload['phase3_ev_positive_ev_watch_families']) or 'none'}",
+            f"- ev_negative_or_decaying_families: {', '.join(payload['phase3_ev_ev_negative_or_decaying_families']) or 'none'}",
+            f"- insufficient_ev_evidence_families: {', '.join(payload['phase3_ev_insufficient_ev_evidence_families']) or 'none'}",
+            f"- advisory_only: {str(payload['phase3_ev_governance_advisory_only']).lower()}",
+            f"- not_for_runtime_policy: {str(payload['phase3_ev_governance_not_for_runtime_policy']).lower()}",
             "",
             "Canary evidence manifest diagnostics:",
             "- manifest_count: "
