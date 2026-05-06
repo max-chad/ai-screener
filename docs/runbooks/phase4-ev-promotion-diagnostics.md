@@ -177,6 +177,22 @@ Snapshot fields include:
 
 The markdown report renders the stable line `generated_artifact_snapshot`. A clean snapshot only confirms that freshly emitted artifacts survive CLI JSON/markdown rendering without losing Phase 4 closeout evidence. It is still compare-only/advisory-only and does not authorize runtime policy, promotion, live execution, CLOB submission, or CLOB cancellation.
 
+## Final Phase 4 closeout audit
+
+The final compare-only Phase 4 packaging emits `phase4_ev_phase_closeout_audit_summary` in JSON and nests the same payload under `phase4_ev_promotion_summary.phase_closeout_audit_summary`. It is an instrumentation closeout checklist, not an economic-readiness claim.
+
+Closeout is complete only when all of these reporting checks are clean:
+
+- deterministic regression fixture coverage for all four Phase 4 interpretation paths;
+- generated operator closeout fields are consistent with source `phase4_ev_status` values;
+- the generated-artifact-only snapshot is consistent;
+- forbidden readiness wording is absent from the report surface;
+- promotion/live/CLOB authorization flags remain explicitly false.
+
+A complete closeout sets `status=phase4_ev_phase_closeout_complete_for_observe_only_collection` and `observe_only_collection_allowed=true`. This means only that it is safe to collect more paper/observe-only evidence with the existing collector safety contract: dry-run, force-block, kill-switch, no live submit. It does **not** mean the system is ready for policy promotion, live canary, CLOB submit, or CLOB cancel. Any future live/canary step needs a separate execution-readiness review and PR.
+
+If any closeout check fails, the status is `phase4_ev_phase_closeout_blocked`, `observe_only_collection_allowed=false`, and `remaining_blocker_counts` names the reporting artifact that must be repaired before making Phase 4 closeout claims.
+
 ## Phase 3 closeout checklist before interpreting Phase 4
 
 Treat Phase 4 diagnostics as meaningful only after Phase 3 evidence is clean enough for review:

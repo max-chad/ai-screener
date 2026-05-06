@@ -2647,6 +2647,78 @@ _PHASE4_EV_REGRESSION_REQUIRED_CASES = (
     "phase4_compare_only_policy_ev_mismatch_detected",
 )
 
+_PHASE4_EV_CLOSEOUT_REQUIRED_CHECKS = (
+    "regression_fixture_coverage",
+    "operator_closeout_consistency",
+    "generated_artifact_snapshot",
+    "forbidden_readiness_wording_guardrail",
+    "authorization_flags_false",
+)
+
+_PHASE4_EV_FORBIDDEN_READINESS_WORDING = (
+    "policy-ready",
+    "live-ready",
+    "promotion-ready",
+    "runtime-ready",
+    "clob-ready",
+)
+
+
+def _contains_phase4_ev_forbidden_readiness_wording(value: object) -> bool:
+    if isinstance(value, str):
+        lowered = value.lower()
+        return any(token in lowered for token in _PHASE4_EV_FORBIDDEN_READINESS_WORDING)
+    if isinstance(value, Mapping):
+        return any(
+            _contains_phase4_ev_forbidden_readiness_wording(key)
+            or _contains_phase4_ev_forbidden_readiness_wording(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return any(_contains_phase4_ev_forbidden_readiness_wording(item) for item in value)
+    return False
+
+
+def _phase4_ev_regression_fixture_coverage_complete(statuses: Iterable[str]) -> bool:
+    status_counts = Counter(str(status).strip() for status in statuses if str(status).strip())
+    return all(status_counts.get(case, 0) > 0 for case in _PHASE4_EV_REGRESSION_REQUIRED_CASES)
+
+
+def _phase4_ev_payload_present(payload: Mapping[str, object]) -> bool:
+    return any(str(key).startswith("phase4_ev_") for key in payload)
+
+
+def _classify_phase4_ev_regression_status(payload: Mapping[str, object]) -> str:
+    blockers = _mapping(payload.get("phase4_ev_blocker_counts"))
+    has_blockers = any(_safe_int(value) > 0 for value in blockers.values())
+    untrusted = _safe_int(payload.get("phase4_ev_untrusted_or_missing_row_count"))
+    trusted = _safe_int(payload.get("phase4_ev_trusted_ev_row_count"))
+    mismatch = _safe_int(payload.get("phase4_ev_mismatch_count"))
+    current_promoted_ev_negative = _safe_int(
+        payload.get("phase4_ev_current_promoted_ev_negative_count")
+    )
+    positive_not_promoted = _safe_int(payload.get("phase4_ev_positive_not_promoted_count"))
+    authorization_keys = (
+        "phase4_ev_promotion_policy_changed",
+        "phase4_ev_live_execution_authorized",
+        "phase4_ev_clob_submission_authorized",
+        "phase4_ev_clob_cancellation_authorized",
+    )
+    source_scope_safe = (
+        payload.get("phase4_ev_compare_only_advisory_only") is True
+        and payload.get("phase4_ev_not_for_runtime_policy") is True
+    )
+    authorization_unsafe = not source_scope_safe or any(
+        payload.get(key) is not False for key in authorization_keys
+    )
+    if has_blockers or untrusted > 0 or authorization_unsafe:
+        return "phase4_compare_only_evidence_blocked"
+    if trusted <= 0:
+        return "phase4_compare_only_no_trusted_ev_evidence"
+    if mismatch > 0 or current_promoted_ev_negative > 0 or positive_not_promoted > 0:
+        return "phase4_compare_only_policy_ev_mismatch_detected"
+    return "phase4_compare_only_policy_ev_aligned_for_review"
+
 
 def _expected_phase4_ev_operator_closeout_status(status: str) -> str:
     if status in {
@@ -2845,10 +2917,90 @@ def _build_phase4_ev_generated_artifact_snapshot_summary(
     }
 
 
+def _build_phase4_ev_phase_closeout_audit_summary(
+    *,
+    regression_fixture_coverage_complete: bool,
+    operator_closeout_consistency_summary: Mapping[str, object],
+    generated_artifact_snapshot_summary: Mapping[str, object],
+    unsafe_authorization_seen: bool,
+    forbidden_readiness_wording_present: bool,
+) -> dict[str, object]:
+    blocker_counts = Counter[str]()
+    if not regression_fixture_coverage_complete:
+        blocker_counts["phase4_ev_regression_fixture_coverage_incomplete"] += 1
+    operator_issues = _mapping(operator_closeout_consistency_summary.get("issue_counts"))
+    operator_authorization_issues = any("authorization" in str(key) for key in operator_issues)
+    if operator_issues:
+        blocker_counts["phase4_ev_operator_closeout_inconsistent"] += sum(
+            max(_safe_int(value), 0) for value in operator_issues.values()
+        ) or 1
+    generated_issues = _mapping(generated_artifact_snapshot_summary.get("issue_counts"))
+    generated_cycle_count = _safe_int(generated_artifact_snapshot_summary.get("generated_cycle_count"))
+    if generated_cycle_count <= 0:
+        blocker_counts["phase4_ev_generated_artifact_snapshot_missing"] += 1
+    if generated_issues:
+        blocker_counts["phase4_ev_generated_artifact_snapshot_repair_required"] += sum(
+            max(_safe_int(value), 0) for value in generated_issues.values()
+        ) or 1
+    if forbidden_readiness_wording_present:
+        blocker_counts["phase4_ev_forbidden_readiness_wording_present"] += 1
+    if unsafe_authorization_seen or operator_authorization_issues:
+        blocker_counts["phase4_ev_authorization_flags_unsafe"] += 1
+
+    closeout_complete = not blocker_counts
+    status = (
+        "phase4_ev_phase_closeout_complete_for_observe_only_collection"
+        if closeout_complete
+        else "phase4_ev_phase_closeout_blocked"
+    )
+    next_action = (
+        "start_or_continue_observe_only_data_collection"
+        if closeout_complete
+        else "repair_phase4_closeout_artifacts_before_collection_claims"
+    )
+    completed_checks = tuple(
+        check
+        for check in _PHASE4_EV_CLOSEOUT_REQUIRED_CHECKS
+        if not (
+            (check == "regression_fixture_coverage" and not regression_fixture_coverage_complete)
+            or (check == "operator_closeout_consistency" and operator_issues)
+            or (check == "generated_artifact_snapshot" and (generated_cycle_count <= 0 or generated_issues))
+            or (
+                check == "forbidden_readiness_wording_guardrail"
+                and forbidden_readiness_wording_present
+            )
+            or (check == "authorization_flags_false" and (unsafe_authorization_seen or operator_authorization_issues))
+        )
+    )
+    return {
+        "version": 1,
+        "status": status,
+        "next_action": next_action,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "roadmap_position": "phase4_ev_compare_only_promotion_diagnostics_closeout",
+        "closeout_complete": closeout_complete,
+        "required_checks": list(_PHASE4_EV_CLOSEOUT_REQUIRED_CHECKS),
+        "completed_checks": list(completed_checks),
+        "remaining_blocker_counts": _sorted_counter(blocker_counts),
+        "forbidden_readiness_wording_present": forbidden_readiness_wording_present,
+        "runtime_policy_changed": False,
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+        "observe_only_collection_allowed": closeout_complete,
+        "observe_only_collection_safety_contract": "paper_dry_run_force_block_kill_switch_no_live_submit",
+        "future_live_or_canary_requires_separate_review": True,
+    }
+
+
 def _build_phase4_ev_promotion_summary(
     cycles: Iterable[CycleArtifact | Mapping[str, Any]],
     *,
     generated_artifact_cycles: Sequence[Mapping[str, Any]] = (),
+    rendered_guardrail_payloads: Sequence[Mapping[str, object]] = (),
 ) -> dict[str, object]:
     normalized_cycles = _normalize_cycles(cycles, latest_n=None)
     totals = Counter[str]()
@@ -3003,6 +3155,17 @@ def _build_phase4_ev_promotion_summary(
     generated_artifact_snapshot_summary = _build_phase4_ev_generated_artifact_snapshot_summary(
         generated_artifact_cycles
     )
+    forbidden_readiness_wording_present = _contains_phase4_ev_forbidden_readiness_wording(
+        {
+            "status_values": status_values,
+            "blocker_counts": blocker_counts,
+            "positive_family_counts": positive_family_counts,
+            "reviewer_examples": reviewer_examples,
+            "operator_closeout_consistency_summary": operator_closeout_consistency_summary,
+            "generated_artifact_snapshot_summary": generated_artifact_snapshot_summary,
+            "rendered_guardrail_payloads": rendered_guardrail_payloads,
+        }
+    )
     operator_closeout_inconsistent = bool(
         operator_closeout_consistency_summary.get("issue_counts")
     )
@@ -3029,6 +3192,20 @@ def _build_phase4_ev_promotion_summary(
         status = "phase4_compare_only_evidence_blocked"
         next_action = "repair_phase4_operator_closeout_emission_before_report_review"
 
+    phase_closeout_audit_summary = _build_phase4_ev_phase_closeout_audit_summary(
+        regression_fixture_coverage_complete=_phase4_ev_regression_fixture_coverage_complete(
+            tuple(
+                _classify_phase4_ev_regression_status(_payload(cycle))
+                for cycle in generated_artifact_cycles
+                if _phase4_ev_payload_present(_payload(cycle))
+            )
+        ),
+        operator_closeout_consistency_summary=operator_closeout_consistency_summary,
+        generated_artifact_snapshot_summary=generated_artifact_snapshot_summary,
+        unsafe_authorization_seen=unsafe_authorization_seen,
+        forbidden_readiness_wording_present=forbidden_readiness_wording_present,
+    )
+
     return {
         "phase4_ev_promotion_summary_version": 1,
         "phase4_ev_status": status,
@@ -3053,6 +3230,7 @@ def _build_phase4_ev_promotion_summary(
         "phase4_ev_source_status_counts": _sorted_counter(Counter(status_values)),
         "phase4_ev_reviewer_examples": reviewer_examples,
         "phase4_ev_generated_artifact_snapshot_summary": generated_artifact_snapshot_summary,
+        "phase4_ev_phase_closeout_audit_summary": phase_closeout_audit_summary,
         "phase4_ev_regression_fixture_summary": {
             "version": 1,
             "advisory_only": True,
@@ -3097,6 +3275,7 @@ def _build_phase4_ev_promotion_summary(
             "reviewer_examples": reviewer_examples,
             "operator_closeout_consistency_summary": operator_closeout_consistency_summary,
             "generated_artifact_snapshot_summary": generated_artifact_snapshot_summary,
+            "phase_closeout_audit_summary": phase_closeout_audit_summary,
             "regression_fixture_summary": {
                 "version": 1,
                 "advisory_only": True,
@@ -3283,6 +3462,31 @@ def build_monetization_operator_report(
     phase4_ev_promotion_summary = _build_phase4_ev_promotion_summary(
         normalized_cycles,
         generated_artifact_cycles=generated_artifact_cycles,
+        rendered_guardrail_payloads=(
+            action_plan,
+            {"canary_blockers": canary_blockers},
+            safety.to_dict(),
+            tuple(row.to_dict() for row in segments),
+            horizon_drilldowns,
+            subsegment_drilldowns,
+            monetization_priority_matrix,
+            low_priority_sink_segments,
+            focused_subsegment_rankings,
+            focused_subsegment_gaps,
+            focused_subsegment_evidence_plan,
+            probability_feature_collection_queue,
+            out_of_sample_stability,
+            fill_capacity_diagnostics,
+            best_segments,
+            watch_segments,
+            kill_segments,
+            canary_evidence_manifest_diagnostics,
+            readiness_blocker_diagnostics,
+            target_runtime_gate_diagnostics,
+            _mapping(execution_replay_oos_summary),
+            _mapping(phase3_governance_summary),
+            _mapping(phase3_ev_governance_summary),
+        ),
     )
     development_status = _build_development_status(
         action_plan=action_plan,
@@ -3663,6 +3867,16 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"phase4={_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('latest_phase4_ev_status', 'missing')} "
             f"operator={_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('latest_operator_closeout_status', 'missing')} "
             f"issues={_positive_count_tokens(_mapping(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('issue_counts')))}",
+            "- phase4_closeout_audit: "
+            f"status={_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('status', 'phase4_ev_phase_closeout_blocked')} "
+            f"complete={str(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('closeout_complete', False)).lower()} "
+            f"next={_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('next_action', 'repair_phase4_closeout_artifacts_before_collection_claims')} "
+            f"blockers={_positive_count_tokens(_mapping(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('remaining_blocker_counts')))} "
+            f"checks={_list_tokens(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('completed_checks'))}",
+            "- phase4_closeout_guardrail: "
+            f"forbidden_readiness_wording_present={str(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('forbidden_readiness_wording_present', False)).lower()}; "
+            f"observe_only_collection_allowed={str(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('observe_only_collection_allowed', False)).lower()}; "
+            f"future_live_or_canary_requires_separate_review={str(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('future_live_or_canary_requires_separate_review', True)).lower()}",
             "- scope: compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization",
             "- authorizations: "
             f"phase4_ev_promotion_policy_changed={str(phase4_ev.get('promotion_policy_changed', False)).lower()}; "

@@ -1819,6 +1819,683 @@ def test_monetization_report_phase4_operator_closeout_consistency_fails_closed_o
 
 
 
+def test_monetization_report_phase4_closeout_audit_allows_observe_only_collection_after_snapshot_closeout() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    def phase4_payload(cycle_id: int, status: str, **overrides: object) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "cycle_id": cycle_id,
+            "phase4_ev_status": status,
+            "phase4_ev_next_action": _phase4_operator_closeout_fields(status)[
+                "phase4_ev_operator_closeout_next_action"
+            ],
+            "phase4_ev_trusted_ev_row_count": 0,
+            "phase4_ev_untrusted_or_missing_row_count": 0,
+            "phase4_ev_current_promotes": 0,
+            "phase4_ev_positive_candidates": 0,
+            "phase4_ev_overlap_count": 0,
+            "phase4_ev_current_promoted_ev_negative_count": 0,
+            "phase4_ev_positive_not_promoted_count": 0,
+            "phase4_ev_mismatch_count": 0,
+            "phase4_ev_blocker_counts": {},
+            "phase4_ev_positive_family_counts": {},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+            **_phase4_operator_closeout_fields(status),
+        }
+        payload.update(overrides)
+        return payload
+
+    cycles = [
+        CycleArtifact(
+            cycle_id=601,
+            path=Path("cycle-601.json"),
+            payload=phase4_payload(
+                601,
+                "phase4_compare_only_evidence_blocked",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_untrusted_or_missing_row_count=1,
+                phase4_ev_blocker_counts={"missing_net_ev_after_costs": 1},
+            ),
+        ),
+        CycleArtifact(
+            cycle_id=602,
+            path=Path("cycle-602.json"),
+            payload=phase4_payload(602, "phase4_compare_only_no_trusted_ev_evidence"),
+        ),
+        CycleArtifact(
+            cycle_id=603,
+            path=Path("cycle-603.json"),
+            payload=phase4_payload(
+                603,
+                "phase4_compare_only_policy_ev_aligned_for_review",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_current_promotes=1,
+                phase4_ev_positive_candidates=1,
+                phase4_ev_overlap_count=1,
+                internal_debug_note="policy-ready is not rendered",
+            ),
+        ),
+        CycleArtifact(
+            cycle_id=604,
+            path=Path("cycle-604.json"),
+            payload=phase4_payload(
+                604,
+                "phase4_compare_only_policy_ev_mismatch_detected",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_positive_candidates=1,
+                phase4_ev_positive_not_promoted_count=1,
+                phase4_ev_mismatch_count=1,
+            ),
+        ),
+    ]
+
+    report = build_monetization_operator_report(cycles)
+    payload = report.to_dict()
+    closeout = payload["phase4_ev_phase_closeout_audit_summary"]
+    nested_closeout = payload["phase4_ev_promotion_summary"]["phase_closeout_audit_summary"]
+    markdown = render_monetization_operator_report_markdown(report)
+
+    assert closeout == nested_closeout
+    assert closeout["status"] == "phase4_ev_phase_closeout_complete_for_observe_only_collection"
+    assert closeout["closeout_complete"] is True
+    assert closeout["remaining_blocker_counts"] == {}
+    assert closeout["observe_only_collection_allowed"] is True
+    assert closeout["runtime_policy_changed"] is False
+    assert closeout["promotion_authorized"] is False
+    assert closeout["live_execution_authorized"] is False
+    assert closeout["clob_submission_authorized"] is False
+    assert closeout["clob_cancellation_authorized"] is False
+    assert set(closeout["completed_checks"]) == {
+        "regression_fixture_coverage",
+        "operator_closeout_consistency",
+        "generated_artifact_snapshot",
+        "forbidden_readiness_wording_guardrail",
+        "authorization_flags_false",
+    }
+    assert "- phase4_closeout_audit: status=phase4_ev_phase_closeout_complete_for_observe_only_collection complete=true" in markdown
+    assert "- phase4_closeout_guardrail: forbidden_readiness_wording_present=false; observe_only_collection_allowed=true" in markdown
+    assert "policy-ready" not in markdown.lower()
+    assert "live-ready" not in markdown.lower()
+    assert "promotion-ready" not in markdown.lower()
+
+
+
+def test_monetization_report_phase4_closeout_audit_blocks_forbidden_readiness_wording() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    status = "phase4_compare_only_policy_ev_aligned_for_review"
+    cycle = {
+        "cycle_id": 611,
+        "phase4_ev_status": status,
+        "phase4_ev_next_action": "continue_phase4_compare_only_observation",
+        "phase4_ev_trusted_ev_row_count": 1,
+        "phase4_ev_untrusted_or_missing_row_count": 0,
+        "phase4_ev_current_promotes": 1,
+        "phase4_ev_positive_candidates": 1,
+        "phase4_ev_overlap_count": 1,
+        "phase4_ev_current_promoted_ev_negative_count": 0,
+        "phase4_ev_positive_not_promoted_count": 0,
+        "phase4_ev_mismatch_count": 0,
+        "phase4_ev_blocker_counts": {},
+        "phase4_ev_positive_family_counts": {"policy-ready": 1},
+        "phase4_ev_compare_only_advisory_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
+        **_phase4_operator_closeout_fields(status),
+    }
+
+    report = build_monetization_operator_report(
+        [CycleArtifact(cycle_id=611, path=Path("cycle-611.json"), payload=cycle)]
+    )
+
+    closeout = report.to_dict()["phase4_ev_promotion_summary"]["phase_closeout_audit_summary"]
+
+    assert closeout["status"] == "phase4_ev_phase_closeout_blocked"
+    assert closeout["forbidden_readiness_wording_present"] is True
+    assert closeout["observe_only_collection_allowed"] is False
+    assert closeout["remaining_blocker_counts"] == {
+        "phase4_ev_regression_fixture_coverage_incomplete": 1,
+        "phase4_ev_forbidden_readiness_wording_present": 1,
+    }
+
+
+
+def test_monetization_report_phase4_closeout_audit_blocks_forbidden_readiness_wording_in_rendered_segments() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    status = "phase4_compare_only_policy_ev_aligned_for_review"
+    cycle = {
+        "cycle_id": 612,
+        "monetization_candidate_segments": [
+            {
+                "segment_id": "policy-ready",
+                "profitability_label": "positive_watch",
+                "recommended_action": "advisory_watch_positive_edge",
+                "sample_count": 10,
+                "resolved_or_markout_sample_count": 10,
+            }
+        ],
+        "phase4_ev_status": status,
+        "phase4_ev_next_action": "continue_phase4_compare_only_observation",
+        "phase4_ev_trusted_ev_row_count": 1,
+        "phase4_ev_untrusted_or_missing_row_count": 0,
+        "phase4_ev_current_promotes": 1,
+        "phase4_ev_positive_candidates": 1,
+        "phase4_ev_overlap_count": 1,
+        "phase4_ev_current_promoted_ev_negative_count": 0,
+        "phase4_ev_positive_not_promoted_count": 0,
+        "phase4_ev_mismatch_count": 0,
+        "phase4_ev_blocker_counts": {},
+        "phase4_ev_positive_family_counts": {},
+        "phase4_ev_compare_only_advisory_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
+        **_phase4_operator_closeout_fields(status),
+    }
+
+    report = build_monetization_operator_report(
+        [CycleArtifact(cycle_id=612, path=Path("cycle-612.json"), payload=cycle)]
+    )
+
+    closeout = report.to_dict()["phase4_ev_phase_closeout_audit_summary"]
+    markdown = render_monetization_operator_report_markdown(report)
+
+    assert "policy-ready" in markdown.lower()
+    assert closeout["status"] == "phase4_ev_phase_closeout_blocked"
+    assert closeout["forbidden_readiness_wording_present"] is True
+    assert closeout["observe_only_collection_allowed"] is False
+    assert closeout["remaining_blocker_counts"] == {
+        "phase4_ev_regression_fixture_coverage_incomplete": 1,
+        "phase4_ev_forbidden_readiness_wording_present": 1,
+    }
+
+
+
+def test_monetization_report_phase4_closeout_audit_blocks_forbidden_readiness_wording_in_rendered_subsegments() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    status = "phase4_compare_only_policy_ev_aligned_for_review"
+    cycle = {
+        "cycle_id": 613,
+        "candidate_evidence": [
+            {
+                "family": "alpha",
+                "source_type": "policy-ready",
+                "trade_side": "buy",
+                "expected_value_diagnostics": {},
+                "expected_value_input_diagnostics": {},
+            }
+        ],
+        "phase4_ev_status": status,
+        "phase4_ev_next_action": "continue_phase4_compare_only_observation",
+        "phase4_ev_trusted_ev_row_count": 1,
+        "phase4_ev_untrusted_or_missing_row_count": 0,
+        "phase4_ev_current_promotes": 1,
+        "phase4_ev_positive_candidates": 1,
+        "phase4_ev_overlap_count": 1,
+        "phase4_ev_current_promoted_ev_negative_count": 0,
+        "phase4_ev_positive_not_promoted_count": 0,
+        "phase4_ev_mismatch_count": 0,
+        "phase4_ev_blocker_counts": {},
+        "phase4_ev_positive_family_counts": {},
+        "phase4_ev_compare_only_advisory_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
+        **_phase4_operator_closeout_fields(status),
+    }
+
+    report = build_monetization_operator_report(
+        [CycleArtifact(cycle_id=613, path=Path("cycle-613.json"), payload=cycle)]
+    )
+    closeout = report.to_dict()["phase4_ev_phase_closeout_audit_summary"]
+    markdown = render_monetization_operator_report_markdown(report)
+
+    assert "source:policy-ready" in markdown.lower()
+    assert closeout["forbidden_readiness_wording_present"] is True
+    assert closeout["observe_only_collection_allowed"] is False
+
+
+def test_monetization_report_phase4_closeout_audit_ignores_unrendered_forbidden_subsegments() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    status = "phase4_compare_only_policy_ev_aligned_for_review"
+    rows = [
+        {
+            "family": f"alpha-{index:02d}",
+            "source_type": "normal",
+            "trade_side": "buy",
+            "expected_value_diagnostics": {},
+            "expected_value_input_diagnostics": {},
+        }
+        for index in range(20)
+    ]
+    rows.append(
+        {
+            "family": "zz-policy-ready",
+            "source_type": "normal",
+            "trade_side": "buy",
+            "expected_value_diagnostics": {},
+            "expected_value_input_diagnostics": {},
+        }
+    )
+    cycle = {
+        "cycle_id": 614,
+        "candidate_evidence": rows,
+        "phase4_ev_status": status,
+        "phase4_ev_next_action": "continue_phase4_compare_only_observation",
+        "phase4_ev_trusted_ev_row_count": 1,
+        "phase4_ev_untrusted_or_missing_row_count": 0,
+        "phase4_ev_current_promotes": 1,
+        "phase4_ev_positive_candidates": 1,
+        "phase4_ev_overlap_count": 1,
+        "phase4_ev_current_promoted_ev_negative_count": 0,
+        "phase4_ev_positive_not_promoted_count": 0,
+        "phase4_ev_mismatch_count": 0,
+        "phase4_ev_blocker_counts": {},
+        "phase4_ev_positive_family_counts": {},
+        "phase4_ev_compare_only_advisory_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
+        **_phase4_operator_closeout_fields(status),
+    }
+
+    report = build_monetization_operator_report(
+        [CycleArtifact(cycle_id=614, path=Path("cycle-614.json"), payload=cycle)]
+    )
+    closeout = report.to_dict()["phase4_ev_phase_closeout_audit_summary"]
+    markdown = render_monetization_operator_report_markdown(report)
+
+    assert "policy-ready" not in markdown.lower()
+    assert closeout["forbidden_readiness_wording_present"] is False
+    assert closeout["observe_only_collection_allowed"] is False
+    assert closeout["remaining_blocker_counts"] == {
+        "phase4_ev_regression_fixture_coverage_incomplete": 1,
+    }
+
+
+def test_monetization_report_phase4_closeout_audit_blocks_forbidden_readiness_wording_in_rendered_manifest_fields() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    def phase4_payload(cycle_id: int, status: str, **overrides: object) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "cycle_id": cycle_id,
+            "phase4_ev_status": status,
+            "phase4_ev_next_action": _phase4_operator_closeout_fields(status)[
+                "phase4_ev_operator_closeout_next_action"
+            ],
+            "phase4_ev_trusted_ev_row_count": 0,
+            "phase4_ev_untrusted_or_missing_row_count": 0,
+            "phase4_ev_current_promotes": 0,
+            "phase4_ev_positive_candidates": 0,
+            "phase4_ev_overlap_count": 0,
+            "phase4_ev_current_promoted_ev_negative_count": 0,
+            "phase4_ev_positive_not_promoted_count": 0,
+            "phase4_ev_mismatch_count": 0,
+            "phase4_ev_blocker_counts": {},
+            "phase4_ev_positive_family_counts": {},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+            **_phase4_operator_closeout_fields(status),
+        }
+        payload.update(overrides)
+        return payload
+
+    cycles = [
+        CycleArtifact(
+            cycle_id=601,
+            path=Path("cycle-601.json"),
+            payload=phase4_payload(
+                601,
+                "phase4_compare_only_evidence_blocked",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_untrusted_or_missing_row_count=1,
+                phase4_ev_blocker_counts={"missing_net_ev_after_costs": 1},
+            ),
+        ),
+        CycleArtifact(
+            cycle_id=602,
+            path=Path("cycle-602.json"),
+            payload=phase4_payload(602, "phase4_compare_only_no_trusted_ev_evidence"),
+        ),
+        CycleArtifact(
+            cycle_id=603,
+            path=Path("cycle-603.json"),
+            payload=phase4_payload(
+                603,
+                "phase4_compare_only_policy_ev_aligned_for_review",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_current_promotes=1,
+                phase4_ev_positive_candidates=1,
+                phase4_ev_overlap_count=1,
+                internal_debug_note="policy-ready is not rendered",
+            ),
+        ),
+        CycleArtifact(
+            cycle_id=604,
+            path=Path("cycle-604.json"),
+            payload=phase4_payload(
+                604,
+                "phase4_compare_only_policy_ev_mismatch_detected",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_positive_candidates=1,
+                phase4_ev_positive_not_promoted_count=1,
+                phase4_ev_mismatch_count=1,
+            ),
+        ),
+    ]
+
+    report = build_monetization_operator_report(
+        cycles,
+        canary_evidence_manifests=[
+            {
+                "cycle_id": cycles[-1].cycle_id,
+                "preflight_blockers": ["live-ready"],
+                "target_adapter_runtime_enabled": False,
+                "preflight_operationally_ready": False,
+                "cycle_artifact_validated": True,
+                "preflight_artifact_validated": True,
+            }
+        ],
+    )
+    closeout = report.to_dict()["phase4_ev_promotion_summary"]["phase_closeout_audit_summary"]
+
+    assert "live-ready" in render_monetization_operator_report_markdown(report).lower()
+    assert closeout["forbidden_readiness_wording_present"] is True
+    assert closeout["observe_only_collection_allowed"] is False
+    assert closeout["remaining_blocker_counts"] == {
+        "phase4_ev_forbidden_readiness_wording_present": 1,
+    }
+
+
+
+def test_monetization_report_phase4_closeout_audit_blocks_forbidden_readiness_wording_in_phase3_rendered_surface() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+    from src.reporting.monetization_report import _empty_phase3_ev_governance_summary
+
+    def phase4_payload(cycle_id: int, status: str, **overrides: object) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "cycle_id": cycle_id,
+            "phase4_ev_status": status,
+            "phase4_ev_next_action": _phase4_operator_closeout_fields(status)[
+                "phase4_ev_operator_closeout_next_action"
+            ],
+            "phase4_ev_trusted_ev_row_count": 0,
+            "phase4_ev_untrusted_or_missing_row_count": 0,
+            "phase4_ev_current_promotes": 0,
+            "phase4_ev_positive_candidates": 0,
+            "phase4_ev_overlap_count": 0,
+            "phase4_ev_current_promoted_ev_negative_count": 0,
+            "phase4_ev_positive_not_promoted_count": 0,
+            "phase4_ev_mismatch_count": 0,
+            "phase4_ev_blocker_counts": {},
+            "phase4_ev_positive_family_counts": {},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+            **_phase4_operator_closeout_fields(status),
+        }
+        payload.update(overrides)
+        return payload
+
+    cycles = [
+        CycleArtifact(
+            cycle_id=641,
+            path=Path("cycle-641.json"),
+            payload=phase4_payload(
+                641,
+                "phase4_compare_only_evidence_blocked",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_untrusted_or_missing_row_count=1,
+                phase4_ev_blocker_counts={"missing_net_ev_after_costs": 1},
+            ),
+        ),
+        CycleArtifact(
+            cycle_id=642,
+            path=Path("cycle-642.json"),
+            payload=phase4_payload(642, "phase4_compare_only_no_trusted_ev_evidence"),
+        ),
+        CycleArtifact(
+            cycle_id=643,
+            path=Path("cycle-643.json"),
+            payload=phase4_payload(
+                643,
+                "phase4_compare_only_policy_ev_aligned_for_review",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_current_promotes=1,
+                phase4_ev_positive_candidates=1,
+                phase4_ev_overlap_count=1,
+            ),
+        ),
+        CycleArtifact(
+            cycle_id=644,
+            path=Path("cycle-644.json"),
+            payload=phase4_payload(
+                644,
+                "phase4_compare_only_policy_ev_mismatch_detected",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_positive_candidates=1,
+                phase4_ev_positive_not_promoted_count=1,
+                phase4_ev_mismatch_count=1,
+            ),
+        ),
+    ]
+    phase3_ev = _empty_phase3_ev_governance_summary()
+    phase3_ev.update(
+        {
+            "phase3_ev_governance_advisory_only": True,
+            "phase3_ev_governance_not_for_runtime_policy": True,
+            "phase3_ev_positive_ev_watch_families": ("policy-ready",),
+        }
+    )
+
+    report = build_monetization_operator_report(cycles, phase3_ev_governance_summary=phase3_ev)
+    closeout = report.to_dict()["phase4_ev_promotion_summary"]["phase_closeout_audit_summary"]
+
+    assert "policy-ready" in render_monetization_operator_report_markdown(report).lower()
+    assert closeout["forbidden_readiness_wording_present"] is True
+    assert closeout["observe_only_collection_allowed"] is False
+    assert closeout["remaining_blocker_counts"] == {
+        "phase4_ev_forbidden_readiness_wording_present": 1,
+    }
+
+
+
+def test_monetization_report_phase4_closeout_audit_requires_generated_artifact_regression_coverage() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    generated_status = "phase4_compare_only_policy_ev_aligned_for_review"
+    generated_cycle = {
+        "cycle_id": 621,
+        "phase4_ev_status": generated_status,
+        "phase4_ev_next_action": "continue_phase4_compare_only_observation",
+        "phase4_ev_trusted_ev_row_count": 1,
+        "phase4_ev_untrusted_or_missing_row_count": 0,
+        "phase4_ev_current_promotes": 1,
+        "phase4_ev_positive_candidates": 1,
+        "phase4_ev_overlap_count": 1,
+        "phase4_ev_current_promoted_ev_negative_count": 0,
+        "phase4_ev_positive_not_promoted_count": 0,
+        "phase4_ev_mismatch_count": 0,
+        "phase4_ev_blocker_counts": {},
+        "phase4_ev_positive_family_counts": {},
+        "phase4_ev_compare_only_advisory_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
+        **_phase4_operator_closeout_fields(generated_status),
+    }
+    synthetic_statuses = [
+        "phase4_compare_only_evidence_blocked",
+        "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_compare_only_policy_ev_mismatch_detected",
+    ]
+    synthetic_cycles = [
+        {
+            "cycle_id": 622 + index,
+            "phase4_ev_status": status,
+            "phase4_ev_next_action": _phase4_operator_closeout_fields(status)[
+                "phase4_ev_operator_closeout_next_action"
+            ],
+            "phase4_ev_trusted_ev_row_count": 1 if "mismatch" in status else 0,
+            "phase4_ev_untrusted_or_missing_row_count": (
+                1 if status == "phase4_compare_only_evidence_blocked" else 0
+            ),
+            "phase4_ev_current_promotes": 0,
+            "phase4_ev_positive_candidates": 1 if "mismatch" in status else 0,
+            "phase4_ev_overlap_count": 0,
+            "phase4_ev_current_promoted_ev_negative_count": 0,
+            "phase4_ev_positive_not_promoted_count": 1 if "mismatch" in status else 0,
+            "phase4_ev_mismatch_count": 1 if "mismatch" in status else 0,
+            "phase4_ev_blocker_counts": {},
+            "phase4_ev_positive_family_counts": {},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+            **_phase4_operator_closeout_fields(status),
+        }
+        for index, status in enumerate(synthetic_statuses)
+    ]
+
+    report = build_monetization_operator_report(
+        [CycleArtifact(cycle_id=621, path=Path("cycle-621.json"), payload=generated_cycle), *synthetic_cycles]
+    )
+
+    closeout = report.to_dict()["phase4_ev_promotion_summary"]["phase_closeout_audit_summary"]
+
+    assert report.to_dict()["phase4_ev_promotion_summary"]["regression_fixture_summary"]["coverage_complete"] is True
+    assert closeout["status"] == "phase4_ev_phase_closeout_blocked"
+    assert closeout["observe_only_collection_allowed"] is False
+    assert closeout["remaining_blocker_counts"] == {
+        "phase4_ev_regression_fixture_coverage_incomplete": 1
+    }
+
+
+
+def test_monetization_report_phase4_closeout_audit_uses_generated_classified_coverage() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    def stale_labeled_payload(cycle_id: int, declared_status: str) -> dict[str, object]:
+        return {
+            "cycle_id": cycle_id,
+            "phase4_ev_status": declared_status,
+            "phase4_ev_next_action": _phase4_operator_closeout_fields(declared_status)[
+                "phase4_ev_operator_closeout_next_action"
+            ],
+            "phase4_ev_trusted_ev_row_count": 0,
+            "phase4_ev_untrusted_or_missing_row_count": 0,
+            "phase4_ev_current_promotes": 0,
+            "phase4_ev_positive_candidates": 0,
+            "phase4_ev_overlap_count": 0,
+            "phase4_ev_current_promoted_ev_negative_count": 0,
+            "phase4_ev_positive_not_promoted_count": 0,
+            "phase4_ev_mismatch_count": 0,
+            "phase4_ev_blocker_counts": {},
+            "phase4_ev_positive_family_counts": {},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+            **_phase4_operator_closeout_fields(declared_status),
+        }
+
+    cycles = [
+        CycleArtifact(
+            cycle_id=631 + index,
+            path=Path(f"cycle-{631 + index}.json"),
+            payload=stale_labeled_payload(631 + index, status),
+        )
+        for index, status in enumerate(
+            [
+                "phase4_compare_only_evidence_blocked",
+                "phase4_compare_only_no_trusted_ev_evidence",
+                "phase4_compare_only_policy_ev_aligned_for_review",
+                "phase4_compare_only_policy_ev_mismatch_detected",
+            ]
+        )
+    ]
+
+    closeout = build_monetization_operator_report(cycles).to_dict()[
+        "phase4_ev_phase_closeout_audit_summary"
+    ]
+
+    assert closeout["status"] == "phase4_ev_phase_closeout_blocked"
+    assert closeout["observe_only_collection_allowed"] is False
+    assert closeout["remaining_blocker_counts"] == {
+        "phase4_ev_regression_fixture_coverage_incomplete": 1,
+    }
+
+
+
+def test_monetization_report_phase4_closeout_audit_blocks_generated_artifact_repairs() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    report = build_monetization_operator_report(
+        [CycleArtifact(cycle_id=701, path=Path("cycle-701.json"), payload={"cycle_id": 701})]
+    )
+
+    closeout = report.to_dict()["phase4_ev_promotion_summary"]["phase_closeout_audit_summary"]
+
+    assert closeout["status"] == "phase4_ev_phase_closeout_blocked"
+    assert closeout["closeout_complete"] is False
+    assert closeout["observe_only_collection_allowed"] is False
+    assert closeout["remaining_blocker_counts"] == {
+        "phase4_ev_regression_fixture_coverage_incomplete": 1,
+        "phase4_ev_generated_artifact_snapshot_repair_required": 1,
+    }
+
+
+
 def test_monetization_report_generated_snapshot_ignores_in_memory_closeout_issues() -> None:
     from pathlib import Path
 
