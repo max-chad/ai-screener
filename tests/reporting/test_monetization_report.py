@@ -1261,6 +1261,25 @@ def test_monetization_report_renders_phase3_ev_governance_section_in_markdown() 
             "phase3_ev_ev_negative_or_decaying_families": (),
             "phase3_ev_insufficient_ev_evidence_families": (),
             "phase3_ev_family_governance_rows": [],
+            "phase3_ev_reviewer_decision_rows": [
+                {
+                    "family": "alpha",
+                    "ev_governance_label": "candidate_ev_governance",
+                    "reviewer_status": "ready_for_phase3_ev_review",
+                    "reviewer_next_action": "review_candidate_ev_evidence_before_any_policy_change",
+                    "blocker_groups": {
+                        "ev": [],
+                        "forecast_quality": [],
+                        "oos_leakage": [],
+                        "semantic_resolution": [],
+                        "phase3_readiness": [],
+                        "safety_flags": [],
+                        "other": [],
+                    },
+                    "evidence_checklist": {"forecast_metrics_complete": True},
+                }
+            ],
+            "phase3_ev_reviewer_status_counts": {"ready_for_phase3_ev_review": 1},
             "phase3_ev_governance_label_counts": {
                 "candidate_ev_governance": 1,
                 "positive_ev_watch": 0,
@@ -1279,6 +1298,9 @@ def test_monetization_report_renders_phase3_ev_governance_section_in_markdown() 
     assert "Phase 3 EV governance:" in markdown
     assert "candidate_ev_governance_families: alpha" in markdown
     assert "advisory_only: true" in markdown
+    assert "Phase 3 EV reviewer queue:" in markdown
+    assert "alpha: ready_for_phase3_ev_review" in markdown
+    assert "next=review_candidate_ev_evidence_before_any_policy_change" in markdown
 def test_monetization_report_cli_reads_latest_artifacts(tmp_path, capsys) -> None:
     (tmp_path / "cycle-20.json").write_text(
         json.dumps(_artifact(20, [_segment("family:old", "negative_edge_kill")])),

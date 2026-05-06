@@ -202,6 +202,29 @@ def test_phase3_ev_governance_builds_candidate_label_with_allowlist_and_positive
     assert payload["phase3_ev_candidate_ev_governance_families"] == ("alpha",)
     assert payload["phase3_ev_positive_ev_watch_families"] == ()
     assert payload["phase3_ev_governance_label_counts"]["candidate_ev_governance"] == 1
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["family"] == "alpha"
+    assert review_row["reviewer_status"] == "ready_for_phase3_ev_review"
+    assert review_row["reviewer_next_action"] == "review_candidate_ev_evidence_before_any_policy_change"
+    assert review_row["evidence_checklist"] == {
+        "net_ev_after_costs_positive": True,
+        "holdout_ev_positive": True,
+        "forecast_metrics_complete": True,
+        "forecast_oos_time_split": True,
+        "forecast_leakage_clear": True,
+        "semantic_resolution_risk_clear": True,
+        "phase3_allowlist_ready": True,
+        "advisory_only_not_runtime_policy": True,
+    }
+    assert review_row["blocker_groups"] == {
+        "ev": [],
+        "forecast_quality": [],
+        "oos_leakage": [],
+        "semantic_resolution": [],
+        "phase3_readiness": [],
+        "safety_flags": [],
+        "other": [],
+    }
 
 
 def test_phase3_ev_governance_fails_closed_when_ev_diagnostics_are_invalid_or_incomplete() -> None:
@@ -246,6 +269,9 @@ def test_phase3_ev_governance_marks_harmful_forecast_or_negative_holdout_as_nega
     assert row["ev_governance_label"] == "ev_negative_or_decaying"
     assert row["forecast_quality_label"] == "forecast_harmful"
     assert "forecast_quality_harmful" in row["ev_governance_blockers"]
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "negative_or_decaying_do_not_promote"
+    assert review_row["reviewer_next_action"] == "keep_family_deprioritized_until_new_evidence"
 
 
 def test_phase3_ev_governance_candidate_requires_forecast_metrics_time_split_and_leakage() -> None:
@@ -443,6 +469,59 @@ def test_phase3_ev_governance_requires_brier_and_log_loss_evidence() -> None:
     assert row["ev_governance_label"] == "insufficient_ev_evidence"
     assert row["forecast_log_loss_improvement_mean"] is None
     assert "missing_forecast_metric_evidence" in row["ev_governance_blockers"]
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "blocked_before_review"
+    assert review_row["reviewer_next_action"] == "repair_forecast_quality_evidence_before_ev_review"
+    assert review_row["blocker_groups"]["forecast_quality"] == ["missing_forecast_metric_evidence"]
+    assert review_row["evidence_checklist"]["forecast_metrics_complete"] is False
+
+
+def test_phase3_ev_reviewer_queue_classifies_calibration_bucket_gap_as_forecast_quality() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0, calibration_bucket_count=1),
+                    _candidate_row("alpha", 16.0, calibration_bucket_count=1),
+                    _candidate_row("alpha", 17.0, calibration_bucket_count=1),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 12.0, calibration_bucket_count=1),
+                    _candidate_row("alpha", 18.0, calibration_bucket_count=1),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "blocked_before_review"
+    assert review_row["blocker_groups"]["forecast_quality"] == ["insufficient_calibration_bucket_count"]
+    assert review_row["blocker_groups"]["other"] == []
+    assert review_row["evidence_checklist"]["forecast_metrics_complete"] is False
+
+
+def test_phase3_ev_reviewer_queue_marks_missing_phase3_status_as_readiness_blocker() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [_candidate_row("alpha", 45.0), _candidate_row("alpha", 47.0), _candidate_row("alpha", 49.0)],
+            ),
+            _cycle(11, [_candidate_row("alpha", 41.0), _candidate_row("alpha", 43.0)]),
+        ],
+        {},
+    )
+
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "blocked_phase3_readiness"
+    assert review_row["reviewer_next_action"] == "repair_phase3_governance_readiness_before_ev_review"
+    assert review_row["blocker_groups"]["phase3_readiness"] == ["missing_phase3_governance_status"]
+    assert review_row["evidence_checklist"]["forecast_metrics_complete"] is True
 
 
 @pytest.mark.parametrize(
@@ -847,6 +926,97 @@ def test_phase3_ev_governance_allows_positive_ev_watch_without_allowlist_even_wi
     [row] = payload["phase3_ev_family_governance_rows"]
     assert row["ev_governance_label"] == "positive_ev_watch"
     assert row["ev_governance_blockers"] == ()
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "watch_collect_more_evidence"
+    assert review_row["evidence_checklist"]["forecast_metrics_complete"] is False
+
+
+def test_phase3_ev_reviewer_queue_surfaces_semantic_risk_for_positive_watch() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0, semantic_ambiguity_blocked=True),
+                    _candidate_row("alpha", 16.0, semantic_ambiguity_blocked=True),
+                    _candidate_row("alpha", 13.0, semantic_ambiguity_blocked=True),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 17.0, semantic_ambiguity_blocked=True),
+                    _candidate_row("alpha", 18.0, semantic_ambiguity_blocked=True),
+                ],
+            ),
+        ],
+        _phase3_watch_summary("alpha"),
+    )
+
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "blocked_semantic_resolution_risk"
+    assert review_row["blocker_groups"]["semantic_resolution"] == ["semantic_resolution_risk_not_clear"]
+    assert review_row["evidence_checklist"]["semantic_resolution_risk_clear"] is False
+
+
+def test_phase3_ev_reviewer_queue_surfaces_safety_and_oos_risk_for_positive_watch() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row(
+                        "alpha",
+                        15.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="not_oos",
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        16.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="not_oos",
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        13.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="not_oos",
+                    ),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row(
+                        "alpha",
+                        17.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="not_oos",
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        18.0,
+                        forecast_metrics_advisory_only=False,
+                        forecast_evaluation_mode=None,
+                        forecast_split_mode="not_oos",
+                    ),
+                ],
+            ),
+        ],
+        _phase3_watch_summary("alpha"),
+    )
+
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "blocked_safety_flags"
+    assert review_row["blocker_groups"]["safety_flags"] == ["forecast_metrics_not_advisory_only"]
+    assert review_row["blocker_groups"]["oos_leakage"] == ["forecast_time_split_mode_missing_or_invalid"]
+    assert review_row["evidence_checklist"]["advisory_only_not_runtime_policy"] is False
+    assert review_row["evidence_checklist"]["forecast_oos_time_split"] is False
 
 
 def test_phase3_ev_governance_watch_or_insufficient_when_not_allowlist() -> None:

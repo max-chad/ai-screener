@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections import Counter
 from collections.abc import Mapping, Sequence
 
 SCHEMA_VERSION = "phase3_family_ev_governance_table_v1"
@@ -20,6 +21,43 @@ _TIME_SPLIT_MODE_TOKENS = {
 _SEMANTIC_RISK_LABEL_BLOCKLIST = {"blocked", "high", "critical", "harmful"}
 _RESOLUTION_RISK_LABEL_BLOCKLIST = {"blocked", "high", "critical", "harmful"}
 _RESOLUTION_AMBIGUITY_LEVEL_BLOCKLIST = {"high", "critical", "blocked"}
+
+_BLOCKER_GROUPS = (
+    "ev",
+    "forecast_quality",
+    "oos_leakage",
+    "semantic_resolution",
+    "phase3_readiness",
+    "safety_flags",
+    "other",
+)
+_BLOCKER_GROUP_BY_PREFIX = {
+    "forecast_": "forecast_quality",
+    "insufficient_forecast": "forecast_quality",
+    "insufficient_calibration": "forecast_quality",
+    "missing_forecast": "forecast_quality",
+    "semantic_": "semantic_resolution",
+    "resolution_": "semantic_resolution",
+    "phase3_": "phase3_readiness",
+    "monetization_": "safety_flags",
+}
+_BLOCKER_GROUP_BY_EXACT = {
+    "missing_valid_ev_evidence": "ev",
+    "insufficient_total_ev_samples": "ev",
+    "insufficient_holdout_ev_samples": "ev",
+    "non_positive_mean_net_ev_bps": "ev",
+    "non_positive_median_net_ev_bps": "ev",
+    "non_positive_lower_confidence_bound_net_ev_bps": "ev",
+    "non_positive_holdout_mean_net_ev_bps": "ev",
+    "non_positive_holdout_lower_confidence_bound_net_ev_bps": "ev",
+    "forecast_time_split_mode_missing_or_invalid": "oos_leakage",
+    "forecast_leakage_check_missing": "oos_leakage",
+    "forecast_leakage_check_failed": "oos_leakage",
+    "forecast_metrics_not_advisory_only": "safety_flags",
+    "forecast_metrics_not_for_runtime_policy": "safety_flags",
+    "phase3_status_not_allowlist_for_candidate": "phase3_readiness",
+    "missing_phase3_governance_status": "phase3_readiness",
+}
 
 _LABEL_PRIORITY = {
     "candidate_ev_governance": 0,
@@ -161,6 +199,106 @@ def _worst_label(*values: object, blocked: set[str]) -> str:
         if label in blocked:
             return label
     return labels[0] if labels else ""
+
+
+def _blocker_group(blocker: str) -> str:
+    if blocker in _BLOCKER_GROUP_BY_EXACT:
+        return _BLOCKER_GROUP_BY_EXACT[blocker]
+    for prefix, group in _BLOCKER_GROUP_BY_PREFIX.items():
+        if blocker.startswith(prefix):
+            return group
+    return "other"
+
+
+def _group_blockers(blockers: Sequence[object]) -> dict[str, list[str]]:
+    grouped = {group: [] for group in _BLOCKER_GROUPS}
+    for blocker in sorted({_string(value) for value in blockers if _string(value)}):
+        grouped[_blocker_group(blocker)].append(blocker)
+    return grouped
+
+
+def _reviewer_status(label: str, blockers: Mapping[str, Sequence[str]]) -> str:
+    if label == "candidate_ev_governance" and not any(blockers.values()):
+        return "ready_for_phase3_ev_review"
+    if label == "ev_negative_or_decaying":
+        return "negative_or_decaying_do_not_promote"
+    if blockers.get("safety_flags"):
+        return "blocked_safety_flags"
+    if blockers.get("semantic_resolution"):
+        return "blocked_semantic_resolution_risk"
+    if blockers.get("oos_leakage"):
+        return "blocked_oos_or_leakage_evidence"
+    if blockers.get("forecast_quality"):
+        return "blocked_before_review"
+    if blockers.get("ev"):
+        return "blocked_ev_evidence"
+    if blockers.get("phase3_readiness"):
+        return "blocked_phase3_readiness"
+    if label == "positive_ev_watch":
+        return "watch_collect_more_evidence"
+    if label == "ev_negative_or_decaying":
+        return "negative_or_decaying_do_not_promote"
+    return "blocked_before_review"
+
+
+def _reviewer_next_action(status: str) -> str:
+    return {
+        "ready_for_phase3_ev_review": "review_candidate_ev_evidence_before_any_policy_change",
+        "blocked_safety_flags": "restore_advisory_not_runtime_policy_flags_before_review",
+        "blocked_semantic_resolution_risk": "resolve_semantic_resolution_risk_before_ev_review",
+        "blocked_oos_or_leakage_evidence": "repair_oos_leakage_evidence_before_ev_review",
+        "blocked_before_review": "repair_forecast_quality_evidence_before_ev_review",
+        "blocked_ev_evidence": "collect_more_net_ev_after_costs_evidence",
+        "blocked_phase3_readiness": "repair_phase3_governance_readiness_before_ev_review",
+        "watch_collect_more_evidence": "collect_more_holdout_forecast_ev_evidence",
+        "negative_or_decaying_do_not_promote": "keep_family_deprioritized_until_new_evidence",
+    }.get(status, "repair_blockers_before_ev_review")
+
+
+def _reviewer_decision_row(row: Mapping[str, object]) -> dict[str, object]:
+    label = _string(row.get("ev_governance_label"), default="insufficient_ev_evidence")
+    raw_blockers = list(row.get("ev_governance_blockers", ()))
+    if (
+        label == "insufficient_ev_evidence"
+        and not _string(row.get("phase3_status"))
+        and _safe_bool(row.get("forecast_metrics_complete")) is True
+    ):
+        raw_blockers.append("missing_phase3_governance_status")
+    if _safe_bool(row.get("semantic_resolution_risk_clear")) is False:
+        raw_blockers.append("semantic_resolution_risk_not_clear")
+    if _safe_bool(row.get("forecast_metrics_advisory_only")) is not True:
+        raw_blockers.append("forecast_metrics_not_advisory_only")
+    if _safe_bool(row.get("forecast_metrics_not_for_runtime_policy")) is not True:
+        raw_blockers.append("forecast_metrics_not_for_runtime_policy")
+    if _safe_bool(row.get("forecast_time_split_ok")) is not True:
+        raw_blockers.append("forecast_time_split_mode_missing_or_invalid")
+    leakage_clear = _safe_bool(row.get("forecast_leakage_passed"))
+    if leakage_clear is None:
+        raw_blockers.append("forecast_leakage_check_missing")
+    elif leakage_clear is False:
+        raw_blockers.append("forecast_leakage_check_failed")
+    blocker_groups = _group_blockers(raw_blockers)
+    status = _reviewer_status(label, blocker_groups)
+    semantic_clear = _safe_bool(row.get("semantic_resolution_risk_clear")) is True
+    return {
+        "family": _string(row.get("family"), default="unknown"),
+        "ev_governance_label": label,
+        "reviewer_status": status,
+        "reviewer_next_action": _reviewer_next_action(status),
+        "blocker_groups": blocker_groups,
+        "evidence_checklist": {
+            "net_ev_after_costs_positive": _safe_float(row.get("mean_net_ev_bps")) is not None
+            and _safe_float(row.get("mean_net_ev_bps")) > 0,
+            "holdout_ev_positive": _safe_float(row.get("holdout_mean_net_ev_bps")) is not None
+            and _safe_float(row.get("holdout_mean_net_ev_bps")) > 0,
+            "forecast_metrics_complete": _safe_bool(row.get("forecast_metrics_complete")) is True,
+            "forecast_oos_time_split": _safe_bool(row.get("forecast_time_split_ok")) is True,
+            "forecast_leakage_clear": _safe_bool(row.get("forecast_leakage_passed")) is True,
+            "semantic_resolution_risk_clear": semantic_clear,
+            "phase3_allowlist_ready": _string(row.get("phase3_status")) == "advisory_allowlist_review",
+            "advisory_only_not_runtime_policy": not blocker_groups["safety_flags"],
+        },
+    }
 
 
 def _normalize_family(value: object) -> str:
@@ -737,6 +875,7 @@ def build_phase3_ev_governance_artifacts(
         family_rows.append(
             {
                 "family": family,
+                "phase3_status": phase3_status,
                 "ev_sample_count": ev_sample_count,
                 "train_sample_count": train_sample_count,
                 "holdout_sample_count": holdout_sample_count,
@@ -753,9 +892,13 @@ def build_phase3_ev_governance_artifacts(
                 "forecast_calibration_error": forecast_calibration_error_mean,
                 "forecast_calibration_bucket_count": forecast_calibration_bucket_count,
                 "forecast_metric_sample_count": forecast_metric_sample_count,
+                "forecast_metrics_complete": forecast_metrics_ok,
+                "forecast_metrics_advisory_only": not forecast_metrics_not_advisory,
+                "forecast_metrics_not_for_runtime_policy": not forecast_metrics_not_runtime,
                 "forecast_time_split_ok": forecast_time_split_ok,
                 "forecast_leakage_passed": leakage_passed,
                 "semantic_ambiguity_blocked": semantic_ambiguity_blocked,
+                "semantic_resolution_risk_clear": not semantic_risk_issues,
                 "semantic_ambiguity_score": semantic_ambiguity_score,
                 "semantic_risk_score": semantic_risk_score,
                 "semantic_ambiguity_level": semantic_ambiguity_level,
@@ -787,11 +930,15 @@ def build_phase3_ev_governance_artifacts(
         if label in ev_label_counts:
             ev_label_counts[label] += 1
 
+    reviewer_rows = tuple(_reviewer_decision_row(row) for row in sorted_rows)
+    reviewer_status_counts = Counter(_string(row["reviewer_status"]) for row in reviewer_rows)
+    skipped_rows = seen_rows - accepted_rows
+
     def _bucket(target: str) -> tuple[str, ...]:
         return tuple(row["family"] for row in sorted_rows if row["ev_governance_label"] == target)
 
-    skipped_rows = seen_rows - accepted_rows
     return {
+
         "phase3_ev_governance_schema_version": SCHEMA_VERSION,
         "phase3_ev_governance_gate_version": GATE_VERSION,
         "phase3_ev_governance_advisory_only": True,
@@ -802,6 +949,8 @@ def build_phase3_ev_governance_artifacts(
         "phase3_ev_ev_negative_or_decaying_families": _bucket("ev_negative_or_decaying"),
         "phase3_ev_insufficient_ev_evidence_families": _bucket("insufficient_ev_evidence"),
         "phase3_ev_governance_label_counts": ev_label_counts,
+        "phase3_ev_reviewer_decision_rows": reviewer_rows,
+        "phase3_ev_reviewer_status_counts": dict(sorted(reviewer_status_counts.items())),
         "phase3_ev_rows_examined": seen_rows,
         "phase3_ev_rows_valid": accepted_rows,
         "phase3_ev_rows_skipped": skipped_rows,

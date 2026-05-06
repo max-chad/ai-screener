@@ -2276,6 +2276,8 @@ def _empty_phase3_ev_governance_summary() -> dict[str, object]:
             "ev_negative_or_decaying": 0,
             "insufficient_ev_evidence": 0,
         },
+        "phase3_ev_reviewer_decision_rows": [],
+        "phase3_ev_reviewer_status_counts": {},
         "phase3_ev_rows_examined": 0,
         "phase3_ev_rows_valid": 0,
         "phase3_ev_rows_skipped": 0,
@@ -2799,6 +2801,41 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"- insufficient_ev_evidence_families: {', '.join(payload['phase3_ev_insufficient_ev_evidence_families']) or 'none'}",
             f"- advisory_only: {str(payload['phase3_ev_governance_advisory_only']).lower()}",
             f"- not_for_runtime_policy: {str(payload['phase3_ev_governance_not_for_runtime_policy']).lower()}",
+            "",
+            "Phase 3 EV reviewer queue:",
+        ]
+    )
+    reviewer_rows = payload.get("phase3_ev_reviewer_decision_rows", [])
+    if isinstance(reviewer_rows, Sequence) and not isinstance(reviewer_rows, (str, bytes)) and reviewer_rows:
+        for row in reviewer_rows[:top_n]:
+            if not isinstance(row, Mapping):
+                continue
+            blocker_groups = _mapping(row.get("blocker_groups"))
+            grouped_tokens = []
+            for group_name in (
+                "ev",
+                "forecast_quality",
+                "oos_leakage",
+                "semantic_resolution",
+                "phase3_readiness",
+                "safety_flags",
+                "other",
+            ):
+                blockers = _string_list(blocker_groups.get(group_name))
+                if blockers:
+                    grouped_tokens.append(f"{group_name}={','.join(blockers)}")
+            lines.append(
+                "- "
+                f"{row.get('family', 'unknown')}: {row.get('reviewer_status', 'blocked_before_review')}; "
+                f"label={row.get('ev_governance_label', 'insufficient_ev_evidence')}; "
+                f"next={row.get('reviewer_next_action', 'repair_blockers_before_ev_review')}; "
+                f"blockers={';'.join(grouped_tokens) or 'none'}; "
+                "advisory-only; not runtime policy"
+            )
+    else:
+        lines.append("- none")
+    lines.extend(
+        [
             "",
             "Canary evidence manifest diagnostics:",
             "- manifest_count: "
