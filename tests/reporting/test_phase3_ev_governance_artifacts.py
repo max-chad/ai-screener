@@ -1,16 +1,42 @@
 from __future__ import annotations
 
+import pytest
+
 from src.reporting.phase3_ev_governance_artifacts import build_phase3_ev_governance_artifacts
 
 
 def _expected_value_diagnostic(
     value: object | None,
     *,
-    forecast_quality_label: object | None = None,
     advisory_only: bool = True,
     compare_only: bool = True,
     not_for_runtime_policy: bool = True,
     probability_ev_available: bool = True,
+    forecast_quality_label: object | None = None,
+    forecast_brier_score: object | None = 0.35,
+    forecast_baseline_brier_score: object | None = 0.45,
+    forecast_log_loss: object | None = 0.75,
+    forecast_baseline_log_loss: object | None = 0.9,
+    calibration_error: object | None = 0.05,
+    forecast_metric_sample_count: object | None = 10,
+    calibration_bucket_count: object | None = 2,
+    forecast_metrics_advisory_only: bool | None = True,
+    forecast_metrics_not_for_runtime_policy: bool | None = True,
+    forecast_evaluation_mode: object | None = "out_of_sample",
+    forecast_split_mode: object | None = None,
+    time_split_mode: object | None = None,
+    train_window_end_cycle_id: object | None = None,
+    evaluation_cycle_id: object | None = None,
+    leakage_check_passed: object | None = True,
+    leak_check_passed: object | None = True,
+    semantic_ambiguity_blocked: object = False,
+    semantic_ambiguity_score: object | None = 0.1,
+    semantic_risk_score: object | None = 0.1,
+    semantic_ambiguity_level: object = "low",
+    semantic_risk_level: object = "low",
+    resolution_risk_score: object | None = 0.1,
+    resolution_ambiguity_level: object = "low",
+    resolution_risk_label: object = "low",
 ) -> dict[str, object]:
     diagnostic = {
         "advisory_only": advisory_only,
@@ -19,6 +45,30 @@ def _expected_value_diagnostic(
         "probability_ev_available": probability_ev_available,
         "net_ev_bps": value,
         "positive_after_cost": isinstance(value, (int, float)) and value > 0,
+        "forecast_brier_score": forecast_brier_score,
+        "forecast_baseline_brier_score": forecast_baseline_brier_score,
+        "forecast_log_loss": forecast_log_loss,
+        "forecast_baseline_log_loss": forecast_baseline_log_loss,
+        "calibration_error": calibration_error,
+        "forecast_metric_sample_count": forecast_metric_sample_count,
+        "calibration_bucket_count": calibration_bucket_count,
+        "forecast_metrics_advisory_only": forecast_metrics_advisory_only,
+        "forecast_metrics_not_for_runtime_policy": forecast_metrics_not_for_runtime_policy,
+        "forecast_evaluation_mode": forecast_evaluation_mode,
+        "forecast_split_mode": forecast_split_mode,
+        "time_split_mode": time_split_mode,
+        "train_window_end_cycle_id": train_window_end_cycle_id,
+        "evaluation_cycle_id": evaluation_cycle_id,
+        "leakage_check_passed": leakage_check_passed,
+        "leak_check_passed": leak_check_passed,
+        "semantic_ambiguity_blocked": semantic_ambiguity_blocked,
+        "semantic_ambiguity_score": semantic_ambiguity_score,
+        "semantic_risk_score": semantic_risk_score,
+        "semantic_ambiguity_level": semantic_ambiguity_level,
+        "semantic_risk_level": semantic_risk_level,
+        "resolution_risk_score": resolution_risk_score,
+        "resolution_ambiguity_level": resolution_ambiguity_level,
+        "resolution_risk_label": resolution_risk_label,
     }
     if forecast_quality_label is not None:
         diagnostic["forecast_quality_label"] = forecast_quality_label
@@ -29,21 +79,69 @@ def _candidate_row(
     family: str,
     net_ev_bps: object,
     *,
-    forecast_quality_label: object | None = None,
     advisory_only: bool = True,
     compare_only: bool = True,
     not_for_runtime_policy: bool = True,
     probability_ev_available: bool = True,
+    forecast_quality_label: object | None = None,
+    forecast_brier_score: object | None = 0.35,
+    forecast_baseline_brier_score: object | None = 0.45,
+    forecast_log_loss: object | None = 0.75,
+    forecast_baseline_log_loss: object | None = 0.9,
+    calibration_error: object | None = 0.05,
+    forecast_metric_sample_count: object | None = 10,
+    calibration_bucket_count: object | None = 2,
+    forecast_metrics_advisory_only: bool | None = True,
+    forecast_metrics_not_for_runtime_policy: bool | None = True,
+    forecast_evaluation_mode: object | None = "out_of_sample",
+    forecast_split_mode: object | None = None,
+    time_split_mode: object | None = None,
+    train_window_end_cycle_id: object | None = None,
+    evaluation_cycle_id: object | None = None,
+    leakage_check_passed: object | None = True,
+    leak_check_passed: object | None = True,
+    semantic_ambiguity_blocked: object = False,
+    semantic_ambiguity_score: object | None = 0.1,
+    semantic_risk_score: object | None = 0.1,
+    semantic_ambiguity_level: object = "low",
+    semantic_risk_level: object = "low",
+    resolution_risk_score: object | None = 0.1,
+    resolution_ambiguity_level: object = "low",
+    resolution_risk_label: object = "low",
 ) -> dict[str, object]:
     return {
         "family": family,
         "expected_value_diagnostics": _expected_value_diagnostic(
             net_ev_bps,
-            forecast_quality_label=forecast_quality_label,
             advisory_only=advisory_only,
             compare_only=compare_only,
             not_for_runtime_policy=not_for_runtime_policy,
             probability_ev_available=probability_ev_available,
+            forecast_quality_label=forecast_quality_label,
+            forecast_brier_score=forecast_brier_score,
+            forecast_baseline_brier_score=forecast_baseline_brier_score,
+            forecast_log_loss=forecast_log_loss,
+            forecast_baseline_log_loss=forecast_baseline_log_loss,
+            calibration_error=calibration_error,
+            forecast_metric_sample_count=forecast_metric_sample_count,
+            calibration_bucket_count=calibration_bucket_count,
+            forecast_metrics_advisory_only=forecast_metrics_advisory_only,
+            forecast_metrics_not_for_runtime_policy=forecast_metrics_not_for_runtime_policy,
+            forecast_evaluation_mode=forecast_evaluation_mode,
+            forecast_split_mode=forecast_split_mode,
+            time_split_mode=time_split_mode,
+            train_window_end_cycle_id=train_window_end_cycle_id,
+            evaluation_cycle_id=evaluation_cycle_id,
+            leakage_check_passed=leakage_check_passed,
+            leak_check_passed=leak_check_passed,
+            semantic_ambiguity_blocked=semantic_ambiguity_blocked,
+            semantic_ambiguity_score=semantic_ambiguity_score,
+            semantic_risk_score=semantic_risk_score,
+            semantic_ambiguity_level=semantic_ambiguity_level,
+            semantic_risk_level=semantic_risk_level,
+            resolution_risk_score=resolution_risk_score,
+            resolution_ambiguity_level=resolution_ambiguity_level,
+            resolution_risk_label=resolution_risk_label,
         ),
     }
 
@@ -93,6 +191,14 @@ def test_phase3_ev_governance_builds_candidate_label_with_allowlist_and_positive
     assert payload["phase3_ev_family_governance_rows"][0]["holdout_sample_count"] == 2
     assert payload["phase3_ev_family_governance_rows"][0]["positive_after_cost_count"] == 5
     assert payload["phase3_ev_family_governance_rows"][0]["negative_after_cost_count"] == 0
+    assert payload["phase3_ev_family_governance_rows"][0]["forecast_brier_improvement_mean"] > 0.0
+    assert payload["phase3_ev_family_governance_rows"][0]["forecast_log_loss_improvement_mean"] > 0.0
+    assert payload["phase3_ev_family_governance_rows"][0]["forecast_calibration_error"] == 0.05
+    assert payload["phase3_ev_family_governance_rows"][0]["forecast_calibration_bucket_count"] == 2
+    assert payload["phase3_ev_family_governance_rows"][0]["forecast_metric_sample_count"] == 10
+    assert payload["phase3_ev_family_governance_rows"][0]["forecast_time_split_ok"] is True
+    assert payload["phase3_ev_family_governance_rows"][0]["forecast_leakage_passed"] is True
+    assert payload["phase3_ev_family_governance_rows"][0]["semantic_risk_score"] == 0.1
     assert payload["phase3_ev_candidate_ev_governance_families"] == ("alpha",)
     assert payload["phase3_ev_positive_ev_watch_families"] == ()
     assert payload["phase3_ev_governance_label_counts"]["candidate_ev_governance"] == 1
@@ -140,6 +246,607 @@ def test_phase3_ev_governance_marks_harmful_forecast_or_negative_holdout_as_nega
     assert row["ev_governance_label"] == "ev_negative_or_decaying"
     assert row["forecast_quality_label"] == "forecast_harmful"
     assert "forecast_quality_harmful" in row["ev_governance_blockers"]
+
+
+def test_phase3_ev_governance_candidate_requires_forecast_metrics_time_split_and_leakage() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0),
+                    _candidate_row("alpha", 18.0),
+                    _candidate_row("alpha", 13.0),
+                ],
+            ),
+            _cycle(11, [_candidate_row("alpha", 17.0), _candidate_row("alpha", 16.0)]),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "candidate_ev_governance"
+    assert row["forecast_brier_improvement_mean"] > 0.0
+    assert row["forecast_log_loss_improvement_mean"] > 0.0
+    assert row["forecast_time_split_ok"] is True
+    assert row["forecast_leakage_passed"] is True
+    assert row["semantic_risk_score"] == 0.1
+
+
+def test_phase3_ev_governance_missing_forecast_metrics_blocks_candidate_even_when_allowlist_and_positive_ev() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row(
+                        "alpha",
+                        11.0,
+                        forecast_brier_score=None,
+                        forecast_baseline_brier_score=None,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        14.0,
+                        forecast_brier_score=None,
+                        forecast_baseline_brier_score=None,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        15.0,
+                        forecast_brier_score=None,
+                        forecast_baseline_brier_score=None,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row(
+                        "alpha",
+                        12.0,
+                        forecast_brier_score=None,
+                        forecast_baseline_brier_score=None,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        13.0,
+                        forecast_brier_score=None,
+                        forecast_baseline_brier_score=None,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert "missing_forecast_metric_evidence" in row["ev_governance_blockers"]
+    assert payload["phase3_ev_candidate_ev_governance_families"] == ()
+    assert payload["phase3_ev_insufficient_ev_evidence_families"] == ("alpha",)
+
+
+def test_phase3_ev_governance_harmful_forecast_metrics_block_candidate_with_explicit_blocker() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row(
+                        "alpha",
+                        14.0,
+                        forecast_brier_score=0.52,
+                        forecast_baseline_brier_score=0.40,
+                        forecast_log_loss=0.61,
+                        forecast_baseline_log_loss=0.55,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        16.0,
+                        forecast_brier_score=0.50,
+                        forecast_baseline_brier_score=0.42,
+                        forecast_log_loss=0.63,
+                        forecast_baseline_log_loss=0.56,
+                    ),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row(
+                        "alpha",
+                        13.0,
+                        forecast_brier_score=0.49,
+                        forecast_baseline_brier_score=0.45,
+                        forecast_log_loss=0.64,
+                        forecast_baseline_log_loss=0.60,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        12.0,
+                        forecast_brier_score=0.47,
+                        forecast_baseline_brier_score=0.44,
+                        forecast_log_loss=0.62,
+                        forecast_baseline_log_loss=0.59,
+                    ),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert row["forecast_brier_improvement_mean"] < 0.0
+    assert "forecast_metric_improvement_not_positive" in row["ev_governance_blockers"]
+
+
+def test_phase3_ev_governance_requires_brier_and_log_loss_evidence() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row(
+                        "alpha",
+                        15.0,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        16.0,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        17.0,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row(
+                        "alpha",
+                        12.0,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        18.0,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert row["forecast_log_loss_improvement_mean"] is None
+    assert "missing_forecast_metric_evidence" in row["ev_governance_blockers"]
+
+
+@pytest.mark.parametrize(
+    ("leakage_check_passed", "leak_check_passed", "expected_blocker"),
+    (
+        (None, None, "forecast_leakage_check_missing"),
+        (False, True, "forecast_leakage_check_failed"),
+    ),
+)
+def test_phase3_ev_governance_leakage_must_pass_to_allow_candidate(
+    leakage_check_passed: bool | None,
+    leak_check_passed: bool | None,
+    expected_blocker: str,
+) -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row(
+                        "alpha",
+                        15.0,
+                        leakage_check_passed=leakage_check_passed,
+                        leak_check_passed=leak_check_passed,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        16.0,
+                        leakage_check_passed=leakage_check_passed,
+                        leak_check_passed=leak_check_passed,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        17.0,
+                        leakage_check_passed=leakage_check_passed,
+                        leak_check_passed=leak_check_passed,
+                    ),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row(
+                        "alpha",
+                        12.0,
+                        leakage_check_passed=leakage_check_passed,
+                        leak_check_passed=leak_check_passed,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        18.0,
+                        leakage_check_passed=leakage_check_passed,
+                        leak_check_passed=leak_check_passed,
+                    ),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert expected_blocker in row["ev_governance_blockers"]
+
+
+def test_phase3_ev_governance_accepts_single_leakage_alias_when_true() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0, leakage_check_passed=True, leak_check_passed=None),
+                    _candidate_row("alpha", 16.0, leakage_check_passed=True, leak_check_passed=None),
+                    _candidate_row("alpha", 17.0, leakage_check_passed=True, leak_check_passed=None),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 12.0, leakage_check_passed=True, leak_check_passed=None),
+                    _candidate_row("alpha", 18.0, leakage_check_passed=True, leak_check_passed=None),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "candidate_ev_governance"
+    assert row["forecast_leakage_passed"] is True
+
+
+def test_phase3_ev_governance_does_not_sum_repeated_segment_sample_counts() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0, forecast_metric_sample_count=2),
+                    _candidate_row("alpha", 16.0, forecast_metric_sample_count=2),
+                    _candidate_row("alpha", 17.0, forecast_metric_sample_count=2),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 12.0, forecast_metric_sample_count=2),
+                    _candidate_row("alpha", 18.0, forecast_metric_sample_count=2),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+        min_forecast_metric_samples=5,
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["forecast_metric_sample_count"] == 2
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert "insufficient_forecast_metric_samples" in row["ev_governance_blockers"]
+
+
+def test_phase3_ev_governance_gates_on_weakest_forecast_metric_sample_count() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0, forecast_metric_sample_count=12),
+                    _candidate_row("alpha", 16.0, forecast_metric_sample_count=12),
+                    _candidate_row("alpha", 17.0, forecast_metric_sample_count=4),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 12.0, forecast_metric_sample_count=12),
+                    _candidate_row("alpha", 18.0, forecast_metric_sample_count=12),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+        min_forecast_metric_samples=5,
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["forecast_metric_sample_count"] == 4
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert "insufficient_forecast_metric_samples" in row["ev_governance_blockers"]
+
+
+def test_phase3_ev_governance_rejects_blocked_resolution_label_from_any_row() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0, resolution_risk_label="low"),
+                    _candidate_row("alpha", 16.0, resolution_risk_label="low"),
+                    _candidate_row("alpha", 17.0, resolution_risk_label="low"),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 12.0, resolution_risk_label="blocked"),
+                    _candidate_row("alpha", 18.0, resolution_risk_label="low"),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert row["resolution_risk_label"] == "blocked"
+    assert "resolution_risk_label_blocked" in row["ev_governance_blockers"]
+
+
+def test_phase3_ev_governance_missing_time_split_mode_blocks_candidate() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0, forecast_evaluation_mode=None),
+                    _candidate_row("alpha", 16.0, forecast_evaluation_mode=None),
+                    _candidate_row("alpha", 13.0, forecast_evaluation_mode=None),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 17.0, forecast_evaluation_mode=None),
+                    _candidate_row("alpha", 18.0, forecast_evaluation_mode=None),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert row["forecast_time_split_ok"] is False
+    assert "forecast_time_split_mode_missing_or_invalid" in row["ev_governance_blockers"]
+
+
+@pytest.mark.parametrize(
+    ("forecast_evaluation_mode", "train_window_end_cycle_id", "evaluation_cycle_id"),
+    (
+        ("not_oos", None, None),
+        (None, 12, 12),
+    ),
+)
+def test_phase3_ev_governance_rejects_negated_or_non_ordered_time_split_evidence(
+    forecast_evaluation_mode: object | None,
+    train_window_end_cycle_id: object | None,
+    evaluation_cycle_id: object | None,
+) -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row(
+                        "alpha",
+                        15.0,
+                        forecast_evaluation_mode=forecast_evaluation_mode,
+                        train_window_end_cycle_id=train_window_end_cycle_id,
+                        evaluation_cycle_id=evaluation_cycle_id,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        16.0,
+                        forecast_evaluation_mode=forecast_evaluation_mode,
+                        train_window_end_cycle_id=train_window_end_cycle_id,
+                        evaluation_cycle_id=evaluation_cycle_id,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        13.0,
+                        forecast_evaluation_mode=forecast_evaluation_mode,
+                        train_window_end_cycle_id=train_window_end_cycle_id,
+                        evaluation_cycle_id=evaluation_cycle_id,
+                    ),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row(
+                        "alpha",
+                        17.0,
+                        forecast_evaluation_mode=forecast_evaluation_mode,
+                        train_window_end_cycle_id=train_window_end_cycle_id,
+                        evaluation_cycle_id=evaluation_cycle_id,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        18.0,
+                        forecast_evaluation_mode=forecast_evaluation_mode,
+                        train_window_end_cycle_id=train_window_end_cycle_id,
+                        evaluation_cycle_id=evaluation_cycle_id,
+                    ),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert row["forecast_time_split_ok"] is False
+    assert "forecast_time_split_mode_missing_or_invalid" in row["ev_governance_blockers"]
+
+
+def test_phase3_ev_governance_semantic_and_resolution_risk_can_veto_candidate() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0, semantic_risk_score=0.8),
+                    _candidate_row("alpha", 16.0, semantic_risk_score=0.8),
+                    _candidate_row("alpha", 13.0, semantic_risk_score=0.8),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 14.0, semantic_risk_score=0.8),
+                    _candidate_row("alpha", 17.0, semantic_risk_score=0.8),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert "semantic_risk_score_exceeds_threshold" in row["ev_governance_blockers"]
+
+
+def test_phase3_ev_governance_semantic_risk_level_can_veto_candidate() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0, semantic_risk_level="low"),
+                    _candidate_row("alpha", 16.0, semantic_risk_level="low"),
+                    _candidate_row("alpha", 13.0, semantic_risk_level="low"),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 14.0, semantic_risk_level="blocked"),
+                    _candidate_row("alpha", 17.0, semantic_risk_level="low"),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert row["semantic_risk_level"] == "blocked"
+    assert "semantic_risk_level_blocked" in row["ev_governance_blockers"]
+
+
+def test_phase3_ev_governance_string_boolean_semantic_block_vetoes_candidate() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row("alpha", 15.0, semantic_ambiguity_blocked="true"),
+                    _candidate_row("alpha", 16.0, semantic_ambiguity_blocked="false"),
+                    _candidate_row("alpha", 13.0, semantic_ambiguity_blocked="false"),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 14.0, semantic_ambiguity_blocked="false"),
+                    _candidate_row("alpha", 17.0, semantic_ambiguity_blocked="false"),
+                ],
+            ),
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert row["semantic_ambiguity_blocked"] is True
+    assert "semantic_ambiguity_blocked" in row["ev_governance_blockers"]
+
+
+def test_phase3_ev_governance_allows_positive_ev_watch_without_allowlist_even_with_missing_metrics() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [
+                    _candidate_row(
+                        "alpha",
+                        15.0,
+                        forecast_brier_score=None,
+                        forecast_baseline_brier_score=None,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        16.0,
+                        forecast_brier_score=None,
+                        forecast_baseline_brier_score=None,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                    _candidate_row(
+                        "alpha",
+                        13.0,
+                        forecast_brier_score=None,
+                        forecast_baseline_brier_score=None,
+                        forecast_log_loss=None,
+                        forecast_baseline_log_loss=None,
+                    ),
+                ],
+            ),
+            _cycle(
+                11,
+                [
+                    _candidate_row("alpha", 17.0, forecast_brier_score=None, forecast_baseline_brier_score=None),
+                    _candidate_row("alpha", 18.0, forecast_brier_score=None, forecast_baseline_brier_score=None),
+                ],
+            ),
+        ],
+        _phase3_watch_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "positive_ev_watch"
+    assert row["ev_governance_blockers"] == ()
 
 
 def test_phase3_ev_governance_watch_or_insufficient_when_not_allowlist() -> None:

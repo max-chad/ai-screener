@@ -144,6 +144,47 @@ def test_structural_edge_is_labeled_separately_from_probability_ev() -> None:
     assert diagnostic["structural_edge_label"] == "structural_executable_edge_not_probability_ev"
 
 
+def test_expected_value_diagnostic_preserves_advisory_phase3_ev_governance_evidence() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "buy",
+            "reference_price": "0.40",
+            "model_probability": "0.55",
+            "forecast_brier_score": 0.32,
+            "forecast_baseline_brier_score": 0.41,
+            "forecast_log_loss": 0.62,
+            "forecast_baseline_log_loss": 0.75,
+            "calibration_error": 0.04,
+            "forecast_metric_sample_count": 17,
+            "calibration_bucket_count": 3,
+            "forecast_metrics_advisory_only": True,
+            "forecast_metrics_not_for_runtime_policy": True,
+            "forecast_evaluation_mode": "out_of_sample",
+            "leakage_check_passed": True,
+            "semantic_ambiguity_level": "low",
+            "semantic_risk_level": "low",
+            "resolution_risk_label": "low",
+        },
+        fallback_fee_bps=4.0,
+    )
+
+    assert diagnostic["forecast_brier_score"] == 0.32
+    assert diagnostic["forecast_baseline_brier_score"] == 0.41
+    assert diagnostic["forecast_log_loss"] == 0.62
+    assert diagnostic["forecast_baseline_log_loss"] == 0.75
+    assert diagnostic["forecast_metric_sample_count"] == 17
+    assert diagnostic["calibration_bucket_count"] == 3
+    assert diagnostic["forecast_metrics_advisory_only"] is True
+    assert diagnostic["forecast_metrics_not_for_runtime_policy"] is True
+    assert diagnostic["forecast_evaluation_mode"] == "out_of_sample"
+    assert diagnostic["leakage_check_passed"] is True
+    assert diagnostic["semantic_ambiguity_level"] == "low"
+    assert diagnostic["semantic_risk_level"] == "low"
+    assert diagnostic["resolution_risk_label"] == "low"
+
+
 def test_candidate_summary_counts_available_unavailable_and_structural_rows() -> None:
     from src.validation.expected_value import summarize_expected_value_diagnostics
 

@@ -7,6 +7,19 @@ from collections.abc import Mapping, Sequence
 SCHEMA_VERSION = "phase3_family_ev_governance_table_v1"
 GATE_VERSION = "phase3_expected_value_governance_v1"
 Z_SCORE = 1.96
+_TIME_SPLIT_MODE_TOKENS = {
+    "oos",
+    "out_of_sample",
+    "time_split",
+    "timesplit",
+    "walk_forward",
+    "walk_forward_oos",
+    "time_ordered_holdout",
+    "holdout",
+}
+_SEMANTIC_RISK_LABEL_BLOCKLIST = {"blocked", "high", "critical", "harmful"}
+_RESOLUTION_RISK_LABEL_BLOCKLIST = {"blocked", "high", "critical", "harmful"}
+_RESOLUTION_AMBIGUITY_LEVEL_BLOCKLIST = {"high", "critical", "blocked"}
 
 _LABEL_PRIORITY = {
     "candidate_ev_governance": 0,
@@ -38,6 +51,27 @@ def _safe_int(value: object, *, default: int = 0) -> int:
     return numeric
 
 
+def _safe_int_optional(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_bool(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"1", "true", "yes", "y", "on"}:
+            return True
+        if text in {"0", "false", "no", "n", "off"}:
+            return False
+    return None
+
+
 def _safe_float(value: object) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
@@ -55,6 +89,78 @@ def _string(value: object, *, default: str = "") -> str:
         return default
     text = str(value).strip()
     return text or default
+
+
+def _coalesce_float(value: Mapping[str, object], *keys: str) -> float | None:
+    for key in keys:
+        normalized = _safe_float(value.get(key))
+        if normalized is not None:
+            return normalized
+    return None
+
+
+def _coalesce_int(value: Mapping[str, object], *keys: str) -> int | None:
+    for key in keys:
+        normalized = _safe_int_optional(value.get(key))
+        if normalized is not None:
+            return normalized
+    return None
+
+
+def _is_oos_split_mode(value: object) -> bool:
+    text = _string(value).lower().replace("-", "_").replace(" ", "_")
+    if not text:
+        return False
+    return text in _TIME_SPLIT_MODE_TOKENS
+
+
+def _ordered_cycle_split_ok(value: Mapping[str, object]) -> bool:
+    train_window_end_cycle_id = _coalesce_int(value, "train_window_end_cycle_id")
+    evaluation_cycle_id = _coalesce_int(value, "evaluation_cycle_id")
+    return (
+        train_window_end_cycle_id is not None
+        and evaluation_cycle_id is not None
+        and evaluation_cycle_id > train_window_end_cycle_id
+    )
+
+
+def _all_true(values: tuple[bool | None, ...]) -> bool | None:
+    if any(value is None for value in values):
+        return None
+    if not values:
+        return None
+    return all(value is True for value in values)
+
+
+def _coalesced_bool_check(values: tuple[bool | None, ...]) -> bool | None:
+    present = tuple(value for value in values if value is not None)
+    if not present:
+        return None
+    return all(value is True for value in present)
+
+
+def _is_blocked_label(value: object, *, blocked: set[str]) -> bool:
+    return _string(value).strip().lower() in blocked
+
+
+def _worse_than_threshold(value: float | None, threshold: float) -> bool:
+    return value is not None and value > threshold
+
+
+def _coerce_ambiguity_level(*values: object) -> str:
+    for value in values:
+        level = _string(value).strip().lower()
+        if level:
+            return level
+    return ""
+
+
+def _worst_label(*values: object, blocked: set[str]) -> str:
+    labels = tuple(_string(value).strip().lower() for value in values if _string(value).strip())
+    for label in labels:
+        if label in blocked:
+            return label
+    return labels[0] if labels else ""
 
 
 def _normalize_family(value: object) -> str:
@@ -185,6 +291,11 @@ def build_phase3_ev_governance_artifacts(
     *,
     min_total_samples: int = 5,
     min_holdout_samples: int = 2,
+    min_forecast_metric_samples: int = 5,
+    min_calibration_buckets: int = 2,
+    max_semantic_ambiguity_score: float = 0.35,
+    max_semantic_risk_score: float = 0.35,
+    max_resolution_risk_score: float = 0.35,
 ) -> dict[str, object]:
     normalized_cycles = _normalize_cycles(cycles)
     cycle_ids = [_cycle_id(payload, index) for index, payload in enumerate(normalized_cycles)]
@@ -242,6 +353,59 @@ def build_phase3_ev_governance_artifacts(
                 )
                 continue
 
+            forecast_brier_score = _coalesce_float(
+                ev_diagnostics,
+                "forecast_brier_score",
+                "brier_score",
+            )
+            forecast_baseline_brier_score = _coalesce_float(
+                ev_diagnostics,
+                "forecast_baseline_brier_score",
+                "baseline_brier_score",
+            )
+            forecast_log_loss = _coalesce_float(
+                ev_diagnostics,
+                "forecast_log_loss",
+                "log_loss",
+            )
+            forecast_baseline_log_loss = _coalesce_float(
+                ev_diagnostics,
+                "forecast_baseline_log_loss",
+                "baseline_log_loss",
+            )
+            calibration_error = _coalesce_float(
+                ev_diagnostics,
+                "calibration_error",
+                "forecast_calibration_error",
+            )
+            forecast_metric_sample_count = _coalesce_int(
+                ev_diagnostics,
+                "forecast_metric_sample_count",
+                "forecast_sample_count",
+            )
+            calibration_bucket_count = _coalesce_int(
+                ev_diagnostics,
+                "calibration_bucket_count",
+            )
+
+            forecast_split_mode = ev_diagnostics.get("forecast_split_mode")
+            forecast_evaluation_mode = ev_diagnostics.get("forecast_evaluation_mode")
+            time_split_mode = ev_diagnostics.get("time_split_mode")
+            forecast_time_split_ok = bool(
+                _is_oos_split_mode(forecast_evaluation_mode)
+                or _is_oos_split_mode(forecast_split_mode)
+                or _is_oos_split_mode(time_split_mode)
+                or _ordered_cycle_split_ok(ev_diagnostics)
+            )
+
+            leakage_check_values = (
+                _safe_bool(ev_diagnostics.get("leakage_check_passed")),
+                _safe_bool(ev_diagnostics.get("leak_check_passed")),
+            )
+            leakage_check_passed = _coalesced_bool_check(leakage_check_values)
+
+            semantic_ambiguity_blocked = _safe_bool(ev_diagnostics.get("semantic_ambiguity_blocked")) is True
+
             positive_after_cost = ev_diagnostics.get("positive_after_cost")
             rows_by_family.setdefault(family, []).append(
                 {
@@ -249,6 +413,44 @@ def build_phase3_ev_governance_artifacts(
                     "net_ev_bps": net_ev_bps,
                     "positive_after_cost": positive_after_cost,
                     "forecast_quality_label": _forecast_quality_label(row, ev_diagnostics),
+                    "forecast_brier_score": forecast_brier_score,
+                    "forecast_baseline_brier_score": forecast_baseline_brier_score,
+                    "forecast_brier_improvement": (
+                        forecast_baseline_brier_score - forecast_brier_score
+                        if forecast_brier_score is not None and forecast_baseline_brier_score is not None
+                        else None
+                    ),
+                    "forecast_log_loss": forecast_log_loss,
+                    "forecast_baseline_log_loss": forecast_baseline_log_loss,
+                    "forecast_log_loss_improvement": (
+                        forecast_baseline_log_loss - forecast_log_loss
+                        if forecast_log_loss is not None and forecast_baseline_log_loss is not None
+                        else None
+                    ),
+                    "forecast_metric_sample_count": forecast_metric_sample_count,
+                    "forecast_calibration_error": calibration_error,
+                    "forecast_calibration_bucket_count": calibration_bucket_count,
+                    "forecast_metrics_advisory_only": _safe_bool(ev_diagnostics.get("forecast_metrics_advisory_only")),
+                    "forecast_metrics_not_for_runtime_policy": _safe_bool(
+                        ev_diagnostics.get("forecast_metrics_not_for_runtime_policy")
+                    ),
+                    "forecast_evaluation_mode": forecast_evaluation_mode,
+                    "forecast_split_mode": forecast_split_mode,
+                    "time_split_mode": time_split_mode,
+                    "forecast_time_split_ok": forecast_time_split_ok,
+                    "leakage_check_passed": leakage_check_passed,
+                    "semantic_ambiguity_blocked": semantic_ambiguity_blocked,
+                    "semantic_ambiguity_score": _safe_float(ev_diagnostics.get("semantic_ambiguity_score")),
+                    "semantic_risk_score": _safe_float(ev_diagnostics.get("semantic_risk_score")),
+                    "semantic_ambiguity_level": _coerce_ambiguity_level(
+                        ev_diagnostics.get("semantic_ambiguity_level")
+                    ),
+                    "semantic_risk_level": _coerce_ambiguity_level(ev_diagnostics.get("semantic_risk_level")),
+                    "resolution_risk_score": _safe_float(ev_diagnostics.get("resolution_risk_score")),
+                    "resolution_ambiguity_level": _coerce_ambiguity_level(
+                        ev_diagnostics.get("resolution_ambiguity_level")
+                    ),
+                    "resolution_risk_label": _coerce_ambiguity_level(ev_diagnostics.get("resolution_risk_label")),
                 }
             )
             accepted_rows += 1
@@ -282,6 +484,138 @@ def build_phase3_ev_governance_artifacts(
         )
         negative_after_cost_count = sum(
             1 for row in values if row.get("positive_after_cost") is False
+        )
+
+        forecast_brier_improvements = [
+            float(item["forecast_brier_improvement"]) for item in values if item.get("forecast_brier_improvement") is not None
+        ]
+        forecast_log_loss_improvements = [
+            float(item["forecast_log_loss_improvement"])
+            for item in values
+            if item.get("forecast_log_loss_improvement") is not None
+        ]
+        forecast_calibration_errors = [
+            float(item["forecast_calibration_error"])
+            for item in values
+            if item.get("forecast_calibration_error") is not None
+        ]
+        forecast_metric_sample_counts = [
+            int(item["forecast_metric_sample_count"])
+            for item in values
+            if item.get("forecast_metric_sample_count") is not None
+        ]
+        forecast_calibration_bucket_counts = [
+            int(item["forecast_calibration_bucket_count"])
+            for item in values
+            if item.get("forecast_calibration_bucket_count") is not None
+        ]
+
+        forecast_metrics_present = [
+            item
+            for item in values
+            if item.get("forecast_brier_improvement") is not None
+            and item.get("forecast_log_loss_improvement") is not None
+        ]
+        forecast_brier_improvement_mean = (
+            statistics.mean(forecast_brier_improvements) if forecast_brier_improvements else None
+        )
+        forecast_log_loss_improvement_mean = (
+            statistics.mean(forecast_log_loss_improvements) if forecast_log_loss_improvements else None
+        )
+        forecast_calibration_error_mean = (
+            statistics.mean(forecast_calibration_errors) if forecast_calibration_errors else None
+        )
+        forecast_metric_sample_count = min(forecast_metric_sample_counts) if forecast_metric_sample_counts else None
+        forecast_calibration_bucket_count = (
+            min(forecast_calibration_bucket_counts)
+            if forecast_calibration_bucket_counts
+            else None
+        )
+
+        forecast_metrics_missing = bool(values) and len(forecast_metrics_present) != len(values)
+        forecast_metrics_not_advisory = any(
+            item.get("forecast_metrics_advisory_only") is not True for item in values
+        )
+        forecast_metrics_not_runtime = any(
+            item.get("forecast_metrics_not_for_runtime_policy") is not True for item in values
+        )
+        forecast_metrics_non_positive_improvement = any(
+            item.get("forecast_brier_improvement") is not None and item.get("forecast_brier_improvement") <= 0
+            for item in values
+        ) or any(
+            item.get("forecast_log_loss_improvement") is not None and item.get("forecast_log_loss_improvement") <= 0
+            for item in values
+        )
+        forecast_time_split_ok = all(item.get("forecast_time_split_ok") for item in values)
+        leakage_passed = _all_true(
+            tuple(item.get("leakage_check_passed") for item in values)
+        )
+
+        semantic_ambiguity_score = max(
+            (
+                float(item["semantic_ambiguity_score"])
+                for item in values
+                if item.get("semantic_ambiguity_score") is not None
+            ),
+            default=None,
+        )
+        semantic_risk_score = max(
+            (float(item["semantic_risk_score"]) for item in values if item.get("semantic_risk_score") is not None),
+            default=None,
+        )
+        resolution_risk_score = max(
+            (
+                float(item["resolution_risk_score"])
+                for item in values
+                if item.get("resolution_risk_score") is not None
+            ),
+            default=None,
+        )
+        semantic_ambiguity_blocked = any(item.get("semantic_ambiguity_blocked") for item in values)
+        semantic_ambiguity_level = _worst_label(
+            *(item.get("semantic_ambiguity_level") for item in values if item.get("semantic_ambiguity_level") is not None),
+            blocked=_SEMANTIC_RISK_LABEL_BLOCKLIST,
+        )
+        semantic_risk_level = _worst_label(
+            *(item.get("semantic_risk_level") for item in values if item.get("semantic_risk_level") is not None),
+            blocked=_SEMANTIC_RISK_LABEL_BLOCKLIST,
+        )
+        resolution_risk_label = _worst_label(
+            *(item.get("resolution_risk_label") for item in values if item.get("resolution_risk_label") is not None),
+            blocked=_RESOLUTION_RISK_LABEL_BLOCKLIST,
+        )
+        resolution_ambiguity_level = _worst_label(
+            *(item.get("resolution_ambiguity_level") for item in values if item.get("resolution_ambiguity_level") is not None),
+            blocked=_RESOLUTION_AMBIGUITY_LEVEL_BLOCKLIST,
+        )
+
+        forecast_metrics_sample_count_sufficient = (
+            forecast_metric_sample_count >= min_forecast_metric_samples
+            if forecast_metric_sample_count is not None
+            else False
+        )
+        forecast_metrics_bucket_sufficient = (
+            forecast_calibration_bucket_count is not None
+            and forecast_calibration_bucket_count >= min_calibration_buckets
+        )
+        forecast_metrics_ok = (
+            not forecast_metrics_missing
+            and not forecast_metrics_non_positive_improvement
+            and not forecast_metrics_not_advisory
+            and not forecast_metrics_not_runtime
+            and forecast_metrics_sample_count_sufficient
+            and forecast_metrics_bucket_sufficient
+        )
+
+        semantic_risk_issues = (
+            semantic_ambiguity_blocked
+            or _worse_than_threshold(semantic_ambiguity_score, max_semantic_ambiguity_score)
+            or _worse_than_threshold(semantic_risk_score, max_semantic_risk_score)
+            or _worse_than_threshold(resolution_risk_score, max_resolution_risk_score)
+            or _is_blocked_label(semantic_ambiguity_level, blocked=_SEMANTIC_RISK_LABEL_BLOCKLIST)
+            or _is_blocked_label(semantic_risk_level, blocked=_SEMANTIC_RISK_LABEL_BLOCKLIST)
+            or _is_blocked_label(resolution_risk_label, blocked=_RESOLUTION_RISK_LABEL_BLOCKLIST)
+            or _is_blocked_label(resolution_ambiguity_level, blocked=_RESOLUTION_AMBIGUITY_LEVEL_BLOCKLIST)
         )
 
         blockers: list[str] = []
@@ -324,6 +658,10 @@ def build_phase3_ev_governance_artifacts(
             and metrics_positive
             and ev_sample_count >= min_total_samples
             and holdout_sample_count >= min_holdout_samples
+            and forecast_metrics_ok
+            and forecast_time_split_ok
+            and leakage_passed is True
+            and not semantic_risk_issues
         ):
             ev_governance_label = "candidate_ev_governance"
         elif (
@@ -356,6 +694,46 @@ def build_phase3_ev_governance_artifacts(
             if phase3_status and phase3_status != "advisory_allowlist_review":
                 blockers.append("phase3_status_not_allowlist_for_candidate")
 
+        if phase3_status == "advisory_allowlist_review" and ev_governance_label != "candidate_ev_governance":
+            if forecast_metrics_missing:
+                blockers.append("missing_forecast_metric_evidence")
+            if forecast_metrics_not_advisory:
+                blockers.append("forecast_metrics_not_advisory_only")
+            if forecast_metrics_not_runtime:
+                blockers.append("forecast_metrics_not_for_runtime_policy")
+            if forecast_metrics_non_positive_improvement:
+                blockers.append("forecast_metric_improvement_not_positive")
+            if not forecast_metrics_sample_count_sufficient:
+                blockers.append("insufficient_forecast_metric_samples")
+            if not forecast_metrics_bucket_sufficient:
+                blockers.append("insufficient_calibration_bucket_count")
+            if not forecast_time_split_ok:
+                blockers.append("forecast_time_split_mode_missing_or_invalid")
+            if leakage_passed is None:
+                blockers.append("forecast_leakage_check_missing")
+            elif leakage_passed is False:
+                blockers.append("forecast_leakage_check_failed")
+            if semantic_ambiguity_blocked:
+                blockers.append("semantic_ambiguity_blocked")
+            if _worse_than_threshold(semantic_ambiguity_score, max_semantic_ambiguity_score):
+                blockers.append("semantic_ambiguity_score_exceeds_threshold")
+            if _worse_than_threshold(semantic_risk_score, max_semantic_risk_score):
+                blockers.append("semantic_risk_score_exceeds_threshold")
+            if _is_blocked_label(semantic_ambiguity_level, blocked=_SEMANTIC_RISK_LABEL_BLOCKLIST):
+                blockers.append("semantic_ambiguity_level_blocked")
+            if _is_blocked_label(semantic_risk_level, blocked=_SEMANTIC_RISK_LABEL_BLOCKLIST):
+                blockers.append("semantic_risk_level_blocked")
+            if _worse_than_threshold(resolution_risk_score, max_resolution_risk_score):
+                blockers.append("resolution_risk_score_exceeds_threshold")
+            if _is_blocked_label(
+                resolution_risk_label, blocked=_RESOLUTION_RISK_LABEL_BLOCKLIST
+            ):
+                blockers.append("resolution_risk_label_blocked")
+            if _is_blocked_label(
+                resolution_ambiguity_level, blocked=_RESOLUTION_AMBIGUITY_LEVEL_BLOCKLIST
+            ):
+                blockers.append("resolution_ambiguity_level_blocked")
+
         family_rows.append(
             {
                 "family": family,
@@ -370,6 +748,21 @@ def build_phase3_ev_governance_artifacts(
                 "positive_after_cost_count": positive_after_cost_count,
                 "negative_after_cost_count": negative_after_cost_count,
                 "forecast_quality_label": forecast_quality_label,
+                "forecast_brier_improvement_mean": forecast_brier_improvement_mean,
+                "forecast_log_loss_improvement_mean": forecast_log_loss_improvement_mean,
+                "forecast_calibration_error": forecast_calibration_error_mean,
+                "forecast_calibration_bucket_count": forecast_calibration_bucket_count,
+                "forecast_metric_sample_count": forecast_metric_sample_count,
+                "forecast_time_split_ok": forecast_time_split_ok,
+                "forecast_leakage_passed": leakage_passed,
+                "semantic_ambiguity_blocked": semantic_ambiguity_blocked,
+                "semantic_ambiguity_score": semantic_ambiguity_score,
+                "semantic_risk_score": semantic_risk_score,
+                "semantic_ambiguity_level": semantic_ambiguity_level,
+                "semantic_risk_level": semantic_risk_level,
+                "resolution_risk_score": resolution_risk_score,
+                "resolution_ambiguity_level": resolution_ambiguity_level,
+                "resolution_risk_label": resolution_risk_label,
                 "ev_governance_label": ev_governance_label,
                 "ev_governance_blockers": tuple(sorted(set(blockers))),
             }
@@ -416,6 +809,11 @@ def build_phase3_ev_governance_artifacts(
         "phase3_ev_governance_thresholds": {
             "min_total_samples": min_total_samples,
             "min_holdout_samples": min_holdout_samples,
+            "min_forecast_metric_samples": min_forecast_metric_samples,
+            "min_calibration_buckets": min_calibration_buckets,
+            "max_semantic_ambiguity_score": max_semantic_ambiguity_score,
+            "max_semantic_risk_score": max_semantic_risk_score,
+            "max_resolution_risk_score": max_resolution_risk_score,
         },
     }
 

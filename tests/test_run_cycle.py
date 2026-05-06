@@ -11,7 +11,14 @@ import pytest
 from src.agents.discovery_agent import Hypothesis
 from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
-from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
+from src.forecast.scorecards import (
+    ForecastFamilyLeaderboardRow,
+    ForecastScorecard,
+    ForecastScorecardEvidenceDiagnostics,
+    ForecastScorecardRecencyDiagnostics,
+    ForecastScorecardSummary,
+)
+from src.validation.forecast_eval import ForecastEvalResult, ForecastFoldMetrics
 from src.live.polymarket_executor import ExecutionResult
 from src.ingest.hyperliquid_outcome_ingestor import HyperliquidOutcomeIngestReport, HyperliquidOutcomeRow
 from src.storage import DecisionJournalEntry, JsonlStorage
@@ -1100,7 +1107,74 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
         for idx in range(6)
     )
     accepted_summary = ForecastScorecardSummary(
-        scorecards=(),
+        scorecards=(
+            ForecastScorecard(
+                family=family,
+                horizon=1,
+                rows=24,
+                evaluation=ForecastEvalResult(
+                    folds=(
+                        ForecastFoldMetrics(
+                            train_size=12,
+                            test_size=7,
+                            baseline_brier=0.21,
+                            hybrid_brier=0.18,
+                            baseline_log_loss=0.62,
+                            hybrid_log_loss=0.56,
+                            baseline_calibration_error=0.12,
+                            hybrid_calibration_error=0.09,
+                            baseline_net_pnl_bps=0.0,
+                            hybrid_net_pnl_bps=12.0,
+                            brier_improvement=0.03,
+                            log_loss_improvement=0.06,
+                            calibration_bucket_count=4,
+                        ),
+                        ForecastFoldMetrics(
+                            train_size=19,
+                            test_size=5,
+                            baseline_brier=0.21,
+                            hybrid_brier=0.18,
+                            baseline_log_loss=0.62,
+                            hybrid_log_loss=0.56,
+                            baseline_calibration_error=0.12,
+                            hybrid_calibration_error=0.09,
+                            baseline_net_pnl_bps=0.0,
+                            hybrid_net_pnl_bps=12.0,
+                            brier_improvement=0.03,
+                            log_loss_improvement=0.06,
+                            calibration_bucket_count=4,
+                        ),
+                    ),
+                    mean_baseline_brier=0.21,
+                    mean_hybrid_brier=0.18,
+                    mean_baseline_log_loss=0.62,
+                    mean_hybrid_log_loss=0.56,
+                    mean_baseline_calibration_error=0.12,
+                    mean_hybrid_calibration_error=0.09,
+                    mean_baseline_net_pnl_bps=0.0,
+                    mean_hybrid_net_pnl_bps=12.0,
+                    accepted=True,
+                    mean_brier_improvement=0.03,
+                    mean_log_loss_improvement=0.06,
+                    calibration_bucket_count=4,
+                ),
+                market_counts={},
+                recency=ForecastScorecardRecencyDiagnostics(
+                    recent_rows=24,
+                    legacy_rows=0,
+                    recent_row_share=1.0,
+                    sufficient_recent_rows=True,
+                ),
+                evidence=ForecastScorecardEvidenceDiagnostics(
+                    label_source_counts={"future_journal": 24},
+                    primary_label_source="future_journal",
+                    primary_label_source_share=1.0,
+                    future_journal_rows=24,
+                    future_journal_share=1.0,
+                    sufficient_future_journal_support=True,
+                ),
+            ),
+        ),
         skipped_slices=(),
         family_consistency=(),
         family_leaderboard=(
@@ -1155,6 +1229,16 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
     assert payload["advisory_forecast_probability_not_for_runtime_policy"] == "true"
     assert payload["advisory_forecast_probability_horizon"] == "1"
     assert payload["advisory_forecast_probability_samples"] == "6"
+    assert payload["forecast_brier_score"] == "0.18"
+    assert payload["forecast_baseline_brier_score"] == "0.21"
+    assert payload["forecast_log_loss"] == "0.56"
+    assert payload["forecast_baseline_log_loss"] == "0.62"
+    assert payload["calibration_bucket_count"] == "4"
+    assert payload["forecast_metric_sample_count"] == "12"
+    assert payload["forecast_metrics_advisory_only"] == "true"
+    assert payload["forecast_metrics_not_for_runtime_policy"] == "true"
+    assert payload["forecast_evaluation_mode"] == "walk_forward_oos"
+    assert payload["leakage_check_passed"] == "true"
     assert 0.0 <= float(payload["forecast_probability"]) <= 1.0
 
     assert (

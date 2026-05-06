@@ -19,6 +19,41 @@ _PROBABILITY_FIELDS = (
 _SIDE_FIELDS = ("trade_side", "side", "action")
 _ADVERSE_SELECTION_BPS_FIELDS = ("adverse_selection_bps", "adverse_selection_allowance_bps")
 _STRUCTURAL_EDGE_FIELD = "structural_pair_executable_edge_bps"
+_ADVISORY_EV_GOVERNANCE_PASSTHROUGH_FIELDS = (
+    "forecast_quality_label",
+    "family_horizon_calibration_label",
+    "calibration_label",
+    "forecast_brier_score",
+    "brier_score",
+    "forecast_baseline_brier_score",
+    "baseline_brier_score",
+    "forecast_log_loss",
+    "log_loss",
+    "forecast_baseline_log_loss",
+    "baseline_log_loss",
+    "calibration_error",
+    "forecast_calibration_error",
+    "forecast_metric_sample_count",
+    "forecast_sample_count",
+    "calibration_bucket_count",
+    "forecast_metrics_advisory_only",
+    "forecast_metrics_not_for_runtime_policy",
+    "forecast_evaluation_mode",
+    "forecast_split_mode",
+    "time_split_mode",
+    "train_window_end_cycle_id",
+    "evaluation_cycle_id",
+    "leakage_check_passed",
+    "leak_check_passed",
+    "semantic_ambiguity_blocked",
+    "semantic_ambiguity_score",
+    "semantic_risk_score",
+    "semantic_ambiguity_level",
+    "semantic_risk_level",
+    "resolution_risk_score",
+    "resolution_ambiguity_level",
+    "resolution_risk_label",
+)
 
 
 def build_expected_value_diagnostic(
@@ -84,7 +119,7 @@ def build_expected_value_diagnostic(
         net_ev_per_share = round(net_ev_bps / 10_000.0, 8)
         positive_after_cost = net_ev_bps > 0.0
 
-    return {
+    diagnostic: dict[str, object] = {
         "version": DIAGNOSTIC_VERSION,
         "advisory_only": True,
         "compare_only": True,
@@ -122,6 +157,10 @@ def build_expected_value_diagnostic(
             "structural_executable_edge_not_probability_ev" if structural_edge_available else "missing"
         ),
     }
+    for field in _ADVISORY_EV_GOVERNANCE_PASSTHROUGH_FIELDS:
+        if field in candidate:
+            diagnostic[field] = candidate[field]
+    return diagnostic
 
 
 def build_expected_value_input_diagnostic(candidate: Mapping[str, Any]) -> dict[str, object]:

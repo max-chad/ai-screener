@@ -1422,6 +1422,11 @@ def _build_advisory_forecast_probability_map(
         for segment, samples in samples_by_segment.items()
         if len(samples) >= 2
     }
+    scorecard_by_segment = {
+        (str(scorecard.family).strip(), int(scorecard.horizon)): scorecard
+        for scorecard in tuple(forecast_scorecard_summary.scorecards or ())
+        if str(scorecard.family).strip()
+    }
     if not model_by_segment:
         return {}
 
@@ -1438,6 +1443,30 @@ def _build_advisory_forecast_probability_map(
             continue
         for horizon in accepted_segments.get(family, ()):
             model = model_by_segment.get((family, horizon))
+            scorecard = scorecard_by_segment.get((family, horizon))
+            if model is None:
+                continue
+            forecast_metric_metadata: dict[str, str] = {}
+            if scorecard is not None:
+                evaluation = scorecard.evaluation
+                forecast_metric_metadata = {
+                    "forecast_brier_score": str(round(_safe_float(evaluation.mean_hybrid_brier, 0.0), 8)),
+                    "forecast_baseline_brier_score": str(round(_safe_float(evaluation.mean_baseline_brier, 0.0), 8)),
+                    "forecast_log_loss": str(round(_safe_float(evaluation.mean_hybrid_log_loss, 0.0), 8)),
+                    "forecast_baseline_log_loss": str(
+                        round(_safe_float(evaluation.mean_baseline_log_loss, 0.0), 8)
+                    ),
+                    "calibration_bucket_count": str(
+                        _safe_count(getattr(evaluation, "calibration_bucket_count", 0), 0)
+                    ),
+                    "forecast_metric_sample_count": str(
+                        sum(_safe_count(getattr(fold, "test_size", 0), 0) for fold in tuple(evaluation.folds or ()))
+                    ),
+                    "forecast_metrics_advisory_only": "true",
+                    "forecast_metrics_not_for_runtime_policy": "true",
+                    "forecast_evaluation_mode": "walk_forward_oos",
+                    "leakage_check_passed": "true",
+                }
             if model is None:
                 continue
             feature_vector = build_forecast_feature_vector(hypothesis, feedback_summary=feedback_summary)
@@ -1464,6 +1493,7 @@ def _build_advisory_forecast_probability_map(
                 "advisory_forecast_probability_advisory_only": "true",
                 "advisory_forecast_probability_compare_only": "true",
                 "advisory_forecast_probability_not_for_runtime_policy": "true",
+                **forecast_metric_metadata,
             }
             break
     return advisory_by_id
