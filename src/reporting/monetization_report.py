@@ -2796,6 +2796,89 @@ def build_monetization_operator_report(
     phase3_ev_governance_summary = dict(
         phase3_ev_governance_summary or _empty_phase3_ev_governance_summary()
     )
+    target_adapter_runtime_gate = target_runtime_gate_diagnostics.get(
+        "latest_target_adapter_runtime_gate_status", "missing"
+    )
+    canary_manifest_gap = _safe_int(canary_evidence_manifest_diagnostics.get("manifest_count")) > 0 and bool(
+        _int_list(
+            canary_evidence_manifest_diagnostics.get("cycle_ids_without_canary_evidence_manifest")
+        )
+        or _int_list(
+            canary_evidence_manifest_diagnostics.get(
+                "manifest_cycle_ids_without_loaded_cycle_artifact"
+            )
+        )
+    )
+    phase4_blockers: list[str] = []
+    review_scope = _mapping(phase3_ev_governance_summary.get("phase3_ev_review_scope"))
+    scope_safe = (
+        phase3_ev_governance_summary.get("phase3_ev_governance_advisory_only") is True
+        and phase3_ev_governance_summary.get("phase3_ev_governance_not_for_runtime_policy") is True
+        and review_scope.get("advisory_only") is True
+        and review_scope.get("not_for_runtime_policy") is True
+        and review_scope.get("human_review_required_before_policy_change") is True
+        and review_scope.get("promotion_authorized") is False
+        and review_scope.get("live_execution_authorized") is False
+        and review_scope.get("clob_submission_authorized") is False
+        and review_scope.get("clob_cancellation_authorized") is False
+    )
+    if not scope_safe:
+        phase4_blockers.append("phase3_ev_scope_flags_unsafe")
+    required_reviewer_diagnostics = (
+        "phase3_ev_reviewer_evidence_gap_counts",
+        "phase3_ev_reviewer_blocked_family_count",
+        "phase3_ev_reviewer_status_counts",
+        "phase3_ev_reviewer_decision_rows",
+        "phase3_ev_reviewer_evidence_gap_matrix",
+    )
+    if any(key not in phase3_ev_governance_summary for key in required_reviewer_diagnostics):
+        phase4_blockers.append("phase3_ev_reviewer_diagnostics_missing")
+    if _safe_int(phase3_ev_governance_summary.get("phase3_ev_reviewer_ready_family_count")) <= 0:
+        phase4_blockers.append("no_ready_phase3_ev_review_family")
+    if _positive_count_tokens(
+        _mapping(phase3_ev_governance_summary.get("phase3_ev_reviewer_evidence_gap_counts"))
+    ) != "none":
+        phase4_blockers.append("phase3_ev_evidence_gaps_present")
+    if _safe_int(phase3_ev_governance_summary.get("phase3_ev_reviewer_blocked_family_count")) > 0:
+        phase4_blockers.append("phase3_ev_blocked_families_present")
+    if _diagnostic_readiness_blocker_families(readiness_blocker_diagnostics) or _diagnostic_readiness_blockers(
+        readiness_blocker_diagnostics
+    ):
+        phase4_blockers.append("monetization_readiness_blockers_present")
+    if str(target_adapter_runtime_gate) not in {"disabled", "missing"}:
+        phase4_blockers.append("target_runtime_gate_not_disabled")
+    if canary_manifest_gap:
+        phase4_blockers.append("canary_evidence_manifest_coverage_gap")
+    phase4_status = (
+        "ready_for_phase4_planning_review_only"
+        if not phase4_blockers
+        else "blocked_before_phase4_planning"
+    )
+    phase4_next_action = (
+        "open_phase4_execution_readiness_planning_review"
+        if not phase4_blockers
+        else "repair_phase3_ev_evidence_before_phase4_planning"
+    )
+    phase3_ev_governance_summary["phase3_ev_pre_phase4_readiness_summary"] = {
+        "status": phase4_status,
+        "blockers": phase4_blockers,
+        "next_action": phase4_next_action,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "phase4_execution_authorized": False,
+        "live_execution_authorized": False,
+        "promotion_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+        "requires_human_review": True,
+        "ready_phase3_ev_review_family_count": _safe_int(
+            phase3_ev_governance_summary.get("phase3_ev_reviewer_ready_family_count")
+        ),
+        "blocked_phase3_ev_family_count": _safe_int(
+            phase3_ev_governance_summary.get("phase3_ev_reviewer_blocked_family_count")
+        ),
+        "roadmap_position": "phase3_to_phase4_readiness_audit",
+    }
 
     return MonetizationOperatorReport(
         version=1,
@@ -2964,6 +3047,24 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             )
     else:
         lines.append("- none")
+    pre_phase4 = _mapping(payload.get("phase3_ev_pre_phase4_readiness_summary"))
+    lines.extend(
+        [
+            "",
+            "Pre-Phase 4 readiness audit:",
+            f"- status: {pre_phase4.get('status', 'blocked_before_phase4_planning')}",
+            "- blockers: "
+            f"{', '.join(_string_list(pre_phase4.get('blockers'))) or 'none'}",
+            f"- next_action: {pre_phase4.get('next_action', 'repair_phase3_ev_evidence_before_phase4_planning')}",
+            "- scope: advisory-only; not runtime policy; no live/promotion/CLOB authorization",
+            "- authorizations: "
+            f"phase4_execution_authorized={str(pre_phase4.get('phase4_execution_authorized', False)).lower()}; "
+            f"live_execution_authorized={str(pre_phase4.get('live_execution_authorized', False)).lower()}; "
+            f"promotion_authorized={str(pre_phase4.get('promotion_authorized', False)).lower()}; "
+            f"clob_submission_authorized={str(pre_phase4.get('clob_submission_authorized', False)).lower()}; "
+            f"clob_cancellation_authorized={str(pre_phase4.get('clob_cancellation_authorized', False)).lower()}",
+        ]
+    )
     lines.extend(
         [
             "",

@@ -50,6 +50,7 @@ Missing evidence fails closed. Ambiguous strings such as `not_oos` or `no_holdou
 - `phase3_ev_reviewer_ready_family_count`: families ready for advisory Phase 3 EV evidence review only.
 - `phase3_ev_reviewer_blocked_family_count`: families blocked before advisory EV review.
 - `phase3_ev_reviewer_human_review_required_family_count`: families requiring human advisory review before any policy change.
+- `phase3_ev_pre_phase4_readiness_summary`: advisory-only roadmap checkpoint before Phase 4 planning. It can say `ready_for_phase4_planning_review_only`, but it never authorizes Phase 4 execution, live trading, policy promotion, CLOB submission, or cancellation.
 
 ## Blocker groups
 
@@ -72,6 +73,8 @@ Missing evidence fails closed. Ambiguous strings such as `not_oos` or `no_holdou
 - `blocked_phase3_readiness`: repair Phase 3 governance readiness evidence.
 - `watch_collect_more_evidence`: positive EV watch only; collect more evidence, do not promote.
 - `negative_or_decaying_do_not_promote`: keep deprioritized until new evidence changes the family state.
+- `ready_for_phase4_planning_review_only`: Phase 3 evidence has no current reviewer blockers and may be discussed in a Phase 4 planning review only; still no execution authorization.
+- `blocked_before_phase4_planning`: repair the listed Phase 3/readiness blockers before Phase 4 planning. Unsafe/missing Phase 3 advisory scope flags always block this checkpoint.
 
 ## Operator checklist
 

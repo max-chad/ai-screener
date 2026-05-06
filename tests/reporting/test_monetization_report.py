@@ -1350,6 +1350,11 @@ def test_monetization_report_renders_phase3_ev_governance_section_in_markdown() 
     assert "- human_review_required_family_count: 1" in markdown
     assert "alpha: ready_for_phase3_ev_review" in markdown
     assert "next=review_candidate_ev_evidence_before_any_policy_change" in markdown
+    assert "Pre-Phase 4 readiness audit:" in markdown
+    assert "- status: ready_for_phase4_planning_review_only" in markdown
+    assert "- blockers: none" in markdown
+    assert "- next_action: open_phase4_execution_readiness_planning_review" in markdown
+    assert "- scope: advisory-only; not runtime policy; no live/promotion/CLOB authorization" in markdown
     assert "policy-ready" not in markdown.lower()
     assert "live-ready" not in markdown.lower()
     assert "promotion_authorized=true" not in markdown.lower()
@@ -1393,6 +1398,171 @@ def test_monetization_report_renders_phase3_ev_scope_flags_fail_closed() -> None
     assert "not_for_runtime_policy=false" in scope_line
     assert "human review requirement missing" in scope_line
     assert "advisory-only;" not in scope_line
+
+
+def test_monetization_report_pre_phase4_audit_blocks_unsafe_phase3_scope() -> None:
+    report = build_monetization_operator_report(
+        [_artifact(44, [_segment("alpha", "positive_watch")])],
+        phase3_ev_governance_summary={
+            "phase3_ev_governance_advisory_only": False,
+            "phase3_ev_governance_not_for_runtime_policy": False,
+            "phase3_ev_candidate_ev_governance_families": ("alpha",),
+            "phase3_ev_positive_ev_watch_families": (),
+            "phase3_ev_ev_negative_or_decaying_families": (),
+            "phase3_ev_insufficient_ev_evidence_families": (),
+            "phase3_ev_reviewer_decision_rows": (),
+            "phase3_ev_reviewer_status_counts": {"ready_for_phase3_ev_review": 1},
+            "phase3_ev_reviewer_blocker_group_counts": {},
+            "phase3_ev_reviewer_next_action_counts": {},
+            "phase3_ev_reviewer_top_blockers": (),
+            "phase3_ev_review_scope": {
+                "advisory_only": False,
+                "not_for_runtime_policy": False,
+                "human_review_required_before_policy_change": False,
+                "promotion_authorized": True,
+                "live_execution_authorized": True,
+                "clob_submission_authorized": True,
+                "clob_cancellation_authorized": True,
+            },
+            "phase3_ev_reviewer_evidence_gap_counts": {},
+            "phase3_ev_reviewer_ready_family_count": 1,
+            "phase3_ev_reviewer_blocked_family_count": 0,
+            "phase3_ev_reviewer_human_review_required_family_count": 1,
+            "phase3_ev_reviewer_evidence_gap_matrix": (),
+        },
+    )
+
+    audit = report.to_dict()["phase3_ev_pre_phase4_readiness_summary"]
+    assert audit["status"] == "blocked_before_phase4_planning"
+    assert audit["blockers"] == ["phase3_ev_scope_flags_unsafe"]
+    assert audit["phase4_execution_authorized"] is False
+    assert audit["live_execution_authorized"] is False
+
+
+def test_monetization_report_pre_phase4_audit_blocks_readiness_blocker_names_without_families() -> None:
+    cycle = _artifact(45, [_segment("alpha", "candidate_live_canary")])
+    cycle["profitability_live_readiness_blockers"] = ["legacy_transport_active"]
+    cycle["profitability_live_readiness_blocked_families"] = []
+
+    report = build_monetization_operator_report(
+        [cycle],
+        phase3_ev_governance_summary={
+            "phase3_ev_governance_advisory_only": True,
+            "phase3_ev_governance_not_for_runtime_policy": True,
+            "phase3_ev_candidate_ev_governance_families": ("alpha",),
+            "phase3_ev_positive_ev_watch_families": (),
+            "phase3_ev_ev_negative_or_decaying_families": (),
+            "phase3_ev_insufficient_ev_evidence_families": (),
+            "phase3_ev_reviewer_decision_rows": (),
+            "phase3_ev_reviewer_status_counts": {"ready_for_phase3_ev_review": 1},
+            "phase3_ev_reviewer_blocker_group_counts": {},
+            "phase3_ev_reviewer_next_action_counts": {},
+            "phase3_ev_reviewer_top_blockers": (),
+            "phase3_ev_review_scope": {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "human_review_required_before_policy_change": True,
+                "promotion_authorized": False,
+                "live_execution_authorized": False,
+                "clob_submission_authorized": False,
+                "clob_cancellation_authorized": False,
+            },
+            "phase3_ev_reviewer_evidence_gap_counts": {},
+            "phase3_ev_reviewer_ready_family_count": 1,
+            "phase3_ev_reviewer_blocked_family_count": 0,
+            "phase3_ev_reviewer_human_review_required_family_count": 1,
+            "phase3_ev_reviewer_evidence_gap_matrix": (),
+        },
+    )
+
+    audit = report.to_dict()["phase3_ev_pre_phase4_readiness_summary"]
+    assert audit["status"] == "blocked_before_phase4_planning"
+    assert audit["blockers"] == ["monetization_readiness_blockers_present"]
+
+
+def test_monetization_report_pre_phase4_audit_blocks_missing_reviewer_diagnostics() -> None:
+    report = build_monetization_operator_report(
+        [_artifact(46, [_segment("alpha", "positive_watch")])],
+        phase3_ev_governance_summary={
+            "phase3_ev_governance_advisory_only": True,
+            "phase3_ev_governance_not_for_runtime_policy": True,
+            "phase3_ev_candidate_ev_governance_families": ("alpha",),
+            "phase3_ev_review_scope": {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "human_review_required_before_policy_change": True,
+                "promotion_authorized": False,
+                "live_execution_authorized": False,
+                "clob_submission_authorized": False,
+                "clob_cancellation_authorized": False,
+            },
+            "phase3_ev_reviewer_ready_family_count": 1,
+        },
+    )
+
+    audit = report.to_dict()["phase3_ev_pre_phase4_readiness_summary"]
+    assert audit["status"] == "blocked_before_phase4_planning"
+    assert audit["blockers"] == ["phase3_ev_reviewer_diagnostics_missing"]
+
+
+def test_monetization_report_pre_phase4_audit_blocks_missing_phase3_evidence() -> None:
+    report = build_monetization_operator_report(
+        [_artifact(43, [_segment("alpha", "positive_watch")])],
+        phase3_ev_governance_summary={
+            "phase3_ev_governance_advisory_only": True,
+            "phase3_ev_governance_not_for_runtime_policy": True,
+            "phase3_ev_candidate_ev_governance_families": (),
+            "phase3_ev_positive_ev_watch_families": ("alpha",),
+            "phase3_ev_ev_negative_or_decaying_families": (),
+            "phase3_ev_insufficient_ev_evidence_families": (),
+            "phase3_ev_reviewer_decision_rows": (),
+            "phase3_ev_reviewer_status_counts": {"blocked_oos_or_leakage_evidence": 1},
+            "phase3_ev_reviewer_blocker_group_counts": {"oos_leakage": 1},
+            "phase3_ev_reviewer_next_action_counts": {
+                "repair_oos_leakage_evidence_before_ev_review": 1
+            },
+            "phase3_ev_reviewer_top_blockers": (),
+            "phase3_ev_review_scope": {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "human_review_required_before_policy_change": True,
+                "promotion_authorized": False,
+                "live_execution_authorized": False,
+                "clob_submission_authorized": False,
+                "clob_cancellation_authorized": False,
+            },
+            "phase3_ev_reviewer_evidence_gap_counts": {
+                "forecast_oos_time_split": 1,
+                "forecast_leakage_clear": 1,
+            },
+            "phase3_ev_reviewer_ready_family_count": 0,
+            "phase3_ev_reviewer_blocked_family_count": 1,
+            "phase3_ev_reviewer_human_review_required_family_count": 0,
+            "phase3_ev_reviewer_evidence_gap_matrix": (),
+        },
+    )
+
+    payload = report.to_dict()
+    audit = payload["phase3_ev_pre_phase4_readiness_summary"]
+    assert audit["status"] == "blocked_before_phase4_planning"
+    assert audit["advisory_only"] is True
+    assert audit["not_for_runtime_policy"] is True
+    assert audit["phase4_execution_authorized"] is False
+    assert audit["live_execution_authorized"] is False
+    assert audit["clob_submission_authorized"] is False
+    assert audit["blockers"] == [
+        "no_ready_phase3_ev_review_family",
+        "phase3_ev_evidence_gaps_present",
+        "phase3_ev_blocked_families_present",
+    ]
+    assert audit["next_action"] == "repair_phase3_ev_evidence_before_phase4_planning"
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "Pre-Phase 4 readiness audit:" in markdown
+    assert "- status: blocked_before_phase4_planning" in markdown
+    assert "- blockers: no_ready_phase3_ev_review_family, phase3_ev_blocked_families_present, phase3_ev_evidence_gaps_present" in markdown
+    assert "- next_action: repair_phase3_ev_evidence_before_phase4_planning" in markdown
+    assert "phase4_execution_authorized=true" not in markdown.lower()
 
 
 def test_monetization_report_renders_phase3_ev_evidence_gap_matrix_with_fail_closed_wording() -> None:
