@@ -2639,6 +2639,7 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
     positive_family_counts = Counter[str]()
     unsafe_authorization_seen = False
     status_values: list[str] = []
+    reviewer_examples: list[dict[str, object]] = []
     for payload in _normalize_cycles(cycles, latest_n=None):
         totals["trusted_ev_row_count"] += _safe_int(payload.get("phase4_ev_trusted_ev_row_count"))
         totals["untrusted_or_missing_row_count"] += _safe_int(
@@ -2665,6 +2666,29 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
         status = str(payload.get("phase4_ev_status", "")).strip()
         if status:
             status_values.append(status)
+        payload_blockers = _sorted_counter(
+            Counter(
+                {
+                    str(key): _safe_int(value)
+                    for key, value in _mapping(payload.get("phase4_ev_blocker_counts")).items()
+                    if _safe_int(value) > 0
+                }
+            )
+        )
+        payload_positive_families = _sorted_counter(
+            Counter(
+                {
+                    str(key): _safe_int(value)
+                    for key, value in _mapping(payload.get("phase4_ev_positive_family_counts")).items()
+                    if _safe_int(value) > 0
+                }
+            )
+        )
+        payload_current_promoted_ev_negative = _safe_int(
+            payload.get("phase4_ev_current_promoted_ev_negative_count")
+        )
+        payload_positive_not_promoted = _safe_int(payload.get("phase4_ev_positive_not_promoted_count"))
+        payload_untrusted = _safe_int(payload.get("phase4_ev_untrusted_or_missing_row_count"))
         authorization_keys = (
             "phase4_ev_promotion_policy_changed",
             "phase4_ev_live_execution_authorized",
@@ -2672,13 +2696,54 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
             "phase4_ev_clob_cancellation_authorized",
         )
         phase4_diagnostics_present = any(str(key).startswith("phase4_ev_") for key in payload)
+        payload_authorization_unsafe = False
         if phase4_diagnostics_present:
             source_scope_safe = (
                 payload.get("phase4_ev_compare_only_advisory_only") is True
                 and payload.get("phase4_ev_not_for_runtime_policy") is True
             )
-            unsafe_authorization_seen = unsafe_authorization_seen or not source_scope_safe or any(
+            payload_authorization_unsafe = not source_scope_safe or any(
                 payload.get(key) is not False for key in authorization_keys
+            )
+            unsafe_authorization_seen = unsafe_authorization_seen or payload_authorization_unsafe
+        example_blockers = dict(payload_blockers)
+        if payload_untrusted > 0 and not example_blockers:
+            example_blockers["untrusted_or_missing_ev_rows_present"] = payload_untrusted
+        if payload_authorization_unsafe:
+            example_blockers["phase4_ev_authorization_flags_unsafe"] = 1
+        example_status = status
+        if not example_status:
+            if example_blockers or payload_untrusted > 0:
+                example_status = "phase4_compare_only_evidence_blocked"
+            elif payload_current_promoted_ev_negative > 0 or payload_positive_not_promoted > 0:
+                example_status = "phase4_compare_only_policy_ev_mismatch_detected"
+        if (
+            example_status
+            and (
+                example_blockers
+                or payload_current_promoted_ev_negative > 0
+                or payload_positive_not_promoted > 0
+            )
+            and len(reviewer_examples) < 5
+        ):
+            if example_blockers or payload_untrusted > 0:
+                review_focus = "repair_ev_evidence"
+                example_next_action = "repair_expected_value_evidence_before_alignment_review"
+            else:
+                review_focus = "policy_ev_mismatch"
+                example_next_action = "review_ev_policy_alignment_without_changing_runtime_policy"
+            reviewer_examples.append(
+                {
+                    "cycle_id": _safe_int(payload.get("cycle_id")),
+                    "status": example_status,
+                    "review_focus": review_focus,
+                    "current_promoted_ev_negative_count": payload_current_promoted_ev_negative,
+                    "positive_not_promoted_count": payload_positive_not_promoted,
+                    "untrusted_or_missing_row_count": payload_untrusted,
+                    "blockers": example_blockers,
+                    "positive_families": payload_positive_families,
+                    "next_action": example_next_action,
+                }
             )
 
     if totals["untrusted_or_missing_row_count"] > 0 and not blocker_counts:
@@ -2725,6 +2790,7 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
         "phase4_ev_blocker_counts": _sorted_counter(blocker_counts),
         "phase4_ev_positive_family_counts": _sorted_counter(positive_family_counts),
         "phase4_ev_source_status_counts": _sorted_counter(Counter(status_values)),
+        "phase4_ev_reviewer_examples": reviewer_examples,
         "phase4_ev_roadmap_position": "phase4_ev_compare_only_promotion_diagnostics",
         "phase4_ev_promotion_summary": {
             "version": 1,
@@ -2747,6 +2813,7 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
             "mismatch_count": totals["mismatch_count"],
             "blocker_counts": _sorted_counter(blocker_counts),
             "positive_family_counts": _sorted_counter(positive_family_counts),
+            "reviewer_examples": reviewer_examples,
         },
     }
 
@@ -3212,6 +3279,36 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"{_positive_count_tokens(_mapping(phase4_ev.get('blocker_counts')))}",
             "- positive_family_counts: "
             f"{_positive_count_tokens(_mapping(phase4_ev.get('positive_family_counts')))}",
+            "- reviewer_examples: "
+            + (
+                "; ".join(
+                    "cycle={cycle_id} status={status} focus={review_focus} "
+                    "current_promoted_ev_negative={current_promoted_ev_negative_count} "
+                    "ev_positive_not_promoted={positive_not_promoted_count} "
+                    "untrusted_or_missing={untrusted_or_missing_row_count} "
+                    "blockers={blockers} positive_families={positive_families}".format(
+                        cycle_id=_safe_int(_mapping(example).get("cycle_id")),
+                        status=_mapping(example).get("status", "missing"),
+                        review_focus=_mapping(example).get("review_focus", "missing"),
+                        current_promoted_ev_negative_count=_safe_int(
+                            _mapping(example).get("current_promoted_ev_negative_count")
+                        ),
+                        positive_not_promoted_count=_safe_int(
+                            _mapping(example).get("positive_not_promoted_count")
+                        ),
+                        untrusted_or_missing_row_count=_safe_int(
+                            _mapping(example).get("untrusted_or_missing_row_count")
+                        ),
+                        blockers=_positive_count_tokens(_mapping(_mapping(example).get("blockers"))),
+                        positive_families=_positive_count_tokens(
+                            _mapping(_mapping(example).get("positive_families"))
+                        ),
+                    )
+                    for example in phase4_ev.get("reviewer_examples", [])
+                    if isinstance(example, Mapping)
+                )
+                or "none"
+            ),
             "- scope: compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization",
             "- authorizations: "
             f"phase4_ev_promotion_policy_changed={str(phase4_ev.get('promotion_policy_changed', False)).lower()}; "

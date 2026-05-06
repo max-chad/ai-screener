@@ -1454,6 +1454,30 @@ def test_monetization_report_renders_phase4_ev_compare_only_summary() -> None:
     assert summary["mismatch_count"] == 2
     assert summary["blocker_counts"] == {"missing_expected_value_diagnostics": 1}
     assert summary["positive_family_counts"] == {"alpha": 1, "beta": 1}
+    assert summary["reviewer_examples"] == [
+        {
+            "cycle_id": 46,
+            "status": "phase4_compare_only_evidence_blocked",
+            "review_focus": "repair_ev_evidence",
+            "current_promoted_ev_negative_count": 0,
+            "positive_not_promoted_count": 1,
+            "untrusted_or_missing_row_count": 1,
+            "blockers": {"missing_expected_value_diagnostics": 1},
+            "positive_families": {"alpha": 1},
+            "next_action": "repair_expected_value_evidence_before_alignment_review",
+        },
+        {
+            "cycle_id": 47,
+            "status": "phase4_compare_only_policy_ev_mismatch_detected",
+            "review_focus": "policy_ev_mismatch",
+            "current_promoted_ev_negative_count": 1,
+            "positive_not_promoted_count": 0,
+            "untrusted_or_missing_row_count": 0,
+            "blockers": {},
+            "positive_families": {"beta": 1},
+            "next_action": "review_ev_policy_alignment_without_changing_runtime_policy",
+        },
+    ]
     assert summary["promotion_policy_changed"] is False
     assert summary["live_execution_authorized"] is False
     assert summary["clob_submission_authorized"] is False
@@ -1473,6 +1497,95 @@ def test_monetization_report_renders_phase4_ev_compare_only_summary() -> None:
     assert "phase4_ev_promotion_policy_changed=true" not in markdown.lower()
     assert "phase4_ev_live_execution_authorized=true" not in markdown.lower()
     assert "phase4_ev_clob_submission_authorized=true" not in markdown.lower()
+
+
+def test_monetization_report_phase4_summary_surfaces_reviewer_examples() -> None:
+    mismatch = _artifact(52, [_segment("alpha", "candidate_live_canary")])
+    mismatch.update(
+        {
+            "phase4_ev_status": "phase4_compare_only_policy_ev_mismatch_detected",
+            "phase4_ev_trusted_ev_row_count": 2,
+            "phase4_ev_untrusted_or_missing_row_count": 0,
+            "phase4_ev_current_promotes": 1,
+            "phase4_ev_positive_candidates": 1,
+            "phase4_ev_overlap_count": 0,
+            "phase4_ev_current_promoted_ev_negative_count": 1,
+            "phase4_ev_positive_not_promoted_count": 1,
+            "phase4_ev_mismatch_count": 2,
+            "phase4_ev_blocker_counts": {},
+            "phase4_ev_positive_family_counts": {"alpha": 1},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+        }
+    )
+    blocked = _artifact(53, [_segment("beta", "positive_watch")])
+    blocked.update(
+        {
+            "phase4_ev_status": "phase4_compare_only_evidence_blocked",
+            "phase4_ev_trusted_ev_row_count": 1,
+            "phase4_ev_untrusted_or_missing_row_count": 2,
+            "phase4_ev_current_promotes": 0,
+            "phase4_ev_positive_candidates": 1,
+            "phase4_ev_overlap_count": 0,
+            "phase4_ev_current_promoted_ev_negative_count": 0,
+            "phase4_ev_positive_not_promoted_count": 1,
+            "phase4_ev_mismatch_count": 1,
+            "phase4_ev_blocker_counts": {"missing_expected_value_diagnostics": 2},
+            "phase4_ev_positive_family_counts": {"beta": 1},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+        }
+    )
+
+    report = build_monetization_operator_report([mismatch, blocked])
+    summary = report.to_dict()["phase4_ev_promotion_summary"]
+
+    assert summary["reviewer_examples"] == [
+        {
+            "cycle_id": 52,
+            "status": "phase4_compare_only_policy_ev_mismatch_detected",
+            "review_focus": "policy_ev_mismatch",
+            "current_promoted_ev_negative_count": 1,
+            "positive_not_promoted_count": 1,
+            "untrusted_or_missing_row_count": 0,
+            "blockers": {},
+            "positive_families": {"alpha": 1},
+            "next_action": "review_ev_policy_alignment_without_changing_runtime_policy",
+        },
+        {
+            "cycle_id": 53,
+            "status": "phase4_compare_only_evidence_blocked",
+            "review_focus": "repair_ev_evidence",
+            "current_promoted_ev_negative_count": 0,
+            "positive_not_promoted_count": 1,
+            "untrusted_or_missing_row_count": 2,
+            "blockers": {"missing_expected_value_diagnostics": 2},
+            "positive_families": {"beta": 1},
+            "next_action": "repair_expected_value_evidence_before_alignment_review",
+        },
+    ]
+
+    markdown = render_monetization_operator_report_markdown(report)
+    assert "- reviewer_examples:" in markdown
+    assert (
+        "cycle=52 status=phase4_compare_only_policy_ev_mismatch_detected "
+        "focus=policy_ev_mismatch current_promoted_ev_negative=1 ev_positive_not_promoted=1 "
+        "untrusted_or_missing=0 blockers=none positive_families=alpha=1"
+    ) in markdown
+    assert (
+        "cycle=53 status=phase4_compare_only_evidence_blocked "
+        "focus=repair_ev_evidence current_promoted_ev_negative=0 ev_positive_not_promoted=1 "
+        "untrusted_or_missing=2 blockers=missing_expected_value_diagnostics=2 positive_families=beta=1"
+    ) in markdown
+    assert "change_runtime_policy" not in markdown.lower()
 
 
 def test_monetization_report_phase4_summary_handles_legacy_no_evidence_without_unsafe_auth_blocker() -> None:
@@ -1574,6 +1687,19 @@ def test_monetization_report_phase4_summary_blocks_untrusted_rows_without_blocke
 
     assert summary["status"] == "phase4_compare_only_evidence_blocked"
     assert summary["blocker_counts"] == {"untrusted_or_missing_ev_rows_present": 2}
+    assert summary["reviewer_examples"] == [
+        {
+            "cycle_id": 51,
+            "status": "phase4_compare_only_policy_ev_aligned_for_review",
+            "review_focus": "repair_ev_evidence",
+            "current_promoted_ev_negative_count": 0,
+            "positive_not_promoted_count": 0,
+            "untrusted_or_missing_row_count": 2,
+            "blockers": {"untrusted_or_missing_ev_rows_present": 2},
+            "positive_families": {"alpha": 1},
+            "next_action": "repair_expected_value_evidence_before_alignment_review",
+        }
+    ]
 
 
 def test_monetization_report_pre_phase4_audit_blocks_unsafe_phase3_scope() -> None:

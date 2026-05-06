@@ -71,6 +71,7 @@ Report-level summary fields:
 - `phase4_ev_promotion_summary`: operator-facing nested summary rendered by the monetization report.
 - `phase4_ev_promotion_summary_version`
 - `phase4_ev_source_status_counts`
+- `phase4_ev_reviewer_examples`: capped reviewer examples for the earliest cycles with evidence blockers or EV/policy mismatches.
 - `phase4_ev_roadmap_position=phase4_ev_compare_only_promotion_diagnostics`
 
 ## Monetization report section
@@ -81,6 +82,7 @@ Report-level summary fields:
 - trusted/untrusted EV counts;
 - current-promote versus EV-positive overlap and mismatch counts;
 - blocker counts and positive-family counts;
+- reviewer examples with cycle ID, review focus, mismatch counts, blockers, and positive families;
 - a scope line: `compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization`;
 - explicit false authorization flags for promotion, live execution, CLOB submit, and CLOB cancel.
 
@@ -104,4 +106,5 @@ If any of the above fails, the pre-Phase-4 readiness audit should remain blocked
 - Positive `phase4_ev_mismatch_count` means “review current policy versus EV evidence,” not “change policy automatically.”
 - Positive `phase4_ev_positive_candidates` means “candidate set for human review,” not “actionable alpha.”
 - Non-empty `phase4_ev_blocker_counts` means the EV proof chain is incomplete.
+- `phase4_ev_reviewer_examples` are capped debugging examples only: use them to select cycles/families for review, not to authorize promotion.
 - No `phase4_ev_*` field may be wired into runtime policy without a later explicit execution-readiness PR and risk review.
