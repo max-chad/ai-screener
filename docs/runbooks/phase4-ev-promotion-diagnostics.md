@@ -88,6 +88,7 @@ Report-level summary fields:
 - reviewer examples with cycle ID, review focus, mismatch counts, blockers, and positive families;
 - regression fixture coverage for aligned, evidence-blocked, mismatch, and no-trusted-EV cases, including `coverage_status`, `next_action`, and production-like Phase 4 cycle count;
 - operator-closeout consistency status for stale/mismatched generated closeout fields, including checked-cycle count, issue counts, and reviewer examples;
+- generated artifact snapshot status for real `run_cycle`-emitted artifacts rendered through CLI JSON/markdown snapshots;
 - a scope line: `compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization`;
 - explicit false authorization flags for promotion, live execution, CLOB submit, and CLOB cancel.
 
@@ -161,6 +162,20 @@ Fail-closed report-level issues include:
 If any issue is present, `phase4_ev_promotion_summary.status` becomes `phase4_compare_only_evidence_blocked`, `phase4_ev_blocker_counts.phase4_ev_operator_closeout_inconsistent` is incremented, and the report `next_action` becomes `repair_phase4_operator_closeout_emission_before_report_review`. This prevents a stale emitted closeout from making an aggregate report look aligned for review.
 
 A clean consistency summary has `status=phase4_ev_operator_closeout_consistent`. That still means only “the emitted closeout matches the compare-only diagnostic status”; it does not authorize promotion, live execution, runtime policy changes, CLOB submission, or CLOB cancellation.
+
+## Generated artifact snapshot regression
+
+The monetization report also nests `generated_artifact_snapshot_summary` under `phase4_ev_promotion_summary` and flattens it as `phase4_ev_generated_artifact_snapshot_summary` in JSON output. This summary is intentionally derived from actual `cycle-*.json` artifacts loaded by the CLI, not synthetic in-memory rows.
+
+Snapshot fields include:
+
+- `status`: `phase4_ev_generated_artifact_snapshot_consistent` or `phase4_ev_generated_artifact_snapshot_repair_required`;
+- `generated_cycle_count`, `consistent_generated_cycle_count`, and `inconsistent_generated_cycle_count`;
+- `latest_cycle_id`, `latest_phase4_ev_status`, and `latest_operator_closeout_status`;
+- `issue_counts` copied from the generated-artifact-only operator-closeout consistency checker, plus `phase4_ev_generated_artifact_phase4_payload_missing` when a real artifact lacks Phase 4 EV payload fields;
+- explicit false promotion/live/CLOB authorization flags.
+
+The markdown report renders the stable line `generated_artifact_snapshot`. A clean snapshot only confirms that freshly emitted artifacts survive CLI JSON/markdown rendering without losing Phase 4 closeout evidence. It is still compare-only/advisory-only and does not authorize runtime policy, promotion, live execution, CLOB submission, or CLOB cancellation.
 
 ## Phase 3 closeout checklist before interpreting Phase 4
 

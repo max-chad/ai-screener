@@ -25,6 +25,7 @@ from src.storage import DecisionJournalEntry, JsonlStorage
 from src.validation.shadow_pnl import ShadowTradeObservation
 from src.venues.models import NormalizedOrderBook, OutcomeContractKey
 from src.reporting.cycle_artifacts import rollup_cycle_artifacts
+from src.reporting.monetization_report import main as monetization_report_main
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
@@ -1588,6 +1589,75 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert phase4_rollup["production_like_cycle_count"] == 1
     assert phase4_rollup["status_counts"] == {"phase4_compare_only_no_trusted_ev_evidence": 1}
     assert phase4_rollup["status"] == "phase4_compare_only_no_trusted_ev_evidence"
+
+
+
+def test_run_cycle_generated_phase4_closeout_is_stable_in_report_cli_snapshots(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "spread-mr:m-report-snapshot",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-report-snapshot",
+                "rules_hash": "abc123",
+                "rules_snapshot_ts": "2026-04-22T08:11:00Z",
+                "source_type": "official",
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=86,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-report-snapshot",),
+    )
+
+    run_single_cycle(config)
+
+    assert monetization_report_main([str(config.artifacts_dir), "--latest-n", "1", "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    promotion = payload["phase4_ev_promotion_summary"]
+    consistency = promotion["operator_closeout_consistency_summary"]
+    generated_snapshot = promotion["generated_artifact_snapshot_summary"]
+
+    assert consistency["status"] == "phase4_ev_operator_closeout_consistent"
+    assert generated_snapshot == {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "status": "phase4_ev_generated_artifact_snapshot_consistent",
+        "next_action": "continue_phase4_generated_artifact_snapshot_regression",
+        "generated_cycle_count": 1,
+        "consistent_generated_cycle_count": 1,
+        "inconsistent_generated_cycle_count": 0,
+        "latest_cycle_id": 86,
+        "latest_phase4_ev_status": "phase4_compare_only_no_trusted_ev_evidence",
+        "latest_operator_closeout_status": "phase4_ev_operator_closeout_blocked",
+        "issue_counts": {},
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+    }
+    assert payload["phase4_ev_generated_artifact_snapshot_summary"] == generated_snapshot
+
+    assert monetization_report_main([str(config.artifacts_dir), "--latest-n", "1", "--format", "markdown"]) == 0
+    markdown = capsys.readouterr().out
+    assert "- generated_artifact_snapshot: status=phase4_ev_generated_artifact_snapshot_consistent" in markdown
+    assert "generated=1 consistent=1 inconsistent=0" in markdown
+    assert "latest=86 phase4=phase4_compare_only_no_trusted_ev_evidence" in markdown
+    assert "operator=phase4_ev_operator_closeout_blocked" in markdown
+    assert "promotion_authorized=true" not in markdown.lower()
+    assert "live_execution_authorized=true" not in markdown.lower()
 
 
 def test_phase4_ev_operator_closeout_summary_maps_statuses_without_authorization() -> None:

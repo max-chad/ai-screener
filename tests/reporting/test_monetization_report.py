@@ -1817,6 +1817,156 @@ def test_monetization_report_phase4_operator_closeout_consistency_fails_closed_o
     }
 
 
+
+
+def test_monetization_report_generated_snapshot_ignores_in_memory_closeout_issues() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    generated_payload = {
+        "cycle_id": 401,
+        "phase4_ev_status": "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_ev_next_action": "repair_expected_value_evidence_before_alignment_review",
+        "phase4_ev_trusted_ev_row_count": 0,
+        "phase4_ev_untrusted_or_missing_row_count": 0,
+        "phase4_ev_compare_only_advisory_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
+        **_phase4_operator_closeout_fields("phase4_compare_only_no_trusted_ev_evidence"),
+    }
+    stale_memory_payload = {
+        "cycle_id": 402,
+        "phase4_ev_status": "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_ev_next_action": "repair_expected_value_evidence_before_alignment_review",
+        "phase4_ev_trusted_ev_row_count": 0,
+        "phase4_ev_untrusted_or_missing_row_count": 0,
+        "phase4_ev_compare_only_advisory_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
+        "phase4_ev_operator_closeout_source_status": "phase4_compare_only_policy_ev_aligned_for_review",
+        "phase4_ev_operator_closeout_status": "phase4_ev_operator_closeout_human_review_only",
+        "phase4_ev_operator_closeout_next_action": "continue_phase4_compare_only_observation",
+        "phase4_ev_operator_closeout_advisory_only": True,
+        "phase4_ev_operator_closeout_not_for_runtime_policy": True,
+        "phase4_ev_operator_closeout_runtime_policy_changed": False,
+        "phase4_ev_operator_closeout_live_execution_authorized": False,
+        "phase4_ev_operator_closeout_clob_submission_authorized": False,
+        "phase4_ev_operator_closeout_clob_cancellation_authorized": False,
+    }
+
+    report = build_monetization_operator_report(
+        [CycleArtifact(cycle_id=401, path=Path("cycle-401.json"), payload=generated_payload), stale_memory_payload]
+    )
+    promotion = report.to_dict()["phase4_ev_promotion_summary"]
+    snapshot = promotion["generated_artifact_snapshot_summary"]
+
+    assert promotion["operator_closeout_consistency_summary"]["status"] == "phase4_ev_operator_closeout_repair_required"
+    assert snapshot["status"] == "phase4_ev_generated_artifact_snapshot_consistent"
+    assert snapshot["generated_cycle_count"] == 1
+    assert snapshot["consistent_generated_cycle_count"] == 1
+    assert snapshot["inconsistent_generated_cycle_count"] == 0
+    assert snapshot["issue_counts"] == {}
+
+
+
+
+def test_monetization_report_generated_snapshot_uses_artifact_cycle_id_and_sorted_latest() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    older = {
+        "phase4_ev_status": "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_ev_next_action": "repair_expected_value_evidence_before_alignment_review",
+        "phase4_ev_trusted_ev_row_count": 0,
+        "phase4_ev_untrusted_or_missing_row_count": 0,
+        "phase4_ev_compare_only_advisory_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
+        **_phase4_operator_closeout_fields("phase4_compare_only_no_trusted_ev_evidence"),
+    }
+    newer = {"cycle_id": None}
+
+    report = build_monetization_operator_report(
+        [
+            CycleArtifact(cycle_id=502, path=Path("cycle-502.json"), payload=newer),
+            CycleArtifact(cycle_id=501, path=Path("cycle-501.json"), payload=older),
+        ]
+    )
+
+    snapshot = report.to_dict()["phase4_ev_promotion_summary"]["generated_artifact_snapshot_summary"]
+
+    assert snapshot["status"] == "phase4_ev_generated_artifact_snapshot_repair_required"
+    assert snapshot["generated_cycle_count"] == 2
+    assert snapshot["consistent_generated_cycle_count"] == 1
+    assert snapshot["inconsistent_generated_cycle_count"] == 1
+    assert snapshot["latest_cycle_id"] == 502
+    assert snapshot["latest_phase4_ev_status"] == ""
+    assert snapshot["issue_counts"] == {"phase4_ev_generated_artifact_phase4_payload_missing": 1}
+
+
+def test_monetization_report_generated_snapshot_fails_closed_for_generated_artifact_without_phase4() -> None:
+    from pathlib import Path
+
+    from src.reporting.cycle_artifacts import CycleArtifact
+
+    report = build_monetization_operator_report(
+        [CycleArtifact(cycle_id=501, path=Path("cycle-501.json"), payload={"cycle_id": 501})]
+    )
+
+    snapshot = report.to_dict()["phase4_ev_promotion_summary"]["generated_artifact_snapshot_summary"]
+
+    assert snapshot["status"] == "phase4_ev_generated_artifact_snapshot_repair_required"
+    assert snapshot["generated_cycle_count"] == 1
+    assert snapshot["consistent_generated_cycle_count"] == 0
+    assert snapshot["inconsistent_generated_cycle_count"] == 1
+    assert snapshot["latest_cycle_id"] == 501
+    assert snapshot["latest_phase4_ev_status"] == ""
+    assert snapshot["issue_counts"] == {"phase4_ev_generated_artifact_phase4_payload_missing": 1}
+
+
+def test_monetization_report_generated_snapshot_ignores_in_memory_phase4_rows() -> None:
+    report = build_monetization_operator_report(
+        [
+            {
+                "cycle_id": 321,
+                "phase4_ev_status": "phase4_compare_only_no_trusted_ev_evidence",
+                "phase4_ev_next_action": "repair_expected_value_evidence_before_alignment_review",
+                "phase4_ev_trusted_ev_row_count": 0,
+                "phase4_ev_untrusted_or_missing_row_count": 0,
+                "phase4_ev_compare_only_advisory_only": True,
+                "phase4_ev_not_for_runtime_policy": True,
+                "phase4_ev_promotion_policy_changed": False,
+                "phase4_ev_live_execution_authorized": False,
+                "phase4_ev_clob_submission_authorized": False,
+                "phase4_ev_clob_cancellation_authorized": False,
+                **_phase4_operator_closeout_fields("phase4_compare_only_no_trusted_ev_evidence"),
+            }
+        ]
+    )
+
+    snapshot = report.to_dict()["phase4_ev_promotion_summary"]["generated_artifact_snapshot_summary"]
+
+    assert snapshot["status"] == "phase4_ev_generated_artifact_snapshot_consistent"
+    assert snapshot["generated_cycle_count"] == 0
+    assert snapshot["consistent_generated_cycle_count"] == 0
+    assert snapshot["inconsistent_generated_cycle_count"] == 0
+    assert snapshot["latest_cycle_id"] == 0
+    assert snapshot["latest_phase4_ev_status"] == "missing"
+    assert snapshot["promotion_authorized"] is False
+    assert snapshot["live_execution_authorized"] is False
+
+
 def test_monetization_report_phase4_operator_closeout_consistency_blocks_stale_next_action() -> None:
     cycle = _artifact(86, [_segment("alpha", "positive_watch")])
     cycle.update(

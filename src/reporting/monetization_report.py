@@ -347,7 +347,9 @@ class MonetizationOperatorReport:
 
 def _payload(cycle: CycleArtifact | Mapping[str, Any]) -> Mapping[str, Any]:
     if isinstance(cycle, CycleArtifact):
-        return cycle.payload
+        payload = dict(cycle.payload)
+        payload["cycle_id"] = cycle.cycle_id
+        return payload
     return cycle
 
 
@@ -2691,6 +2693,7 @@ def _build_phase4_ev_operator_closeout_consistency_summary(
     issue_counts = Counter[str]()
     reviewer_examples: list[dict[str, object]] = []
     checked_cycle_count = 0
+    inconsistent_cycle_count = 0
     for payload in cycles:
         if not _phase4_ev_report_diagnostics_present(payload):
             continue
@@ -2735,6 +2738,7 @@ def _build_phase4_ev_operator_closeout_consistency_summary(
         if not scope_safe:
             issues.append("phase4_ev_operator_closeout_authorization_flags_unsafe")
         if issues:
+            inconsistent_cycle_count += 1
             for issue in issues:
                 issue_counts[issue] += 1
             if len(reviewer_examples) < 5:
@@ -2767,6 +2771,8 @@ def _build_phase4_ev_operator_closeout_consistency_summary(
         "status": status,
         "next_action": next_action,
         "checked_cycle_count": checked_cycle_count,
+        "consistent_cycle_count": max(checked_cycle_count - inconsistent_cycle_count, 0),
+        "inconsistent_cycle_count": inconsistent_cycle_count,
         "issue_counts": _sorted_counter(issue_counts),
         "reviewer_examples": reviewer_examples,
         "advisory_only": True,
@@ -2780,7 +2786,71 @@ def _build_phase4_ev_operator_closeout_consistency_summary(
     }
 
 
-def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[str, Any]]) -> dict[str, object]:
+def _build_phase4_ev_generated_artifact_snapshot_summary(
+    generated_artifact_cycles: Sequence[Mapping[str, Any]],
+) -> dict[str, object]:
+    generated_cycles = tuple(
+        sorted(
+            generated_artifact_cycles,
+            key=lambda payload: _cycle_id(payload, 0),
+        )
+    )
+    phase4_generated_cycles = tuple(
+        payload for payload in generated_cycles if _phase4_ev_report_diagnostics_present(payload)
+    )
+    missing_phase4_count = max(len(generated_cycles) - len(phase4_generated_cycles), 0)
+    generated_consistency_summary = _build_phase4_ev_operator_closeout_consistency_summary(
+        phase4_generated_cycles
+    )
+    issue_counter = Counter(_mapping(generated_consistency_summary.get("issue_counts")))
+    if missing_phase4_count > 0:
+        issue_counter["phase4_ev_generated_artifact_phase4_payload_missing"] += missing_phase4_count
+    generated_count = len(generated_cycles)
+    inconsistent_count = min(
+        _safe_int(generated_consistency_summary.get("inconsistent_cycle_count")) + missing_phase4_count,
+        generated_count,
+    )
+    consistent_count = max(generated_count - inconsistent_count, 0)
+    latest = generated_cycles[-1] if generated_cycles else {}
+    status = (
+        "phase4_ev_generated_artifact_snapshot_repair_required"
+        if issue_counter or inconsistent_count > 0
+        else "phase4_ev_generated_artifact_snapshot_consistent"
+    )
+    next_action = (
+        "repair_phase4_generated_artifact_snapshot_before_report_review"
+        if issue_counter or inconsistent_count > 0
+        else "continue_phase4_generated_artifact_snapshot_regression"
+    )
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "status": status,
+        "next_action": next_action,
+        "generated_cycle_count": generated_count,
+        "consistent_generated_cycle_count": consistent_count,
+        "inconsistent_generated_cycle_count": inconsistent_count,
+        "latest_cycle_id": _safe_int(latest.get("cycle_id")) if latest else 0,
+        "latest_phase4_ev_status": str(latest.get("phase4_ev_status", "")) if latest else "missing",
+        "latest_operator_closeout_status": str(latest.get("phase4_ev_operator_closeout_status", ""))
+        if latest
+        else "missing",
+        "issue_counts": _sorted_counter(issue_counter),
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+    }
+
+
+def _build_phase4_ev_promotion_summary(
+    cycles: Iterable[CycleArtifact | Mapping[str, Any]],
+    *,
+    generated_artifact_cycles: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, object]:
+    normalized_cycles = _normalize_cycles(cycles, latest_n=None)
     totals = Counter[str]()
     blocker_counts = Counter[str]()
     positive_family_counts = Counter[str]()
@@ -2789,7 +2859,7 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
     regression_status_values: list[str] = []
     production_like_cycle_count = 0
     reviewer_examples: list[dict[str, object]] = []
-    for payload in _normalize_cycles(cycles, latest_n=None):
+    for payload in normalized_cycles:
         totals["trusted_ev_row_count"] += _safe_int(payload.get("phase4_ev_trusted_ev_row_count"))
         totals["untrusted_or_missing_row_count"] += _safe_int(
             payload.get("phase4_ev_untrusted_or_missing_row_count")
@@ -2928,7 +2998,10 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
         else "add_missing_phase4_regression_fixture_cases"
     )
     operator_closeout_consistency_summary = _build_phase4_ev_operator_closeout_consistency_summary(
-        _normalize_cycles(cycles, latest_n=None)
+        normalized_cycles
+    )
+    generated_artifact_snapshot_summary = _build_phase4_ev_generated_artifact_snapshot_summary(
+        generated_artifact_cycles
     )
     operator_closeout_inconsistent = bool(
         operator_closeout_consistency_summary.get("issue_counts")
@@ -2979,6 +3052,7 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
         "phase4_ev_positive_family_counts": _sorted_counter(positive_family_counts),
         "phase4_ev_source_status_counts": _sorted_counter(Counter(status_values)),
         "phase4_ev_reviewer_examples": reviewer_examples,
+        "phase4_ev_generated_artifact_snapshot_summary": generated_artifact_snapshot_summary,
         "phase4_ev_regression_fixture_summary": {
             "version": 1,
             "advisory_only": True,
@@ -3022,6 +3096,7 @@ def _build_phase4_ev_promotion_summary(cycles: Iterable[CycleArtifact | Mapping[
             "positive_family_counts": _sorted_counter(positive_family_counts),
             "reviewer_examples": reviewer_examples,
             "operator_closeout_consistency_summary": operator_closeout_consistency_summary,
+            "generated_artifact_snapshot_summary": generated_artifact_snapshot_summary,
             "regression_fixture_summary": {
                 "version": 1,
                 "advisory_only": True,
@@ -3136,7 +3211,8 @@ def build_monetization_operator_report(
     phase3_governance_summary: Mapping[str, object] | None = None,
     phase3_ev_governance_summary: Mapping[str, object] | None = None,
 ) -> MonetizationOperatorReport:
-    normalized_cycles = _normalize_cycles(cycles, latest_n=latest_n)
+    source_cycles = tuple(cycles)
+    normalized_cycles = _normalize_cycles(source_cycles, latest_n=latest_n)
     cycle_ids = tuple(_cycle_id(payload, index) for index, payload in enumerate(normalized_cycles))
     safety = _build_safety(normalized_cycles)
     segments = _build_segment_rollups(normalized_cycles)
@@ -3198,7 +3274,16 @@ def build_monetization_operator_report(
     )
     out_of_sample_stability = _build_out_of_sample_stability(normalized_cycles, horizon_drilldowns)
     fill_capacity_diagnostics = _build_fill_capacity_diagnostics(focused_subsegment_rankings)
-    phase4_ev_promotion_summary = _build_phase4_ev_promotion_summary(normalized_cycles)
+    selected_cycle_ids = set(cycle_ids)
+    generated_artifact_cycles = tuple(
+        _payload(cycle)
+        for cycle in source_cycles
+        if isinstance(cycle, CycleArtifact) and cycle.cycle_id in selected_cycle_ids
+    )
+    phase4_ev_promotion_summary = _build_phase4_ev_promotion_summary(
+        normalized_cycles,
+        generated_artifact_cycles=generated_artifact_cycles,
+    )
     development_status = _build_development_status(
         action_plan=action_plan,
         monetization_priority_matrix=monetization_priority_matrix,
@@ -3569,6 +3654,15 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
                 )
                 or "none"
             ),
+            "- generated_artifact_snapshot: "
+            f"status={_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('status', 'phase4_ev_generated_artifact_snapshot_consistent')} "
+            f"generated={_safe_int(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('generated_cycle_count'))} "
+            f"consistent={_safe_int(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('consistent_generated_cycle_count'))} "
+            f"inconsistent={_safe_int(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('inconsistent_generated_cycle_count'))} "
+            f"latest={_safe_int(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('latest_cycle_id'))} "
+            f"phase4={_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('latest_phase4_ev_status', 'missing')} "
+            f"operator={_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('latest_operator_closeout_status', 'missing')} "
+            f"issues={_positive_count_tokens(_mapping(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('issue_counts')))}",
             "- scope: compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization",
             "- authorizations: "
             f"phase4_ev_promotion_policy_changed={str(phase4_ev.get('promotion_policy_changed', False)).lower()}; "
