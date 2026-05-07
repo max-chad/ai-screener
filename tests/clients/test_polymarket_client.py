@@ -1,3 +1,5 @@
+from urllib.parse import parse_qs, urlparse
+
 import pytest
 
 from src.clients.polymarket_client import PolymarketClient
@@ -354,14 +356,22 @@ def test_get_markets_and_events_keyset_use_cursor_endpoints() -> None:
     assert market_cursor == "next-m"
     assert [event["id"] for event in events] == ["e-keyset"]
     assert event_cursor == "next-e"
+    market_params = parse_qs(urlparse(requested_urls[0]).query)
+    event_params = parse_qs(urlparse(requested_urls[1]).query)
     assert "/markets/keyset" in requested_urls[0]
-    assert "limit=25" in requested_urls[0]
-    assert "cursor=cursor-m" in requested_urls[0]
-    assert "offset=" not in requested_urls[0]
+    assert market_params["limit"] == ["25"]
+    assert market_params["after_cursor"] == ["cursor-m"]
+    assert market_params["order"] == ["updatedAt"]
+    assert market_params["ascending"] == ["false"]
+    assert "cursor" not in market_params
+    assert "offset" not in market_params
     assert "/events/keyset" in requested_urls[1]
-    assert "limit=30" in requested_urls[1]
-    assert "cursor=cursor-e" in requested_urls[1]
-    assert "offset=" not in requested_urls[1]
+    assert event_params["limit"] == ["30"]
+    assert event_params["after_cursor"] == ["cursor-e"]
+    assert event_params["order"] == ["updatedAt"]
+    assert event_params["ascending"] == ["false"]
+    assert "cursor" not in event_params
+    assert "offset" not in event_params
 
 
 def test_gamma_pagination_fetches_bounded_offsets_and_stops_on_short_page() -> None:

@@ -392,10 +392,16 @@ class PolymarketClient:
         return self._extract_items(raw, ("events", "data", "items"))
 
     def get_markets_keyset(self, limit: int = 50, cursor: str | None = None) -> tuple[list[dict[str, Any]], str]:
-        params: dict[str, Any] = {"limit": limit, "active": "true", "closed": "false"}
+        params: dict[str, Any] = {
+            "limit": limit,
+            "active": "true",
+            "closed": "false",
+            "order": "updatedAt",
+            "ascending": "false",
+        }
         normalized_cursor = _clean_cursor(cursor)
         if normalized_cursor:
-            params["cursor"] = normalized_cursor
+            params["after_cursor"] = normalized_cursor
         payload = self._request_json(f"{self.gamma_base}/markets/keyset?{urlencode(params)}")
         return (
             [self.parse_market(m) for m in self._extract_items(payload, ("markets", "data", "items"))],
@@ -403,10 +409,16 @@ class PolymarketClient:
         )
 
     def get_events_keyset(self, limit: int = 50, cursor: str | None = None) -> tuple[list[dict[str, Any]], str]:
-        params: dict[str, Any] = {"limit": limit, "active": "true", "closed": "false"}
+        params: dict[str, Any] = {
+            "limit": limit,
+            "active": "true",
+            "closed": "false",
+            "order": "updatedAt",
+            "ascending": "false",
+        }
         normalized_cursor = _clean_cursor(cursor)
         if normalized_cursor:
-            params["cursor"] = normalized_cursor
+            params["after_cursor"] = normalized_cursor
         payload = self._request_json(f"{self.gamma_base}/events/keyset?{urlencode(params)}")
         return self._extract_items(payload, ("events", "data", "items")), _extract_next_cursor(payload)
 
