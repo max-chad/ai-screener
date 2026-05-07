@@ -1392,7 +1392,19 @@ def _unit_probability_present(raw: Any) -> bool:
     if raw is None or str(raw).strip() == "":
         return False
     value = _safe_float(raw, math.nan)
-    return math.isfinite(value) and 0.0 <= value <= 1.0
+    return math.isfinite(value) and 0.0 < value < 1.0
+
+
+def _drop_zero_probability_placeholders(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    cleaned = dict(metadata)
+    for field in _PROBABILITY_METADATA_FIELDS:
+        raw = cleaned.get(field)
+        if raw is None or str(raw).strip() == "":
+            continue
+        value = _safe_float(raw, math.nan)
+        if math.isfinite(value) and value == 0.0:
+            cleaned.pop(field, None)
+    return cleaned
 
 
 def _has_explicit_probability_metadata(metadata: Mapping[str, Any]) -> bool:
@@ -2220,7 +2232,8 @@ def _build_candidate_evidence(
         if not isinstance(metadata, Mapping):
             metadata = {}
         advisory_metadata = dict((advisory_forecast_probability_by_id or {}).get(hypothesis_id, {}))
-        diagnostic_metadata = {**metadata, **advisory_metadata}
+        diagnostic_metadata_source = _drop_zero_probability_placeholders(metadata) if advisory_metadata else metadata
+        diagnostic_metadata = {**diagnostic_metadata_source, **advisory_metadata}
 
         market_id = _candidate_evidence_text(getattr(trace, "market_id", "")) or _candidate_evidence_text(
             metadata.get("market_id", "")

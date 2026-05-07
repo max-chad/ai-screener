@@ -1328,6 +1328,46 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
         == {}
     )
 
+    placeholder_zero_probability_hypothesis = Hypothesis(
+        hypothesis_id="h-placeholder-zero",
+        title="Placeholder zero probability",
+        rationale="zero-valued scanner defaults must not block trusted advisory forecast probability evidence",
+        confidence=0.82,
+        metadata={
+            **hypothesis.metadata,
+            "model_probability": "0.0",
+            "predicted_probability": "0.0",
+            "forecast_probability": "0.0",
+            "hybrid_probability": "0.0",
+        },
+    )
+    zero_placeholder_map = _build_advisory_forecast_probability_map(
+        (placeholder_zero_probability_hypothesis,),
+        historical_forecast_samples=samples,
+        forecast_scorecard_summary=accepted_summary,
+    )
+    assert set(zero_placeholder_map) == {"h-placeholder-zero"}
+    zero_placeholder_evidence = _build_candidate_evidence(
+        SimpleNamespace(
+            proposed=[placeholder_zero_probability_hypothesis],
+            decision_traces=[
+                SimpleNamespace(
+                    hypothesis_id="h-placeholder-zero",
+                    market_id="m-forecast",
+                    governance_decision="monitor",
+                    validation_decision="monitor",
+                )
+            ],
+        ),
+        advisory_forecast_probability_by_id=zero_placeholder_map,
+    )[0]
+    assert zero_placeholder_evidence["expected_value_diagnostics"]["probability_ev_available"] is True
+    assert zero_placeholder_evidence["expected_value_diagnostics"]["probability_source"] == "forecast_probability"
+    assert zero_placeholder_evidence["forecast_probability_advisory"]["source"] == "accepted_forecast_scorecard_hybrid_model"
+    assert zero_placeholder_evidence["forecast_probability_advisory"]["advisory_only"] is True
+    assert zero_placeholder_evidence["forecast_probability_advisory"]["compare_only"] is True
+    assert zero_placeholder_evidence["forecast_probability_advisory"]["not_for_runtime_policy"] is True
+
 
 def test_build_hypotheses_propagates_claim_graph_metadata_from_scan_rows() -> None:
     rows = [
