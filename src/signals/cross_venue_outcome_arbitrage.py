@@ -37,18 +37,21 @@ def build_cross_venue_outcome_arbitrage_artifact(
 
     for left, right in cross_venue_pairs:
         equivalence = classify_venue_equivalence(left, right)
-        blocked_reason = _pair_block_reason(
-            left,
-            right,
-            min_notional=min_notional,
-            max_spread_bps=max_spread_bps,
-            max_quote_age_ms=max_quote_age_ms,
-            as_of_ts_ms=as_of_ts_ms,
-        )
-        if blocked_reason is None and equivalence.match_class is not EquivalenceClass.EXACT:
+        missing_book_reason = _missing_book_block_reason(left, right)
+        if missing_book_reason is not None:
+            blocked_reason = missing_book_reason
+        elif equivalence.match_class is not EquivalenceClass.EXACT:
             blocked_reason = "non_exact_equivalence"
-        if equivalence.match_class is EquivalenceClass.EXACT:
+        else:
             exact_pair_count += 1
+            blocked_reason = _pair_block_reason(
+                left,
+                right,
+                min_notional=min_notional,
+                max_spread_bps=max_spread_bps,
+                max_quote_age_ms=max_quote_age_ms,
+                as_of_ts_ms=as_of_ts_ms,
+            )
 
         if blocked_reason is not None:
             blocked_reasons[blocked_reason] += 1
@@ -101,6 +104,13 @@ def build_cross_venue_outcome_arbitrage_artifact(
     }
 
 
+def _missing_book_block_reason(left: NormalizedOutcomeMarket, right: NormalizedOutcomeMarket) -> str | None:
+    books = [left.book, right.book]
+    if any(book is None or not book.is_two_sided for book in books):
+        return "missing_two_sided_book"
+    return None
+
+
 def _pair_block_reason(
     left: NormalizedOutcomeMarket,
     right: NormalizedOutcomeMarket,
@@ -110,9 +120,10 @@ def _pair_block_reason(
     max_quote_age_ms: int,
     as_of_ts_ms: int,
 ) -> str | None:
+    missing_book_reason = _missing_book_block_reason(left, right)
+    if missing_book_reason is not None:
+        return missing_book_reason
     books = [left.book, right.book]
-    if any(book is None or not book.is_two_sided for book in books):
-        return "missing_two_sided_book"
     if any(book.snapshot_ts_ms <= 0 or as_of_ts_ms - book.snapshot_ts_ms > max_quote_age_ms for book in books):
         return "stale_quote"
     if any(book.spread_bps is None or book.spread_bps > max_spread_bps for book in books):
