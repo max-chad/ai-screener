@@ -57,6 +57,9 @@ _FORECAST_POLICY_ALIASES = {
 class ProfitabilityScorecardConfig:
     min_shadow_trade_candidates: int = 100
     min_resolved_or_markout_samples: int = 50
+    min_independent_cycle_count: int = 3
+    min_independent_day_count: int = 1
+    min_market_family_count: int = 1
     intended_live_order_size: float = 1.0
     max_drawdown_risk_cap: float = 0.0
     confidence_level: float = DEFAULT_CONFIDENCE_LEVEL
@@ -93,6 +96,13 @@ class FamilyProfitabilityScorecard:
     executable_notional_share: float
     live_readiness_blockers: tuple[str, ...]
     live_readiness_blocker_counts: dict[str, int]
+    independent_cycle_count: int
+    independent_day_count: int
+    market_family_count: int
+    category_repeatability_met: bool
+    repeatability_blockers: tuple[str, ...]
+    repeatability_advisory_only: bool = True
+    repeatability_not_for_runtime_policy: bool = True
     execution_quality_advisory_only: bool = True
     execution_quality_not_for_runtime_policy: bool = True
     advisory_only: bool = True
@@ -128,6 +138,13 @@ class FamilyProfitabilityScorecard:
             "executable_notional_share": self.executable_notional_share,
             "live_readiness_blockers": list(self.live_readiness_blockers),
             "live_readiness_blocker_counts": dict(self.live_readiness_blocker_counts),
+            "independent_cycle_count": self.independent_cycle_count,
+            "independent_day_count": self.independent_day_count,
+            "market_family_count": self.market_family_count,
+            "category_repeatability_met": self.category_repeatability_met,
+            "repeatability_blockers": list(self.repeatability_blockers),
+            "repeatability_advisory_only": self.repeatability_advisory_only,
+            "repeatability_not_for_runtime_policy": self.repeatability_not_for_runtime_policy,
             "execution_quality_advisory_only": self.execution_quality_advisory_only,
             "execution_quality_not_for_runtime_policy": self.execution_quality_not_for_runtime_policy,
             "advisory_only": self.advisory_only,
@@ -467,6 +484,33 @@ def _live_readiness_blocker_counts(blockers: Iterable[object]) -> dict[str, int]
     return {blocker: 1 for blocker in _normalized_live_readiness_blockers(blockers)}
 
 
+def _independent_cycle_count(rows: Sequence[ShadowTradeObservation]) -> int:
+    return len({row.cycle_id for row in rows})
+
+
+def _independent_day_count(rows: Sequence[ShadowTradeObservation]) -> int:
+    days: set[int] = set()
+    for row in rows:
+        ts = _finite_optional(row.entry_ts)
+        if ts is None or ts <= 0.0:
+            continue
+        days.add(int(ts // 86_400.0))
+    return len(days)
+
+
+def _market_family_count(rows: Sequence[ShadowTradeObservation]) -> int:
+    markets = {str(row.market_id).strip() for row in rows if str(row.market_id).strip()}
+    return len(markets)
+
+
+def _repeatability_blockers(gate_results: Mapping[str, bool]) -> tuple[str, ...]:
+    return tuple(
+        name
+        for name in ("min_independent_cycle_count", "min_independent_day_count", "min_market_family_count")
+        if not gate_results.get(name, False)
+    )
+
+
 def _reason_rate(reason_counts: Mapping[str, int], reason: str, *, denominator: int) -> float:
     if denominator <= 0:
         return 0.0
@@ -505,6 +549,9 @@ def _window_stability_config_dict(
         "min_resolved_pnl_samples_per_window": _normalized_min_samples(min_resolved_pnl_samples_per_window),
         "min_shadow_trade_candidates": max(1, int(config.min_shadow_trade_candidates)),
         "min_resolved_or_markout_samples": max(1, int(config.min_resolved_or_markout_samples)),
+        "min_independent_cycle_count": max(1, int(config.min_independent_cycle_count)),
+        "min_independent_day_count": max(1, int(config.min_independent_day_count)),
+        "min_market_family_count": max(1, int(config.min_market_family_count)),
         "intended_live_order_size": _non_negative(config.intended_live_order_size),
         "max_drawdown_risk_cap": _non_negative(config.max_drawdown_risk_cap),
         "confidence_level": confidence_level if confidence_level is not None else DEFAULT_CONFIDENCE_LEVEL,
@@ -868,9 +915,15 @@ def _build_scorecard(
     intended_live_order_size = _non_negative(config.intended_live_order_size)
     max_drawdown_risk_cap = _non_negative(config.max_drawdown_risk_cap)
     live_readiness_clear = len(live_readiness_blockers) == 0
+    independent_cycle_count = _independent_cycle_count(observed)
+    independent_day_count = _independent_day_count(observed)
+    market_family_count = _market_family_count(observed)
     gate_results = {
         "min_shadow_trade_candidates": sample_count >= max(1, int(config.min_shadow_trade_candidates)),
         "min_resolved_or_markout_samples": resolved_or_markout_sample_count >= max(1, int(config.min_resolved_or_markout_samples)),
+        "min_independent_cycle_count": independent_cycle_count >= max(1, int(config.min_independent_cycle_count)),
+        "min_independent_day_count": independent_day_count >= max(1, int(config.min_independent_day_count)),
+        "min_market_family_count": market_family_count >= max(1, int(config.min_market_family_count)),
         "mean_net_shadow_pnl_positive": resolved_count > 0 and net_pnl_mean > 0.0,
         "median_net_shadow_pnl_nonnegative": resolved_count > 0 and net_pnl_median >= 0.0,
         "lower_confidence_bound_net_pnl": lower_bound is not None and lower_bound >= 0.0,
@@ -879,6 +932,8 @@ def _build_scorecard(
         "live_readiness_clear": live_readiness_clear,
     }
     evidence_ok = gate_results["min_shadow_trade_candidates"] and gate_results["min_resolved_or_markout_samples"]
+    repeatability_blockers = _repeatability_blockers(gate_results)
+    category_repeatability_met = not repeatability_blockers
     label = _label_for(evidence_ok=evidence_ok, mean_pnl=net_pnl_mean, median_pnl=net_pnl_median, gate_results=gate_results)
     return FamilyProfitabilityScorecard(
         family=family,
@@ -909,6 +964,11 @@ def _build_scorecard(
         executable_notional_share=_executable_notional_share(observed),
         live_readiness_blockers=live_readiness_blockers,
         live_readiness_blocker_counts=_live_readiness_blocker_counts(config.live_readiness_blockers),
+        independent_cycle_count=independent_cycle_count,
+        independent_day_count=independent_day_count,
+        market_family_count=market_family_count,
+        category_repeatability_met=category_repeatability_met,
+        repeatability_blockers=repeatability_blockers,
     )
 
 

@@ -47,16 +47,44 @@ Especially for politics whales, a large PnL can be one election/event call rathe
 
 ## Proposed Implementation Tasks
 
-### Task 1: Add category segmentation to scorecard outputs
+### Task 1: Add repeatability gates to profitability scorecards
+
+**Objective:** Prevent one-off wins or sparse categories from being promoted as reproducible edge before adding softer taxonomy labels.
+
+**Actual repo anchor:** Current monetization/canary advisory promotion is built in `src/validation/profitability_scorecards.py` and surfaced through `src/reporting/shadow_pnl_artifacts.py`, `src/reporting/monetization_report.py`, and `src/run_cycle.py`. There is no first-class category field on `ShadowTradeObservation` yet; the first safe slice therefore gates repeatability at the existing family/market/cycle/day level, then later adds category segmentation once category source/provenance is explicit.
+
+**Files:**
+- Modify: `src/validation/profitability_scorecards.py`
+- Test: `tests/validation/test_profitability_scorecards.py`
+
+**Steps:**
+1. Add conservative config thresholds for independent cycles, independent days, and distinct market IDs per family.
+2. Emit advisory/non-runtime repeatability fields on every family profitability scorecard:
+   - `independent_cycle_count`;
+   - `independent_day_count`;
+   - `market_family_count` (current implementation: distinct `market_id` count within the family segment);
+   - `category_repeatability_met`;
+   - `repeatability_blockers`.
+3. Make missing/under-threshold repeatability evidence fail canary gates while keeping all fields advisory-only / not-for-runtime-policy.
+4. Add RED tests where a single large positive market is blocked despite high PnL.
+5. Add tests where repeated small positive fill-qualified observations can pass the repeatability gate only after thresholds are met.
+
+**Acceptance criteria:** A Theo4-style single/rare politics outcome cannot make the advisory family scorecard a `candidate_live_canary` by itself.
+
+**Implementation checkpoint (2026-05-07):** Implemented in PR #22. `ProfitabilityScorecardConfig` now exposes `min_independent_cycle_count`, `min_independent_day_count`, and `min_market_family_count`; every family scorecard emits repeatability counts/blockers with advisory-only/non-runtime flags. Regression tests cover sparse one-off positive PnL being downgraded and repeated positive evidence clearing the thresholds.
+
+---
+
+### Task 2: Add category segmentation to scorecard outputs
 
 **Objective:** Make every profitability/replay summary report metrics by Polymarket category as well as globally.
 
 **Files:**
-- Inspect/modify: `src/reporting/`, `src/signals/`, `src/run_cycle.py`
+- Inspect/modify: `src/reporting/`, `src/signals/`, `src/run_cycle.py`, and the observation ingestion path that can supply trusted Polymarket category metadata.
 - Test: relevant scorecard/reporting tests under `tests/`
 
 **Steps:**
-1. Find the current scorecard artifact builders and replay summary serializers.
+1. Identify the canonical category source/provenance and add it to the observe/replay artifact schema without guessing from titles.
 2. Add per-category buckets for at least: `politics`, `sports`, `crypto`, `other`, and `unknown`.
 3. For each bucket, report:
    - observations/rows;
@@ -72,32 +100,30 @@ Especially for politics whales, a large PnL can be one election/event call rathe
 
 ---
 
-### Task 2: Add repeatability gates for MVP/canary readiness
+### Task 3: Wire category repeatability into MVP/canary readiness artifacts
 
-**Objective:** Prevent one-off wins or sparse categories from being promoted as reproducible edge.
+**Objective:** Extend the Task 1 family-level repeatability gate to category-aware readiness once Task 2 has trusted category metadata.
 
 **Files:**
-- Inspect/modify: readiness/governance code under `src/`
-- Test: readiness/governance tests under `tests/`
+- Inspect/modify: readiness/governance/reporting code under `src/`
+- Test: readiness/governance/reporting tests under `tests/`
 
 **Steps:**
-1. Add readiness fields for repeatability evidence:
-   - `independent_cycle_count`;
-   - `independent_day_count`;
-   - `market_family_count`;
+1. Consume the per-category scorecard buckets from Task 2.
+2. Add category-level readiness fields:
    - `min_replay_qualified_rows_met`;
    - `category_repeatability_met`;
-   - `repeatability_blockers`.
-2. Set conservative defaults: missing field means false/blocker.
-3. Require per-category evidence before a category can contribute to canary readiness.
-4. Add tests where a single large positive market is blocked despite high PnL.
-5. Add tests where repeated small positive fill-qualified observations can pass the repeatability gate only after thresholds are met.
+   - `category_repeatability_blockers`;
+   - category-level independent cycle/day/market counts.
+3. Set conservative defaults: missing category/repeatability field means false/blocker.
+4. Require per-category evidence before a category can contribute to canary readiness.
+5. Add tests where a single large positive category is blocked despite high PnL.
 
-**Acceptance criteria:** A Theo4-style single/rare politics outcome cannot make the system “ready” by itself.
+**Acceptance criteria:** Category-aware readiness cannot be satisfied by a sparse politics/event segment even if global/family PnL is positive.
 
 ---
 
-### Task 3: Add strategy taxonomy labels to telemetry
+### Task 4: Add strategy taxonomy labels to telemetry
 
 **Objective:** Classify observed candidate clusters into high-conviction, high-volume/systematic, or cross-category/broad patterns for diagnostics only.
 
@@ -124,7 +150,7 @@ Especially for politics whales, a large PnL can be one election/event call rathe
 
 ---
 
-### Task 4: Add leaderboard-derived caution notes to reports/runbooks
+### Task 5: Add leaderboard-derived caution notes to reports/runbooks
 
 **Objective:** Encode the analysis lesson in operator-facing docs and generated summaries.
 
@@ -146,7 +172,7 @@ Especially for politics whales, a large PnL can be one election/event call rathe
 
 ---
 
-### Task 5: Add anti-middle diagnostics
+### Task 6: Add anti-middle diagnostics
 
 **Objective:** Detect “a little bit of everything” behavior that produces noisy, non-actionable experiments.
 
