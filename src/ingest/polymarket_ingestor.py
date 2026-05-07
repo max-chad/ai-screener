@@ -315,6 +315,24 @@ def _quote_probability_float_with_block_reason(raw: Any) -> tuple[float | None, 
     return value, ""
 
 
+def _valid_batch_probability(raw: Any) -> float | None:
+    value, _reason = _quote_probability_float_with_block_reason(raw)
+    return value
+
+
+def _batch_quote_rank_key(market: dict[str, Any], quotes_by_token: dict[str, dict[str, float]]) -> tuple[int, float, float, float, str]:
+    tokens = _usable_token_ids(market)
+    market_quotes = [quotes_by_token[token_id] for token_id in tokens if token_id in quotes_by_token]
+    if not market_quotes:
+        return (1, 1.0, 1.0, -_safe_float(market.get("volume"), 0.0), _market_key(market))
+    midpoint_balance = min(
+        (abs((quote.get("midpoint", 0.0) or quote.get("price", 0.0)) - 0.5) for quote in market_quotes),
+        default=1.0,
+    )
+    best_spread = min((quote.get("spread", 1.0) for quote in market_quotes if quote.get("spread", 0.0) > 0.0), default=1.0)
+    return (0, best_spread, midpoint_balance, -_safe_float(market.get("volume"), 0.0), _market_key(market))
+
+
 @dataclass(slots=True)
 class PolymarketIngestor:
     client: PolymarketClient
@@ -514,6 +532,73 @@ class PolymarketIngestor:
     def _record_schema_miss(self, schema_miss_counts: Counter[str] | None, endpoint: str) -> None:
         if schema_miss_counts is not None:
             schema_miss_counts[endpoint] += 1
+
+    def _batch_quote_screen(
+        self,
+        markets: list[dict[str, Any]],
+        *,
+        endpoint_call_counts: Counter[str],
+        endpoint_error_counts: Counter[str],
+        schema_miss_counts: Counter[str],
+    ) -> tuple[list[dict[str, Any]], Counter[str]]:
+        if not markets:
+            return [], Counter()
+        if not all(hasattr(self.client, endpoint) for endpoint in ("get_midpoints", "get_prices", "get_spreads")):
+            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+        if isinstance(self.client, PolymarketClient) and self.client.requester is not None:
+            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+
+        token_ids: list[str] = []
+        for market in markets:
+            for token_id in _usable_token_ids(market):
+                if token_id not in token_ids:
+                    token_ids.append(token_id)
+        if not token_ids:
+            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+
+        def _call_batch(endpoint: str, fn) -> dict[str, Any]:
+            merged: dict[str, Any] = {}
+            chunk_size = 200
+            for start in range(0, len(token_ids), chunk_size):
+                chunk = token_ids[start : start + chunk_size]
+                self._record_endpoint_call(endpoint_call_counts, endpoint)
+                payload = self._safe_call(lambda chunk=chunk: fn(chunk), {}, endpoint=endpoint, endpoint_error_counts=endpoint_error_counts)
+                if not isinstance(payload, dict):
+                    self._record_schema_miss(schema_miss_counts, endpoint)
+                    continue
+                merged.update(payload)
+            return merged
+
+        midpoint_payload = _call_batch("get_midpoints", lambda chunk: self.client.get_midpoints(chunk))
+        price_payload = _call_batch("get_prices", lambda chunk: self.client.get_prices(chunk, side="BUY"))
+        spread_payload = _call_batch("get_spreads", lambda chunk: self.client.get_spreads(chunk))
+        if not (midpoint_payload or price_payload or spread_payload):
+            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+
+        quotes_by_token: dict[str, dict[str, float]] = {}
+        for token_id in token_ids:
+            midpoint = _valid_batch_probability(midpoint_payload.get(token_id))
+            price = _valid_batch_probability(price_payload.get(token_id))
+            spread = _positive_float(spread_payload.get(token_id))
+            if midpoint is None and price is None and spread is None:
+                continue
+            quotes_by_token[token_id] = {
+                "midpoint": midpoint or 0.0,
+                "price": price or 0.0,
+                "spread": spread or 0.0,
+            }
+
+        if not quotes_by_token:
+            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+
+        drop_reason_counts: Counter[str] = Counter()
+        quote_screened: list[dict[str, Any]] = []
+        for market in markets:
+            if any(token_id in quotes_by_token for token_id in _usable_token_ids(market)):
+                quote_screened.append(market)
+            else:
+                drop_reason_counts["no_batch_quote"] += 1
+        return sorted(quote_screened, key=lambda market: _batch_quote_rank_key(market, quotes_by_token)), drop_reason_counts
 
     def _market_bundle_from_token_data(
         self,
@@ -1037,6 +1122,13 @@ class PolymarketIngestor:
             prefiltered.append(market)
 
         bundles: list[dict[str, Any]] = []
+        prefiltered, batch_quote_drop_reason_counts = self._batch_quote_screen(
+            prefiltered,
+            endpoint_call_counts=endpoint_call_counts,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
+        )
+        drop_reason_counts.update(batch_quote_drop_reason_counts)
         book_probe_attempts = 0
         for market in prefiltered:
             if len(bundles) >= target or book_probe_attempts >= book_probe_budget:

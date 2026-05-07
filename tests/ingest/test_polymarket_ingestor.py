@@ -1274,3 +1274,71 @@ def test_wide_discovery_prefilters_and_caps_expensive_book_probes(monkeypatch) -
     assert report.discovery_gamma_pagination_enabled is True
     assert report.discovery_gamma_market_offsets == (0, 2, 4)
     assert report.discovery_gamma_event_offsets == ()
+
+
+class _QuoteScreeningClient(_DiscoveryClient):
+    def __init__(self, markets: list[dict], *, quotes: dict[str, dict[str, float]], books: dict[str, dict]) -> None:
+        super().__init__(markets=markets)
+        self.quotes = quotes
+        self.books = books
+        self.book_calls: list[str] = []
+
+    def get_midpoints(self, token_ids: list[str]) -> dict[str, float]:
+        self.calls.append(("midpoints", tuple(token_ids)))
+        return {token_id: self.quotes[token_id]["midpoint"] for token_id in token_ids if token_id in self.quotes}
+
+    def get_prices(self, token_ids: list[str], side: str = "BUY") -> dict[str, float]:
+        self.calls.append(("prices", side, tuple(token_ids)))
+        return {token_id: self.quotes[token_id]["price"] for token_id in token_ids if token_id in self.quotes}
+
+    def get_spreads(self, token_ids: list[str]) -> dict[str, float]:
+        self.calls.append(("spreads", tuple(token_ids)))
+        return {token_id: self.quotes[token_id]["spread"] for token_id in token_ids if token_id in self.quotes}
+
+    def get_book(self, token_id: str) -> dict:
+        self.book_calls.append(token_id)
+        return self.books.get(token_id, {})
+
+
+class _NativeWideIngestor(PolymarketIngestor):
+    def __init__(self, client) -> None:
+        super().__init__(client=client)  # type: ignore[arg-type]
+
+
+def test_wide_discovery_uses_batch_quotes_to_shortlist_book_probes(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 10, raising=False)
+    client = _QuoteScreeningClient(
+        markets=[
+            _market("m-quiet", "tok-quiet", volume=500.0),
+            _market("m-stale", "tok-stale", volume=400.0),
+            _market("m-liquid", "tok-liquid", volume=100.0),
+        ],
+        quotes={
+            "tok-liquid": {"midpoint": 0.51, "price": 0.52, "spread": 0.02},
+            "tok-stale": {"midpoint": 0.49, "price": 0.50, "spread": 0.03},
+        },
+        books={
+            "tok-liquid": {"bids": [{"price": "0.50", "size": "5"}], "asks": [{"price": "0.52", "size": "5"}]},
+            "tok-quiet": {"bids": [{"price": "0.45", "size": "5"}], "asks": [{"price": "0.55", "size": "5"}]},
+        },
+    )
+    ingestor = _NativeWideIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=2, discovery_limit=3, book_probe_limit=2)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-liquid"]
+    assert client.book_calls == ["tok-liquid", "tok-stale"]
+    assert "tok-quiet" not in client.book_calls
+    assert report.discovery_prefilter_passed_count == 2
+    assert report.discovery_book_probe_attempts == 2
+    assert report.discovery_usable_bundle_shortfall == 1
+    assert report.discovery_drop_reason_counts == {"no_batch_quote": 1, "one_sided_or_empty_book": 1}
+    assert report.endpoint_call_counts == {
+        "get_book": 2,
+        "get_midpoints": 1,
+        "get_prices": 1,
+        "get_spreads": 1,
+    }
+    assert report.endpoint_error_counts == {}
+    assert report.schema_miss_counts == {}
+    assert all("batch_quote" not in bundle for bundle in report.bundles)
