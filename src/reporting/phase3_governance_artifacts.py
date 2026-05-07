@@ -219,6 +219,10 @@ def _operator_caution_notes(strategy_taxonomy_row: Mapping[str, object] | None) 
         notes.append("systematic_volume_still_requires_repeatability_and_ev_review")
     if _float_field(strategy_taxonomy_row, "dominant_category_share") >= 0.8:
         notes.append("positive_result_dominated_by_single_category")
+    notes.extend(
+        f"segment_stability_blocker:{blocker}"
+        for blocker in _row_list(strategy_taxonomy_row, "segment_stability_blockers")
+    )
     return _dedup(notes)
 
 
@@ -412,6 +416,9 @@ def _build_row(
             strategy_taxonomy_row,
             "not_for_runtime_policy",
             default=False,
+        ),
+        "strategy_taxonomy_segment_stability_blockers": list(
+            _row_list(strategy_taxonomy_row, "segment_stability_blockers")
         ),
         "operator_caution_notes": list(_operator_caution_notes(strategy_taxonomy_row)),
         "governance_label": governance_label,

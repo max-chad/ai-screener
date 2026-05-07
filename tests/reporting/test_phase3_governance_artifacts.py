@@ -185,6 +185,7 @@ def test_phase3_governance_carries_strategy_taxonomy_without_overriding_readines
                     "dominant_category": "politics",
                     "dominant_category_share": 1.0,
                     "fill_qualified_count": 1,
+                    "segment_stability_blockers": ["global_sample_spread_across_categories"],
                     "advisory_only": True,
                     "not_for_runtime_policy": True,
                 }
@@ -198,10 +199,12 @@ def test_phase3_governance_carries_strategy_taxonomy_without_overriding_readines
     assert row["strategy_taxonomy_label"] == "high_conviction_sparse"
     assert row["strategy_taxonomy_advisory_only"] is True
     assert row["strategy_taxonomy_not_for_runtime_policy"] is True
+    assert row["strategy_taxonomy_segment_stability_blockers"] == ["global_sample_spread_across_categories"]
     assert row["operator_caution_notes"] == [
         "leaderboard_pnl_is_taxonomy_not_proof",
         "positive_result_is_sparse_high_conviction_anecdote",
         "positive_result_dominated_by_single_category",
+        "segment_stability_blocker:global_sample_spread_across_categories",
     ]
     assert row["governance_label"] == "advisory_positive_watch"
     assert "category_repeatability_blocked" in row["governance_gate_failures"]

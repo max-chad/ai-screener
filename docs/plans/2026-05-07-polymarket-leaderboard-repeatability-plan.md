@@ -204,6 +204,8 @@ Especially for politics whales, a large PnL can be one election/event call rathe
 
 **Acceptance criteria:** The system does not reward unfocused broad sampling unless a stable subsegment survives diagnostics.
 
+**Implementation checkpoint (2026-05-07):** Implemented in PR #21 as advisory anti-middle telemetry. Strategy taxonomy rows now emit `category_entropy`, `qualified_rows_by_category`, `edge_lcb_by_category`, and `segment_stability_blockers`; Phase 3 rows carry segment blockers into operator caution notes without using them as runtime policy. Added a regression where global edge/PnL is positive but every trusted category subsegment is underpowered or has non-positive LCB evidence.
+
 ---
 
 ## Validation Plan

@@ -35,6 +35,8 @@ _STRATEGY_SYSTEMATIC_MIN_MARKET_FAMILIES = 3
 _STRATEGY_SYSTEMATIC_MAX_ABS_EDGE_BPS = 50.0
 _STRATEGY_CROSS_CATEGORY_MIN_COUNT = 3
 _STRATEGY_CROSS_CATEGORY_MAX_DOMINANT_SHARE = 0.60
+_ANTI_MIDDLE_MIN_CATEGORY_QUALIFIED_ROWS = 3
+_ANTI_MIDDLE_SPREAD_CATEGORY_COUNT = 3
 _MARKOUT_FIELD_BY_HORIZON = {
     "5m": "markout_5m_bps",
     "30m": "markout_30m_bps",
@@ -339,6 +341,50 @@ def _normal_lcb(values: Sequence[float], *, confidence_level: float = 0.95) -> f
     return _round6(mean - z_score * sample_stdev / math.sqrt(len(finite)))
 
 
+def _category_entropy(counts: Mapping[str, int], total: int) -> float:
+    if total <= 0:
+        return 0.0
+    entropy = 0.0
+    for count in counts.values():
+        if count <= 0:
+            continue
+        share = count / total
+        entropy -= share * math.log2(share)
+    return _round6(entropy)
+
+
+def _edge_lcb_by_category(rows_by_category: Mapping[str, Sequence[ShadowTradeObservation]]) -> dict[str, float | None]:
+    return {
+        category: _normal_lcb([row.net_entry_edge_bps for row in rows])
+        for category, rows in sorted(rows_by_category.items())
+    }
+
+
+def _segment_stability_blockers(
+    *,
+    category_count: int,
+    qualified_rows_by_category: Mapping[str, int],
+    edge_lcbs: Mapping[str, float | None],
+    global_mean_edge: float,
+) -> tuple[str, ...]:
+    blockers: list[str] = []
+    if category_count < _ANTI_MIDDLE_SPREAD_CATEGORY_COUNT:
+        return ()
+    blockers.append("global_sample_spread_across_categories")
+    stable_lcbs = [
+        lcb
+        for category, lcb in edge_lcbs.items()
+        if lcb is not None and qualified_rows_by_category.get(category, 0) >= _ANTI_MIDDLE_MIN_CATEGORY_QUALIFIED_ROWS
+    ]
+    if not stable_lcbs:
+        blockers.append("no_category_min_qualified_rows")
+    if not any(lcb > 0.0 for lcb in stable_lcbs):
+        blockers.append("no_category_positive_edge_lcb")
+    if global_mean_edge > 0.0 and (not stable_lcbs or global_mean_edge > max(stable_lcbs)):
+        blockers.append("global_mean_exceeds_stable_subsegment_lcb")
+    return tuple(blockers)
+
+
 def _artifact_fill_qualified(row: ShadowTradeObservation) -> bool:
     if row.observation_status != "observed":
         return False
@@ -419,9 +465,11 @@ def _strategy_taxonomy_rows(rows: Sequence[ShadowTradeObservation]) -> list[dict
         fill_qualified = [row for row in group if _artifact_fill_qualified(row)]
         resolved_pnls = [float(row.net_resolution_pnl) for row in _resolved_rows(group) if row.net_resolution_pnl is not None]
         category_counts: dict[str, int] = {}
+        rows_by_category: dict[str, list[ShadowTradeObservation]] = {}
         for row in fill_qualified:
             category = str(getattr(row, "market_category", "")).strip() or "unknown"
             category_counts[category] = category_counts.get(category, 0) + 1
+            rows_by_category.setdefault(category, []).append(row)
         fill_count = len(fill_qualified)
         if category_counts:
             dominant_category, dominant_count = sorted(category_counts.items(), key=lambda item: (-item[1], item[0]))[0]
@@ -449,6 +497,16 @@ def _strategy_taxonomy_rows(rows: Sequence[ShadowTradeObservation]) -> list[dict
             len(category_counts) >= _STRATEGY_CROSS_CATEGORY_MIN_COUNT
             and dominant_share <= _STRATEGY_CROSS_CATEGORY_MAX_DOMINANT_SHARE
         )
+        category_entropy = _category_entropy(category_counts, fill_count)
+        qualified_rows_by_category = {category: category_counts[category] for category in sorted(category_counts)}
+        edge_lcbs = _edge_lcb_by_category(rows_by_category)
+        segment_stability_blockers = _segment_stability_blockers(
+            category_count=len(category_counts),
+            qualified_rows_by_category=qualified_rows_by_category,
+            edge_lcbs=edge_lcbs,
+            global_mean_edge=mean_edge,
+        )
+        anti_middle_unstable = bool(broad_cross_category and segment_stability_blockers)
         if not fill_qualified:
             label = "uncategorized_insufficient_evidence"
         elif broad_cross_category:
@@ -466,6 +524,10 @@ def _strategy_taxonomy_rows(rows: Sequence[ShadowTradeObservation]) -> list[dict
                 "dominant_category": dominant_category,
                 "dominant_category_share": dominant_share,
                 "category_count": len(category_counts),
+                "category_entropy": category_entropy,
+                "qualified_rows_by_category": qualified_rows_by_category,
+                "edge_lcb_by_category": edge_lcbs,
+                "segment_stability_blockers": list(segment_stability_blockers),
                 "fill_qualified_count": fill_count,
                 "independent_cycle_count": independent_cycle_count,
                 "independent_day_count": independent_day_count,
@@ -478,6 +540,7 @@ def _strategy_taxonomy_rows(rows: Sequence[ShadowTradeObservation]) -> list[dict
                     "high_per_observation_edge_or_pnl": high_per_observation_edge_or_pnl,
                     "high_volume_repeatability": high_volume_repeatability,
                     "broad_cross_category": broad_cross_category,
+                    "anti_middle_unstable": anti_middle_unstable,
                 },
                 "advisory_only": True,
                 "not_for_runtime_policy": True,

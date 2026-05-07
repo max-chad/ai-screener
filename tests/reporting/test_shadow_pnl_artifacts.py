@@ -254,6 +254,10 @@ def test_shadow_pnl_rollup_labels_sparse_high_conviction_strategy_taxonomy() -> 
             "dominant_category": "politics",
             "dominant_category_share": 1.0,
             "category_count": 1,
+            "category_entropy": 0.0,
+            "qualified_rows_by_category": {"politics": 2},
+            "edge_lcb_by_category": {"politics": 176.0},
+            "segment_stability_blockers": [],
             "fill_qualified_count": 2,
             "independent_cycle_count": 2,
             "independent_day_count": 1,
@@ -266,6 +270,7 @@ def test_shadow_pnl_rollup_labels_sparse_high_conviction_strategy_taxonomy() -> 
                 "high_per_observation_edge_or_pnl": True,
                 "high_volume_repeatability": False,
                 "broad_cross_category": False,
+                "anti_middle_unstable": False,
             },
             "advisory_only": True,
             "not_for_runtime_policy": True,
@@ -319,6 +324,61 @@ def test_shadow_pnl_rollup_labels_systematic_and_cross_category_strategy_taxonom
     assert rows["broad-scanner"]["dominant_category_share"] == 0.333333
     assert rows["broad-scanner"]["category_count"] == 4
     assert rows["broad-scanner"]["taxonomy_inputs"]["broad_cross_category"] is True
+
+
+def test_shadow_pnl_rollup_flags_unstable_anti_middle_category_sampling() -> None:
+    rows = [
+        _observation(
+            cycle_id=i,
+            candidate_key=f"middle-{i}",
+            family="middle-scanner",
+            market_id=f"middle-{i}",
+            market_category=category,
+            market_category_source="polymarket_tags",
+            net_entry_edge_bps=edge,
+            resolution_status="resolved",
+            net_resolution_pnl=0.25,
+            resolved_win_loss="win",
+            entry_ts=86_400.0 * i,
+        )
+        for i, (category, edge) in enumerate(
+            [
+                ("sports", 80.0),
+                ("sports", -20.0),
+                ("crypto", 70.0),
+                ("crypto", -30.0),
+                ("politics", 60.0),
+                ("culture", 50.0),
+            ],
+            start=1,
+        )
+    ]
+
+    rollup = build_shadow_pnl_rollup(rows).to_dict()
+    [taxonomy] = rollup["strategy_taxonomy_rows"]
+
+    assert taxonomy["family"] == "middle-scanner"
+    assert taxonomy["strategy_taxonomy_label"] == "cross_category_broad"
+    assert taxonomy["category_entropy"] == 1.918296
+    assert taxonomy["qualified_rows_by_category"] == {
+        "crypto": 2,
+        "culture": 1,
+        "politics": 1,
+        "sports": 2,
+    }
+    assert taxonomy["edge_lcb_by_category"] == {
+        "crypto": -78.0,
+        "culture": None,
+        "politics": None,
+        "sports": -68.0,
+    }
+    assert taxonomy["segment_stability_blockers"] == [
+        "global_sample_spread_across_categories",
+        "no_category_min_qualified_rows",
+        "no_category_positive_edge_lcb",
+        "global_mean_exceeds_stable_subsegment_lcb",
+    ]
+    assert taxonomy["taxonomy_inputs"]["anti_middle_unstable"] is True
 
 
 def test_shadow_pnl_loader_accepts_minimal_rows_and_direct_jsonl_path(tmp_path: Path) -> None:
