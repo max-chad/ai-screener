@@ -5,6 +5,10 @@ from dataclasses import asdict, is_dataclass
 
 SCHEMA_VERSION = "phase3_family_governance_table_v1"
 GATE_VERSION = "phase3_profitability_replay_bridge_v1"
+DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS = 3
+DEFAULT_MIN_CATEGORY_INDEPENDENT_CYCLES = 3
+DEFAULT_MIN_CATEGORY_INDEPENDENT_DAYS = 1
+DEFAULT_MIN_CATEGORY_MARKET_FAMILIES = 1
 
 _LABEL_ORDER = {
     "advisory_allowlist_review": 0,
@@ -98,6 +102,67 @@ def _replay_rows(payload: Mapping[str, object]) -> dict[str, Mapping[str, object
     return rows
 
 
+def _int_field(row: Mapping[str, object] | None, key: str, default: int = 0) -> int:
+    if row is None:
+        return default
+    value = row.get(key)
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lstrip("-").isdigit():
+            return int(text)
+    return default
+
+
+def _category_key(value: object) -> str:
+    return _string(value, "unknown")
+
+
+def _category_readiness_rows(payload: Mapping[str, object]) -> dict[str, dict[str, object]]:
+    readiness: dict[str, dict[str, object]] = {}
+    for row in _coerce_rows(payload.get("category_rollups")):
+        category = _category_key(row.get("market_category"))
+        source = _string(row.get("market_category_source"), "missing")
+        replay_fill_qualified_count = _int_field(row, "replay_fill_qualified_count")
+        independent_cycle_count = _int_field(row, "independent_cycle_count")
+        independent_day_count = _int_field(row, "independent_day_count")
+        market_family_count = _int_field(row, "market_family_count")
+        min_replay_rows_met = replay_fill_qualified_count >= DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS
+        blockers: list[str] = []
+        if row.get("advisory_only") is not True:
+            blockers.append("category_source_not_advisory_only")
+        if row.get("not_for_runtime_policy") is not True:
+            blockers.append("category_source_not_for_runtime_policy")
+        if not min_replay_rows_met:
+            blockers.append("min_replay_qualified_rows")
+        if independent_cycle_count < DEFAULT_MIN_CATEGORY_INDEPENDENT_CYCLES:
+            blockers.append("min_independent_cycle_count")
+        if independent_day_count < DEFAULT_MIN_CATEGORY_INDEPENDENT_DAYS:
+            blockers.append("min_independent_day_count")
+        if market_family_count < DEFAULT_MIN_CATEGORY_MARKET_FAMILIES:
+            blockers.append("min_market_family_count")
+        category_repeatability_met = not blockers
+        readiness[category] = {
+            "market_category": category,
+            "market_category_source": source,
+            "min_replay_qualified_rows_met": min_replay_rows_met,
+            "category_repeatability_met": category_repeatability_met,
+            "category_repeatability_blockers": blockers,
+            "replay_fill_qualified_count": replay_fill_qualified_count,
+            "independent_cycle_count": independent_cycle_count,
+            "independent_day_count": independent_day_count,
+            "market_family_count": market_family_count,
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        }
+    return readiness
+
+
 def _bool_field(row: Mapping[str, object] | None, key: str, default: bool = False) -> bool:
     if row is None:
         return default
@@ -130,6 +195,9 @@ def _gate_results(*, blockers: Sequence[str]) -> dict[str, bool]:
         "profitability_live_readiness_clear": "profitability_live_readiness_blocked" not in blocker_set,
         "replay_oos_evidence_present": "missing_replay_oos_evidence" not in blocker_set,
         "replay_oos_evidence_complete": "replay_oos_evidence_incomplete" not in blocker_set,
+        "category_readiness_met": "category_repeatability_blocked" not in blocker_set
+        and "missing_family_market_category" not in blocker_set
+        and "missing_category_readiness" not in blocker_set,
         "phase2_closeout_ready": "phase2_closeout_blocked" not in blocker_set,
         "replay_segment_candidate": "replay_segment_not_candidate_phase3_governance" not in blocker_set,
         "family_not_suppressed": "replay_family_suppressed" not in blocker_set,
@@ -187,6 +255,7 @@ def _build_row(
     profitability_row: Mapping[str, object] | None,
     replay_payload: Mapping[str, object] | None,
     replay_row: Mapping[str, object] | None,
+    category_readiness_by_category: Mapping[str, Mapping[str, object]],
 ) -> dict[str, object]:
     blockers: list[str] = []
 
@@ -249,6 +318,23 @@ def _build_row(
         blockers.append("replay_family_suppressed")
     blockers.extend(replay_suppression_reasons)
 
+    market_category = _category_key(
+        _row_string(profitability_row, "market_category") or _row_string(replay_row, "market_category")
+    )
+    category_readiness = category_readiness_by_category.get(market_category)
+    if market_category == "unknown":
+        category_blockers = ("missing_family_market_category",)
+        blockers.append("missing_family_market_category")
+    elif category_readiness is None:
+        category_blockers = ("missing_category_readiness",)
+        blockers.append("missing_category_readiness")
+    else:
+        category_blockers = tuple(_string_list(category_readiness.get("category_repeatability_blockers")))
+        if category_readiness.get("category_repeatability_met") is not True:
+            blockers.append("category_repeatability_blocked")
+        blockers.extend(category_blockers)
+    category_repeatability_met = category_readiness is not None and category_readiness.get("category_repeatability_met") is True
+
     gate_failures = _dedup(blockers)
     governance_label, governance_action = _label_and_action(
         profitability_label=profitability_label,
@@ -271,6 +357,9 @@ def _build_row(
             replay_payload.get("phase2_closeout_label") if replay_payload else None,
             "missing",
         ),
+        "market_category": market_category,
+        "category_repeatability_met": category_repeatability_met,
+        "category_repeatability_blockers": list(category_blockers),
         "governance_label": governance_label,
         "governance_action": governance_action,
         "governance_gate_results": _gate_results(blockers=gate_failures),
@@ -304,6 +393,7 @@ def build_phase3_governance_artifacts(
     replay_payload = _source_payload(replay_oos_artifacts) if replay_oos_artifacts is not None else None
     profitability_by_family = _profitability_rows(profitability_payload)
     replay_by_family = _replay_rows(replay_payload or {})
+    category_readiness_by_category = _category_readiness_rows(profitability_payload)
     families = sorted(set(profitability_by_family) | set(replay_by_family))
 
     rows = _sort_rows(
@@ -314,6 +404,7 @@ def build_phase3_governance_artifacts(
                 profitability_row=profitability_by_family.get(family),
                 replay_payload=replay_payload,
                 replay_row=replay_by_family.get(family),
+                category_readiness_by_category=category_readiness_by_category,
             )
             for family in families
         ]
@@ -327,6 +418,7 @@ def build_phase3_governance_artifacts(
         "phase3_governance_gate_version": GATE_VERSION,
         "phase3_governance_advisory_only": True,
         "phase3_governance_not_for_runtime_policy": True,
+        "phase3_category_readiness_rows": [category_readiness_by_category[key] for key in sorted(category_readiness_by_category)],
         "phase3_family_governance_rows": rows,
         "phase3_advisory_allowlist_review_families": bucket("advisory_allowlist_review"),
         "phase3_advisory_kill_review_families": bucket("advisory_kill_review"),

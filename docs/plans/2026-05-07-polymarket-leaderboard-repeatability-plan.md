@@ -123,6 +123,8 @@ Especially for politics whales, a large PnL can be one election/event call rathe
 
 **Acceptance criteria:** Category-aware readiness cannot be satisfied by a sparse politics/event segment even if global/family PnL is positive.
 
+**Implementation checkpoint (2026-05-07):** Implemented in PR #21. Phase 3 governance now consumes Task 2 `category_rollups` and emits advisory-only `phase3_category_readiness_rows` with `min_replay_qualified_rows_met`, `category_repeatability_met`, `category_repeatability_blockers`, replay-qualified counts, and category-level independent cycle/day/market counts. Family governance rows now carry `market_category`, `category_repeatability_met`, and `category_repeatability_blockers`; missing category/readiness evidence fails closed, and sparse positive categories are blocked from `advisory_allowlist_review` while remaining paper/watch diagnostics only.
+
 ---
 
 ### Task 4: Add strategy taxonomy labels to telemetry

@@ -7,6 +7,7 @@ def _profitability_row(
     family: str,
     label: str = "candidate_live_canary",
     *,
+    market_category: str = "politics",
     gate_failures: list[str] | None = None,
     live_readiness_blockers: list[str] | None = None,
     advisory_only: bool = True,
@@ -14,6 +15,7 @@ def _profitability_row(
 ) -> dict[str, object]:
     return {
         "family": family,
+        "market_category": market_category,
         "profitability_label": label,
         "gate_failures": list(gate_failures or []),
         "live_readiness_blockers": list(live_readiness_blockers or []),
@@ -43,13 +45,38 @@ def _replay_row(
     }
 
 
-def _profitability_payload(rows: list[dict[str, object]]) -> dict[str, object]:
-    return {
+def _profitability_payload(rows: list[dict[str, object]], **overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
         "profitability_advisory_only": True,
         "profitability_not_for_runtime_policy": True,
         "family_profitability_scorecards": rows,
+        "category_rollups": [_category_rollup("politics")],
     }
+    payload.update(overrides)
+    return payload
 
+
+def _category_rollup(
+    category: str,
+    *,
+    source: str = "polymarket_tags",
+    replay_fill_qualified_count: int = 3,
+    independent_cycle_count: int = 3,
+    independent_day_count: int = 1,
+    market_family_count: int = 1,
+    advisory_only: bool = True,
+    not_for_runtime_policy: bool = True,
+) -> dict[str, object]:
+    return {
+        "market_category": category,
+        "market_category_source": source,
+        "replay_fill_qualified_count": replay_fill_qualified_count,
+        "independent_cycle_count": independent_cycle_count,
+        "independent_day_count": independent_day_count,
+        "market_family_count": market_family_count,
+        "advisory_only": advisory_only,
+        "not_for_runtime_policy": not_for_runtime_policy,
+    }
 
 def _replay_payload(rows: list[dict[str, object]], **overrides: object) -> dict[str, object]:
     payload: dict[str, object] = {
@@ -74,13 +101,68 @@ def test_phase3_governance_allows_advisory_review_only_when_profitability_and_re
     assert payload["phase3_governance_not_for_runtime_policy"] is True
     assert payload["phase3_advisory_allowlist_review_families"] == ["alpha"]
     assert payload["phase3_advisory_kill_review_families"] == []
+    assert payload["phase3_category_readiness_rows"] == [
+        {
+            "market_category": "politics",
+            "market_category_source": "polymarket_tags",
+            "min_replay_qualified_rows_met": True,
+            "category_repeatability_met": True,
+            "category_repeatability_blockers": [],
+            "replay_fill_qualified_count": 3,
+            "independent_cycle_count": 3,
+            "independent_day_count": 1,
+            "market_family_count": 1,
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        }
+    ]
     [row] = payload["phase3_family_governance_rows"]
     assert row["family"] == "alpha"
+    assert row["market_category"] == "politics"
+    assert row["category_repeatability_met"] is True
+    assert row["category_repeatability_blockers"] == []
     assert row["governance_label"] == "advisory_allowlist_review"
     assert row["governance_action"] == "advisory_review_for_future_allowlist_only"
     assert row["governance_gate_failures"] == []
     assert row["advisory_only"] is True
     assert row["not_for_runtime_policy"] is True
+
+
+def test_phase3_governance_blocks_sparse_positive_category_from_allowlist_review() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [_profitability_row("politics-whale", market_category="politics")],
+            category_rollups=[
+                _category_rollup(
+                    "politics",
+                    replay_fill_qualified_count=1,
+                    independent_cycle_count=1,
+                    independent_day_count=1,
+                    market_family_count=1,
+                )
+            ],
+        ),
+        _replay_payload([_replay_row("politics-whale")]),
+    )
+
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    assert payload["phase3_advisory_watch_families"] == ["politics-whale"]
+    [category] = payload["phase3_category_readiness_rows"]
+    assert category["market_category"] == "politics"
+    assert category["min_replay_qualified_rows_met"] is False
+    assert category["category_repeatability_met"] is False
+    assert category["category_repeatability_blockers"] == [
+        "min_replay_qualified_rows",
+        "min_independent_cycle_count",
+    ]
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["governance_label"] == "advisory_positive_watch"
+    assert row["category_repeatability_met"] is False
+    assert row["category_repeatability_blockers"] == [
+        "min_replay_qualified_rows",
+        "min_independent_cycle_count",
+    ]
+    assert "category_repeatability_blocked" in row["governance_gate_failures"]
 
 
 def test_phase3_governance_fails_closed_when_replay_oos_evidence_is_missing() -> None:

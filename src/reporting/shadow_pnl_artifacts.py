@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import math
 import statistics
@@ -341,6 +342,18 @@ def _artifact_markout_eligible(row: ShadowTradeObservation) -> bool:
     )
 
 
+def _independent_day_count(rows: Sequence[ShadowTradeObservation]) -> int:
+    days: set[str] = set()
+    fallback_cycles: set[int] = set()
+    for row in rows:
+        entry_ts = _finite_optional(row.entry_ts)
+        if entry_ts is None or entry_ts <= 0.0:
+            fallback_cycles.add(row.cycle_id)
+            continue
+        days.add(dt.datetime.fromtimestamp(entry_ts, tz=dt.UTC).date().isoformat())
+    return len(days) + len(fallback_cycles)
+
+
 def _category_rollups(rows: Sequence[ShadowTradeObservation]) -> list[dict[str, object]]:
     grouped: dict[tuple[str, str], list[ShadowTradeObservation]] = {}
     for row in rows:
@@ -365,6 +378,9 @@ def _category_rollups(rows: Sequence[ShadowTradeObservation]) -> list[dict[str, 
                 "replay_fill_qualified_count": len(fill_qualified),
                 "replay_markout_eligible_count": sum(1 for row in group if _artifact_markout_eligible(row)),
                 "fill_qualified_count": len(fill_qualified),
+                "independent_cycle_count": len({row.cycle_id for row in fill_qualified}),
+                "independent_day_count": _independent_day_count(fill_qualified),
+                "market_family_count": len({row.market_id for row in fill_qualified if str(row.market_id).strip()}),
                 "mean_net_entry_edge_bps": _mean([row.net_entry_edge_bps for row in fill_qualified]),
                 "mean_net_resolution_pnl": _round6(sum(resolved_pnls) / len(resolved_pnls)) if resolved_pnls else None,
                 "lower_confidence_bound_net_pnl": _normal_lcb(resolved_pnls),

@@ -3305,6 +3305,7 @@ def _build_phase3_governance_summaries(
 ) -> tuple[dict[str, object], dict[str, object]]:
     normalized_cycles = _normalize_cycles(cycles, latest_n=None)
     family_payload_map: dict[str, tuple[int, dict[str, object]]] = {}
+    category_payload_map: dict[tuple[str, str], tuple[int, dict[str, object]]] = {}
     profitability_advisory_only = True
     profitability_not_for_runtime_policy = True
 
@@ -3320,6 +3321,17 @@ def _build_phase3_governance_summaries(
         cycle_not_for_runtime_policy = payload.get("monetization_not_for_runtime_policy")
         if cycle_not_for_runtime_policy is not True:
             profitability_not_for_runtime_policy = False
+
+        raw_category_rollups = payload.get("category_rollups")
+        if isinstance(raw_category_rollups, Sequence) and not isinstance(raw_category_rollups, (str, bytes, bytearray)):
+            for raw_category in raw_category_rollups:
+                if not isinstance(raw_category, Mapping):
+                    continue
+                category = str(raw_category.get("market_category", "")).strip()
+                if not category:
+                    continue
+                source = str(raw_category.get("market_category_source", "missing")).strip() or "missing"
+                category_payload_map[(category, source)] = (index, dict(raw_category))
 
         for raw_row in raw_segments:
             if not isinstance(raw_row, Mapping):
@@ -3342,6 +3354,8 @@ def _build_phase3_governance_summaries(
                 "family": family,
                 "profitability_label": str(raw_row.get("profitability_label", "insufficient_evidence")).strip()
                 or "insufficient_evidence",
+                "market_category": str(raw_row.get("market_category", "")).strip(),
+                "market_category_source": str(raw_row.get("market_category_source", "missing")).strip() or "missing",
                 "gate_failures": _string_list(raw_row.get("gate_failures")),
                 "live_readiness_blockers": row_live_readiness_blockers,
                 "advisory_only": row_advisory_only,
@@ -3352,11 +3366,22 @@ def _build_phase3_governance_summaries(
         payload
         for _, payload in sorted(family_payload_map.values(), key=lambda item: str(item[1].get("family", "")))
     )
+    category_payload_rows = tuple(
+        payload
+        for _, payload in sorted(
+            category_payload_map.values(),
+            key=lambda item: (
+                str(item[1].get("market_category", "")),
+                str(item[1].get("market_category_source", "")),
+            ),
+        )
+    )
 
     profitability_artifacts: dict[str, object] = {
         "profitability_advisory_only": profitability_advisory_only,
         "profitability_not_for_runtime_policy": profitability_not_for_runtime_policy,
         "family_profitability_scorecards": family_payload_rows,
+        "category_rollups": category_payload_rows,
     }
 
     replay_oos_payload: Mapping[str, object] | None = execution_replay_rollup_payload

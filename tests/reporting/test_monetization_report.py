@@ -22,12 +22,16 @@ def _segment(
     markout_mean_by_horizon: dict[str, float] | None = None,
     markout_count_by_horizon: dict[str, int] | None = None,
     gate_failures: list[str] | None = None,
+    market_category: str = "politics",
+    market_category_source: str = "polymarket_tags",
 ) -> dict[str, object]:
     means = markout_mean_by_horizon or {"30m": markout_30m, "2h": markout_2h}
     counts = markout_count_by_horizon or {horizon: evidence_count for horizon in means}
     return {
         "segment_id": segment_id,
         "profitability_label": label,
+        "market_category": market_category,
+        "market_category_source": market_category_source,
         "recommended_action": action,
         "sample_count": sample_count,
         "resolved_or_markout_sample_count": evidence_count,
@@ -66,6 +70,18 @@ def _artifact(
         "monetization_not_for_runtime_policy": True,
         "monetization_candidate_segments": segments,
         "monetization_live_readiness_blockers": ["execution_mode_not_live_canary", "kill_switch_enabled"],
+        "category_rollups": [
+            {
+                "market_category": "politics",
+                "market_category_source": "polymarket_tags",
+                "replay_fill_qualified_count": 4,
+                "independent_cycle_count": 4,
+                "independent_day_count": 1,
+                "market_family_count": 1,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        ],
     }
 
 
