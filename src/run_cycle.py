@@ -751,7 +751,7 @@ def _build_observe_sample_quality_scorecard(
         blockers["polymarket_endpoint_errors"] = 1
     if hyperliquid_rows <= 0 or hyperliquid_degraded:
         blockers["hyperliquid_degraded_or_missing"] = 1
-    if cross_venue_ev_rows <= 0 or cross_venue_ev_available <= 0:
+    if cross_venue_ev_rows <= 0:
         blockers["cross_venue_ev_missing"] = 1
     if shadow_replay_rows <= 0:
         blockers["shadow_replay_missing"] = 1

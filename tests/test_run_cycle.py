@@ -309,6 +309,14 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
         "polymarket_no_usable_bundles": 1,
         "shadow_replay_missing": 1,
     }
+    zero_ev_available = _build_observe_sample_quality_scorecard(
+        cycle_id=79,
+        scan_volume_summary={"discovery_usable_bundle_total": 5, "discovery_book_probe_attempts": 5},
+        shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 1},
+        hyperliquid_observe_summary={"hyperliquid_observe_row_count": 2, "hyperliquid_observe_degraded": False},
+        cross_venue_ev_summary={"cross_venue_ev_row_count": 10, "cross_venue_ev_available_count": 0},
+    )
+    assert zero_ev_available["observe_sample_quality_status"] == "observe_sample_quality_ready_for_analysis"
 
 
 def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows() -> None:
