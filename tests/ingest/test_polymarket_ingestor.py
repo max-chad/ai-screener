@@ -1342,6 +1342,42 @@ def test_wide_discovery_reports_coverage_aware_sampling_gaps_when_target_reached
     assert report.discovery_universe_stop_reason == "usable_target_reached_before_prefilter_exhausted"
     assert "candidate_budget_reached" in report.discovery_universe_blockers
     assert "usable_target_reached_before_prefilter_exhausted" in report.discovery_universe_blockers
+    assert report.discovery_manifest_ready is True
+    assert report.probe_manifest_ready is True
+    assert [row["market_id"] for row in report.discovery_manifest_rows] == [
+        "m-best",
+        "m-covered-but-unprobed",
+        "m-no-token",
+    ]
+    assert {row["market_id"]: row["prefilter_status"] for row in report.discovery_manifest_rows} == {
+        "m-best": "passed",
+        "m-covered-but-unprobed": "passed",
+        "m-no-token": "skipped",
+    }
+    assert {row["market_id"]: row["probe_status"] for row in report.probe_manifest_rows} == {
+        "m-best": "usable",
+        "m-covered-but-unprobed": "unprobed",
+    }
+
+
+def test_wide_discovery_manifest_surfaces_keyless_candidates(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 10, raising=False)
+    client = _DiscoveryClient(
+        markets=[
+            {"id": "", "slug": "", "condition_id": "condition-keyless", "clob_token_ids": ["tok-keyless"], "volume": 100.0},
+            _market("m-good", "tok-good", volume=90.0),
+        ],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=1, discovery_limit=2, book_probe_limit=2)
+
+    assert report.discovery_drop_reason_counts["missing_market_identifier"] == 1
+    assert report.discovery_manifest_ready is False
+    keyless_rows = [row for row in report.discovery_manifest_rows if row["prefilter_block_reason"] == "missing_market_identifier"]
+    assert len(keyless_rows) == 1
+    assert keyless_rows[0]["prefilter_status"] == "skipped"
+    assert keyless_rows[0]["manifest_candidate_key"] == "condition-keyless|tok-keyless"
 
 
 class _QuoteScreeningClient(_DiscoveryClient):
@@ -1430,6 +1466,16 @@ def test_wide_discovery_filters_low_quality_batch_quotes_before_book_probes(monk
     assert report.discovery_prefilter_passed_count == 2
     assert report.discovery_book_probe_attempts == 2
     assert report.discovery_drop_reason_counts == {"low_quality_batch_quote": 2}
+    assert {row["market_id"]: row["probe_status"] for row in report.probe_manifest_rows} == {
+        "m-liquid": "usable",
+        "m-ok": "usable",
+        "m-price-only": "skipped",
+        "m-wide": "skipped",
+    }
+    assert {row["market_id"]: row["probe_block_reason"] for row in report.probe_manifest_rows if row["probe_status"] == "skipped"} == {
+        "m-price-only": "low_quality_batch_quote",
+        "m-wide": "low_quality_batch_quote",
+    }
 
 
 def test_wide_discovery_uses_batch_quotes_to_shortlist_book_probes(monkeypatch) -> None:

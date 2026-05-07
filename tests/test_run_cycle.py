@@ -2038,6 +2038,16 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
             discovery_universe_complete=False,
             discovery_universe_stop_reason="usable_target_reached_before_prefilter_exhausted",
             discovery_universe_blockers=("candidate_budget_reached", "usable_target_reached_before_prefilter_exhausted"),
+            discovery_manifest_rows=(
+                {"market_id": "m-primary", "generated_at": "2026-05-07T00:00:00+00:00", "prefilter_status": "passed", "manifest_candidate_key": "m-primary"},
+                {"market_id": "m-event", "generated_at": "2026-05-07T00:00:00+00:00", "prefilter_status": "skipped", "prefilter_block_reason": "no_usable_book", "manifest_candidate_key": "m-event"},
+            ),
+            probe_manifest_rows=(
+                {"market_id": "m-primary", "generated_at": "2026-05-07T00:00:00+00:00", "probe_status": "usable", "manifest_candidate_key": "m-primary"},
+                {"market_id": "m-event", "generated_at": "2026-05-07T00:00:00+00:00", "probe_status": "failed", "probe_block_reason": "no_usable_book", "manifest_candidate_key": "m-event"},
+            ),
+            discovery_manifest_ready=True,
+            probe_manifest_ready=True,
             scan_family_counts={"spread_dislocation_mean_reversion": 2},
             scan_source_counts={"primary": 1, "event": 1},
         )
@@ -2111,6 +2121,16 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
         "candidate_budget_reached",
         "usable_target_reached_before_prefilter_exhausted",
     ]
+    assert summary["discovery_manifest_ready"] is True
+    assert summary["probe_manifest_ready"] is True
+    assert summary["discovery_manifest_status_counts"] == {"passed": 1, "skipped": 1}
+    assert summary["probe_manifest_status_counts"] == {"failed": 1, "usable": 1}
+    assert summary["discovery_manifest_row_count"] == 2
+    assert summary["probe_manifest_row_count"] == 2
+    assert summary["discovery_manifest_truncated_count"] == 0
+    assert summary["probe_manifest_truncated_count"] == 0
+    assert [row["market_id"] for row in summary["discovery_manifest_rows_sample"]] == ["m-primary", "m-event"]
+    assert [row["market_id"] for row in summary["probe_manifest_rows_sample"]] == ["m-primary", "m-event"]
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
     assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
 
@@ -2144,6 +2164,16 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
         "candidate_budget_reached",
         "usable_target_reached_before_prefilter_exhausted",
     ]
+    assert payload["discovery_manifest_ready"] is True
+    assert payload["probe_manifest_ready"] is True
+    assert payload["discovery_manifest_status_counts"] == {"passed": 1, "skipped": 1}
+    assert payload["probe_manifest_status_counts"] == {"failed": 1, "usable": 1}
+    assert payload["discovery_manifest_row_count"] == 2
+    assert payload["probe_manifest_row_count"] == 2
+    assert payload["discovery_manifest_truncated_count"] == 0
+    assert payload["probe_manifest_truncated_count"] == 0
+    assert [row["market_id"] for row in payload["discovery_manifest_rows_sample"]] == ["m-primary", "m-event"]
+    assert [row["market_id"] for row in payload["probe_manifest_rows_sample"]] == ["m-primary", "m-event"]
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 

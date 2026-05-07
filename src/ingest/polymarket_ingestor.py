@@ -108,6 +108,10 @@ class IngestReport:
     discovery_universe_complete: bool = False
     discovery_universe_stop_reason: str = ""
     discovery_universe_blockers: tuple[str, ...] = field(default_factory=tuple)
+    discovery_manifest_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    probe_manifest_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    discovery_manifest_ready: bool = False
+    probe_manifest_ready: bool = False
 
 
 @dataclass(slots=True)
@@ -143,6 +147,102 @@ def _usable_token_ids(market: dict[str, Any]) -> list[str]:
         if token_id not in tokens:
             tokens.append(token_id)
     return tokens
+
+
+def _coerce_text(raw: Any) -> str:
+    return str(raw or "").strip()
+
+
+def _manifest_candidate_key(market: dict[str, Any]) -> str:
+    condition_id = _coerce_text(market.get("condition_id"))
+    market_id = _market_key(market)
+    token_ids = ",".join(_usable_token_ids(market))
+    if condition_id and token_ids:
+        return f"{condition_id}|{token_ids}"
+    if condition_id:
+        return condition_id
+    if market_id:
+        return market_id
+    return token_ids or "unknown"
+
+
+def _normalize_manifest_market_row(market: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "market_id": _market_key(market),
+        "condition_id": _coerce_text(market.get("condition_id")),
+        "slug": _coerce_text(market.get("slug")),
+        "event_id": _coerce_text(market.get("event_id")),
+        "token_ids": _usable_token_ids(market),
+    }
+
+
+def _new_discovery_manifest_row(
+    market: dict[str, Any],
+    *,
+    source: str,
+    source_classification: str,
+    generated_at: str,
+    prefilter_status: str,
+) -> dict[str, Any]:
+    return {
+        **_normalize_manifest_market_row(market),
+        "source": source,
+        "source_classification": source_classification,
+        "generated_at": generated_at,
+        "prefilter_status": prefilter_status,
+        "prefilter_block_reason": "",
+        "manifest_candidate_key": _manifest_candidate_key(market),
+    }
+
+
+def _new_probe_manifest_row(
+    market: dict[str, Any],
+    *,
+    source: str,
+    source_classification: str,
+    generated_at: str,
+    probe_status: str,
+) -> dict[str, Any]:
+    return {
+        **_normalize_manifest_market_row(market),
+        "source": source,
+        "source_classification": source_classification,
+        "generated_at": generated_at,
+        "probe_status": probe_status,
+        "probe_block_reason": "",
+        "manifest_candidate_key": _manifest_candidate_key(market),
+    }
+
+
+def _coerce_manifest_rows(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    manifest_rows: list[dict[str, Any]] = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        manifest_rows.append(dict(row))
+    return manifest_rows
+
+
+def _manifest_status_counts(raw_rows: Any, status_field: str) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for row in _coerce_manifest_rows(raw_rows):
+        status = _coerce_text(row.get(status_field))
+        if status:
+            counts[status] += 1
+    return {status: counts[status] for status in sorted(counts)}
+
+
+def _manifest_ready(raw_rows: Any, required_fields: tuple[str, ...]) -> bool:
+    rows = _coerce_manifest_rows(raw_rows)
+    if not rows:
+        return False
+    for row in rows:
+        for required_field in required_fields:
+            if not _coerce_text(row.get(required_field)):
+                return False
+    return True
 
 
 def _market_token_mapping_block_reason(market: dict[str, Any]) -> str | None:
@@ -658,13 +758,13 @@ class PolymarketIngestor:
         endpoint_call_counts: Counter[str],
         endpoint_error_counts: Counter[str],
         schema_miss_counts: Counter[str],
-    ) -> tuple[list[dict[str, Any]], Counter[str]]:
+    ) -> tuple[list[dict[str, Any]], Counter[str], dict[str, str]]:
         if not markets:
-            return [], Counter()
+            return [], Counter(), {}
         if not all(hasattr(self.client, endpoint) for endpoint in ("get_midpoints", "get_prices", "get_spreads")):
-            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+            return sorted(markets, key=_cheap_probe_rank_key), Counter(), {}
         if isinstance(self.client, PolymarketClient) and self.client.requester is not None:
-            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+            return sorted(markets, key=_cheap_probe_rank_key), Counter(), {}
 
         token_ids: list[str] = []
         for market in markets:
@@ -672,7 +772,7 @@ class PolymarketIngestor:
                 if token_id not in token_ids:
                     token_ids.append(token_id)
         if not token_ids:
-            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+            return sorted(markets, key=_cheap_probe_rank_key), Counter(), {}
 
         def _call_batch(endpoint: str, fn) -> dict[str, Any]:
             merged: dict[str, Any] = {}
@@ -691,7 +791,7 @@ class PolymarketIngestor:
         price_payload = _call_batch("get_prices", lambda chunk: self.client.get_prices(chunk, side="BUY"))
         spread_payload = _call_batch("get_spreads", lambda chunk: self.client.get_spreads(chunk))
         if not (midpoint_payload or price_payload or spread_payload):
-            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+            return sorted(markets, key=_cheap_probe_rank_key), Counter(), {}
 
         quotes_by_token: dict[str, dict[str, float]] = {}
         quality_quotes_by_token: dict[str, dict[str, float]] = {}
@@ -711,21 +811,31 @@ class PolymarketIngestor:
                 quality_quotes_by_token[token_id] = quote
 
         if not quotes_by_token:
-            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+            return sorted(markets, key=_cheap_probe_rank_key), Counter(), {}
         if not quality_quotes_by_token:
-            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+            return sorted(markets, key=_cheap_probe_rank_key), Counter(), {}
 
         drop_reason_counts: Counter[str] = Counter()
+        market_drop_reason: dict[str, str] = {}
         quote_screened: list[dict[str, Any]] = []
         for market in markets:
+            market_id = _market_key(market)
             tokens = _usable_token_ids(market)
             if any(token_id in quality_quotes_by_token for token_id in tokens):
                 quote_screened.append(market)
             elif any(token_id in quotes_by_token for token_id in tokens):
                 drop_reason_counts["low_quality_batch_quote"] += 1
+                if market_id:
+                    market_drop_reason[market_id] = "low_quality_batch_quote"
             else:
                 drop_reason_counts["no_batch_quote"] += 1
-        return sorted(quote_screened, key=lambda market: _batch_quote_rank_key(market, quality_quotes_by_token)), drop_reason_counts
+                if market_id:
+                    market_drop_reason[market_id] = "no_batch_quote"
+        return (
+            sorted(quote_screened, key=lambda market: _batch_quote_rank_key(market, quality_quotes_by_token)),
+            drop_reason_counts,
+            market_drop_reason,
+        )
 
     def _market_bundle_from_token_data(
         self,
@@ -1179,6 +1289,9 @@ class PolymarketIngestor:
         event_count = 0
         duplicate_count = 0
         candidate_rows_seen = 0
+        manifest_generated_at = dt.datetime.now(dt.UTC).isoformat()
+        discovery_manifest_by_key: dict[str, dict[str, Any]] = {}
+        probe_manifest_by_key: dict[str, dict[str, Any]] = {}
 
         def record_market(market: dict[str, Any], source: str) -> bool:
             nonlocal primary_count
@@ -1190,12 +1303,30 @@ class PolymarketIngestor:
             candidate_rows_seen += 1
             key = _market_key(market)
             if not key:
+                manifest_key = f"keyless:{candidate_rows_seen}"
+                row = _new_discovery_manifest_row(
+                    market,
+                    source=source,
+                    source_classification=source,
+                    generated_at=manifest_generated_at,
+                    prefilter_status="skipped",
+                )
+                row["prefilter_block_reason"] = "missing_market_identifier"
+                discovery_manifest_by_key[manifest_key] = row
+                drop_reason_counts["missing_market_identifier"] += 1
                 return True
             if key in discovered:
                 duplicate_count += 1
                 return True
             discovered[key] = market
             source_by_market_id[key] = source
+            discovery_manifest_by_key[key] = _new_discovery_manifest_row(
+                market,
+                source=source,
+                source_classification=source,
+                generated_at=manifest_generated_at,
+                prefilter_status="discovered",
+            )
             if source == "primary":
                 primary_count += 1
             else:
@@ -1245,23 +1376,45 @@ class PolymarketIngestor:
 
         prefiltered: list[dict[str, Any]] = []
         for market in sorted(discovered.values(), key=_cheap_probe_rank_key):
+            manifest_key = _market_key(market)
+            discovery_manifest_row = discovery_manifest_by_key.get(manifest_key)
             token_mapping_block_reason = _market_token_mapping_block_reason(market)
             if token_mapping_block_reason is not None:
                 drop_reason_counts[token_mapping_block_reason] += 1
+                if discovery_manifest_row is not None:
+                    discovery_manifest_row["prefilter_status"] = "skipped"
+                    discovery_manifest_row["prefilter_block_reason"] = token_mapping_block_reason
                 continue
             if not _usable_token_ids(market):
                 drop_reason_counts["no_clob_token_ids"] += 1
+                if discovery_manifest_row is not None:
+                    discovery_manifest_row["prefilter_status"] = "skipped"
+                    discovery_manifest_row["prefilter_block_reason"] = "no_clob_token_ids"
                 continue
+            if discovery_manifest_row is not None:
+                discovery_manifest_row["prefilter_status"] = "passed"
+            probe_manifest_by_key[manifest_key] = _new_probe_manifest_row(
+                market,
+                source=source_by_market_id.get(manifest_key, "unknown"),
+                source_classification=source_by_market_id.get(manifest_key, "unknown"),
+                generated_at=manifest_generated_at,
+                probe_status="unprobed",
+            )
             prefiltered.append(market)
 
         bundles: list[dict[str, Any]] = []
-        prefiltered, batch_quote_drop_reason_counts = self._batch_quote_screen(
+        prefiltered, batch_quote_drop_reason_counts, batch_quote_drop_reason_by_market = self._batch_quote_screen(
             prefiltered,
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
             schema_miss_counts=schema_miss_counts,
         )
         drop_reason_counts.update(batch_quote_drop_reason_counts)
+        for market_id, reason in batch_quote_drop_reason_by_market.items():
+            probe_manifest_row = probe_manifest_by_key.get(market_id)
+            if probe_manifest_row is not None:
+                probe_manifest_row["probe_status"] = "skipped"
+                probe_manifest_row["probe_block_reason"] = reason
         book_probe_attempts = 0
         book_probe_pause_count = 0
         for market in prefiltered:
@@ -1276,6 +1429,10 @@ class PolymarketIngestor:
                 _sleep_book_probe_pause(probe_chunk_sleep_seconds)
                 book_probe_pause_count += 1
             book_probe_attempts += 1
+            manifest_key = _market_key(market)
+            probe_manifest_row = probe_manifest_by_key.get(manifest_key)
+            if probe_manifest_row is not None:
+                probe_manifest_row["probe_status"] = "probed"
             try:
                 bundle = self._collect_bundle_for_ingest(
                     market,
@@ -1286,10 +1443,19 @@ class PolymarketIngestor:
                 )
             except Exception:
                 drop_reason_counts["bundle_collection_error"] += 1
+                if probe_manifest_row is not None:
+                    probe_manifest_row["probe_status"] = "failed"
+                    probe_manifest_row["probe_block_reason"] = "bundle_collection_error"
                 continue
             if not isinstance(bundle.get("token_data"), dict) or not bundle.get("token_data"):
-                drop_reason_counts[_drop_reason_for_empty_bundle(bundle)] += 1
+                drop_reason = _drop_reason_for_empty_bundle(bundle)
+                drop_reason_counts[drop_reason] += 1
+                if probe_manifest_row is not None:
+                    probe_manifest_row["probe_status"] = "failed"
+                    probe_manifest_row["probe_block_reason"] = drop_reason
                 continue
+            if probe_manifest_row is not None:
+                probe_manifest_row["probe_status"] = "usable"
             bundles.append(bundle)
 
         book_probe_budget_exhausted = bool(
@@ -1332,6 +1498,8 @@ class PolymarketIngestor:
             market_limit_role="usable_bundle_target_not_universe_cap",
             coverage_unprobed_prefiltered_count=coverage_unprobed_prefiltered_count,
             coverage_gap_reason_counts=coverage_gap_reason_counts,
+            discovery_manifest_rows=tuple(discovery_manifest_by_key[key] for key in sorted(discovery_manifest_by_key)),
+            probe_manifest_rows=tuple(probe_manifest_by_key[key] for key in sorted(probe_manifest_by_key)),
         )
 
     def _collect_ingest_report_from_discovery(
@@ -1426,6 +1594,8 @@ class PolymarketIngestor:
         market_limit_role: str = "",
         coverage_unprobed_prefiltered_count: int = 0,
         coverage_gap_reason_counts: Counter[str] | dict[str, int] | None = None,
+        discovery_manifest_rows: tuple[dict[str, Any], ...] = (),
+        probe_manifest_rows: tuple[dict[str, Any], ...] = (),
     ) -> IngestReport:
         shortfall = max(0, target - len(bundles))
         candidate_budget_exhausted = bool(candidate_budget > 0 and candidate_rows_seen >= candidate_budget)
@@ -1504,6 +1674,16 @@ class PolymarketIngestor:
             discovery_universe_complete=discovery_universe_complete,
             discovery_universe_stop_reason=discovery_universe_stop_reason,
             discovery_universe_blockers=discovery_universe_blockers,
+            discovery_manifest_rows=tuple(_coerce_manifest_rows(discovery_manifest_rows)),
+            probe_manifest_rows=tuple(_coerce_manifest_rows(probe_manifest_rows)),
+            discovery_manifest_ready=_manifest_ready(
+                discovery_manifest_rows,
+                ("market_id", "generated_at", "prefilter_status", "manifest_candidate_key"),
+            ),
+            probe_manifest_ready=_manifest_ready(
+                probe_manifest_rows,
+                ("market_id", "generated_at", "probe_status", "manifest_candidate_key"),
+            ),
             **(gamma_telemetry or {}),
         )
 

@@ -646,6 +646,33 @@ def _coerce_text_list(raw: Any) -> list[str]:
     return values
 
 
+def _coerce_manifest_row_list(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    rows: list[dict[str, Any]] = []
+    for row in raw:
+        if isinstance(row, dict):
+            rows.append(dict(row))
+    return rows
+
+
+def _manifest_status_counts(raw: Any, status_field: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in _coerce_manifest_row_list(raw):
+        status = str(row.get(status_field, "") or "").strip()
+        if status:
+            counts[status] = counts.get(status, 0) + 1
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _manifest_sample(raw: Any, *, limit: int = 50) -> list[dict[str, Any]]:
+    return _coerce_manifest_row_list(raw)[: max(0, limit)]
+
+
+def _manifest_truncated_count(raw: Any, *, limit: int = 50) -> int:
+    return max(0, len(_coerce_manifest_row_list(raw)) - max(0, limit))
+
+
 
 def _mean_rounded(values: list[float]) -> float:
     if not values:
@@ -2584,6 +2611,28 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "discovery_universe_stop_reason": str(getattr(scan_report, "discovery_universe_stop_reason", "") or "").strip(),
         "discovery_universe_blockers": _coerce_text_list(
             getattr(scan_report, "discovery_universe_blockers", ())
+        ),
+        "discovery_manifest_ready": _safe_bool(getattr(scan_report, "discovery_manifest_ready", False)),
+        "probe_manifest_ready": _safe_bool(getattr(scan_report, "probe_manifest_ready", False)),
+        "discovery_manifest_row_count": len(_coerce_manifest_row_list(getattr(scan_report, "discovery_manifest_rows", ()))),
+        "probe_manifest_row_count": len(_coerce_manifest_row_list(getattr(scan_report, "probe_manifest_rows", ()))),
+        "discovery_manifest_rows_sample": _manifest_sample(
+            getattr(scan_report, "discovery_manifest_rows", ())
+        ),
+        "probe_manifest_rows_sample": _manifest_sample(
+            getattr(scan_report, "probe_manifest_rows", ())
+        ),
+        "discovery_manifest_truncated_count": _manifest_truncated_count(
+            getattr(scan_report, "discovery_manifest_rows", ())
+        ),
+        "probe_manifest_truncated_count": _manifest_truncated_count(
+            getattr(scan_report, "probe_manifest_rows", ())
+        ),
+        "discovery_manifest_status_counts": _manifest_status_counts(
+            getattr(scan_report, "discovery_manifest_rows", ()), "prefilter_status"
+        ),
+        "probe_manifest_status_counts": _manifest_status_counts(
+            getattr(scan_report, "probe_manifest_rows", ()), "probe_status"
         ),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),

@@ -64,6 +64,10 @@ class ScanReport:
     discovery_universe_complete: bool = False
     discovery_universe_stop_reason: str = ""
     discovery_universe_blockers: tuple[str, ...] = field(default_factory=tuple)
+    discovery_manifest_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    probe_manifest_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    discovery_manifest_ready: bool = False
+    probe_manifest_ready: bool = False
     scan_family_counts: dict[str, int] = field(default_factory=dict)
     scan_source_counts: dict[str, int] = field(default_factory=dict)
     data_mode_blocked_count: int = 0
@@ -132,6 +136,16 @@ def _coerce_text_tuple(raw: Any) -> tuple[str, ...]:
         if value:
             values.append(value)
     return tuple(values)
+
+
+def _coerce_manifest_rows(raw: Any) -> tuple[dict[str, Any], ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    rows: list[dict[str, Any]] = []
+    for row in raw:
+        if isinstance(row, dict):
+            rows.append(dict(row))
+    return tuple(rows)
 
 
 def _coerce_offsets(raw: Any) -> tuple[int, ...]:
@@ -390,6 +404,18 @@ class InefficiencyScanner:
             ),
             discovery_universe_blockers=_coerce_text_tuple(
                 getattr(ingest_report, "discovery_universe_blockers", ())
+            ),
+            discovery_manifest_rows=_coerce_manifest_rows(
+                getattr(ingest_report, "discovery_manifest_rows", ())
+            ),
+            probe_manifest_rows=_coerce_manifest_rows(
+                getattr(ingest_report, "probe_manifest_rows", ())
+            ),
+            discovery_manifest_ready=_coerce_bool(
+                getattr(ingest_report, "discovery_manifest_ready", False)
+            ),
+            probe_manifest_ready=_coerce_bool(
+                getattr(ingest_report, "probe_manifest_ready", False)
             ),
             scan_family_counts=_count_by_field(rows, "family"),
             scan_source_counts=_source_counts(rows, {str(k): str(v) for k, v in source_by_market_id.items()}),
