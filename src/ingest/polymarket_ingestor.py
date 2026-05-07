@@ -14,6 +14,31 @@ from src.clients.polymarket_constraints import (
 
 _DISCOVERY_SOURCE_BUDGET_MULTIPLIER = 3
 _DISCOVERY_PAGE_SIZE = 500
+_QUOTE_BOOK_FRESHNESS_STALE_SECONDS = 120.0
+_QUOTE_BOOK_TIMESTAMP_KEYS = (
+    "ts",
+    "ts_ms",
+    "timestamp",
+    "timestamp_ms",
+    "updatedAt",
+    "updated_at",
+    "createdAt",
+    "created_at",
+    "book_ts",
+    "book_ts_ms",
+    "request_ts",
+    "received_at",
+    "collected_at",
+    "snapshot_ts",
+    "last_updated",
+    "lastUpdated",
+    "serverTime",
+    "server_time",
+)
+_QUOTE_BOOK_FRESHNESS_ISSUE_MISSING = "missing_quote_book_timestamp"
+_QUOTE_BOOK_FRESHNESS_ISSUE_FUTURE = "future_quote_book_timestamp"
+_QUOTE_BOOK_FRESHNESS_ISSUE_STALE = "stale_quote_book_timestamp"
+_QUOTE_BOOK_FRESHNESS_ISSUE_INVALID = "invalid_quote_book_timestamp"
 
 
 @dataclass(slots=True, frozen=True)
@@ -112,6 +137,13 @@ class IngestReport:
     probe_manifest_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     discovery_manifest_ready: bool = False
     probe_manifest_ready: bool = False
+    quote_book_freshness_row_count: int = 0
+    quote_book_freshness_bundle_count: int = 0
+    quote_book_freshness_row_issue_counts: dict[str, int] = field(default_factory=dict)
+    quote_book_freshness_bundle_issue_counts: dict[str, int] = field(default_factory=dict)
+    quote_book_freshness_max_age_seconds: float = 0.0
+    quote_book_freshness_staleness_threshold_seconds: float = 0.0
+    quote_book_freshness_ready: bool = False
 
 
 @dataclass(slots=True)
@@ -125,6 +157,35 @@ class _GammaPaginationState:
     event_cursor: str = ""
     keyset_missing_cursor_count: int = 0
     keyset_duplicate_cursor_count: int = 0
+
+
+@dataclass(slots=True)
+class _QuoteBookFreshnessStats:
+    row_count: int = 0
+    bundle_count: int = 0
+    row_issue_counts: Counter[str] = field(default_factory=Counter)
+    bundle_issue_counts: Counter[str] = field(default_factory=Counter)
+    max_age_seconds: float = 0.0
+
+    def add_bundle(self, row_issue_counts: list[set[str]], row_ages_seconds: list[float]) -> None:
+        self.row_count += len(row_issue_counts)
+        for issues in row_issue_counts:
+            for issue in issues:
+                self.row_issue_counts[issue] += 1
+        if row_issue_counts:
+            self.bundle_count += 1
+            bundle_issues: set[str] = set()
+            for issues in row_issue_counts:
+                bundle_issues.update(issues)
+            for issue in bundle_issues:
+                self.bundle_issue_counts[issue] += 1
+        for age in row_ages_seconds:
+            if age > self.max_age_seconds:
+                self.max_age_seconds = age
+
+    @property
+    def is_ready(self) -> bool:
+        return bool(self.row_count > 0 and not self.row_issue_counts)
 
 
 def _market_key(market: dict[str, Any]) -> str:
@@ -386,6 +447,136 @@ def _cheap_probe_rank_key(market: dict[str, Any]) -> tuple[float, str]:
 
 def _book_quote_block_reason(book: dict[str, Any]) -> str | None:
     return summarize_probability_book_quote(book).block_reason
+
+
+def _coerce_float(raw: Any) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, dt.datetime):
+        if raw.tzinfo is None:
+            raw = raw.replace(tzinfo=dt.timezone.utc)
+        return raw.timestamp()
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_timestamp_seconds(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    value = _coerce_float(text)
+    if value is None:
+        if not text:
+            return None
+        try:
+            parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+
+    value = abs(value) if value < 0 else value
+    if value >= 10**18:
+        return value / 1_000_000_000.0
+    if value >= 10**15:
+        return value / 1_000_000.0
+    if value >= 10**12:
+        return value / 1000.0
+    return value
+
+
+def _extract_book_row_timestamps(raw_rows: Any) -> tuple[list[float], int]:
+    if not isinstance(raw_rows, (list, tuple)):
+        return [], 0
+    timestamps: list[float] = []
+    invalid_count = 0
+    for row in raw_rows:
+        if isinstance(row, dict):
+            saw_timestamp_field = False
+            saw_invalid_timestamp_field = False
+            for key in _QUOTE_BOOK_TIMESTAMP_KEYS:
+                if key not in row:
+                    continue
+                saw_timestamp_field = True
+                parsed = _coerce_timestamp_seconds(row.get(key))
+                if parsed is not None:
+                    timestamps.append(parsed)
+                    break
+                saw_invalid_timestamp_field = True
+            else:
+                if saw_timestamp_field:
+                    invalid_count += 1
+                    continue
+            if saw_invalid_timestamp_field:
+                invalid_count += 1
+        elif isinstance(row, (list, tuple)) and len(row) >= 3:
+            parsed = _coerce_timestamp_seconds(row[2])
+            if parsed is not None:
+                timestamps.append(parsed)
+            else:
+                invalid_count += 1
+    return timestamps, invalid_count
+
+
+def _timestamp_iso_utc(raw_timestamp: float) -> str:
+    return dt.datetime.fromtimestamp(raw_timestamp, tz=dt.timezone.utc).replace(microsecond=0).isoformat().replace(
+        "+00:00", "Z"
+    )
+
+
+def _book_with_collection_timestamps(raw_book: dict[str, Any], *, requested_at: float, received_at: float) -> dict[str, Any]:
+    book = dict(raw_book)
+    book.setdefault("request_ts", _timestamp_iso_utc(requested_at))
+    book.setdefault("received_at", _timestamp_iso_utc(received_at))
+    book.setdefault("collected_at", _timestamp_iso_utc(received_at))
+    book.setdefault("snapshot_ts", _timestamp_iso_utc(received_at))
+    return book
+
+
+def _assess_quote_book_timestamp_health(
+    raw_book: Any,
+    *,
+    as_of_timestamp: float,
+    staleness_threshold_seconds: float = _QUOTE_BOOK_FRESHNESS_STALE_SECONDS,
+) -> tuple[set[str], float]:
+    issues: set[str] = set()
+    if not isinstance(raw_book, dict):
+        issues.add(_QUOTE_BOOK_FRESHNESS_ISSUE_MISSING)
+        return issues, 0.0
+
+    all_timestamps: list[float] = []
+    invalid_timestamp_count = 0
+    for side in ("bids", "asks"):
+        timestamps, invalid_count = _extract_book_row_timestamps(raw_book.get(side))
+        all_timestamps.extend(timestamps)
+        invalid_timestamp_count += invalid_count
+
+    for key in _QUOTE_BOOK_TIMESTAMP_KEYS:
+        if key not in raw_book:
+            continue
+        parsed = _coerce_timestamp_seconds(raw_book.get(key))
+        if parsed is not None:
+            all_timestamps.append(parsed)
+        else:
+            invalid_timestamp_count += 1
+
+    if invalid_timestamp_count > 0:
+        issues.add(_QUOTE_BOOK_FRESHNESS_ISSUE_INVALID)
+    if not all_timestamps:
+        issues.add(_QUOTE_BOOK_FRESHNESS_ISSUE_MISSING)
+        return issues, 0.0
+
+    if any(timestamp > as_of_timestamp for timestamp in all_timestamps):
+        issues.add(_QUOTE_BOOK_FRESHNESS_ISSUE_FUTURE)
+    timestamp_ages = [as_of_timestamp - timestamp for timestamp in all_timestamps]
+    max_age_seconds = max(timestamp_ages) if timestamp_ages else 0.0
+    stale_threshold_seconds = max(0.0, staleness_threshold_seconds)
+    if stale_threshold_seconds > 0.0 and max_age_seconds > stale_threshold_seconds:
+        issues.add(_QUOTE_BOOK_FRESHNESS_ISSUE_STALE)
+    return issues, max(max_age_seconds, 0.0)
 
 
 def _derive_book_prices(book: dict[str, Any]) -> tuple[float, float, float]:
@@ -877,6 +1068,7 @@ class PolymarketIngestor:
         self,
         market: dict[str, Any],
         *,
+        quote_book_freshness_stats: _QuoteBookFreshnessStats | None = None,
         endpoint_call_counts: Counter[str] | None = None,
         endpoint_error_counts: Counter[str] | None = None,
         schema_miss_counts: Counter[str] | None = None,
@@ -913,6 +1105,8 @@ class PolymarketIngestor:
 
         token_data: dict[str, dict[str, Any]] = {}
         token_quote_block_reason_counts: Counter[str] = Counter()
+        quote_book_row_issue_counts: list[set[str]] = []
+        quote_book_row_ages_seconds: list[float] = []
 
         def _safe_token_call(endpoint: str, fn, default):
             before = endpoint_error_counts.get(endpoint, 0) if endpoint_error_counts is not None else 0
@@ -929,16 +1123,29 @@ class PolymarketIngestor:
 
         for token_id in tokens:
             self._record_endpoint_call(endpoint_call_counts, "get_book")
+            request_timestamp = dt.datetime.now(tz=dt.timezone.utc).timestamp()
             book = _safe_token_call("get_book", lambda: self.client.get_book(token_id), None)
+            received_timestamp = dt.datetime.now(tz=dt.timezone.utc).timestamp()
             if not isinstance(book, dict):
                 if book is not None:
                     self._record_schema_miss(schema_miss_counts, "get_book")
                     token_quote_block_reason_counts["schema_miss:get_book"] += 1
                 continue
+            book = _book_with_collection_timestamps(
+                book,
+                requested_at=request_timestamp,
+                received_at=received_timestamp,
+            )
             quote_block_reason = _book_quote_block_reason(book)
             if quote_block_reason is not None:
                 token_quote_block_reason_counts[quote_block_reason] += 1
                 continue
+            row_issues, row_age = _assess_quote_book_timestamp_health(
+                book,
+                as_of_timestamp=received_timestamp,
+            )
+            quote_book_row_issue_counts.append(row_issues)
+            quote_book_row_ages_seconds.append(row_age)
 
             self._record_endpoint_call(endpoint_call_counts, "get_midpoint")
             midpoint_raw = _safe_token_call("get_midpoint", lambda: self.client.get_midpoint(token_id), None)
@@ -977,6 +1184,12 @@ class PolymarketIngestor:
                 "trades": trades if isinstance(trades, list) else [],
             }
 
+        if quote_book_freshness_stats is not None:
+            quote_book_freshness_stats.add_bundle(
+                row_issue_counts=quote_book_row_issue_counts,
+                row_ages_seconds=quote_book_row_ages_seconds,
+            )
+
         return self._market_bundle_from_token_data(
             market=market,
             tokens=tokens,
@@ -989,6 +1202,7 @@ class PolymarketIngestor:
         self,
         market: dict[str, Any],
         *,
+        quote_book_freshness_stats: _QuoteBookFreshnessStats | None = None,
         endpoint_call_counts: Counter[str] | None = None,
         endpoint_error_counts: Counter[str] | None = None,
         schema_miss_counts: Counter[str] | None = None,
@@ -1002,22 +1216,37 @@ class PolymarketIngestor:
 
         token_data: dict[str, dict[str, Any]] = {}
         token_quote_block_reason_counts: Counter[str] = Counter()
+        quote_book_row_issue_counts: list[set[str]] = []
+        quote_book_row_ages_seconds: list[float] = []
         for token_id in tokens:
             self._record_endpoint_call(endpoint_call_counts, "get_book")
+            request_timestamp = dt.datetime.now(tz=dt.timezone.utc).timestamp()
             book = self._safe_call(
                 lambda: self.client.get_book(token_id),
                 None,
                 endpoint="get_book",
                 endpoint_error_counts=endpoint_error_counts,
             )
+            received_timestamp = dt.datetime.now(tz=dt.timezone.utc).timestamp()
             if not isinstance(book, dict):
                 if book is not None:
                     self._record_schema_miss(schema_miss_counts, "get_book")
                 continue
+            book = _book_with_collection_timestamps(
+                book,
+                requested_at=request_timestamp,
+                received_at=received_timestamp,
+            )
             quote_block_reason = _book_quote_block_reason(book)
             if quote_block_reason is not None:
                 token_quote_block_reason_counts[quote_block_reason] += 1
                 continue
+            row_issues, row_age = _assess_quote_book_timestamp_health(
+                book,
+                as_of_timestamp=received_timestamp,
+            )
+            quote_book_row_issue_counts.append(row_issues)
+            quote_book_row_ages_seconds.append(row_age)
             midpoint, price, spread = _derive_book_prices(book)
             if midpoint <= 0.0 or price <= 0.0:
                 token_quote_block_reason_counts["invalid_executable_quote"] += 1
@@ -1030,6 +1259,12 @@ class PolymarketIngestor:
                 "spread": spread,
                 "trades": [],
             }
+
+        if quote_book_freshness_stats is not None:
+            quote_book_freshness_stats.add_bundle(
+                row_issue_counts=quote_book_row_issue_counts,
+                row_ages_seconds=quote_book_row_ages_seconds,
+            )
 
         return self._market_bundle_from_token_data(
             market=market,
@@ -1052,6 +1287,7 @@ class PolymarketIngestor:
         market: dict[str, Any],
         *,
         wide_mode: bool,
+        quote_book_freshness_stats: _QuoteBookFreshnessStats | None = None,
         endpoint_call_counts: Counter[str],
         endpoint_error_counts: Counter[str],
         schema_miss_counts: Counter[str],
@@ -1061,12 +1297,14 @@ class PolymarketIngestor:
         if wide_mode:
             return self._collect_market_bundle_book_only(
                 market,
+                quote_book_freshness_stats=quote_book_freshness_stats,
                 endpoint_call_counts=endpoint_call_counts,
                 endpoint_error_counts=endpoint_error_counts,
                 schema_miss_counts=schema_miss_counts,
             )
         return self._collect_market_bundle_full(
             market,
+            quote_book_freshness_stats=quote_book_freshness_stats,
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
             schema_miss_counts=schema_miss_counts,
@@ -1106,6 +1344,7 @@ class PolymarketIngestor:
         endpoint_error_counts: Counter[str] = Counter()
         schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=False)
+        quote_book_freshness_stats = _QuoteBookFreshnessStats()
         if target <= 0:
             return IngestReport(
                 bundles=[],
@@ -1169,6 +1408,7 @@ class PolymarketIngestor:
                 bundle = self._collect_bundle_for_ingest(
                     market,
                     wide_mode=False,
+                    quote_book_freshness_stats=quote_book_freshness_stats,
                     endpoint_call_counts=endpoint_call_counts,
                     endpoint_error_counts=endpoint_error_counts,
                     schema_miss_counts=schema_miss_counts,
@@ -1241,6 +1481,7 @@ class PolymarketIngestor:
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
             schema_miss_counts=schema_miss_counts,
+            quote_book_freshness_stats=quote_book_freshness_stats,
         )
 
     def _ingest_wide_target(
@@ -1289,6 +1530,7 @@ class PolymarketIngestor:
         event_count = 0
         duplicate_count = 0
         candidate_rows_seen = 0
+        quote_book_freshness_stats = _QuoteBookFreshnessStats()
         manifest_generated_at = dt.datetime.now(dt.UTC).isoformat()
         discovery_manifest_by_key: dict[str, dict[str, Any]] = {}
         probe_manifest_by_key: dict[str, dict[str, Any]] = {}
@@ -1437,6 +1679,7 @@ class PolymarketIngestor:
                 bundle = self._collect_bundle_for_ingest(
                     market,
                     wide_mode=True,
+                    quote_book_freshness_stats=quote_book_freshness_stats,
                     endpoint_call_counts=endpoint_call_counts,
                     endpoint_error_counts=endpoint_error_counts,
                     schema_miss_counts=schema_miss_counts,
@@ -1494,6 +1737,7 @@ class PolymarketIngestor:
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
             schema_miss_counts=schema_miss_counts,
+            quote_book_freshness_stats=quote_book_freshness_stats,
             sampling_mode="coverage_aware_budgeted",
             market_limit_role="usable_bundle_target_not_universe_cap",
             coverage_unprobed_prefiltered_count=coverage_unprobed_prefiltered_count,
@@ -1515,6 +1759,7 @@ class PolymarketIngestor:
         endpoint_error_counts: Counter[str] = Counter()
         schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=False)
+        quote_book_freshness_stats = _QuoteBookFreshnessStats()
         book_probe_attempts = 0
         candidate_rows_seen = 0
         for market in discovery.markets:
@@ -1533,6 +1778,7 @@ class PolymarketIngestor:
                 bundle = self._collect_bundle_for_ingest(
                     market,
                     wide_mode=False,
+                    quote_book_freshness_stats=quote_book_freshness_stats,
                     endpoint_call_counts=endpoint_call_counts,
                     endpoint_error_counts=endpoint_error_counts,
                     schema_miss_counts=schema_miss_counts,
@@ -1562,6 +1808,7 @@ class PolymarketIngestor:
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
             schema_miss_counts=schema_miss_counts,
+            quote_book_freshness_stats=quote_book_freshness_stats,
         )
 
     def _finalize_ingest_report(
@@ -1596,7 +1843,9 @@ class PolymarketIngestor:
         coverage_gap_reason_counts: Counter[str] | dict[str, int] | None = None,
         discovery_manifest_rows: tuple[dict[str, Any], ...] = (),
         probe_manifest_rows: tuple[dict[str, Any], ...] = (),
+        quote_book_freshness_stats: _QuoteBookFreshnessStats | None = None,
     ) -> IngestReport:
+        quote_book_freshness_stats = quote_book_freshness_stats or _QuoteBookFreshnessStats()
         shortfall = max(0, target - len(bundles))
         candidate_budget_exhausted = bool(candidate_budget > 0 and candidate_rows_seen >= candidate_budget)
         budget_exhausted = bool(shortfall and candidate_budget_exhausted)
@@ -1684,6 +1933,17 @@ class PolymarketIngestor:
                 probe_manifest_rows,
                 ("market_id", "generated_at", "probe_status", "manifest_candidate_key"),
             ),
+            quote_book_freshness_row_count=quote_book_freshness_stats.row_count,
+            quote_book_freshness_bundle_count=quote_book_freshness_stats.bundle_count,
+            quote_book_freshness_row_issue_counts=_positive_count_mapping(
+                quote_book_freshness_stats.row_issue_counts
+            ),
+            quote_book_freshness_bundle_issue_counts=_positive_count_mapping(
+                quote_book_freshness_stats.bundle_issue_counts
+            ),
+            quote_book_freshness_max_age_seconds=quote_book_freshness_stats.max_age_seconds,
+            quote_book_freshness_staleness_threshold_seconds=_QUOTE_BOOK_FRESHNESS_STALE_SECONDS,
+            quote_book_freshness_ready=quote_book_freshness_stats.is_ready,
             **(gamma_telemetry or {}),
         )
 

@@ -5,6 +5,8 @@ from src.ingest.polymarket_ingestor import (
     IngestReport,
     MarketDiscoveryReport,
     PolymarketIngestor,
+    _assess_quote_book_timestamp_health,
+    _coerce_timestamp_seconds,
     _derive_book_prices,
 )
 
@@ -69,6 +71,46 @@ class _BundleCollectingIngestor(PolymarketIngestor):
             "token_id": token_id,
             "token_data": {token_id: {"book": {"bids": []}}},
         }
+
+
+def test_quote_book_timestamp_health_handles_ns_mixed_keys_and_receive_boundary() -> None:
+    as_of = dt.datetime(2026, 5, 7, 12, 0, 0, tzinfo=dt.timezone.utc).timestamp()
+    ns_timestamp = int((as_of - 10.0) * 1_000_000_000)
+    assert _coerce_timestamp_seconds(ns_timestamp) == as_of - 10.0
+
+    issues, age = _assess_quote_book_timestamp_health(
+        {
+            "bids": [{"timestamp": "not-a-date", "timestamp_ms": int((as_of - 5.0) * 1000), "price": "0.40"}],
+            "asks": [{"timestamp": "", "timestamp_ms": int((as_of - 5.0) * 1000), "price": "0.44"}],
+        },
+        as_of_timestamp=as_of,
+    )
+    assert issues == {"invalid_quote_book_timestamp"}
+    assert age == 5.0
+
+    issues, age = _assess_quote_book_timestamp_health(
+        {
+            "bids": [
+                {"price": "0.42", "size": "5", "timestamp_ms": int((as_of - 1.0) * 1000)},
+                {"price": "0.40", "size": "5", "timestamp_ms": int((as_of - 3.0) * 1000)},
+            ],
+            "asks": [
+                {"price": "0.44", "size": "5", "timestamp_ms": int((as_of - 1.0) * 1000)},
+                {"price": "0.46", "size": "5", "timestamp_ms": int((as_of - 3.0) * 1000)},
+            ],
+        },
+        as_of_timestamp=as_of,
+    )
+    assert issues == set()
+    assert age == 3.0
+
+    issues, age = _assess_quote_book_timestamp_health(
+        {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}], "received_at": as_of},
+        as_of_timestamp=as_of,
+    )
+    assert issues == set()
+    assert age == 0.0
+
 
 
 def test_derive_book_prices_fail_closed_for_one_sided_books() -> None:
@@ -138,6 +180,148 @@ def test_normal_ingest_reports_full_collection_endpoint_counts() -> None:
     assert any(url.startswith("https://clob.polymarket.com/price") for url in calls)
     assert all("side=BUY" in url for url in calls if url.startswith("https://clob.polymarket.com/price"))
     assert any(url.startswith("https://clob.polymarket.com/spread") for url in calls)
+
+
+def test_full_ingest_reports_quote_book_freshness_as_ready_for_fresh_timestamps() -> None:
+    now = dt.datetime.now(tz=dt.timezone.utc)
+    fresh_ts_ms = int(now.timestamp() * 1000)
+
+    def requester(url: str, _timeout: float):
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-full-fresh",
+                    "conditionId": "c-full-fresh",
+                    "clobTokenIds": '["tok-good"]',
+                    "volume": "10",
+                    "updatedAt": "2026-01-01T00:00:00Z",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-full-fresh"):
+            return {"condition_id": "c-full-fresh", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/book"):
+            return {
+                "bids": [{"price": "0.40", "size": "5", "ts_ms": fresh_ts_ms}],
+                "asks": [{"price": "0.44", "size": "5", "ts_ms": fresh_ts_ms}],
+            }
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            return {"mid": "0.42"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            return {"price": "0.44"}
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.04"}
+        return {}
+
+    ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert report.quote_book_freshness_row_count == 1
+    assert report.quote_book_freshness_bundle_count == 1
+    assert report.quote_book_freshness_row_issue_counts == {}
+    assert report.quote_book_freshness_bundle_issue_counts == {}
+    assert report.quote_book_freshness_staleness_threshold_seconds == 120.0
+    assert report.quote_book_freshness_max_age_seconds >= 0.0
+    assert report.quote_book_freshness_max_age_seconds < 5.0
+    assert report.quote_book_freshness_ready is True
+
+
+def test_full_ingest_marks_stale_and_future_quote_book_timestamps_as_not_ready() -> None:
+    now = dt.datetime.now(tz=dt.timezone.utc)
+
+    def _requester(url: str, _timeout: float, *, ts_ms: int):
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-full-stale-future",
+                    "conditionId": "c-full-stale-future",
+                    "clobTokenIds": '["tok-good"]',
+                    "volume": "10",
+                    "updatedAt": "2026-01-01T00:00:00Z",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-full-stale-future"):
+            return {"condition_id": "c-full-stale-future", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/book"):
+            return {
+                "bids": [{"price": "0.40", "size": "5", "timestamp_ms": ts_ms}],
+                "asks": [{"price": "0.44", "size": "5", "timestamp_ms": ts_ms}],
+            }
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            return {"mid": "0.42"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            return {"price": "0.44"}
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.04"}
+        return {}
+
+    stale_report = PolymarketIngestor(
+        client=PolymarketClient(
+            requester=lambda url, timeout: _requester(url, timeout, ts_ms=int((now - dt.timedelta(seconds=130)).timestamp() * 1000))
+        )
+    ).ingest_with_report(limit=1)
+    future_report = PolymarketIngestor(
+        client=PolymarketClient(
+            requester=lambda url, timeout: _requester(url, timeout, ts_ms=int((now + dt.timedelta(seconds=120)).timestamp() * 1000))
+        )
+    ).ingest_with_report(limit=1)
+
+    assert stale_report.quote_book_freshness_row_issue_counts == {"stale_quote_book_timestamp": 1}
+    assert stale_report.quote_book_freshness_bundle_issue_counts == {"stale_quote_book_timestamp": 1}
+    assert stale_report.quote_book_freshness_ready is False
+    assert stale_report.quote_book_freshness_max_age_seconds >= 120.0
+
+    assert future_report.quote_book_freshness_row_issue_counts == {"future_quote_book_timestamp": 1}
+    assert future_report.quote_book_freshness_bundle_issue_counts == {"future_quote_book_timestamp": 1}
+    assert future_report.quote_book_freshness_ready is False
+    assert future_report.quote_book_freshness_max_age_seconds >= 0.0
+
+
+def test_full_ingest_annotates_books_with_collection_timestamps_when_venue_timestamp_missing() -> None:
+    def requester(url: str, _timeout: float):
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-full-missing-ts",
+                    "conditionId": "c-full-missing-ts",
+                    "clobTokenIds": '["tok-good"]',
+                    "volume": "10",
+                    "updatedAt": "2026-01-01T00:00:00Z",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-full-missing-ts"):
+            return {"condition_id": "c-full-missing-ts", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/book"):
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}]}
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            return {"mid": "0.42"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            return {"price": "0.44"}
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.04"}
+        return {}
+
+    report = PolymarketIngestor(client=PolymarketClient(requester=requester)).ingest_with_report(limit=1)
+
+    assert report.quote_book_freshness_row_issue_counts == {}
+    assert report.quote_book_freshness_bundle_issue_counts == {}
+    assert report.quote_book_freshness_ready is True
+    assert 0.0 <= report.quote_book_freshness_max_age_seconds <= 2.0
+    assert report.bundles[0]["book"].get("request_ts")
+    assert report.bundles[0]["book"].get("received_at")
+    assert report.bundles[0]["book"].get("snapshot_ts")
 
 
 def test_full_ingest_drops_ambiguous_duplicate_token_mapping_before_clob_quotes() -> None:
@@ -1476,6 +1660,51 @@ def test_wide_discovery_filters_low_quality_batch_quotes_before_book_probes(monk
         "m-price-only": "low_quality_batch_quote",
         "m-wide": "low_quality_batch_quote",
     }
+    assert report.quote_book_freshness_row_count == 2
+    assert report.quote_book_freshness_bundle_count == 2
+    assert report.quote_book_freshness_row_issue_counts == {}
+    assert report.quote_book_freshness_ready is True
+    assert all(bundle["book"].get("received_at") for bundle in report.bundles)
+
+
+def test_wide_discovery_freshness_blocks_stale_and_invalid_tuple_books(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 10, raising=False)
+    stale_ms = int((dt.datetime.now(tz=dt.timezone.utc) - dt.timedelta(seconds=130)).timestamp() * 1000)
+    client = _QuoteScreeningClient(
+        markets=[
+            _market("m-stale", "tok-stale", volume=100.0),
+            _market("m-invalid", "tok-invalid", volume=90.0),
+        ],
+        quotes={
+            "tok-stale": {"midpoint": 0.51, "price": 0.52, "spread": 0.02},
+            "tok-invalid": {"midpoint": 0.49, "price": 0.50, "spread": 0.02},
+        },
+        books={
+            "tok-stale": {
+                "bids": [["0.50", "5", stale_ms]],
+                "asks": [["0.52", "5", stale_ms]],
+            },
+            "tok-invalid": {
+                "bids": [["0.48", "5", "not-a-timestamp"]],
+                "asks": [["0.50", "5", "not-a-timestamp"]],
+            },
+        },
+    )
+    ingestor = _NativeWideIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=2, discovery_limit=2, book_probe_limit=2)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-stale", "m-invalid"]
+    assert report.quote_book_freshness_row_count == 2
+    assert report.quote_book_freshness_row_issue_counts == {
+        "invalid_quote_book_timestamp": 1,
+        "stale_quote_book_timestamp": 1,
+    }
+    assert report.quote_book_freshness_bundle_issue_counts == {
+        "invalid_quote_book_timestamp": 1,
+        "stale_quote_book_timestamp": 1,
+    }
+    assert report.quote_book_freshness_ready is False
 
 
 def test_wide_discovery_uses_batch_quotes_to_shortlist_book_probes(monkeypatch) -> None:

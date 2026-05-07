@@ -107,6 +107,13 @@ def test_scanner_records_scan_report_from_ingestor_report() -> None:
         discovery_usable_bundle_shortfall=2,
         discovery_budget_exhausted=True,
         discovery_exhaustion_reason_counts={"candidate_budget_exhausted": 1},
+        quote_book_freshness_row_count=2,
+        quote_book_freshness_bundle_count=2,
+        quote_book_freshness_row_issue_counts={"missing_quote_book_timestamp": 1},
+        quote_book_freshness_bundle_issue_counts={"missing_quote_book_timestamp": 1},
+        quote_book_freshness_max_age_seconds=180.0,
+        quote_book_freshness_staleness_threshold_seconds=120.0,
+        quote_book_freshness_ready=False,
     )
     ingestor = ReportIngestor(report=ingest_report)
 
@@ -130,6 +137,13 @@ def test_scanner_records_scan_report_from_ingestor_report() -> None:
     assert scanner.last_scan_report.discovery_exhaustion_reason_counts == {
         "candidate_budget_exhausted": 1
     }
+    assert scanner.last_scan_report.quote_book_freshness_row_count == 2
+    assert scanner.last_scan_report.quote_book_freshness_bundle_count == 2
+    assert scanner.last_scan_report.quote_book_freshness_row_issue_counts == {"missing_quote_book_timestamp": 1}
+    assert scanner.last_scan_report.quote_book_freshness_bundle_issue_counts == {"missing_quote_book_timestamp": 1}
+    assert scanner.last_scan_report.quote_book_freshness_max_age_seconds == 180.0
+    assert scanner.last_scan_report.quote_book_freshness_staleness_threshold_seconds == 120.0
+    assert scanner.last_scan_report.quote_book_freshness_ready is False
     assert scanner.last_scan_report.scan_family_counts == {
         family: sum(1 for row in rows if row["family"] == family)
         for family in sorted({row["family"] for row in rows})

@@ -272,6 +272,13 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
             "discovery_book_probe_budget": 1000,
             "endpoint_error_counts": {},
             "degradation_reasons": [],
+            "quote_book_freshness_row_count": 1,
+            "quote_book_freshness_bundle_count": 1,
+            "quote_book_freshness_row_issue_counts": {},
+            "quote_book_freshness_bundle_issue_counts": {},
+            "quote_book_freshness_max_age_seconds": 1.2,
+            "quote_book_freshness_staleness_threshold_seconds": 120.0,
+            "quote_book_freshness_ready": True,
         },
         shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 100},
         hyperliquid_observe_summary={"hyperliquid_observe_row_count": 2, "hyperliquid_observe_degraded": False},
@@ -286,6 +293,13 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
     assert summary["observe_sample_quality_blocker_counts"] == {}
     assert summary["observe_sample_quality_polymarket_usable_bundle_rate"] == 1.0
     assert summary["observe_sample_quality_cross_venue_ev_rows"] == 2000
+    assert summary["observe_sample_quality_quote_book_freshness_row_count"] == 1
+    assert summary["observe_sample_quality_quote_book_freshness_bundle_count"] == 1
+    assert summary["observe_sample_quality_quote_book_freshness_row_issue_counts"] == {}
+    assert summary["observe_sample_quality_quote_book_freshness_bundle_issue_counts"] == {}
+    assert summary["observe_sample_quality_quote_book_freshness_max_age_seconds"] == 1.2
+    assert summary["observe_sample_quality_quote_book_freshness_staleness_threshold_seconds"] == 120.0
+    assert summary["observe_sample_quality_quote_book_freshness_ready"] is True
     assert summary["observe_profitability_calibration_advisory_only"] is True
     assert summary["observe_profitability_calibration_not_for_runtime_policy"] is True
     assert summary["observe_profitability_calibration_status"] == "calibration_sample_ready"
@@ -300,6 +314,13 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
             "discovery_book_probe_budget": 10,
             "endpoint_error_counts": {"get_book": 2},
             "degradation_reasons": ["endpoint_errors"],
+            "quote_book_freshness_row_count": 0,
+            "quote_book_freshness_bundle_count": 0,
+            "quote_book_freshness_row_issue_counts": {},
+            "quote_book_freshness_bundle_issue_counts": {},
+            "quote_book_freshness_max_age_seconds": 0.0,
+            "quote_book_freshness_staleness_threshold_seconds": 120.0,
+            "quote_book_freshness_ready": False,
         },
         shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 0},
         hyperliquid_observe_summary={"hyperliquid_observe_row_count": 0, "hyperliquid_observe_degraded": True},
@@ -339,6 +360,56 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
         "insufficient_polymarket_usable_bundles": 1,
         "insufficient_shadow_replay_rows": 1,
     }
+    stale = _build_observe_sample_quality_scorecard(
+        cycle_id=80,
+        scan_volume_summary={
+            "discovery_usable_bundle_total": 500,
+            "discovery_book_probe_attempts": 500,
+            "discovery_book_probe_budget": 1000,
+            "endpoint_error_counts": {},
+            "degradation_reasons": [],
+            "cross_venue_ev_row_count": 2000,
+            "cross_venue_ev_available_count": 2000,
+            "hyperliquid_observe_row_count": 2,
+            "hyperliquid_observe_degraded": False,
+            "quote_book_freshness_row_count": 2,
+            "quote_book_freshness_bundle_count": 2,
+            "quote_book_freshness_row_issue_counts": {"stale_quote_book_timestamp": 1},
+            "quote_book_freshness_bundle_issue_counts": {"stale_quote_book_timestamp": 1},
+            "quote_book_freshness_max_age_seconds": 130.0,
+            "quote_book_freshness_staleness_threshold_seconds": 120.0,
+            "quote_book_freshness_ready": False,
+            "shadow_execution_replay_artifact_row_count": 200,
+        },
+        shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 200},
+        hyperliquid_observe_summary={
+            "hyperliquid_observe_row_count": 2,
+            "hyperliquid_observe_degraded": False,
+        },
+        cross_venue_ev_summary={"cross_venue_ev_row_count": 2000, "cross_venue_ev_available_count": 2000},
+    )
+
+    assert stale["observe_sample_quality_status"] == "observe_sample_quality_blocked_or_insufficient"
+    assert stale["observe_sample_quality_blocker_counts"] == {
+        "polymarket_quote_book_bundle_stale_quote_book_timestamp": 1,
+        "polymarket_quote_book_stale_quote_book_timestamp": 1,
+        "quote_book_freshness_not_ready": 1,
+    }
+    assert stale["observe_profitability_calibration_status"] == "calibration_sample_blocked_or_insufficient"
+    assert stale["observe_profitability_calibration_blocker_counts"] == {
+        "polymarket_quote_book_bundle_stale_quote_book_timestamp": 1,
+        "polymarket_quote_book_stale_quote_book_timestamp": 1,
+        "quote_book_freshness_not_ready": 1,
+    }
+    assert stale["observe_sample_quality_quote_book_freshness_row_issue_counts"] == {
+        "stale_quote_book_timestamp": 1,
+    }
+    assert stale["observe_sample_quality_quote_book_freshness_bundle_issue_counts"] == {
+        "stale_quote_book_timestamp": 1,
+    }
+    assert stale["observe_sample_quality_quote_book_freshness_max_age_seconds"] == 130.0
+    assert stale["observe_sample_quality_quote_book_freshness_staleness_threshold_seconds"] == 120.0
+    assert stale["observe_sample_quality_quote_book_freshness_ready"] is False
 
 
 def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows() -> None:
@@ -2050,6 +2121,13 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
             probe_manifest_ready=True,
             scan_family_counts={"spread_dislocation_mean_reversion": 2},
             scan_source_counts={"primary": 1, "event": 1},
+            quote_book_freshness_row_count=2,
+            quote_book_freshness_bundle_count=2,
+            quote_book_freshness_row_issue_counts={"stale_quote_book_timestamp": 1},
+            quote_book_freshness_bundle_issue_counts={"stale_quote_book_timestamp": 1},
+            quote_book_freshness_max_age_seconds=130.0,
+            quote_book_freshness_staleness_threshold_seconds=120.0,
+            quote_book_freshness_ready=False,
         )
         return [
             {
@@ -2129,6 +2207,13 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert summary["probe_manifest_row_count"] == 2
     assert summary["discovery_manifest_truncated_count"] == 0
     assert summary["probe_manifest_truncated_count"] == 0
+    assert summary["quote_book_freshness_row_count"] == 2
+    assert summary["quote_book_freshness_bundle_count"] == 2
+    assert summary["quote_book_freshness_row_issue_counts"] == {"stale_quote_book_timestamp": 1}
+    assert summary["quote_book_freshness_bundle_issue_counts"] == {"stale_quote_book_timestamp": 1}
+    assert summary["quote_book_freshness_max_age_seconds"] == 130.0
+    assert summary["quote_book_freshness_staleness_threshold_seconds"] == 120.0
+    assert summary["quote_book_freshness_ready"] is False
     assert [row["market_id"] for row in summary["discovery_manifest_rows_sample"]] == ["m-primary", "m-event"]
     assert [row["market_id"] for row in summary["probe_manifest_rows_sample"]] == ["m-primary", "m-event"]
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
@@ -2158,6 +2243,13 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert payload["discovery_market_limit_role"] == "usable_bundle_target_not_universe_cap"
     assert payload["discovery_coverage_candidate_budget_exhausted"] is True
     assert payload["discovery_coverage_gap_reason_counts"] == {"candidate_budget_reached": 1}
+    assert payload["quote_book_freshness_row_count"] == 2
+    assert payload["quote_book_freshness_bundle_count"] == 2
+    assert payload["quote_book_freshness_row_issue_counts"] == {"stale_quote_book_timestamp": 1}
+    assert payload["quote_book_freshness_bundle_issue_counts"] == {"stale_quote_book_timestamp": 1}
+    assert payload["quote_book_freshness_max_age_seconds"] == 130.0
+    assert payload["quote_book_freshness_staleness_threshold_seconds"] == 120.0
+    assert payload["quote_book_freshness_ready"] is False
     assert payload["discovery_universe_complete"] is False
     assert payload["discovery_universe_stop_reason"] == "usable_target_reached_before_prefilter_exhausted"
     assert payload["discovery_universe_blockers"] == [

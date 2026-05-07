@@ -73,6 +73,13 @@ class ScanReport:
     data_mode_blocked_count: int = 0
     data_mode_blocked_family_counts: dict[str, int] = field(default_factory=dict)
     data_mode_blocked_reason_counts: dict[str, int] = field(default_factory=dict)
+    quote_book_freshness_row_count: int = 0
+    quote_book_freshness_bundle_count: int = 0
+    quote_book_freshness_row_issue_counts: dict[str, int] = field(default_factory=dict)
+    quote_book_freshness_bundle_issue_counts: dict[str, int] = field(default_factory=dict)
+    quote_book_freshness_max_age_seconds: float = 0.0
+    quote_book_freshness_staleness_threshold_seconds: float = 0.0
+    quote_book_freshness_ready: bool = False
 
 
 def _count_by_field(rows: list[dict], field_name: str) -> dict[str, int]:
@@ -136,6 +143,13 @@ def _coerce_text_tuple(raw: Any) -> tuple[str, ...]:
         if value:
             values.append(value)
     return tuple(values)
+
+
+def _coerce_float(raw: Any, default: float = 0.0) -> float:
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
 
 
 def _coerce_manifest_rows(raw: Any) -> tuple[dict[str, Any], ...]:
@@ -422,5 +436,28 @@ class InefficiencyScanner:
             data_mode_blocked_count=sum(data_mode_blocked_family_counts.values()),
             data_mode_blocked_family_counts=data_mode_blocked_family_counts,
             data_mode_blocked_reason_counts=data_mode_blocked_reason_counts,
+            quote_book_freshness_row_count=_coerce_int(
+                getattr(ingest_report, "quote_book_freshness_row_count", 0)
+            ),
+            quote_book_freshness_bundle_count=_coerce_int(
+                getattr(ingest_report, "quote_book_freshness_bundle_count", 0)
+            ),
+            quote_book_freshness_row_issue_counts=_coerce_count_mapping(
+                getattr(ingest_report, "quote_book_freshness_row_issue_counts", {})
+            ),
+            quote_book_freshness_bundle_issue_counts=_coerce_count_mapping(
+                getattr(ingest_report, "quote_book_freshness_bundle_issue_counts", {})
+            ),
+            quote_book_freshness_max_age_seconds=_coerce_float(
+                getattr(ingest_report, "quote_book_freshness_max_age_seconds", 0.0),
+                0.0,
+            ),
+            quote_book_freshness_staleness_threshold_seconds=_coerce_float(
+                getattr(ingest_report, "quote_book_freshness_staleness_threshold_seconds", 0.0),
+                0.0,
+            ),
+            quote_book_freshness_ready=_coerce_bool(
+                getattr(ingest_report, "quote_book_freshness_ready", False)
+            ),
         )
         return rows

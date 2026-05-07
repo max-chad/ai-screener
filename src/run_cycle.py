@@ -770,6 +770,13 @@ def _build_observe_sample_quality_scorecard(
     )
     cross_venue_ev_rows = _safe_count(cross_venue_ev_summary.get("cross_venue_ev_row_count", 0))
     cross_venue_ev_available = _safe_count(cross_venue_ev_summary.get("cross_venue_ev_available_count", 0))
+    quote_book_freshness_row_issue_counts = _coerce_count_mapping(
+        scan_volume_summary.get("quote_book_freshness_row_issue_counts", {})
+    )
+    quote_book_freshness_bundle_issue_counts = _coerce_count_mapping(
+        scan_volume_summary.get("quote_book_freshness_bundle_issue_counts", {})
+    )
+    quote_book_freshness_ready = _safe_bool(scan_volume_summary.get("quote_book_freshness_ready", False))
 
     blockers: dict[str, int] = {}
     if usable_bundles <= 0:
@@ -782,6 +789,14 @@ def _build_observe_sample_quality_scorecard(
         blockers["cross_venue_ev_missing"] = 1
     if shadow_replay_rows <= 0:
         blockers["shadow_replay_missing"] = 1
+    if not quote_book_freshness_ready and (
+        quote_book_freshness_row_issue_counts or quote_book_freshness_bundle_issue_counts
+    ):
+        blockers["quote_book_freshness_not_ready"] = 1
+    for issue in quote_book_freshness_row_issue_counts:
+        blockers[f"polymarket_quote_book_{issue}"] = 1
+    for issue in quote_book_freshness_bundle_issue_counts:
+        blockers[f"polymarket_quote_book_bundle_{issue}"] = 1
 
     calibration_blockers = dict(blockers)
     min_calibration_shadow_replay_rows = 100
@@ -822,6 +837,23 @@ def _build_observe_sample_quality_scorecard(
         "observe_sample_quality_cross_venue_ev_rows": cross_venue_ev_rows,
         "observe_sample_quality_cross_venue_ev_available": cross_venue_ev_available,
         "observe_sample_quality_shadow_replay_rows": shadow_replay_rows,
+        "observe_sample_quality_quote_book_freshness_row_count": _safe_count(
+            scan_volume_summary.get("quote_book_freshness_row_count", 0)
+        ),
+        "observe_sample_quality_quote_book_freshness_bundle_count": _safe_count(
+            scan_volume_summary.get("quote_book_freshness_bundle_count", 0)
+        ),
+        "observe_sample_quality_quote_book_freshness_row_issue_counts": quote_book_freshness_row_issue_counts,
+        "observe_sample_quality_quote_book_freshness_bundle_issue_counts": quote_book_freshness_bundle_issue_counts,
+        "observe_sample_quality_quote_book_freshness_max_age_seconds": _safe_float(
+            scan_volume_summary.get("quote_book_freshness_max_age_seconds", 0.0),
+            0.0,
+        ),
+        "observe_sample_quality_quote_book_freshness_staleness_threshold_seconds": _safe_float(
+            scan_volume_summary.get("quote_book_freshness_staleness_threshold_seconds", 0.0),
+            0.0,
+        ),
+        "observe_sample_quality_quote_book_freshness_ready": quote_book_freshness_ready,
         "observe_profitability_calibration_version": 1,
         "observe_profitability_calibration_schema": "observe_profitability_calibration_sample_v1",
         "observe_profitability_calibration_advisory_only": True,
@@ -2636,6 +2668,29 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         ),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
+        "quote_book_freshness_row_count": _safe_count(
+            getattr(scan_report, "quote_book_freshness_row_count", 0)
+        ),
+        "quote_book_freshness_bundle_count": _safe_count(
+            getattr(scan_report, "quote_book_freshness_bundle_count", 0)
+        ),
+        "quote_book_freshness_row_issue_counts": _coerce_count_mapping(
+            getattr(scan_report, "quote_book_freshness_row_issue_counts", {})
+        ),
+        "quote_book_freshness_bundle_issue_counts": _coerce_count_mapping(
+            getattr(scan_report, "quote_book_freshness_bundle_issue_counts", {})
+        ),
+        "quote_book_freshness_max_age_seconds": _safe_float(
+            getattr(scan_report, "quote_book_freshness_max_age_seconds", 0.0),
+            0.0,
+        ),
+        "quote_book_freshness_staleness_threshold_seconds": _safe_float(
+            getattr(scan_report, "quote_book_freshness_staleness_threshold_seconds", 0.0),
+            0.0,
+        ),
+        "quote_book_freshness_ready": _safe_bool(
+            getattr(scan_report, "quote_book_freshness_ready", False)
+        ),
     }
 
 
