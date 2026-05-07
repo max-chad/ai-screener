@@ -165,6 +165,44 @@ def test_phase3_governance_blocks_sparse_positive_category_from_allowlist_review
     assert "category_repeatability_blocked" in row["governance_gate_failures"]
 
 
+def test_phase3_governance_does_not_borrow_category_readiness_from_other_families() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [_profitability_row("sparse-politics", market_category="politics")],
+            category_rollups=[
+                _category_rollup(
+                    "politics",
+                    replay_fill_qualified_count=9,
+                    independent_cycle_count=9,
+                    independent_day_count=3,
+                    market_family_count=3,
+                )
+            ],
+            strategy_taxonomy_rows=[
+                {
+                    "family": "sparse-politics",
+                    "strategy_taxonomy_label": "high_conviction_sparse",
+                    "dominant_category": "politics",
+                    "dominant_category_share": 1.0,
+                    "fill_qualified_count": 1,
+                    "qualified_rows_by_category": {"politics": 1},
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                }
+            ],
+        ),
+        _replay_payload([_replay_row("sparse-politics")]),
+    )
+
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["category_repeatability_met"] is True
+    assert row["family_category_repeatability_met"] is False
+    assert row["family_category_repeatability_blockers"] == ["family_min_replay_qualified_rows"]
+    assert row["governance_label"] == "advisory_positive_watch"
+    assert "family_category_repeatability_blocked" in row["governance_gate_failures"]
+
+
 def test_phase3_governance_carries_strategy_taxonomy_without_overriding_readiness() -> None:
     payload = build_phase3_governance_artifacts(
         _profitability_payload(

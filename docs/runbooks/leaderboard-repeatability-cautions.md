@@ -23,7 +23,7 @@ A broad positive can be worse than a sparse anecdote: it may be a noisy “a lit
 - `edge_lcb_by_category`: category-level lower-confidence-bound net entry edge after costs; `null` means too little evidence for that category.
 - `segment_stability_blockers`: advisory reasons the global positive should remain monitor-only, e.g. no sufficiently sampled category or no positive category LCB.
 
-Do not promote a cross-category broad family from global average alone. First require a category-level stable subsegment with enough qualified rows and positive LCB evidence.
+Do not promote a cross-category broad family from global average alone. First require a category-level stable subsegment with enough qualified rows and positive LCB evidence. Phase 3 governance also checks the family’s own `qualified_rows_by_category` slice so a sparse family cannot borrow category readiness from unrelated families in the same category.
 
 ## Verified caveats from the leaderboard analysis
 

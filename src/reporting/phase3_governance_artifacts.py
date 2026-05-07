@@ -188,6 +188,32 @@ def _row_list(row: Mapping[str, object] | None, key: str) -> tuple[str, ...]:
     return _string_list(row.get(key))
 
 
+def _row_mapping(row: Mapping[str, object] | None, key: str) -> Mapping[str, object]:
+    if row is None:
+        return {}
+    value = row.get(key)
+    return value if isinstance(value, Mapping) else {}
+
+
+def _family_category_repeatability(
+    *,
+    market_category: str,
+    strategy_taxonomy_row: Mapping[str, object] | None,
+) -> tuple[bool, tuple[str, ...]]:
+    if strategy_taxonomy_row is None:
+        return True, ()
+    blockers: list[str] = []
+    qualified_rows_by_category = _row_mapping(strategy_taxonomy_row, "qualified_rows_by_category")
+    if qualified_rows_by_category:
+        family_category_replay_rows = _int_field(qualified_rows_by_category, market_category)
+        if family_category_replay_rows < DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS:
+            blockers.append("family_min_replay_qualified_rows")
+    dominant_category = _category_key(strategy_taxonomy_row.get("dominant_category"))
+    if dominant_category != "unknown" and market_category != "unknown" and dominant_category != market_category:
+        blockers.append("family_dominant_category_mismatch")
+    return not blockers, tuple(blockers)
+
+
 def _float_field(row: Mapping[str, object] | None, key: str, default: float = 0.0) -> float:
     if row is None:
         return default
@@ -242,7 +268,8 @@ def _gate_results(*, blockers: Sequence[str]) -> dict[str, bool]:
         "replay_oos_evidence_complete": "replay_oos_evidence_incomplete" not in blocker_set,
         "category_readiness_met": "category_repeatability_blocked" not in blocker_set
         and "missing_family_market_category" not in blocker_set
-        and "missing_category_readiness" not in blocker_set,
+        and "missing_category_readiness" not in blocker_set
+        and "family_category_repeatability_blocked" not in blocker_set,
         "phase2_closeout_ready": "phase2_closeout_blocked" not in blocker_set,
         "replay_segment_candidate": "replay_segment_not_candidate_phase3_governance" not in blocker_set,
         "family_not_suppressed": "replay_family_suppressed" not in blocker_set,
@@ -380,6 +407,13 @@ def _build_row(
             blockers.append("category_repeatability_blocked")
         blockers.extend(category_blockers)
     category_repeatability_met = category_readiness is not None and category_readiness.get("category_repeatability_met") is True
+    family_category_repeatability_met, family_category_blockers = _family_category_repeatability(
+        market_category=market_category,
+        strategy_taxonomy_row=strategy_taxonomy_row,
+    )
+    if not family_category_repeatability_met:
+        blockers.append("family_category_repeatability_blocked")
+    blockers.extend(family_category_blockers)
 
     gate_failures = _dedup(blockers)
     governance_label, governance_action = _label_and_action(
@@ -406,6 +440,8 @@ def _build_row(
         "market_category": market_category,
         "category_repeatability_met": category_repeatability_met,
         "category_repeatability_blockers": list(category_blockers),
+        "family_category_repeatability_met": family_category_repeatability_met,
+        "family_category_repeatability_blockers": list(family_category_blockers),
         "strategy_taxonomy_label": _row_string(
             strategy_taxonomy_row,
             "strategy_taxonomy_label",
