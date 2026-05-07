@@ -61,6 +61,9 @@ class ScanReport:
     discovery_coverage_book_probe_ratio: float = 0.0
     discovery_coverage_unprobed_prefiltered_count: int = 0
     discovery_coverage_gap_reason_counts: dict[str, int] = field(default_factory=dict)
+    discovery_universe_complete: bool = False
+    discovery_universe_stop_reason: str = ""
+    discovery_universe_blockers: tuple[str, ...] = field(default_factory=tuple)
     scan_family_counts: dict[str, int] = field(default_factory=dict)
     scan_source_counts: dict[str, int] = field(default_factory=dict)
     data_mode_blocked_count: int = 0
@@ -378,6 +381,15 @@ class InefficiencyScanner:
             ),
             discovery_coverage_gap_reason_counts=_coerce_count_mapping(
                 getattr(ingest_report, "discovery_coverage_gap_reason_counts", {})
+            ),
+            discovery_universe_complete=_coerce_bool(
+                getattr(ingest_report, "discovery_universe_complete", False)
+            ),
+            discovery_universe_stop_reason=_coerce_text(
+                getattr(ingest_report, "discovery_universe_stop_reason", "")
+            ),
+            discovery_universe_blockers=_coerce_text_tuple(
+                getattr(ingest_report, "discovery_universe_blockers", ())
             ),
             scan_family_counts=_count_by_field(rows, "family"),
             scan_source_counts=_source_counts(rows, {str(k): str(v) for k, v in source_by_market_id.items()}),

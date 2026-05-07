@@ -2580,6 +2580,11 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "discovery_coverage_gap_reason_counts": _coerce_count_mapping(
             getattr(scan_report, "discovery_coverage_gap_reason_counts", {})
         ),
+        "discovery_universe_complete": _safe_bool(getattr(scan_report, "discovery_universe_complete", False)),
+        "discovery_universe_stop_reason": str(getattr(scan_report, "discovery_universe_stop_reason", "") or "").strip(),
+        "discovery_universe_blockers": _coerce_text_list(
+            getattr(scan_report, "discovery_universe_blockers", ())
+        ),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
     }

@@ -1086,6 +1086,9 @@ def test_ingest_uses_keyset_pagination_when_available(monkeypatch) -> None:
     assert report.discovery_gamma_markets_pages_fetched == 2
     assert report.discovery_gamma_keyset_missing_cursor_count == 0
     assert report.discovery_gamma_keyset_duplicate_cursor_count == 0
+    assert report.discovery_universe_complete is True
+    assert report.discovery_universe_stop_reason == "target_reached"
+    assert report.discovery_universe_blockers == ()
 
 
 def test_keyset_pagination_reports_missing_cursor_miss_telemetry(monkeypatch) -> None:
@@ -1105,6 +1108,31 @@ def test_keyset_pagination_reports_missing_cursor_miss_telemetry(monkeypatch) ->
     assert report.discovery_gamma_keyset_missing_cursor_count == 1
     assert report.discovery_gamma_keyset_duplicate_cursor_count == 0
     assert report.discovery_usable_bundle_shortfall == 1
+    assert report.discovery_universe_complete is False
+    assert report.discovery_universe_stop_reason == "missing_keyset_cursor"
+    assert report.discovery_universe_blockers == ("missing_keyset_cursor", "event_candidates_exhausted")
+
+
+def test_keyset_pagination_reports_duplicate_cursor_stops_discovery(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 2, raising=False)
+    client = _KeysetDiscoveryClient(
+        market_pages=[
+            ([_market("m-no-token-1"), _market("m-no-token-2")], "cursor-1"),
+            ([], "cursor-1"),
+        ],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert report.bundles == []
+    assert client.calls == [("markets_keyset", 2, ""), ("markets_keyset", 1, "cursor-1"), ("events_keyset", 2, "")]
+    assert report.discovery_gamma_pagination_mode == "keyset"
+    assert report.discovery_gamma_keyset_missing_cursor_count == 0
+    assert report.discovery_gamma_keyset_duplicate_cursor_count == 1
+    assert report.discovery_universe_complete is False
+    assert report.discovery_universe_stop_reason == "duplicate_keyset_cursor"
+    assert report.discovery_universe_blockers == ("duplicate_keyset_cursor", "event_candidates_exhausted")
 
 
 def test_ingest_paginates_gamma_primary_rows_before_event_fallback(monkeypatch) -> None:
@@ -1310,6 +1338,10 @@ def test_wide_discovery_reports_coverage_aware_sampling_gaps_when_target_reached
         "candidate_budget_reached": 1,
         "usable_target_reached_before_prefilter_exhausted": 1,
     }
+    assert report.discovery_universe_complete is False
+    assert report.discovery_universe_stop_reason == "usable_target_reached_before_prefilter_exhausted"
+    assert "candidate_budget_reached" in report.discovery_universe_blockers
+    assert "usable_target_reached_before_prefilter_exhausted" in report.discovery_universe_blockers
 
 
 class _QuoteScreeningClient(_DiscoveryClient):

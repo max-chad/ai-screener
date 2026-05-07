@@ -2035,6 +2035,9 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
             discovery_coverage_book_probe_ratio=0.5,
             discovery_coverage_unprobed_prefiltered_count=4,
             discovery_coverage_gap_reason_counts={"candidate_budget_reached": 1},
+            discovery_universe_complete=False,
+            discovery_universe_stop_reason="usable_target_reached_before_prefilter_exhausted",
+            discovery_universe_blockers=("candidate_budget_reached", "usable_target_reached_before_prefilter_exhausted"),
             scan_family_counts={"spread_dislocation_mean_reversion": 2},
             scan_source_counts={"primary": 1, "event": 1},
         )
@@ -2102,6 +2105,12 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert summary["discovery_coverage_book_probe_ratio"] == 0.5
     assert summary["discovery_coverage_unprobed_prefiltered_count"] == 4
     assert summary["discovery_coverage_gap_reason_counts"] == {"candidate_budget_reached": 1}
+    assert summary["discovery_universe_complete"] is False
+    assert summary["discovery_universe_stop_reason"] == "usable_target_reached_before_prefilter_exhausted"
+    assert summary["discovery_universe_blockers"] == [
+        "candidate_budget_reached",
+        "usable_target_reached_before_prefilter_exhausted",
+    ]
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
     assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
 
@@ -2129,6 +2138,12 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert payload["discovery_market_limit_role"] == "usable_bundle_target_not_universe_cap"
     assert payload["discovery_coverage_candidate_budget_exhausted"] is True
     assert payload["discovery_coverage_gap_reason_counts"] == {"candidate_budget_reached": 1}
+    assert payload["discovery_universe_complete"] is False
+    assert payload["discovery_universe_stop_reason"] == "usable_target_reached_before_prefilter_exhausted"
+    assert payload["discovery_universe_blockers"] == [
+        "candidate_budget_reached",
+        "usable_target_reached_before_prefilter_exhausted",
+    ]
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 

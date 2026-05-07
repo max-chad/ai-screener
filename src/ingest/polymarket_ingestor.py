@@ -54,6 +54,9 @@ class MarketDiscoveryReport:
     discovery_coverage_book_probe_ratio: float = 0.0
     discovery_coverage_unprobed_prefiltered_count: int = 0
     discovery_coverage_gap_reason_counts: dict[str, int] = field(default_factory=dict)
+    discovery_universe_complete: bool = False
+    discovery_universe_stop_reason: str = ""
+    discovery_universe_blockers: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(slots=True, frozen=True)
@@ -102,6 +105,9 @@ class IngestReport:
     discovery_coverage_book_probe_ratio: float = 0.0
     discovery_coverage_unprobed_prefiltered_count: int = 0
     discovery_coverage_gap_reason_counts: dict[str, int] = field(default_factory=dict)
+    discovery_universe_complete: bool = False
+    discovery_universe_stop_reason: str = ""
+    discovery_universe_blockers: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(slots=True)
@@ -314,6 +320,61 @@ def _positive_count_mapping(raw: Counter[str] | dict[str, int] | None) -> dict[s
         if normalized_value > 0:
             counts[normalized_key] = normalized_value
     return {key: counts[key] for key in sorted(counts)}
+
+
+def _discover_universe_readiness(
+    *,
+    shortfall: int,
+    gamma_telemetry: dict[str, Any],
+    coverage_gap_reason_counts: Counter[str] | dict[str, int] | None,
+    endpoint_error_counts: Counter[str] | dict[str, int] | None,
+    schema_miss_counts: Counter[str] | dict[str, int] | None,
+    exhaustion_reason_counts: Counter[str] | dict[str, int] | None,
+) -> tuple[bool, str, tuple[str, ...]]:
+    blockers: list[str] = []
+
+    coverage_gaps = Counter(_positive_count_mapping(coverage_gap_reason_counts))
+    keyset_mode = str(gamma_telemetry.get("discovery_gamma_pagination_mode", "offset") or "offset").strip().lower()
+    if keyset_mode == "keyset":
+        if _usable_target(gamma_telemetry.get("discovery_gamma_keyset_missing_cursor_count", 0)) > 0:
+            blockers.append("missing_keyset_cursor")
+        if _usable_target(gamma_telemetry.get("discovery_gamma_keyset_duplicate_cursor_count", 0)) > 0:
+            blockers.append("duplicate_keyset_cursor")
+
+    for endpoint in sorted(_positive_count_mapping(endpoint_error_counts)):
+        blockers.append(f"endpoint_error:{endpoint}")
+    for endpoint in sorted(_positive_count_mapping(schema_miss_counts)):
+        blockers.append(f"schema_miss:{endpoint}")
+
+    if coverage_gaps["candidate_budget_reached"] > 0:
+        blockers.append("candidate_budget_reached")
+    if coverage_gaps["usable_target_reached_before_prefilter_exhausted"] > 0:
+        blockers.append("usable_target_reached_before_prefilter_exhausted")
+    if coverage_gaps["book_probe_budget_reached_before_prefilter_exhausted"] > 0:
+        blockers.append("book_probe_budget_reached_before_prefilter_exhausted")
+
+    if shortfall:
+        for reason in sorted(_positive_count_mapping(exhaustion_reason_counts)):
+            if not reason:
+                continue
+            blockers.append(reason)
+
+    if blockers:
+        if "missing_keyset_cursor" in blockers:
+            stop_reason = "missing_keyset_cursor"
+        elif "duplicate_keyset_cursor" in blockers:
+            stop_reason = "duplicate_keyset_cursor"
+        elif "usable_target_reached_before_prefilter_exhausted" in blockers:
+            stop_reason = "usable_target_reached_before_prefilter_exhausted"
+        elif any(reason.startswith("endpoint_error:") for reason in blockers):
+            stop_reason = next(reason for reason in blockers if reason.startswith("endpoint_error:"))
+        elif any(reason.startswith("schema_miss:") for reason in blockers):
+            stop_reason = next(reason for reason in blockers if reason.startswith("schema_miss:"))
+        else:
+            stop_reason = str(blockers[0])
+        return False, stop_reason, tuple(blockers)
+
+    return True, "target_reached", ()
 
 
 def _positive_float(raw: Any) -> float | None:
@@ -1382,6 +1443,16 @@ class PolymarketIngestor:
         coverage_gaps = Counter(_positive_count_mapping(coverage_gap_reason_counts))
         if candidate_budget_exhausted:
             coverage_gaps["candidate_budget_reached"] += 1
+
+        discovery_universe_complete, discovery_universe_stop_reason, discovery_universe_blockers = _discover_universe_readiness(
+            shortfall=shortfall,
+            gamma_telemetry=gamma_telemetry or {},
+            coverage_gap_reason_counts=coverage_gaps,
+            endpoint_error_counts=endpoint_error_counts,
+            schema_miss_counts=schema_miss_counts,
+            exhaustion_reason_counts=exhaustion_reason_counts,
+        )
+
         endpoint_errors = _positive_count_mapping(endpoint_error_counts)
         schema_misses = _positive_count_mapping(schema_miss_counts)
         degradation_reasons = tuple(
@@ -1430,6 +1501,9 @@ class PolymarketIngestor:
             discovery_coverage_gap_reason_counts={
                 reason: coverage_gaps[reason] for reason in sorted(coverage_gaps)
             },
+            discovery_universe_complete=discovery_universe_complete,
+            discovery_universe_stop_reason=discovery_universe_stop_reason,
+            discovery_universe_blockers=discovery_universe_blockers,
             **(gamma_telemetry or {}),
         )
 
