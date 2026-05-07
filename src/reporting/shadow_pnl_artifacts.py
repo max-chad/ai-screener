@@ -41,6 +41,7 @@ class ShadowPnlRollup:
     blocked_reason_counts: dict[str, int]
     family_rollups: list[dict[str, object]]
     market_rollups: list[dict[str, object]]
+    category_rollups: list[dict[str, object]]
     entry_edge_distribution: dict[str, float | int]
     capacity_summary: dict[str, float]
     thin_evidence_families: list[str]
@@ -58,6 +59,7 @@ class ShadowPnlRollup:
             "blocked_reason_counts": dict(self.blocked_reason_counts),
             "family_rollups": list(self.family_rollups),
             "market_rollups": list(self.market_rollups),
+            "category_rollups": list(self.category_rollups),
             "entry_edge_distribution": dict(self.entry_edge_distribution),
             "capacity_summary": dict(self.capacity_summary),
             "thin_evidence_families": list(self.thin_evidence_families),
@@ -311,6 +313,28 @@ def _rollups_by_key(rows: Sequence[ShadowTradeObservation], *, key_name: str) ->
     return rollups
 
 
+def _category_rollups(rows: Sequence[ShadowTradeObservation]) -> list[dict[str, object]]:
+    grouped: dict[tuple[str, str], list[ShadowTradeObservation]] = {}
+    for row in rows:
+        category = str(getattr(row, "market_category", "")).strip() or "unknown"
+        source = str(getattr(row, "market_category_source", "")).strip() or "missing"
+        grouped.setdefault((category, source), []).append(row)
+
+    rollups: list[dict[str, object]] = []
+    for category, source in sorted(grouped):
+        group = grouped[(category, source)]
+        observed = [row for row in group if row.observation_status == "observed"]
+        rollups.append(
+            {
+                "market_category": category,
+                "market_category_source": source,
+                "observation_count": len(group),
+                "trade_candidate_count": len(observed),
+                "market_count": len({row.market_id for row in group if str(row.market_id).strip()}),
+            }
+        )
+    return rollups
+
 def build_shadow_pnl_rollup(
     observations: Sequence[ShadowTradeObservation],
     *,
@@ -365,6 +389,7 @@ def build_shadow_pnl_rollup(
         blocked_reason_counts=_blocked_reason_counts(rows),
         family_rollups=family_rollups,
         market_rollups=market_rollups,
+        category_rollups=_category_rollups(rows),
         entry_edge_distribution=_edge_distribution([row.net_entry_edge_bps for row in observed]),
         capacity_summary={
             "requested_notional": requested_notional,

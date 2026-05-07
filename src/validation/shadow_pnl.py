@@ -63,6 +63,9 @@ class ShadowTradeInput:
     event_title: str = ""
     condition_id: str = ""
     market_url: str = ""
+    market_category: str = ""
+    market_category_source: str = "missing"
+    market_tags: str = ""
     best_bid: float = 0.0
     best_ask: float = 0.0
     mid_price: float = 0.0
@@ -125,6 +128,9 @@ class ShadowTradeObservation:
     event_title: str = ""
     condition_id: str = ""
     market_url: str = ""
+    market_category: str = ""
+    market_category_source: str = "missing"
+    market_tags: str = ""
     best_bid: float = 0.0
     best_ask: float = 0.0
     mid_price: float = 0.0
@@ -254,6 +260,9 @@ def _observation_context_kwargs(row: ShadowTradeInput) -> dict[str, object]:
         "event_title": _text(row.event_title),
         "condition_id": _text(row.condition_id),
         "market_url": _text(row.market_url),
+        "market_category": _text(row.market_category),
+        "market_category_source": _text(row.market_category_source) or "missing",
+        "market_tags": _text(row.market_tags),
         "best_bid": _finite_float(row.best_bid),
         "best_ask": _finite_float(row.best_ask),
         "mid_price": _finite_float(row.mid_price),
@@ -586,6 +595,9 @@ def shadow_trade_observation_to_dict(row: ShadowTradeObservation) -> dict[str, o
         "event_title": _text(row.event_title),
         "condition_id": _text(row.condition_id),
         "market_url": _text(row.market_url),
+        "market_category": _text(row.market_category),
+        "market_category_source": _text(row.market_category_source) or "missing",
+        "market_tags": _text(row.market_tags),
         "best_bid": _json_float(row.best_bid),
         "best_ask": _json_float(row.best_ask),
         "mid_price": _json_float(row.mid_price),
@@ -685,6 +697,9 @@ def shadow_trade_observation_from_dict(row: Mapping[str, object]) -> ShadowTrade
         event_title=_text(row.get("event_title", "")),
         condition_id=_text(row.get("condition_id", "")),
         market_url=_text(row.get("market_url", "")),
+        market_category=_text(row.get("market_category", "")),
+        market_category_source=_text(row.get("market_category_source", "missing")) or "missing",
+        market_tags=_text(row.get("market_tags", "")),
         best_bid=_finite_float(row.get("best_bid", 0.0)),
         best_ask=_finite_float(row.get("best_ask", 0.0)),
         mid_price=_finite_float(row.get("mid_price", 0.0)),
@@ -779,6 +794,9 @@ def shadow_trade_input_from_journal_entry(
         event_title=_text(entry.event_title),
         condition_id=_text(entry.condition_id),
         market_url=_text(entry.market_url),
+        market_category=_text(entry.market_category),
+        market_category_source=_text(entry.market_category_source) or "missing",
+        market_tags=_text(entry.market_tags),
         best_bid=_finite_float(entry.best_bid),
         best_ask=_finite_float(entry.best_ask),
         mid_price=_finite_float(entry.mid_price),

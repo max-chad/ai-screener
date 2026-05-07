@@ -220,6 +220,9 @@ def test_journal_context_probability_and_book_fields_propagate_to_shadow_observa
         book_ts="2026-04-26T06:00:00Z",
         bid_book_levels="[[0.63,100.0]]",
         ask_book_levels="[[0.65,80.0]]",
+        market_category="Politics",
+        market_category_source="polymarket_tags",
+        market_tags="Politics,Elections",
     )
 
     observations = build_shadow_trade_observations([entry], default_requested_notional=2.0)
@@ -244,8 +247,18 @@ def test_journal_context_probability_and_book_fields_propagate_to_shadow_observa
     assert observation.best_ask == pytest.approx(0.65)
     assert observation.book_depth_notional == pytest.approx(210.0)
     assert observation.book_ts == "2026-04-26T06:00:00Z"
+    assert observation.market_category == "Politics"
+    assert observation.market_category_source == "polymarket_tags"
+    assert observation.market_tags == "Politics,Elections"
     assert payload["case_id"] == "case-v1|market-context"
     assert payload["market_title"] == "Will context test resolve Yes?"
+    assert payload["market_category"] == "Politics"
+    assert payload["market_category_source"] == "polymarket_tags"
+    assert payload["market_tags"] == "Politics,Elections"
+    reloaded = shadow_trade_observation_from_dict(payload)
+    assert reloaded.market_category == "Politics"
+    assert reloaded.market_category_source == "polymarket_tags"
+    assert reloaded.market_tags == "Politics,Elections"
     assert payload["forecast_probability"] == pytest.approx(0.61)
 
 
@@ -370,6 +383,9 @@ def test_observation_serialization_is_deterministic_and_json_safe() -> None:
         "event_title",
         "condition_id",
         "market_url",
+        "market_category",
+        "market_category_source",
+        "market_tags",
         "best_bid",
         "best_ask",
         "mid_price",

@@ -120,6 +120,54 @@ def test_shadow_pnl_rollup_latest_n_family_market_capacity_and_edge_distribution
     } == rollup["execution_replay_summary"]
 
 
+
+def test_shadow_pnl_rollup_includes_trusted_market_category_summary() -> None:
+    rows = [
+        _observation(
+            cycle_id=1,
+            candidate_key="k-pol-1",
+            family="fam-a",
+            market_id="m-pol-1",
+            market_category="Politics",
+            market_category_source="polymarket_tags",
+            market_tags="Politics,Elections",
+        ),
+        _observation(
+            cycle_id=2,
+            candidate_key="k-pol-2",
+            family="fam-a",
+            market_id="m-pol-2",
+            market_category="Politics",
+            market_category_source="polymarket_tags",
+            market_tags="Politics",
+        ),
+        _observation(
+            cycle_id=3,
+            candidate_key="k-missing",
+            family="fam-b",
+            market_id="m-missing",
+        ),
+    ]
+
+    rollup = build_shadow_pnl_rollup(rows).to_dict()
+
+    assert rollup["category_rollups"] == [
+        {
+            "market_category": "Politics",
+            "market_category_source": "polymarket_tags",
+            "observation_count": 2,
+            "trade_candidate_count": 2,
+            "market_count": 2,
+        },
+        {
+            "market_category": "unknown",
+            "market_category_source": "missing",
+            "observation_count": 1,
+            "trade_candidate_count": 1,
+            "market_count": 1,
+        },
+    ]
+
 def test_shadow_pnl_loader_accepts_minimal_rows_and_direct_jsonl_path(tmp_path: Path) -> None:
     jsonl_path = tmp_path / "shadow_trade_observations.jsonl"
     jsonl_path.write_text(

@@ -795,6 +795,44 @@ def _market_url_from_row(row: Mapping[str, Any]) -> str:
     return f"https://polymarket.com/event/{slug}" if slug else ""
 
 
+def _market_tags_from_row(row: Mapping[str, Any]) -> tuple[str, ...]:
+    raw = row.get("market_tags", ())
+    if isinstance(raw, str):
+        tokens = raw.split(",")
+    elif isinstance(raw, (list, tuple)):
+        tokens = raw
+    else:
+        tokens = ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        text = str(token).strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+    return tuple(out)
+
+
+def _market_tags_text(row: Mapping[str, Any]) -> str:
+    return ",".join(_market_tags_from_row(row))
+
+
+def _market_category_from_row(row: Mapping[str, Any]) -> str:
+    explicit = str(row.get("market_category", "") or "").strip()
+    if explicit:
+        return explicit
+    tags = _market_tags_from_row(row)
+    return tags[0] if tags else ""
+
+
+def _market_category_source_from_row(row: Mapping[str, Any]) -> str:
+    explicit_source = str(row.get("market_category_source", "") or "").strip()
+    if explicit_source:
+        return explicit_source
+    if _market_category_from_row(row):
+        return "polymarket_tags"
+    return "missing"
+
 def _count_scan_families(scanned: list[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in scanned:
@@ -3035,6 +3073,9 @@ def _build_hypotheses(
                     "event_title": str(row.get("event_title", "")),
                     "condition_id": str(row.get("condition_id", "")),
                     "market_url": _market_url_from_row(row),
+                    "market_category": _market_category_from_row(row),
+                    "market_category_source": _market_category_source_from_row(row),
+                    "market_tags": _market_tags_text(row),
                     "best_bid": str(best_bid),
                     "best_ask": str(best_ask),
                     "mid_price": str(mid_price),

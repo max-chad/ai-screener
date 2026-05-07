@@ -98,6 +98,8 @@ Especially for politics whales, a large PnL can be one election/event call rathe
 
 **Acceptance criteria:** A positive global score cannot be inspected without seeing which category produced it and how much strict replay coverage that category had.
 
+**Implementation checkpoint (2026-05-07):** First provenance slice implemented in PR #21. `DecisionJournalEntry`, `ShadowTradeInput`, and `ShadowTradeObservation` now preserve `market_category`, `market_category_source`, and `market_tags`; `run_cycle` derives category only from explicit category or trusted Polymarket `market_tags` metadata and otherwise emits `missing`/unknown defaults. `shadow_pnl_artifacts` now includes `category_rollups` so every rollup exposes category/source observation, trade-candidate, and market counts before deeper category-level profitability gates are added.
+
 ---
 
 ### Task 3: Wire category repeatability into MVP/canary readiness artifacts
