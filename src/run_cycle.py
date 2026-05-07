@@ -1165,6 +1165,50 @@ def _shadow_observation_identity(row: ShadowTradeObservation) -> tuple[object, .
     return (row.cycle_id, row.family, row.market_id, row.token_id, row.trade_side)
 
 
+def _shadow_execution_replay_observations_by_artifact_cycle(
+    *,
+    current_cycle_id: int,
+    current_observations: list[ShadowTradeObservation],
+    prior_observations: list[ShadowTradeObservation],
+    enriched_prior_observations: list[ShadowTradeObservation],
+) -> dict[int, list[ShadowTradeObservation]]:
+    """Rows to persist into advisory replay artifacts, keyed by artifact cycle.
+
+    Current-cycle promoted observations are written immediately. Delayed markout
+    enrichments must be written back to their original cycle artifacts because the
+    strict loader rejects rows whose row cycle_id does not match the artifact cycle_id.
+    """
+    by_cycle: dict[int, dict[tuple[object, ...], ShadowTradeObservation]] = {
+        int(current_cycle_id): {
+            _shadow_observation_identity(row): row
+            for row in current_observations
+        }
+    }
+    affected_prior_cycles = {int(row.cycle_id) for row in enriched_prior_observations}
+    latest_enriched_by_identity = {_shadow_observation_identity(row): row for row in enriched_prior_observations}
+    for row in prior_observations:
+        cycle_id = int(row.cycle_id)
+        if cycle_id not in affected_prior_cycles:
+            continue
+        identity = _shadow_observation_identity(row)
+        by_cycle.setdefault(cycle_id, {})[identity] = latest_enriched_by_identity.get(identity, row)
+    for row in enriched_prior_observations:
+        by_cycle.setdefault(int(row.cycle_id), {})[_shadow_observation_identity(row)] = row
+    return {
+        cycle_id: sorted(
+            rows.values(),
+            key=lambda row: (
+                int(row.cycle_id),
+                str(row.candidate_key),
+                str(row.family),
+                str(row.market_id),
+                str(row.token_id),
+            ),
+        )
+        for cycle_id, rows in sorted(by_cycle.items())
+    }
+
+
 def _merge_shadow_observations_for_monetization(
     *groups: list[ShadowTradeObservation],
 ) -> list[ShadowTradeObservation]:
@@ -3982,25 +4026,43 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         enriched_shadow_trade_observations + shadow_trade_observations + relaxed_paper_shadow_observations
     )
     shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
-    shadow_execution_replay_rows = build_shadow_execution_replay(shadow_trade_observations)
+    shadow_execution_replay_observations_by_cycle = _shadow_execution_replay_observations_by_artifact_cycle(
+        current_cycle_id=record.cycle_id,
+        current_observations=shadow_trade_observations,
+        prior_observations=prior_shadow_trade_observations,
+        enriched_prior_observations=enriched_shadow_trade_observations,
+    )
+    shadow_execution_replay_rows = build_shadow_execution_replay(
+        shadow_execution_replay_observations_by_cycle.get(record.cycle_id, [])
+    )
     shadow_execution_replay_summary = summarize_shadow_execution_replay(shadow_execution_replay_rows)
     shadow_execution_replay_artifact_name = f"shadow-execution-replay-cycle-{record.cycle_id}.json"
-    shadow_execution_replay_artifact = build_shadow_execution_replay_artifact(
-        record.cycle_id,
-        shadow_execution_replay_rows,
-    )
-    (config.artifacts_dir / shadow_execution_replay_artifact_name).write_text(
-        json.dumps(
-            shadow_execution_replay_artifact,
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    shadow_execution_replay_artifact_paths: list[str] = []
+    for artifact_cycle_id, artifact_observations in shadow_execution_replay_observations_by_cycle.items():
+        artifact_rows = build_shadow_execution_replay(artifact_observations)
+        artifact_name = f"shadow-execution-replay-cycle-{artifact_cycle_id}.json"
+        artifact_payload = build_shadow_execution_replay_artifact(
+            artifact_cycle_id,
+            artifact_rows,
+        )
+        (config.artifacts_dir / artifact_name).write_text(
+            json.dumps(
+                artifact_payload,
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        shadow_execution_replay_artifact_paths.append(artifact_name)
     shadow_execution_replay_summary.update(
         {
             "shadow_execution_replay_artifact_available": True,
             "shadow_execution_replay_artifact_path": shadow_execution_replay_artifact_name,
+            "shadow_execution_replay_artifact_paths": shadow_execution_replay_artifact_paths,
+            "shadow_execution_replay_prior_artifact_update_count": max(
+                0,
+                len(shadow_execution_replay_artifact_paths) - 1,
+            ),
             "shadow_execution_replay_artifact_schema_version": SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION,
             "shadow_execution_replay_artifact_row_count": len(shadow_execution_replay_rows),
             "shadow_execution_replay_artifact_schema_valid": True,

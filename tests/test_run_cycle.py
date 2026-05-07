@@ -23,8 +23,14 @@ from src.live.polymarket_executor import ExecutionResult
 from src.ingest.hyperliquid_outcome_ingestor import HyperliquidOutcomeIngestReport, HyperliquidOutcomeRow
 from src.storage import DecisionJournalEntry, JsonlStorage
 from src.validation.shadow_pnl import ShadowTradeObservation
+from src.validation.shadow_execution_replay import (
+    build_shadow_execution_replay,
+    build_shadow_execution_replay_artifact,
+    shadow_execution_replay_row_to_dict,
+)
 from src.venues.models import NormalizedOrderBook, OutcomeContractKey
 from src.reporting.cycle_artifacts import rollup_cycle_artifacts
+from src.reporting.shadow_execution_replay_rollup import rollup_shadow_execution_replay_artifacts
 from src.reporting.monetization_report import main as monetization_report_main
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
@@ -40,6 +46,7 @@ from src.run_cycle import (
     _build_rejection_diagnostics_summary,
     _build_shadow_execution_replay_summary,
     _build_shadow_pnl_summary,
+    _shadow_execution_replay_observations_by_artifact_cycle,
     _build_relaxed_paper_discovery_summary,
     _build_relaxed_paper_shadow_observations,
     _candidate_evidence_key,
@@ -161,6 +168,59 @@ def _shadow_obs(
         gross_resolution_pnl=net_pnl,
         net_resolution_pnl=net_pnl,
     )
+
+
+def test_shadow_execution_replay_artifact_includes_enriched_prior_markouts(tmp_path) -> None:
+    current = _shadow_obs(family="fam", candidate_key="current", net_pnl=None, entry_edge_bps=0.0, cycle_id=11)
+    enriched_prior = replace(
+        _shadow_obs(
+            family="fam",
+            candidate_key="prior",
+            net_pnl=None,
+            entry_edge_bps=0.0,
+            cycle_id=10,
+            spread_slippage_bps=5.0,
+        ),
+        markout_30m_bps=-5.0,
+        markout_2h_bps=-7.5,
+        markout_status_by_horizon=(
+            ("5m", "stale"),
+            ("30m", "observed"),
+            ("2h", "observed"),
+            ("24h", "pending"),
+        ),
+    )
+
+    replay_sources_by_cycle = _shadow_execution_replay_observations_by_artifact_cycle(
+        current_cycle_id=11,
+        current_observations=[current],
+        prior_observations=[enriched_prior],
+        enriched_prior_observations=[enriched_prior],
+    )
+    replay_sources = replay_sources_by_cycle[10]
+    replay_rows = build_shadow_execution_replay(replay_sources)
+    replay_payloads = [shadow_execution_replay_row_to_dict(row) for row in replay_rows]
+
+    assert replay_sources_by_cycle[11] == [current]
+    assert replay_sources == [enriched_prior]
+    prior_payload = replay_payloads[0]
+    assert prior_payload["candidate_key"] == "prior"
+    assert prior_payload["observed_markout_bps_by_horizon"] == {"30m": -5.0, "2h": -7.5}
+    assert prior_payload["net_markout_after_entry_cost_bps_by_horizon"] == {"30m": -10.0, "2h": -12.5}
+    assert prior_payload["markout_status_by_horizon"] == {
+        "5m": "stale",
+        "30m": "observed",
+        "2h": "observed",
+        "24h": "pending",
+    }
+    assert prior_payload["observed_markout_horizon_count"] == 2
+
+    artifact = build_shadow_execution_replay_artifact(10, replay_rows)
+    (tmp_path / "shadow-execution-replay-cycle-10.json").write_text(json.dumps(artifact), encoding="utf-8")
+    rollup = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+    [family] = rollup["family_rollups"]
+    assert family["observed_markout_count_by_horizon"] == {"30m": 1, "2h": 1}
+    assert family["mean_net_markout_after_entry_cost_bps_by_horizon"] == {"30m": -10.0, "2h": -12.5}
 
 
 def test_monetization_scorecard_labels_segments_without_runtime_policy_effect() -> None:
