@@ -40,6 +40,7 @@ def _observation(
         executable_edge_bps=net_entry_edge_bps,
         net_entry_edge_bps=net_entry_edge_bps,
         blocked_reasons=blocked_reasons,
+        entry_ts=1_000.0 + cycle_id,
     )
     data.update(extra)
     return ShadowTradeObservation(**data)  # type: ignore[arg-type]

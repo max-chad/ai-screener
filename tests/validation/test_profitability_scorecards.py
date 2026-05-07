@@ -26,6 +26,8 @@ def _observation(
     markout_30m_bps: float | None = None,
     markout_30m_status: str = "pending",
     candidate_key: str | None = None,
+    market_id: str | None = None,
+    entry_ts: float | None = None,
 ) -> ShadowTradeObservation:
     resolution_status = "resolved" if pnl is not None else "pending"
     if pnl is None:
@@ -47,7 +49,7 @@ def _observation(
     return ShadowTradeObservation(
         cycle_id=cycle_id,
         candidate_key=candidate_key or f"{family}-{cycle_id}",
-        market_id=f"market-{family}",
+        market_id=market_id or f"market-{family}",
         token_id=f"token-{family}",
         family=family,
         trade_side="buy",
@@ -61,7 +63,7 @@ def _observation(
         executable_edge_bps=entry_edge_bps,
         net_entry_edge_bps=entry_edge_bps,
         blocked_reasons=() if status == "observed" else ("blocked_fixture",),
-        entry_ts=1_000.0 + cycle_id,
+        entry_ts=entry_ts if entry_ts is not None else 1_000.0 + cycle_id,
         markout_5m_bps=markout_5m_bps,
         markout_30m_bps=markout_30m_bps,
         markout_2h_bps=None,
@@ -123,6 +125,73 @@ def test_thin_positive_family_remains_insufficient_evidence() -> None:
     assert "min_shadow_trade_candidates" in scorecard.gate_failures
     assert "min_resolved_or_markout_samples" in scorecard.gate_failures
     assert scorecard.recommended_action == "advisory_collect_more_evidence"
+
+
+def test_sparse_one_off_positive_pnl_is_blocked_by_repeatability_gates() -> None:
+    observations = [
+        _observation(cycle_id=1, family="politics", pnl=20.0, candidate_key=f"politics-{index}")
+        for index in range(6)
+    ]
+
+    [scorecard] = build_family_profitability_scorecards(
+        observations,
+        config=_config(
+            min_shadow_trade_candidates=6,
+            min_resolved_or_markout_samples=6,
+            min_independent_cycle_count=3,
+            min_independent_day_count=2,
+            min_market_family_count=2,
+        ),
+    )
+
+    assert scorecard.net_pnl_mean > 0.0
+    assert scorecard.independent_cycle_count == 1
+    assert scorecard.independent_day_count == 1
+    assert scorecard.market_family_count == 1
+    assert scorecard.category_repeatability_met is False
+    assert scorecard.profitability_label == "positive_watch"
+    assert scorecard.repeatability_blockers == (
+        "min_independent_cycle_count",
+        "min_independent_day_count",
+        "min_market_family_count",
+    )
+    assert "min_independent_cycle_count" in scorecard.gate_failures
+    assert "min_independent_day_count" in scorecard.gate_failures
+    assert "min_market_family_count" in scorecard.gate_failures
+    row = scorecard.to_dict()
+    assert row["repeatability_blockers"] == [
+        "min_independent_cycle_count",
+        "min_independent_day_count",
+        "min_market_family_count",
+    ]
+    assert row["repeatability_advisory_only"] is True
+    assert row["repeatability_not_for_runtime_policy"] is True
+
+
+def test_repeated_positive_evidence_can_clear_repeatability_gates_after_thresholds() -> None:
+    day = 86_400.0
+    observations = [
+        _observation(cycle_id=1, family="sports", pnl=1.0, market_id="market-a", entry_ts=day),
+        _observation(cycle_id=2, family="sports", pnl=1.1, market_id="market-a", entry_ts=day),
+        _observation(cycle_id=3, family="sports", pnl=1.2, market_id="market-b", entry_ts=day * 2),
+        _observation(cycle_id=4, family="sports", pnl=1.3, market_id="market-b", entry_ts=day * 2),
+    ]
+
+    [scorecard] = build_family_profitability_scorecards(
+        observations,
+        config=_config(
+            min_independent_cycle_count=3,
+            min_independent_day_count=2,
+            min_market_family_count=2,
+        ),
+    )
+
+    assert scorecard.independent_cycle_count == 4
+    assert scorecard.independent_day_count == 2
+    assert scorecard.market_family_count == 2
+    assert scorecard.category_repeatability_met is True
+    assert scorecard.repeatability_blockers == ()
+    assert scorecard.profitability_label == "candidate_live_canary"
 
 
 def test_negative_family_becomes_negative_edge_kill_with_sufficient_evidence() -> None:
