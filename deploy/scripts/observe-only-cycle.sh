@@ -43,11 +43,42 @@ require_positive_int_value() {
   fi
 }
 
+require_nonnegative_int() {
+  local name="$1"
+  local value="${!name:-}"
+  require_nonnegative_int_value "$name" "$value"
+}
+
 require_nonnegative_int_value() {
   local name="$1"
   local value="$2"
   if [[ ! "$value" =~ ^[0-9]+$ ]]; then
     fail "$name must be a non-negative integer (got: ${value:-<empty>})"
+  fi
+}
+
+require_positive_float() {
+  local name="$1"
+  local value="${!name:-}"
+  require_positive_float_value "$name" "$value"
+}
+
+require_positive_float_value() {
+  local name="$1"
+  local value="$2"
+  if ! python3 - "$name" "$value" <<'PY'
+import math
+import sys
+name, raw = sys.argv[1], sys.argv[2]
+try:
+    value = float(raw)
+except ValueError:
+    raise SystemExit(1)
+if not math.isfinite(value) or value <= 0.0:
+    raise SystemExit(1)
+PY
+  then
+    fail "$name must be a positive finite float (got: ${value:-<empty>})"
   fi
 }
 
@@ -61,6 +92,8 @@ force_observe_only_env() {
   export AI_SCREENER_MARKET_LIMIT="${AI_SCREENER_OBSERVE_MARKET_LIMIT:-500}"
   export AI_SCREENER_DISCOVERY_LIMIT="${AI_SCREENER_OBSERVE_DISCOVERY_LIMIT:-120000}"
   export AI_SCREENER_BOOK_PROBE_LIMIT="${AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT:-500}"
+  export AI_SCREENER_BOOK_PROBE_CHUNK_SIZE="${AI_SCREENER_OBSERVE_BOOK_PROBE_CHUNK_SIZE:-200}"
+  export AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS="${AI_SCREENER_OBSERVE_BOOK_PROBE_CHUNK_SLEEP_SECONDS:-0.05}"
   export AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT="${AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT:-10000}"
   export AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS="${AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS:-600}"
   export AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS="$AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"
@@ -95,6 +128,8 @@ force_observe_only_env() {
   require_positive_int AI_SCREENER_MARKET_LIMIT
   require_positive_int AI_SCREENER_DISCOVERY_LIMIT
   require_positive_int AI_SCREENER_BOOK_PROBE_LIMIT
+  require_positive_int AI_SCREENER_BOOK_PROBE_CHUNK_SIZE
+  require_positive_float AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS
   require_positive_int AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT
   require_positive_int AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS
 }
@@ -112,6 +147,8 @@ fields = (
     "AI_SCREENER_MARKET_LIMIT",
     "AI_SCREENER_DISCOVERY_LIMIT",
     "AI_SCREENER_BOOK_PROBE_LIMIT",
+    "AI_SCREENER_BOOK_PROBE_CHUNK_SIZE",
+    "AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS",
     "AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT",
     "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS",
     "AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS",
@@ -183,6 +220,8 @@ payload = {
     "market_limit": cfg.market_limit,
     "discovery_limit": cfg.discovery_limit,
     "book_probe_limit": cfg.book_probe_limit,
+    "book_probe_chunk_size": cfg.book_probe_chunk_size,
+    "book_probe_chunk_sleep_seconds": cfg.book_probe_chunk_sleep_seconds,
     "decision_journal_history_limit": cfg.decision_journal_history_limit,
     "execution_mode": cfg.execution_mode,
     "executor_dry_run": cfg.executor_dry_run,
@@ -231,6 +270,8 @@ payload = {
     "market_limit": env_int("AI_SCREENER_MARKET_LIMIT"),
     "discovery_limit": env_int("AI_SCREENER_DISCOVERY_LIMIT"),
     "book_probe_limit": env_int("AI_SCREENER_BOOK_PROBE_LIMIT"),
+    "book_probe_chunk_size": env_int("AI_SCREENER_BOOK_PROBE_CHUNK_SIZE"),
+    "book_probe_chunk_sleep_seconds": float(os.environ["AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS"]),
     "execution_mode": os.environ["AI_SCREENER_EXECUTION_MODE"],
     "executor_dry_run": env_bool("AI_SCREENER_EXECUTOR_DRY_RUN"),
     "enable_live": env_bool("AI_SCREENER_LIVE_ENABLED"),
@@ -350,6 +391,8 @@ case "$MODE" in
       --market-limit "$AI_SCREENER_MARKET_LIMIT" \
       --discovery-limit "$AI_SCREENER_DISCOVERY_LIMIT" \
       --book-probe-limit "$AI_SCREENER_BOOK_PROBE_LIMIT" \
+      --book-probe-chunk-size "$AI_SCREENER_BOOK_PROBE_CHUNK_SIZE" \
+      --book-probe-chunk-sleep-seconds "$AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS" \
       --execution-mode paper >"$cycle_stdout" &
     child_pid=$!
     heartbeat_loop "$cycle_stdout" "$child_pid" &
