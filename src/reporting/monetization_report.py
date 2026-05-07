@@ -19,6 +19,15 @@ from src.reporting.cycle_artifacts import (
     load_canary_evidence_manifests,
     load_cycle_artifacts,
 )
+from src.reporting.phase3_ev_governance_artifacts import (
+    build_phase3_ev_governance_artifacts,
+)
+from src.reporting.phase3_governance_artifacts import (
+    build_phase3_governance_artifacts,
+)
+from src.reporting.shadow_execution_replay_rollup import (
+    rollup_shadow_execution_replay_artifacts,
+)
 
 _LABEL_PRIORITY = {
     "candidate_live_canary": 0,
@@ -226,6 +235,10 @@ class MonetizationOperatorReport:
     readiness_blocker_resolution_queue: tuple[Mapping[str, object], ...]
     target_runtime_gate_diagnostics: Mapping[str, object]
     canary_evidence_manifest_diagnostics: Mapping[str, object]
+    execution_replay_oos_summary: Mapping[str, object]
+    phase3_governance_summary: Mapping[str, object]
+    phase3_ev_governance_summary: Mapping[str, object]
+    phase4_ev_promotion_summary: Mapping[str, object]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -317,12 +330,26 @@ class MonetizationOperatorReport:
             "development_status_advisory_only": True,
             "development_status_not_for_runtime_policy": True,
             "development_status": dict(self.development_status),
+            **dict(self.execution_replay_oos_summary),
+            **{key: value for key, value in dict(self.phase3_governance_summary).items() if key.startswith("phase3_")},
+            **{
+                key: value
+                for key, value in dict(self.phase3_ev_governance_summary).items()
+                if key.startswith("phase3_ev_") or key.startswith("phase3_ev_governance_")
+            },
+            **{
+                key: value
+                for key, value in dict(self.phase4_ev_promotion_summary).items()
+                if key.startswith("phase4_ev_")
+            },
         }
 
 
 def _payload(cycle: CycleArtifact | Mapping[str, Any]) -> Mapping[str, Any]:
     if isinstance(cycle, CycleArtifact):
-        return cycle.payload
+        payload = dict(cycle.payload)
+        payload["cycle_id"] = cycle.cycle_id
+        return payload
     return cycle
 
 
@@ -1051,6 +1078,83 @@ def _mapping(value: object) -> Mapping[str, object]:
     if isinstance(value, Mapping):
         return value
     return {}
+
+
+def _as_sequence(value: object) -> tuple[object, ...]:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return tuple(value)
+    return ()
+
+
+def _positive_count_tokens(values: Mapping[str, object]) -> str:
+    tokens = [
+        f"{key}={count}"
+        for key, raw_count in sorted(values.items())
+        if (count := _safe_int(raw_count)) > 0
+    ]
+    return ", ".join(tokens) or "none"
+
+
+def _list_tokens(values: object) -> str:
+    tokens = [str(value).strip() for value in _as_sequence(values) if str(value).strip()]
+    return ", ".join(tokens) or "none"
+
+
+def _phase3_ev_top_blocker_tokens(values: object) -> str:
+    tokens: list[str] = []
+    for raw_row in _as_sequence(values):
+        row = _mapping(raw_row)
+        blocker = str(row.get("blocker", "")).strip()
+        group = str(row.get("group", "other")).strip() or "other"
+        count = _safe_int(row.get("family_count"))
+        if blocker and count > 0:
+            tokens.append(f"{group}:{blocker}={count}")
+    return ", ".join(tokens) or "none"
+
+
+def _phase3_ev_evidence_gap_matrix_tokens(values: object, *, limit: int) -> str:
+    tokens: list[str] = []
+    for raw_row in _as_sequence(values)[:limit]:
+        row = _mapping(raw_row)
+        family = str(row.get("family", "")).strip() or "unknown"
+        status = str(row.get("reviewer_status", "blocked_before_review")).strip() or "blocked_before_review"
+        missing = tuple(
+            str(value).strip()
+            for value in _as_sequence(row.get("missing_evidence"))
+            if str(value).strip()
+        )
+        if missing:
+            tokens.append(f"{family} {status} missing={','.join(missing)}")
+    if not tokens:
+        return "none"
+    return "; ".join(tokens) + "; repair before advisory EV review"
+
+
+def _phase3_ev_wording_guardrail_tokens() -> str:
+    return (
+        "no policy/live/promotion/CLOB authorization from this report; "
+        "positive EV-like signals require complete advisory evidence chain before review"
+    )
+
+
+def _phase3_ev_review_scope_tokens(value: object) -> str:
+    scope = _mapping(value)
+    advisory_only = scope.get("advisory_only") is True
+    not_for_runtime_policy = scope.get("not_for_runtime_policy") is True
+    human_review_clause = (
+        "human review required before any policy change"
+        if scope.get("human_review_required_before_policy_change") is True
+        else "human review requirement missing"
+    )
+    return (
+        f"advisory_only={str(advisory_only).lower()}; "
+        f"not_for_runtime_policy={str(not_for_runtime_policy).lower()}; "
+        f"{human_review_clause}; "
+        f"promotion_authorized={str(scope.get('promotion_authorized') is True).lower()}; "
+        f"live_execution_authorized={str(scope.get('live_execution_authorized') is True).lower()}; "
+        f"clob_submission_authorized={str(scope.get('clob_submission_authorized') is True).lower()}; "
+        f"clob_cancellation_authorized={str(scope.get('clob_cancellation_authorized') is True).lower()}"
+    )
 
 
 def _ordered_horizon_items(values: Mapping[str, object]) -> tuple[tuple[str, float], ...]:
@@ -2224,14 +2328,1095 @@ def _build_development_status(
     }
 
 
+def _empty_phase3_governance_summary() -> dict[str, object]:
+    return {
+        "phase3_governance_schema_version": "phase3_family_governance_table_v1",
+        "phase3_governance_gate_version": "phase3_profitability_replay_bridge_v1",
+        "phase3_governance_advisory_only": True,
+        "phase3_governance_not_for_runtime_policy": True,
+        "phase3_family_governance_rows": [],
+        "phase3_advisory_allowlist_review_families": [],
+        "phase3_advisory_kill_review_families": [],
+        "phase3_advisory_suppressed_families": [],
+        "phase3_advisory_watch_families": [],
+        "phase3_advisory_monitor_only_families": [],
+        "phase3_insufficient_evidence_families": [],
+    }
+
+
+def _empty_phase3_ev_governance_summary() -> dict[str, object]:
+    return {
+        "phase3_ev_governance_schema_version": "phase3_family_ev_governance_table_v1",
+        "phase3_ev_governance_gate_version": "phase3_expected_value_governance_v1",
+        "phase3_ev_governance_advisory_only": True,
+        "phase3_ev_governance_not_for_runtime_policy": True,
+        "phase3_ev_family_governance_rows": [],
+        "phase3_ev_candidate_ev_governance_families": [],
+        "phase3_ev_positive_ev_watch_families": [],
+        "phase3_ev_ev_negative_or_decaying_families": [],
+        "phase3_ev_insufficient_ev_evidence_families": [],
+        "phase3_ev_governance_label_counts": {
+            "candidate_ev_governance": 0,
+            "positive_ev_watch": 0,
+            "ev_negative_or_decaying": 0,
+            "insufficient_ev_evidence": 0,
+        },
+        "phase3_ev_reviewer_decision_rows": [],
+        "phase3_ev_reviewer_status_counts": {},
+        "phase3_ev_reviewer_blocker_group_counts": {
+            "ev": 0,
+            "forecast_quality": 0,
+            "oos_leakage": 0,
+            "semantic_resolution": 0,
+            "phase3_readiness": 0,
+            "safety_flags": 0,
+            "other": 0,
+        },
+        "phase3_ev_reviewer_next_action_counts": {},
+        "phase3_ev_reviewer_top_blockers": [],
+        "phase3_ev_review_scope": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "human_review_required_before_policy_change": True,
+            "promotion_authorized": False,
+            "live_execution_authorized": False,
+            "clob_submission_authorized": False,
+            "clob_cancellation_authorized": False,
+        },
+        "phase3_ev_reviewer_evidence_gap_counts": {
+            "net_ev_after_costs_positive": 0,
+            "aggregate_lcb_positive": 0,
+            "holdout_ev_positive": 0,
+            "holdout_lcb_positive": 0,
+            "forecast_metrics_complete": 0,
+            "forecast_oos_time_split": 0,
+            "forecast_leakage_clear": 0,
+            "semantic_resolution_risk_clear": 0,
+            "phase3_allowlist_ready": 0,
+            "advisory_only_not_runtime_policy": 0,
+        },
+        "phase3_ev_reviewer_ready_family_count": 0,
+        "phase3_ev_reviewer_blocked_family_count": 0,
+        "phase3_ev_reviewer_human_review_required_family_count": 0,
+        "phase3_ev_reviewer_evidence_gap_matrix": [],
+        "phase3_ev_rows_examined": 0,
+        "phase3_ev_rows_valid": 0,
+        "phase3_ev_rows_skipped": 0,
+        "phase3_ev_rows_skipped_by_reason": {},
+        "phase3_ev_governance_thresholds": {"min_total_samples": 5, "min_holdout_samples": 2},
+    }
+
+
+def _empty_execution_replay_oos_summary() -> dict[str, object]:
+    return {
+        "execution_replay_oos_cycle_ids": [],
+        "execution_replay_oos_cycle_count": 0,
+        "execution_replay_oos_family_count": 0,
+        "execution_replay_oos_family_label_counts": {},
+        "execution_replay_oos_insufficient_family_count": 0,
+        "execution_replay_oos_evidence_complete": False,
+        "execution_replay_oos_artifact_count": 0,
+        "execution_replay_oos_artifact_declared_row_count": 0,
+        "execution_replay_oos_artifact_loaded_row_count": 0,
+        "execution_replay_oos_artifact_skipped_row_count": 0,
+        "execution_replay_oos_top_family_rollups": [],
+        "execution_replay_oos_paper_evidence_gate_counts": {},
+        "execution_replay_oos_paper_candidate_watch_family_count": 0,
+        "execution_replay_oos_paper_evidence_gate_thresholds": {},
+        "execution_replay_oos_paper_evidence_gate_advisory_only": True,
+        "execution_replay_oos_paper_evidence_gate_not_for_runtime_policy": True,
+        "execution_replay_oos_cost_adjusted_markout_family_count": 0,
+        "execution_replay_oos_cost_adjusted_markout_advisory_only": True,
+        "execution_replay_oos_cost_adjusted_markout_not_for_runtime_policy": True,
+        "execution_replay_oos_resolved_outcome_family_count": 0,
+        "execution_replay_oos_resolution_profitability_label_counts": {},
+        "execution_replay_oos_segment_scorecard_label_counts": {},
+        "execution_replay_oos_family_suppression_label_counts": {},
+        "execution_replay_oos_phase2_closeout_label": "phase2_closeout_blocked",
+        "execution_replay_oos_phase2_closeout_blockers": ["missing_execution_replay_artifacts"],
+        "execution_replay_oos_phase2_closeout_advisory_only": True,
+        "execution_replay_oos_phase2_closeout_not_for_runtime_policy": True,
+        "execution_replay_oos_resolution_profitability_advisory_only": True,
+        "execution_replay_oos_resolution_profitability_not_for_runtime_policy": True,
+        "execution_replay_oos_resolved_outcome_advisory_only": True,
+        "execution_replay_oos_resolved_outcome_not_for_runtime_policy": True,
+        "execution_replay_oos_advisory_only": True,
+        "execution_replay_oos_not_for_runtime_policy": True,
+    }
+
+
+def _build_execution_replay_oos_rollup_payload(
+    *,
+    artifacts_dir: str | Path | None,
+    latest_n: int | None = None,
+) -> dict[str, object] | None:
+    if artifacts_dir is None:
+        return None
+    try:
+        rollup = rollup_shadow_execution_replay_artifacts(artifacts_dir, latest_n=latest_n)
+    except Exception:
+        return None
+    return rollup.to_dict()
+
+
+def _build_execution_replay_oos_summary_from_payload(
+    payload: Mapping[str, object] | None,
+) -> dict[str, object]:
+    if payload is None:
+        return _empty_execution_replay_oos_summary()
+
+    raw_family_rollups = payload.get("family_rollups")
+    compact_families: list[dict[str, object]] = []
+    if isinstance(raw_family_rollups, Sequence) and not isinstance(
+        raw_family_rollups, (str, bytes, bytearray)
+    ):
+        for raw_row in raw_family_rollups[:3]:
+            if not isinstance(raw_row, Mapping):
+                continue
+            compact_families.append(
+                {
+                    "family": str(raw_row.get("family", "")),
+                    "row_count": _safe_int(raw_row.get("row_count")),
+                    "execution_quality_label": str(raw_row.get("execution_quality_label", "")),
+                    "train_cycle_ids": list(raw_row.get("train_cycle_ids", ())),
+                    "holdout_cycle_ids": list(raw_row.get("holdout_cycle_ids", ())),
+                    "train_mean_fill_ratio": raw_row.get("train_mean_fill_ratio"),
+                    "holdout_mean_fill_ratio": raw_row.get("holdout_mean_fill_ratio"),
+                    "execution_quality_delta": raw_row.get("execution_quality_delta"),
+                    "paper_evidence_label": str(raw_row.get("paper_evidence_label", "")),
+                    "paper_evidence_blockers": list(_string_list(raw_row.get("paper_evidence_blockers"))),
+                    "paper_evidence_advisory_only": raw_row.get("paper_evidence_advisory_only") is True,
+                    "paper_evidence_not_for_runtime_policy": raw_row.get("paper_evidence_not_for_runtime_policy") is True,
+                    "observed_markout_count_by_horizon": dict(raw_row.get("observed_markout_count_by_horizon", {})),
+                    "mean_net_markout_after_entry_cost_bps_by_horizon": dict(
+                        raw_row.get("mean_net_markout_after_entry_cost_bps_by_horizon", {})
+                    ),
+                    "best_net_markout_horizon": str(raw_row.get("best_net_markout_horizon", "")),
+                    "best_net_markout_after_entry_cost_bps": raw_row.get(
+                        "best_net_markout_after_entry_cost_bps"
+                    ),
+                    "cost_adjusted_markout_advisory_only": raw_row.get("cost_adjusted_markout_advisory_only") is True,
+                    "cost_adjusted_markout_not_for_runtime_policy": raw_row.get(
+                        "cost_adjusted_markout_not_for_runtime_policy"
+                    )
+                    is True,
+                    "resolved_outcome_sample_count": _safe_int(raw_row.get("resolved_outcome_sample_count")),
+                    "resolved_outcome_win_count": _safe_int(raw_row.get("resolved_outcome_win_count")),
+                    "resolved_outcome_loss_count": _safe_int(raw_row.get("resolved_outcome_loss_count")),
+                    "total_net_resolution_pnl": raw_row.get("total_net_resolution_pnl"),
+                    "mean_net_resolution_pnl": raw_row.get("mean_net_resolution_pnl"),
+                    "median_net_resolution_pnl": raw_row.get("median_net_resolution_pnl"),
+                    "resolved_outcome_win_rate": raw_row.get("resolved_outcome_win_rate"),
+                    "resolved_outcome_loss_rate": raw_row.get("resolved_outcome_loss_rate"),
+                    "max_resolution_drawdown_pnl": raw_row.get("max_resolution_drawdown_pnl"),
+                    "lower_confidence_bound_net_resolution_pnl": raw_row.get(
+                        "lower_confidence_bound_net_resolution_pnl"
+                    ),
+                    "resolution_profitability_label": str(raw_row.get("resolution_profitability_label", "")),
+                    "segment_scorecard_label": str(raw_row.get("segment_scorecard_label", "")),
+                    "segment_scorecard_blockers": list(_string_list(raw_row.get("segment_scorecard_blockers"))),
+                    "segment_scorecard_advisory_only": raw_row.get("segment_scorecard_advisory_only") is True,
+                    "segment_scorecard_not_for_runtime_policy": raw_row.get(
+                        "segment_scorecard_not_for_runtime_policy"
+                    )
+                    is True,
+                    "family_suppression_label": str(raw_row.get("family_suppression_label", "")),
+                    "family_suppression_reasons": list(_string_list(raw_row.get("family_suppression_reasons"))),
+                    "family_suppression_advisory_only": raw_row.get("family_suppression_advisory_only") is True,
+                    "family_suppression_not_for_runtime_policy": raw_row.get(
+                        "family_suppression_not_for_runtime_policy"
+                    )
+                    is True,
+                    "resolution_profitability_advisory_only": raw_row.get("resolution_profitability_advisory_only") is True,
+                    "resolution_profitability_not_for_runtime_policy": raw_row.get(
+                        "resolution_profitability_not_for_runtime_policy"
+                    )
+                    is True,
+                    "outcome_sources": list(_string_list(raw_row.get("outcome_sources"))),
+                    "resolved_outcome_advisory_only": raw_row.get("resolved_outcome_advisory_only") is True,
+                    "resolved_outcome_not_for_runtime_policy": raw_row.get("resolved_outcome_not_for_runtime_policy") is True,
+                }
+            )
+
+    return {
+        "execution_replay_oos_cycle_ids": list(payload.get("cycle_ids", ())),
+        "execution_replay_oos_cycle_count": _safe_int(payload.get("family_rollup_cycle_count")),
+        "execution_replay_oos_family_count": _safe_int(payload.get("family_count")),
+        "execution_replay_oos_family_label_counts": dict(
+            payload.get("family_label_counts", {})
+        ),
+        "execution_replay_oos_insufficient_family_count": _safe_int(
+            payload.get("insufficient_family_count")
+        ),
+        "execution_replay_oos_evidence_complete": bool(payload.get("evidence_complete")),
+        "execution_replay_oos_artifact_count": _safe_int(payload.get("shadow_execution_replay_artifact_count")),
+        "execution_replay_oos_artifact_declared_row_count": _safe_int(
+            payload.get("shadow_execution_replay_artifact_declared_row_count")
+        ),
+        "execution_replay_oos_artifact_loaded_row_count": _safe_int(
+            payload.get("shadow_execution_replay_artifact_loaded_row_count")
+        ),
+        "execution_replay_oos_artifact_skipped_row_count": _safe_int(
+            payload.get("shadow_execution_replay_artifact_skipped_row_count")
+        ),
+        "execution_replay_oos_top_family_rollups": tuple(compact_families),
+        "execution_replay_oos_paper_evidence_gate_counts": dict(
+            payload.get("paper_evidence_gate_counts", {})
+        ),
+        "execution_replay_oos_paper_candidate_watch_family_count": _safe_int(
+            payload.get("paper_candidate_watch_family_count")
+        ),
+        "execution_replay_oos_paper_evidence_gate_thresholds": dict(
+            payload.get("paper_evidence_gate_thresholds", {})
+        ),
+        "execution_replay_oos_paper_evidence_gate_advisory_only": payload.get(
+            "paper_evidence_gate_advisory_only"
+        )
+        is True,
+        "execution_replay_oos_paper_evidence_gate_not_for_runtime_policy": payload.get(
+            "paper_evidence_gate_not_for_runtime_policy"
+        )
+        is True,
+        "execution_replay_oos_cost_adjusted_markout_family_count": _safe_int(
+            payload.get("cost_adjusted_markout_family_count")
+        ),
+        "execution_replay_oos_cost_adjusted_markout_advisory_only": payload.get(
+            "cost_adjusted_markout_advisory_only"
+        )
+        is True,
+        "execution_replay_oos_cost_adjusted_markout_not_for_runtime_policy": payload.get(
+            "cost_adjusted_markout_not_for_runtime_policy"
+        )
+        is True,
+        "execution_replay_oos_resolved_outcome_family_count": _safe_int(
+            payload.get("resolved_outcome_family_count")
+        ),
+        "execution_replay_oos_resolution_profitability_label_counts": dict(
+            payload.get("resolution_profitability_label_counts", {})
+        ),
+        "execution_replay_oos_segment_scorecard_label_counts": dict(
+            payload.get("segment_scorecard_label_counts", {})
+        ),
+        "execution_replay_oos_family_suppression_label_counts": dict(
+            payload.get("family_suppression_label_counts", {})
+        ),
+        "execution_replay_oos_phase2_closeout_label": str(payload.get("phase2_closeout_label", "")),
+        "execution_replay_oos_phase2_closeout_blockers": list(
+            _string_list(payload.get("phase2_closeout_blockers"))
+        ),
+        "execution_replay_oos_phase2_closeout_advisory_only": payload.get("phase2_closeout_advisory_only")
+        is True,
+        "execution_replay_oos_phase2_closeout_not_for_runtime_policy": payload.get(
+            "phase2_closeout_not_for_runtime_policy"
+        )
+        is True,
+        "execution_replay_oos_resolution_profitability_advisory_only": payload.get(
+            "resolution_profitability_advisory_only"
+        )
+        is True,
+        "execution_replay_oos_resolution_profitability_not_for_runtime_policy": payload.get(
+            "resolution_profitability_not_for_runtime_policy"
+        )
+        is True,
+        "execution_replay_oos_resolved_outcome_advisory_only": payload.get("resolved_outcome_advisory_only")
+        is True,
+        "execution_replay_oos_resolved_outcome_not_for_runtime_policy": payload.get(
+            "resolved_outcome_not_for_runtime_policy"
+        )
+        is True,
+        "execution_replay_oos_advisory_only": True,
+        "execution_replay_oos_not_for_runtime_policy": True,
+    }
+
+
+def _build_execution_replay_oos_summary(
+    *,
+    artifacts_dir: str | Path | None,
+    latest_n: int | None = None,
+) -> dict[str, object]:
+    return _build_execution_replay_oos_summary_from_payload(
+        _build_execution_replay_oos_rollup_payload(artifacts_dir=artifacts_dir, latest_n=latest_n)
+    )
+
+
+
+_PHASE4_EV_REGRESSION_REQUIRED_CASES = (
+    "phase4_compare_only_evidence_blocked",
+    "phase4_compare_only_no_trusted_ev_evidence",
+    "phase4_compare_only_policy_ev_aligned_for_review",
+    "phase4_compare_only_policy_ev_mismatch_detected",
+)
+
+_PHASE4_EV_CLOSEOUT_REQUIRED_CHECKS = (
+    "regression_fixture_coverage",
+    "operator_closeout_consistency",
+    "generated_artifact_snapshot",
+    "forbidden_readiness_wording_guardrail",
+    "authorization_flags_false",
+)
+
+_PHASE4_EV_FORBIDDEN_READINESS_WORDING = (
+    "policy-ready",
+    "live-ready",
+    "promotion-ready",
+    "runtime-ready",
+    "clob-ready",
+)
+
+
+def _contains_phase4_ev_forbidden_readiness_wording(value: object) -> bool:
+    if isinstance(value, str):
+        lowered = value.lower()
+        return any(token in lowered for token in _PHASE4_EV_FORBIDDEN_READINESS_WORDING)
+    if isinstance(value, Mapping):
+        return any(
+            _contains_phase4_ev_forbidden_readiness_wording(key)
+            or _contains_phase4_ev_forbidden_readiness_wording(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return any(_contains_phase4_ev_forbidden_readiness_wording(item) for item in value)
+    return False
+
+
+def _phase4_ev_regression_fixture_coverage_complete(statuses: Iterable[str]) -> bool:
+    status_counts = Counter(str(status).strip() for status in statuses if str(status).strip())
+    return all(status_counts.get(case, 0) > 0 for case in _PHASE4_EV_REGRESSION_REQUIRED_CASES)
+
+
+def _phase4_ev_payload_present(payload: Mapping[str, object]) -> bool:
+    return any(str(key).startswith("phase4_ev_") for key in payload)
+
+
+def _classify_phase4_ev_regression_status(payload: Mapping[str, object]) -> str:
+    blockers = _mapping(payload.get("phase4_ev_blocker_counts"))
+    has_blockers = any(_safe_int(value) > 0 for value in blockers.values())
+    untrusted = _safe_int(payload.get("phase4_ev_untrusted_or_missing_row_count"))
+    trusted = _safe_int(payload.get("phase4_ev_trusted_ev_row_count"))
+    mismatch = _safe_int(payload.get("phase4_ev_mismatch_count"))
+    current_promoted_ev_negative = _safe_int(
+        payload.get("phase4_ev_current_promoted_ev_negative_count")
+    )
+    positive_not_promoted = _safe_int(payload.get("phase4_ev_positive_not_promoted_count"))
+    authorization_keys = (
+        "phase4_ev_promotion_policy_changed",
+        "phase4_ev_live_execution_authorized",
+        "phase4_ev_clob_submission_authorized",
+        "phase4_ev_clob_cancellation_authorized",
+    )
+    source_scope_safe = (
+        payload.get("phase4_ev_compare_only_advisory_only") is True
+        and payload.get("phase4_ev_not_for_runtime_policy") is True
+    )
+    authorization_unsafe = not source_scope_safe or any(
+        payload.get(key) is not False for key in authorization_keys
+    )
+    if has_blockers or untrusted > 0 or authorization_unsafe:
+        return "phase4_compare_only_evidence_blocked"
+    if trusted <= 0:
+        return "phase4_compare_only_no_trusted_ev_evidence"
+    if mismatch > 0 or current_promoted_ev_negative > 0 or positive_not_promoted > 0:
+        return "phase4_compare_only_policy_ev_mismatch_detected"
+    return "phase4_compare_only_policy_ev_aligned_for_review"
+
+
+def _expected_phase4_ev_operator_closeout_status(status: str) -> str:
+    if status in {
+        "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_compare_only_evidence_blocked",
+    }:
+        return "phase4_ev_operator_closeout_blocked"
+    if status == "phase4_compare_only_policy_ev_mismatch_detected":
+        return "phase4_ev_operator_closeout_review_required"
+    if status == "phase4_compare_only_policy_ev_aligned_for_review":
+        return "phase4_ev_operator_closeout_human_review_only"
+    return "phase4_ev_operator_closeout_blocked"
+
+
+def _expected_phase4_ev_operator_closeout_next_action(
+    status: str,
+    source_next_action: str,
+) -> str:
+    if source_next_action:
+        return source_next_action
+    if status == "phase4_compare_only_policy_ev_mismatch_detected":
+        return "review_ev_policy_alignment_without_changing_runtime_policy"
+    if status == "phase4_compare_only_policy_ev_aligned_for_review":
+        return "continue_phase4_compare_only_observation"
+    if status in {
+        "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_compare_only_evidence_blocked",
+    }:
+        return "repair_expected_value_evidence_before_alignment_review"
+    return "repair_phase4_ev_evidence_before_policy_discussion"
+
+
+def _phase4_ev_operator_closeout_present(payload: Mapping[str, Any]) -> bool:
+    return any(str(key).startswith("phase4_ev_operator_closeout_") for key in payload)
+
+
+def _phase4_ev_report_diagnostics_present(payload: Mapping[str, Any]) -> bool:
+    return any(str(key).startswith("phase4_ev_") for key in payload)
+
+
+def _build_phase4_ev_operator_closeout_consistency_summary(
+    cycles: Iterable[Mapping[str, Any]],
+) -> dict[str, object]:
+    issue_counts = Counter[str]()
+    reviewer_examples: list[dict[str, object]] = []
+    checked_cycle_count = 0
+    inconsistent_cycle_count = 0
+    for payload in cycles:
+        if not _phase4_ev_report_diagnostics_present(payload):
+            continue
+        closeout_present = _phase4_ev_operator_closeout_present(payload)
+        checked_cycle_count += 1
+        cycle_id = _safe_int(payload.get("cycle_id"))
+        phase4_status = str(payload.get("phase4_ev_status", "")).strip()
+        phase4_next_action = str(payload.get("phase4_ev_next_action", "")).strip()
+        source_status = str(payload.get("phase4_ev_operator_closeout_source_status", "")).strip()
+        closeout_status = str(payload.get("phase4_ev_operator_closeout_status", "")).strip()
+        closeout_next_action = str(payload.get("phase4_ev_operator_closeout_next_action", "")).strip()
+        expected_closeout_status = _expected_phase4_ev_operator_closeout_status(phase4_status)
+        expected_closeout_next_action = _expected_phase4_ev_operator_closeout_next_action(
+            phase4_status,
+            phase4_next_action,
+        )
+        issues: list[str] = []
+        if not closeout_present:
+            issues.append("phase4_ev_operator_closeout_missing")
+        if not phase4_status:
+            issues.append("phase4_ev_operator_closeout_phase4_status_missing")
+        if not source_status:
+            issues.append("phase4_ev_operator_closeout_source_status_missing")
+        elif source_status != phase4_status:
+            issues.append("phase4_ev_operator_closeout_source_status_mismatch")
+        if not closeout_status:
+            issues.append("phase4_ev_operator_closeout_status_missing")
+        elif closeout_status != expected_closeout_status:
+            issues.append("phase4_ev_operator_closeout_status_mismatch")
+        if not closeout_next_action:
+            issues.append("phase4_ev_operator_closeout_next_action_missing")
+        elif closeout_next_action != expected_closeout_next_action:
+            issues.append("phase4_ev_operator_closeout_next_action_mismatch")
+        scope_safe = (
+            payload.get("phase4_ev_operator_closeout_advisory_only") is True
+            and payload.get("phase4_ev_operator_closeout_not_for_runtime_policy") is True
+            and payload.get("phase4_ev_operator_closeout_runtime_policy_changed") is False
+            and payload.get("phase4_ev_operator_closeout_live_execution_authorized") is False
+            and payload.get("phase4_ev_operator_closeout_clob_submission_authorized") is False
+            and payload.get("phase4_ev_operator_closeout_clob_cancellation_authorized") is False
+        )
+        if not scope_safe:
+            issues.append("phase4_ev_operator_closeout_authorization_flags_unsafe")
+        if issues:
+            inconsistent_cycle_count += 1
+            for issue in issues:
+                issue_counts[issue] += 1
+            if len(reviewer_examples) < 5:
+                reviewer_examples.append(
+                    {
+                        "cycle_id": cycle_id,
+                        "phase4_ev_status": phase4_status,
+                        "operator_closeout_source_status": source_status,
+                        "operator_closeout_status": closeout_status,
+                        "operator_closeout_next_action": closeout_next_action,
+                        "expected_operator_closeout_status": expected_closeout_status,
+                        "expected_operator_closeout_next_action": expected_closeout_next_action,
+                        "issues": issues,
+                        "next_action": "repair_phase4_operator_closeout_emission_before_report_review",
+                    }
+                )
+
+    status = (
+        "phase4_ev_operator_closeout_repair_required"
+        if issue_counts
+        else "phase4_ev_operator_closeout_consistent"
+    )
+    next_action = (
+        "repair_phase4_operator_closeout_emission_before_report_review"
+        if issue_counts
+        else "continue_phase4_compare_only_observation"
+    )
+    return {
+        "version": 1,
+        "status": status,
+        "next_action": next_action,
+        "checked_cycle_count": checked_cycle_count,
+        "consistent_cycle_count": max(checked_cycle_count - inconsistent_cycle_count, 0),
+        "inconsistent_cycle_count": inconsistent_cycle_count,
+        "issue_counts": _sorted_counter(issue_counts),
+        "reviewer_examples": reviewer_examples,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+    }
+
+
+def _build_phase4_ev_generated_artifact_snapshot_summary(
+    generated_artifact_cycles: Sequence[Mapping[str, Any]],
+) -> dict[str, object]:
+    generated_cycles = tuple(
+        sorted(
+            generated_artifact_cycles,
+            key=lambda payload: _cycle_id(payload, 0),
+        )
+    )
+    phase4_generated_cycles = tuple(
+        payload for payload in generated_cycles if _phase4_ev_report_diagnostics_present(payload)
+    )
+    missing_phase4_count = max(len(generated_cycles) - len(phase4_generated_cycles), 0)
+    generated_consistency_summary = _build_phase4_ev_operator_closeout_consistency_summary(
+        phase4_generated_cycles
+    )
+    issue_counter = Counter(_mapping(generated_consistency_summary.get("issue_counts")))
+    if missing_phase4_count > 0:
+        issue_counter["phase4_ev_generated_artifact_phase4_payload_missing"] += missing_phase4_count
+    generated_count = len(generated_cycles)
+    inconsistent_count = min(
+        _safe_int(generated_consistency_summary.get("inconsistent_cycle_count")) + missing_phase4_count,
+        generated_count,
+    )
+    consistent_count = max(generated_count - inconsistent_count, 0)
+    latest = generated_cycles[-1] if generated_cycles else {}
+    status = (
+        "phase4_ev_generated_artifact_snapshot_repair_required"
+        if issue_counter or inconsistent_count > 0
+        else "phase4_ev_generated_artifact_snapshot_consistent"
+    )
+    next_action = (
+        "repair_phase4_generated_artifact_snapshot_before_report_review"
+        if issue_counter or inconsistent_count > 0
+        else "continue_phase4_generated_artifact_snapshot_regression"
+    )
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "status": status,
+        "next_action": next_action,
+        "generated_cycle_count": generated_count,
+        "consistent_generated_cycle_count": consistent_count,
+        "inconsistent_generated_cycle_count": inconsistent_count,
+        "latest_cycle_id": _safe_int(latest.get("cycle_id")) if latest else 0,
+        "latest_phase4_ev_status": str(latest.get("phase4_ev_status", "")) if latest else "missing",
+        "latest_operator_closeout_status": str(latest.get("phase4_ev_operator_closeout_status", ""))
+        if latest
+        else "missing",
+        "issue_counts": _sorted_counter(issue_counter),
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+    }
+
+
+def _build_phase4_ev_phase_closeout_audit_summary(
+    *,
+    regression_fixture_coverage_complete: bool,
+    operator_closeout_consistency_summary: Mapping[str, object],
+    generated_artifact_snapshot_summary: Mapping[str, object],
+    unsafe_authorization_seen: bool,
+    forbidden_readiness_wording_present: bool,
+) -> dict[str, object]:
+    blocker_counts = Counter[str]()
+    if not regression_fixture_coverage_complete:
+        blocker_counts["phase4_ev_regression_fixture_coverage_incomplete"] += 1
+    operator_issues = _mapping(operator_closeout_consistency_summary.get("issue_counts"))
+    operator_authorization_issues = any("authorization" in str(key) for key in operator_issues)
+    if operator_issues:
+        blocker_counts["phase4_ev_operator_closeout_inconsistent"] += sum(
+            max(_safe_int(value), 0) for value in operator_issues.values()
+        ) or 1
+    generated_issues = _mapping(generated_artifact_snapshot_summary.get("issue_counts"))
+    generated_cycle_count = _safe_int(generated_artifact_snapshot_summary.get("generated_cycle_count"))
+    if generated_cycle_count <= 0:
+        blocker_counts["phase4_ev_generated_artifact_snapshot_missing"] += 1
+    if generated_issues:
+        blocker_counts["phase4_ev_generated_artifact_snapshot_repair_required"] += sum(
+            max(_safe_int(value), 0) for value in generated_issues.values()
+        ) or 1
+    if forbidden_readiness_wording_present:
+        blocker_counts["phase4_ev_forbidden_readiness_wording_present"] += 1
+    if unsafe_authorization_seen or operator_authorization_issues:
+        blocker_counts["phase4_ev_authorization_flags_unsafe"] += 1
+
+    closeout_complete = not blocker_counts
+    status = (
+        "phase4_ev_phase_closeout_complete_for_observe_only_collection"
+        if closeout_complete
+        else "phase4_ev_phase_closeout_blocked"
+    )
+    next_action = (
+        "start_or_continue_observe_only_data_collection"
+        if closeout_complete
+        else "repair_phase4_closeout_artifacts_before_collection_claims"
+    )
+    completed_checks = tuple(
+        check
+        for check in _PHASE4_EV_CLOSEOUT_REQUIRED_CHECKS
+        if not (
+            (check == "regression_fixture_coverage" and not regression_fixture_coverage_complete)
+            or (check == "operator_closeout_consistency" and operator_issues)
+            or (check == "generated_artifact_snapshot" and (generated_cycle_count <= 0 or generated_issues))
+            or (
+                check == "forbidden_readiness_wording_guardrail"
+                and forbidden_readiness_wording_present
+            )
+            or (check == "authorization_flags_false" and (unsafe_authorization_seen or operator_authorization_issues))
+        )
+    )
+    return {
+        "version": 1,
+        "status": status,
+        "next_action": next_action,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "roadmap_position": "phase4_ev_compare_only_promotion_diagnostics_closeout",
+        "closeout_complete": closeout_complete,
+        "required_checks": list(_PHASE4_EV_CLOSEOUT_REQUIRED_CHECKS),
+        "completed_checks": list(completed_checks),
+        "remaining_blocker_counts": _sorted_counter(blocker_counts),
+        "forbidden_readiness_wording_present": forbidden_readiness_wording_present,
+        "runtime_policy_changed": False,
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+        "observe_only_collection_allowed": closeout_complete,
+        "observe_only_collection_safety_contract": "paper_dry_run_force_block_kill_switch_no_live_submit",
+        "future_live_or_canary_requires_separate_review": True,
+    }
+
+
+def _build_phase4_ev_promotion_summary(
+    cycles: Iterable[CycleArtifact | Mapping[str, Any]],
+    *,
+    generated_artifact_cycles: Sequence[Mapping[str, Any]] = (),
+    rendered_guardrail_payloads: Sequence[Mapping[str, object]] = (),
+) -> dict[str, object]:
+    normalized_cycles = _normalize_cycles(cycles, latest_n=None)
+    totals = Counter[str]()
+    blocker_counts = Counter[str]()
+    positive_family_counts = Counter[str]()
+    unsafe_authorization_seen = False
+    status_values: list[str] = []
+    regression_status_values: list[str] = []
+    production_like_cycle_count = 0
+    reviewer_examples: list[dict[str, object]] = []
+    for payload in normalized_cycles:
+        totals["trusted_ev_row_count"] += _safe_int(payload.get("phase4_ev_trusted_ev_row_count"))
+        totals["untrusted_or_missing_row_count"] += _safe_int(
+            payload.get("phase4_ev_untrusted_or_missing_row_count")
+        )
+        totals["current_promotes"] += _safe_int(payload.get("phase4_ev_current_promotes"))
+        totals["positive_candidates"] += _safe_int(payload.get("phase4_ev_positive_candidates"))
+        totals["overlap_count"] += _safe_int(payload.get("phase4_ev_overlap_count"))
+        totals["current_promoted_ev_negative_count"] += _safe_int(
+            payload.get("phase4_ev_current_promoted_ev_negative_count")
+        )
+        totals["positive_not_promoted_count"] += _safe_int(
+            payload.get("phase4_ev_positive_not_promoted_count")
+        )
+        totals["mismatch_count"] += _safe_int(payload.get("phase4_ev_mismatch_count"))
+        for key, value in _mapping(payload.get("phase4_ev_blocker_counts")).items():
+            count = _safe_int(value)
+            if count > 0:
+                blocker_counts[str(key)] += count
+        for key, value in _mapping(payload.get("phase4_ev_positive_family_counts")).items():
+            count = _safe_int(value)
+            if count > 0:
+                positive_family_counts[str(key)] += count
+        status = str(payload.get("phase4_ev_status", "")).strip()
+        if status:
+            status_values.append(status)
+        payload_blockers = _sorted_counter(
+            Counter(
+                {
+                    str(key): _safe_int(value)
+                    for key, value in _mapping(payload.get("phase4_ev_blocker_counts")).items()
+                    if _safe_int(value) > 0
+                }
+            )
+        )
+        payload_positive_families = _sorted_counter(
+            Counter(
+                {
+                    str(key): _safe_int(value)
+                    for key, value in _mapping(payload.get("phase4_ev_positive_family_counts")).items()
+                    if _safe_int(value) > 0
+                }
+            )
+        )
+        payload_current_promoted_ev_negative = _safe_int(
+            payload.get("phase4_ev_current_promoted_ev_negative_count")
+        )
+        payload_positive_not_promoted = _safe_int(payload.get("phase4_ev_positive_not_promoted_count"))
+        payload_mismatch = _safe_int(payload.get("phase4_ev_mismatch_count"))
+        payload_untrusted = _safe_int(payload.get("phase4_ev_untrusted_or_missing_row_count"))
+        authorization_keys = (
+            "phase4_ev_promotion_policy_changed",
+            "phase4_ev_live_execution_authorized",
+            "phase4_ev_clob_submission_authorized",
+            "phase4_ev_clob_cancellation_authorized",
+        )
+        phase4_diagnostics_present = any(str(key).startswith("phase4_ev_") for key in payload)
+        payload_authorization_unsafe = False
+        if phase4_diagnostics_present:
+            source_scope_safe = (
+                payload.get("phase4_ev_compare_only_advisory_only") is True
+                and payload.get("phase4_ev_not_for_runtime_policy") is True
+            )
+            payload_authorization_unsafe = not source_scope_safe or any(
+                payload.get(key) is not False for key in authorization_keys
+            )
+            unsafe_authorization_seen = unsafe_authorization_seen or payload_authorization_unsafe
+        example_blockers = dict(payload_blockers)
+        if payload_untrusted > 0 and not example_blockers:
+            example_blockers["untrusted_or_missing_ev_rows_present"] = payload_untrusted
+        if payload_authorization_unsafe:
+            example_blockers["phase4_ev_authorization_flags_unsafe"] = 1
+        payload_trusted = _safe_int(payload.get("phase4_ev_trusted_ev_row_count"))
+        if example_blockers or payload_untrusted > 0:
+            classified_status = "phase4_compare_only_evidence_blocked"
+        elif payload_trusted <= 0:
+            classified_status = "phase4_compare_only_no_trusted_ev_evidence"
+        elif payload_mismatch > 0 or payload_current_promoted_ev_negative > 0 or payload_positive_not_promoted > 0:
+            classified_status = "phase4_compare_only_policy_ev_mismatch_detected"
+        else:
+            classified_status = "phase4_compare_only_policy_ev_aligned_for_review"
+        example_status = status or classified_status
+        if phase4_diagnostics_present:
+            production_like_cycle_count += 1
+            regression_status_values.append(classified_status)
+        if (
+            example_status
+            and (
+                example_blockers
+                or payload_current_promoted_ev_negative > 0
+                or payload_positive_not_promoted > 0
+            )
+            and len(reviewer_examples) < 5
+        ):
+            if example_blockers or payload_untrusted > 0:
+                review_focus = "repair_ev_evidence"
+                example_next_action = "repair_expected_value_evidence_before_alignment_review"
+            else:
+                review_focus = "policy_ev_mismatch"
+                example_next_action = "review_ev_policy_alignment_without_changing_runtime_policy"
+            reviewer_examples.append(
+                {
+                    "cycle_id": _safe_int(payload.get("cycle_id")),
+                    "status": example_status,
+                    "review_focus": review_focus,
+                    "current_promoted_ev_negative_count": payload_current_promoted_ev_negative,
+                    "positive_not_promoted_count": payload_positive_not_promoted,
+                    "untrusted_or_missing_row_count": payload_untrusted,
+                    "blockers": example_blockers,
+                    "positive_families": payload_positive_families,
+                    "next_action": example_next_action,
+                }
+            )
+
+    if totals["untrusted_or_missing_row_count"] > 0 and not blocker_counts:
+        blocker_counts["untrusted_or_missing_ev_rows_present"] += totals[
+            "untrusted_or_missing_row_count"
+        ]
+
+    regression_status_counts = Counter(regression_status_values)
+    observed_regression_cases = tuple(
+        case for case in _PHASE4_EV_REGRESSION_REQUIRED_CASES if regression_status_counts.get(case, 0) > 0
+    )
+    missing_regression_cases = tuple(
+        case for case in _PHASE4_EV_REGRESSION_REQUIRED_CASES if regression_status_counts.get(case, 0) <= 0
+    )
+
+    regression_fixture_coverage_complete = not missing_regression_cases
+    regression_fixture_coverage_status = (
+        "phase4_ev_regression_fixture_coverage_complete"
+        if regression_fixture_coverage_complete
+        else "phase4_ev_regression_fixture_coverage_incomplete"
+    )
+    regression_fixture_next_action = (
+        "continue_phase4_cli_snapshot_regression"
+        if regression_fixture_coverage_complete
+        else "add_missing_phase4_regression_fixture_cases"
+    )
+    operator_closeout_consistency_summary = _build_phase4_ev_operator_closeout_consistency_summary(
+        normalized_cycles
+    )
+    generated_artifact_snapshot_summary = _build_phase4_ev_generated_artifact_snapshot_summary(
+        generated_artifact_cycles
+    )
+    forbidden_readiness_wording_present = _contains_phase4_ev_forbidden_readiness_wording(
+        {
+            "status_values": status_values,
+            "blocker_counts": blocker_counts,
+            "positive_family_counts": positive_family_counts,
+            "reviewer_examples": reviewer_examples,
+            "operator_closeout_consistency_summary": operator_closeout_consistency_summary,
+            "generated_artifact_snapshot_summary": generated_artifact_snapshot_summary,
+            "rendered_guardrail_payloads": rendered_guardrail_payloads,
+        }
+    )
+    operator_closeout_inconsistent = bool(
+        operator_closeout_consistency_summary.get("issue_counts")
+    )
+
+    if totals["trusted_ev_row_count"] <= 0:
+        status = "phase4_compare_only_no_trusted_ev_evidence"
+        next_action = "repair_expected_value_evidence_before_alignment_review"
+    elif blocker_counts:
+        status = "phase4_compare_only_evidence_blocked"
+        next_action = "repair_expected_value_evidence_before_alignment_review"
+    elif totals["mismatch_count"] > 0:
+        status = "phase4_compare_only_policy_ev_mismatch_detected"
+        next_action = "review_ev_policy_alignment_without_changing_runtime_policy"
+    else:
+        status = "phase4_compare_only_policy_ev_aligned_for_review"
+        next_action = "continue_phase4_compare_only_observation"
+    if unsafe_authorization_seen:
+        blocker_counts["phase4_ev_authorization_flags_unsafe"] += 1
+        status = "phase4_compare_only_evidence_blocked"
+        next_action = "repair_expected_value_evidence_before_alignment_review"
+    if operator_closeout_inconsistent:
+        issue_total = sum(_safe_int(value) for value in _mapping(operator_closeout_consistency_summary.get("issue_counts")).values())
+        blocker_counts["phase4_ev_operator_closeout_inconsistent"] += max(issue_total, 1)
+        status = "phase4_compare_only_evidence_blocked"
+        next_action = "repair_phase4_operator_closeout_emission_before_report_review"
+
+    phase_closeout_audit_summary = _build_phase4_ev_phase_closeout_audit_summary(
+        regression_fixture_coverage_complete=_phase4_ev_regression_fixture_coverage_complete(
+            tuple(
+                _classify_phase4_ev_regression_status(_payload(cycle))
+                for cycle in generated_artifact_cycles
+                if _phase4_ev_payload_present(_payload(cycle))
+            )
+        ),
+        operator_closeout_consistency_summary=operator_closeout_consistency_summary,
+        generated_artifact_snapshot_summary=generated_artifact_snapshot_summary,
+        unsafe_authorization_seen=unsafe_authorization_seen,
+        forbidden_readiness_wording_present=forbidden_readiness_wording_present,
+    )
+
+    return {
+        "phase4_ev_promotion_summary_version": 1,
+        "phase4_ev_status": status,
+        "phase4_ev_next_action": next_action,
+        "phase4_ev_advisory_only": True,
+        "phase4_ev_compare_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
+        "phase4_ev_trusted_ev_row_count": totals["trusted_ev_row_count"],
+        "phase4_ev_untrusted_or_missing_row_count": totals["untrusted_or_missing_row_count"],
+        "phase4_ev_current_promotes": totals["current_promotes"],
+        "phase4_ev_positive_candidates": totals["positive_candidates"],
+        "phase4_ev_overlap_count": totals["overlap_count"],
+        "phase4_ev_current_promoted_ev_negative_count": totals["current_promoted_ev_negative_count"],
+        "phase4_ev_positive_not_promoted_count": totals["positive_not_promoted_count"],
+        "phase4_ev_mismatch_count": totals["mismatch_count"],
+        "phase4_ev_blocker_counts": _sorted_counter(blocker_counts),
+        "phase4_ev_positive_family_counts": _sorted_counter(positive_family_counts),
+        "phase4_ev_source_status_counts": _sorted_counter(Counter(status_values)),
+        "phase4_ev_reviewer_examples": reviewer_examples,
+        "phase4_ev_generated_artifact_snapshot_summary": generated_artifact_snapshot_summary,
+        "phase4_ev_phase_closeout_audit_summary": phase_closeout_audit_summary,
+        "phase4_ev_regression_fixture_summary": {
+            "version": 1,
+            "advisory_only": True,
+            "compare_only": True,
+            "not_for_runtime_policy": True,
+            "coverage_complete": regression_fixture_coverage_complete,
+            "coverage_status": regression_fixture_coverage_status,
+            "next_action": regression_fixture_next_action,
+            "production_like_cycle_count": production_like_cycle_count,
+            "required_cases": list(_PHASE4_EV_REGRESSION_REQUIRED_CASES),
+            "observed_cases": list(observed_regression_cases),
+            "missing_cases": list(missing_regression_cases),
+            "status_counts": _sorted_counter(regression_status_counts),
+            "runtime_policy_changed": False,
+            "promotion_authorized": False,
+            "live_execution_authorized": False,
+            "clob_submission_authorized": False,
+            "clob_cancellation_authorized": False,
+        },
+        "phase4_ev_roadmap_position": "phase4_ev_compare_only_promotion_diagnostics",
+        "phase4_ev_promotion_summary": {
+            "version": 1,
+            "status": status,
+            "next_action": next_action,
+            "advisory_only": True,
+            "compare_only": True,
+            "not_for_runtime_policy": True,
+            "promotion_policy_changed": False,
+            "live_execution_authorized": False,
+            "clob_submission_authorized": False,
+            "clob_cancellation_authorized": False,
+            "trusted_ev_row_count": totals["trusted_ev_row_count"],
+            "untrusted_or_missing_row_count": totals["untrusted_or_missing_row_count"],
+            "current_promotes": totals["current_promotes"],
+            "positive_candidates": totals["positive_candidates"],
+            "overlap_count": totals["overlap_count"],
+            "current_promoted_ev_negative_count": totals["current_promoted_ev_negative_count"],
+            "positive_not_promoted_count": totals["positive_not_promoted_count"],
+            "mismatch_count": totals["mismatch_count"],
+            "blocker_counts": _sorted_counter(blocker_counts),
+            "positive_family_counts": _sorted_counter(positive_family_counts),
+            "reviewer_examples": reviewer_examples,
+            "operator_closeout_consistency_summary": operator_closeout_consistency_summary,
+            "generated_artifact_snapshot_summary": generated_artifact_snapshot_summary,
+            "phase_closeout_audit_summary": phase_closeout_audit_summary,
+            "regression_fixture_summary": {
+                "version": 1,
+                "advisory_only": True,
+                "compare_only": True,
+                "not_for_runtime_policy": True,
+                "coverage_complete": regression_fixture_coverage_complete,
+                "coverage_status": regression_fixture_coverage_status,
+                "next_action": regression_fixture_next_action,
+                "production_like_cycle_count": production_like_cycle_count,
+                "required_cases": list(_PHASE4_EV_REGRESSION_REQUIRED_CASES),
+                "observed_cases": list(observed_regression_cases),
+                "missing_cases": list(missing_regression_cases),
+                "status_counts": _sorted_counter(regression_status_counts),
+                "runtime_policy_changed": False,
+                "promotion_authorized": False,
+                "live_execution_authorized": False,
+                "clob_submission_authorized": False,
+                "clob_cancellation_authorized": False,
+            },
+        },
+    }
+
+def _build_phase3_governance_summaries(
+    *,
+    cycles: Iterable[CycleArtifact | Mapping[str, Any]],
+    execution_replay_rollup_payload: Mapping[str, object] | None,
+) -> tuple[dict[str, object], dict[str, object]]:
+    normalized_cycles = _normalize_cycles(cycles, latest_n=None)
+    family_payload_map: dict[str, tuple[int, dict[str, object]]] = {}
+    category_payload_map: dict[tuple[str, str], tuple[int, dict[str, object]]] = {}
+    profitability_advisory_only = True
+    profitability_not_for_runtime_policy = True
+
+    for index, payload in enumerate(normalized_cycles):
+        raw_segments = payload.get("monetization_candidate_segments")
+        if not isinstance(raw_segments, Sequence) or isinstance(raw_segments, (str, bytes, bytearray)):
+            continue
+
+        cycle_live_readiness_blockers = _string_list(payload.get("monetization_live_readiness_blockers"))
+        cycle_advisory_only = payload.get("monetization_advisory_only")
+        if cycle_advisory_only is not True:
+            profitability_advisory_only = False
+        cycle_not_for_runtime_policy = payload.get("monetization_not_for_runtime_policy")
+        if cycle_not_for_runtime_policy is not True:
+            profitability_not_for_runtime_policy = False
+
+        raw_category_rollups = payload.get("category_rollups")
+        if isinstance(raw_category_rollups, Sequence) and not isinstance(raw_category_rollups, (str, bytes, bytearray)):
+            for raw_category in raw_category_rollups:
+                if not isinstance(raw_category, Mapping):
+                    continue
+                category = str(raw_category.get("market_category", "")).strip()
+                if not category:
+                    continue
+                source = str(raw_category.get("market_category_source", "missing")).strip() or "missing"
+                category_payload_map[(category, source)] = (index, dict(raw_category))
+
+        for raw_row in raw_segments:
+            if not isinstance(raw_row, Mapping):
+                continue
+            family = str(raw_row.get("segment_id", "")).strip()
+            if not family:
+                continue
+            row_advisory_only = raw_row.get("advisory_only")
+            if not isinstance(row_advisory_only, bool):
+                row_advisory_only = cycle_advisory_only is True
+            row_not_for_runtime_policy = raw_row.get("not_for_runtime_policy")
+            if not isinstance(row_not_for_runtime_policy, bool):
+                row_not_for_runtime_policy = cycle_not_for_runtime_policy is True
+
+            row_live_readiness_blockers = _string_list(raw_row.get("live_readiness_blockers"))
+            if not row_live_readiness_blockers:
+                row_live_readiness_blockers = cycle_live_readiness_blockers
+
+            family_payload_map[family] = (index, {
+                "family": family,
+                "profitability_label": str(raw_row.get("profitability_label", "insufficient_evidence")).strip()
+                or "insufficient_evidence",
+                "market_category": str(raw_row.get("market_category", "")).strip(),
+                "market_category_source": str(raw_row.get("market_category_source", "missing")).strip() or "missing",
+                "gate_failures": _string_list(raw_row.get("gate_failures")),
+                "live_readiness_blockers": row_live_readiness_blockers,
+                "advisory_only": row_advisory_only,
+                "not_for_runtime_policy": row_not_for_runtime_policy,
+            })
+
+    family_payload_rows = tuple(
+        payload
+        for _, payload in sorted(family_payload_map.values(), key=lambda item: str(item[1].get("family", "")))
+    )
+    category_payload_rows = tuple(
+        payload
+        for _, payload in sorted(
+            category_payload_map.values(),
+            key=lambda item: (
+                str(item[1].get("market_category", "")),
+                str(item[1].get("market_category_source", "")),
+            ),
+        )
+    )
+
+    profitability_artifacts: dict[str, object] = {
+        "profitability_advisory_only": profitability_advisory_only,
+        "profitability_not_for_runtime_policy": profitability_not_for_runtime_policy,
+        "family_profitability_scorecards": family_payload_rows,
+        "category_rollups": category_payload_rows,
+    }
+
+    replay_oos_payload: Mapping[str, object] | None = execution_replay_rollup_payload
+
+    try:
+        phase3_governance_summary = build_phase3_governance_artifacts(
+            profitability_artifacts,
+            replay_oos_payload,
+        )
+    except Exception:
+        phase3_governance_summary = _empty_phase3_governance_summary()
+
+    try:
+        phase3_ev_governance_summary = build_phase3_ev_governance_artifacts(
+            normalized_cycles,
+            phase3_governance_summary,
+        )
+    except Exception:
+        phase3_ev_governance_summary = _empty_phase3_ev_governance_summary()
+
+    return phase3_governance_summary, phase3_ev_governance_summary
+
+
 
 def build_monetization_operator_report(
     cycles: Iterable[CycleArtifact | Mapping[str, Any]],
     *,
     latest_n: int | None = None,
     canary_evidence_manifests: Iterable[CanaryEvidenceManifest | Mapping[str, Any]] = (),
+    execution_replay_oos_summary: Mapping[str, object] | None = None,
+    phase3_governance_summary: Mapping[str, object] | None = None,
+    phase3_ev_governance_summary: Mapping[str, object] | None = None,
 ) -> MonetizationOperatorReport:
-    normalized_cycles = _normalize_cycles(cycles, latest_n=latest_n)
+    source_cycles = tuple(cycles)
+    normalized_cycles = _normalize_cycles(source_cycles, latest_n=latest_n)
     cycle_ids = tuple(_cycle_id(payload, index) for index, payload in enumerate(normalized_cycles))
     safety = _build_safety(normalized_cycles)
     segments = _build_segment_rollups(normalized_cycles)
@@ -2293,6 +3478,41 @@ def build_monetization_operator_report(
     )
     out_of_sample_stability = _build_out_of_sample_stability(normalized_cycles, horizon_drilldowns)
     fill_capacity_diagnostics = _build_fill_capacity_diagnostics(focused_subsegment_rankings)
+    selected_cycle_ids = set(cycle_ids)
+    generated_artifact_cycles = tuple(
+        _payload(cycle)
+        for cycle in source_cycles
+        if isinstance(cycle, CycleArtifact) and cycle.cycle_id in selected_cycle_ids
+    )
+    phase4_ev_promotion_summary = _build_phase4_ev_promotion_summary(
+        normalized_cycles,
+        generated_artifact_cycles=generated_artifact_cycles,
+        rendered_guardrail_payloads=(
+            action_plan,
+            {"canary_blockers": canary_blockers},
+            safety.to_dict(),
+            tuple(row.to_dict() for row in segments),
+            horizon_drilldowns,
+            subsegment_drilldowns,
+            monetization_priority_matrix,
+            low_priority_sink_segments,
+            focused_subsegment_rankings,
+            focused_subsegment_gaps,
+            focused_subsegment_evidence_plan,
+            probability_feature_collection_queue,
+            out_of_sample_stability,
+            fill_capacity_diagnostics,
+            best_segments,
+            watch_segments,
+            kill_segments,
+            canary_evidence_manifest_diagnostics,
+            readiness_blocker_diagnostics,
+            target_runtime_gate_diagnostics,
+            _mapping(execution_replay_oos_summary),
+            _mapping(phase3_governance_summary),
+            _mapping(phase3_ev_governance_summary),
+        ),
+    )
     development_status = _build_development_status(
         action_plan=action_plan,
         monetization_priority_matrix=monetization_priority_matrix,
@@ -2304,6 +3524,94 @@ def build_monetization_operator_report(
         target_runtime_gate_diagnostics=target_runtime_gate_diagnostics,
         canary_evidence_manifest_diagnostics=canary_evidence_manifest_diagnostics,
     )
+    execution_replay_oos_summary = dict(execution_replay_oos_summary or _empty_execution_replay_oos_summary())
+    phase3_governance_summary = dict(phase3_governance_summary or _empty_phase3_governance_summary())
+    phase3_ev_governance_summary = dict(
+        phase3_ev_governance_summary or _empty_phase3_ev_governance_summary()
+    )
+    target_adapter_runtime_gate = target_runtime_gate_diagnostics.get(
+        "latest_target_adapter_runtime_gate_status", "missing"
+    )
+    canary_manifest_gap = _safe_int(canary_evidence_manifest_diagnostics.get("manifest_count")) > 0 and bool(
+        _int_list(
+            canary_evidence_manifest_diagnostics.get("cycle_ids_without_canary_evidence_manifest")
+        )
+        or _int_list(
+            canary_evidence_manifest_diagnostics.get(
+                "manifest_cycle_ids_without_loaded_cycle_artifact"
+            )
+        )
+    )
+    phase4_blockers: list[str] = []
+    review_scope = _mapping(phase3_ev_governance_summary.get("phase3_ev_review_scope"))
+    scope_safe = (
+        phase3_ev_governance_summary.get("phase3_ev_governance_advisory_only") is True
+        and phase3_ev_governance_summary.get("phase3_ev_governance_not_for_runtime_policy") is True
+        and review_scope.get("advisory_only") is True
+        and review_scope.get("not_for_runtime_policy") is True
+        and review_scope.get("human_review_required_before_policy_change") is True
+        and review_scope.get("promotion_authorized") is False
+        and review_scope.get("live_execution_authorized") is False
+        and review_scope.get("clob_submission_authorized") is False
+        and review_scope.get("clob_cancellation_authorized") is False
+    )
+    if not scope_safe:
+        phase4_blockers.append("phase3_ev_scope_flags_unsafe")
+    required_reviewer_diagnostics = (
+        "phase3_ev_reviewer_evidence_gap_counts",
+        "phase3_ev_reviewer_blocked_family_count",
+        "phase3_ev_reviewer_status_counts",
+        "phase3_ev_reviewer_decision_rows",
+        "phase3_ev_reviewer_evidence_gap_matrix",
+    )
+    if any(key not in phase3_ev_governance_summary for key in required_reviewer_diagnostics):
+        phase4_blockers.append("phase3_ev_reviewer_diagnostics_missing")
+    if _safe_int(phase3_ev_governance_summary.get("phase3_ev_reviewer_ready_family_count")) <= 0:
+        phase4_blockers.append("no_ready_phase3_ev_review_family")
+    if _positive_count_tokens(
+        _mapping(phase3_ev_governance_summary.get("phase3_ev_reviewer_evidence_gap_counts"))
+    ) != "none":
+        phase4_blockers.append("phase3_ev_evidence_gaps_present")
+    if _safe_int(phase3_ev_governance_summary.get("phase3_ev_reviewer_blocked_family_count")) > 0:
+        phase4_blockers.append("phase3_ev_blocked_families_present")
+    if _diagnostic_readiness_blocker_families(readiness_blocker_diagnostics) or _diagnostic_readiness_blockers(
+        readiness_blocker_diagnostics
+    ):
+        phase4_blockers.append("monetization_readiness_blockers_present")
+    if str(target_adapter_runtime_gate) not in {"disabled", "missing"}:
+        phase4_blockers.append("target_runtime_gate_not_disabled")
+    if canary_manifest_gap:
+        phase4_blockers.append("canary_evidence_manifest_coverage_gap")
+    phase4_status = (
+        "ready_for_phase4_planning_review_only"
+        if not phase4_blockers
+        else "blocked_before_phase4_planning"
+    )
+    phase4_next_action = (
+        "open_phase4_execution_readiness_planning_review"
+        if not phase4_blockers
+        else "repair_phase3_ev_evidence_before_phase4_planning"
+    )
+    phase3_ev_governance_summary["phase3_ev_pre_phase4_readiness_summary"] = {
+        "status": phase4_status,
+        "blockers": phase4_blockers,
+        "next_action": phase4_next_action,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "phase4_execution_authorized": False,
+        "live_execution_authorized": False,
+        "promotion_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+        "requires_human_review": True,
+        "ready_phase3_ev_review_family_count": _safe_int(
+            phase3_ev_governance_summary.get("phase3_ev_reviewer_ready_family_count")
+        ),
+        "blocked_phase3_ev_family_count": _safe_int(
+            phase3_ev_governance_summary.get("phase3_ev_reviewer_blocked_family_count")
+        ),
+        "roadmap_position": "phase3_to_phase4_readiness_audit",
+    }
 
     return MonetizationOperatorReport(
         version=1,
@@ -2339,6 +3647,10 @@ def build_monetization_operator_report(
         target_runtime_gate_diagnostics=target_runtime_gate_diagnostics,
         canary_evidence_manifest_diagnostics=canary_evidence_manifest_diagnostics,
         development_status=development_status,
+        execution_replay_oos_summary=execution_replay_oos_summary,
+        phase3_governance_summary=phase3_governance_summary,
+        phase3_ev_governance_summary=phase3_ev_governance_summary,
+        phase4_ev_promotion_summary=phase4_ev_promotion_summary,
     )
 
 
@@ -2406,6 +3718,225 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             "- missing_gate_cycles: "
             f"{payload['target_runtime_gate_diagnostics']['cycles_missing_target_adapter_runtime_gate']}",
             "- advisory-only; not runtime policy",
+            "",
+            "Phase 3 EV governance:",
+            f"- candidate_ev_governance_families: {', '.join(payload['phase3_ev_candidate_ev_governance_families']) or 'none'}",
+            f"- positive_ev_watch_families: {', '.join(payload['phase3_ev_positive_ev_watch_families']) or 'none'}",
+            f"- ev_negative_or_decaying_families: {', '.join(payload['phase3_ev_ev_negative_or_decaying_families']) or 'none'}",
+            f"- insufficient_ev_evidence_families: {', '.join(payload['phase3_ev_insufficient_ev_evidence_families']) or 'none'}",
+            f"- advisory_only: {str(payload['phase3_ev_governance_advisory_only']).lower()}",
+            f"- not_for_runtime_policy: {str(payload['phase3_ev_governance_not_for_runtime_policy']).lower()}",
+            "",
+            "Phase 3 leaderboard caution notes:",
+        ]
+    )
+    phase3_rows = payload.get("phase3_family_governance_rows", [])
+    caution_rows = []
+    if isinstance(phase3_rows, Sequence) and not isinstance(phase3_rows, (str, bytes)):
+        caution_rows = [
+            _mapping(row)
+            for row in phase3_rows
+            if _string_list(_mapping(row).get("operator_caution_notes"))
+        ]
+    if caution_rows:
+        for row in caution_rows[:top_n]:
+            lines.append(
+                "- "
+                f"{row.get('family', 'unknown')}: "
+                f"taxonomy={row.get('strategy_taxonomy_label', 'uncategorized_insufficient_evidence')}; "
+                f"notes={','.join(_string_list(row.get('operator_caution_notes')))}; "
+                "advisory-only; not runtime policy"
+            )
+    else:
+        lines.append("- none")
+    lines.extend(
+        [
+            "",
+            "Phase 3 EV reviewer queue:",
+            "- status_counts: "
+            f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_status_counts')))}",
+            "- blocker_group_counts: "
+            f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_blocker_group_counts')))}",
+            "- next_action_counts: "
+            f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_next_action_counts')))}",
+            "- top_blockers: "
+            f"{_phase3_ev_top_blocker_tokens(payload.get('phase3_ev_reviewer_top_blockers'))}",
+            "- scope: "
+            f"{_phase3_ev_review_scope_tokens(payload.get('phase3_ev_review_scope'))}",
+            "- evidence_gap_counts: "
+            f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_evidence_gap_counts')))}",
+            "- evidence_gap_matrix: "
+            f"{_phase3_ev_evidence_gap_matrix_tokens(payload.get('phase3_ev_reviewer_evidence_gap_matrix'), limit=top_n)}",
+            "- wording_guardrail: "
+            f"{_phase3_ev_wording_guardrail_tokens()}",
+            "- ready_family_count: "
+            f"{payload.get('phase3_ev_reviewer_ready_family_count', 0)}",
+            "- blocked_family_count: "
+            f"{payload.get('phase3_ev_reviewer_blocked_family_count', 0)}",
+            "- human_review_required_family_count: "
+            f"{payload.get('phase3_ev_reviewer_human_review_required_family_count', 0)}",
+        ]
+    )
+    reviewer_rows = payload.get("phase3_ev_reviewer_decision_rows", [])
+    if isinstance(reviewer_rows, Sequence) and not isinstance(reviewer_rows, (str, bytes)) and reviewer_rows:
+        for row in reviewer_rows[:top_n]:
+            if not isinstance(row, Mapping):
+                continue
+            blocker_groups = _mapping(row.get("blocker_groups"))
+            grouped_tokens = []
+            for group_name in (
+                "ev",
+                "forecast_quality",
+                "oos_leakage",
+                "semantic_resolution",
+                "phase3_readiness",
+                "safety_flags",
+                "other",
+            ):
+                blockers = _string_list(blocker_groups.get(group_name))
+                if blockers:
+                    grouped_tokens.append(f"{group_name}={','.join(blockers)}")
+            lines.append(
+                "- "
+                f"{row.get('family', 'unknown')}: {row.get('reviewer_status', 'blocked_before_review')}; "
+                f"label={row.get('ev_governance_label', 'insufficient_ev_evidence')}; "
+                f"next={row.get('reviewer_next_action', 'repair_blockers_before_ev_review')}; "
+                f"blockers={';'.join(grouped_tokens) or 'none'}; "
+                "advisory-only; not runtime policy"
+            )
+    else:
+        lines.append("- none")
+    pre_phase4 = _mapping(payload.get("phase3_ev_pre_phase4_readiness_summary"))
+    lines.extend(
+        [
+            "",
+            "Pre-Phase 4 readiness audit:",
+            f"- status: {pre_phase4.get('status', 'blocked_before_phase4_planning')}",
+            "- blockers: "
+            f"{', '.join(_string_list(pre_phase4.get('blockers'))) or 'none'}",
+            f"- next_action: {pre_phase4.get('next_action', 'repair_phase3_ev_evidence_before_phase4_planning')}",
+            "- scope: advisory-only; not runtime policy; no live/promotion/CLOB authorization",
+            "- authorizations: "
+            f"phase4_execution_authorized={str(pre_phase4.get('phase4_execution_authorized', False)).lower()}; "
+            f"live_execution_authorized={str(pre_phase4.get('live_execution_authorized', False)).lower()}; "
+            f"promotion_authorized={str(pre_phase4.get('promotion_authorized', False)).lower()}; "
+            f"clob_submission_authorized={str(pre_phase4.get('clob_submission_authorized', False)).lower()}; "
+            f"clob_cancellation_authorized={str(pre_phase4.get('clob_cancellation_authorized', False)).lower()}",
+        ]
+    )
+
+    phase4_ev = _mapping(payload.get("phase4_ev_promotion_summary"))
+    lines.extend(
+        [
+            "",
+            "Phase 4 EV promotion diagnostics:",
+            f"- status: {phase4_ev.get('status', 'phase4_compare_only_no_trusted_ev_evidence')}",
+            f"- next_action: {phase4_ev.get('next_action', 'repair_expected_value_evidence_before_alignment_review')}",
+            "- counts: "
+            f"trusted_ev_rows={_safe_int(phase4_ev.get('trusted_ev_row_count'))}; "
+            f"untrusted_or_missing_rows={_safe_int(phase4_ev.get('untrusted_or_missing_row_count'))}; "
+            f"current_promotes={_safe_int(phase4_ev.get('current_promotes'))}; "
+            f"ev_positive_candidates={_safe_int(phase4_ev.get('positive_candidates'))}; "
+            f"overlap={_safe_int(phase4_ev.get('overlap_count'))}; "
+            f"mismatches={_safe_int(phase4_ev.get('mismatch_count'))}; "
+            f"current_promoted_ev_negative={_safe_int(phase4_ev.get('current_promoted_ev_negative_count'))}; "
+            f"ev_positive_not_promoted={_safe_int(phase4_ev.get('positive_not_promoted_count'))}",
+            "- blockers: "
+            f"{_positive_count_tokens(_mapping(phase4_ev.get('blocker_counts')))}",
+            "- positive_family_counts: "
+            f"{_positive_count_tokens(_mapping(phase4_ev.get('positive_family_counts')))}",
+            "- reviewer_examples: "
+            + (
+                "; ".join(
+                    "cycle={cycle_id} status={status} focus={review_focus} "
+                    "current_promoted_ev_negative={current_promoted_ev_negative_count} "
+                    "ev_positive_not_promoted={positive_not_promoted_count} "
+                    "untrusted_or_missing={untrusted_or_missing_row_count} "
+                    "blockers={blockers} positive_families={positive_families}".format(
+                        cycle_id=_safe_int(_mapping(example).get("cycle_id")),
+                        status=_mapping(example).get("status", "missing"),
+                        review_focus=_mapping(example).get("review_focus", "missing"),
+                        current_promoted_ev_negative_count=_safe_int(
+                            _mapping(example).get("current_promoted_ev_negative_count")
+                        ),
+                        positive_not_promoted_count=_safe_int(
+                            _mapping(example).get("positive_not_promoted_count")
+                        ),
+                        untrusted_or_missing_row_count=_safe_int(
+                            _mapping(example).get("untrusted_or_missing_row_count")
+                        ),
+                        blockers=_positive_count_tokens(_mapping(_mapping(example).get("blockers"))),
+                        positive_families=_positive_count_tokens(
+                            _mapping(_mapping(example).get("positive_families"))
+                        ),
+                    )
+                    for example in phase4_ev.get("reviewer_examples", [])
+                    if isinstance(example, Mapping)
+                )
+                or "none"
+            ),
+            "- regression_fixture_coverage: "
+            f"complete={str(_mapping(phase4_ev.get('regression_fixture_summary')).get('coverage_complete', False)).lower()} "
+            f"status={_mapping(phase4_ev.get('regression_fixture_summary')).get('coverage_status', 'phase4_ev_regression_fixture_coverage_incomplete')} "
+            f"next={_mapping(phase4_ev.get('regression_fixture_summary')).get('next_action', 'add_missing_phase4_regression_fixture_cases')} "
+            f"production_like_cycles={_safe_int(_mapping(phase4_ev.get('regression_fixture_summary')).get('production_like_cycle_count'))} "
+            f"missing={_list_tokens(_mapping(phase4_ev.get('regression_fixture_summary')).get('missing_cases'))} "
+            f"observed={_list_tokens(_mapping(phase4_ev.get('regression_fixture_summary')).get('observed_cases'))}",
+            "- operator_closeout_consistency: "
+            f"status={_mapping(phase4_ev.get('operator_closeout_consistency_summary')).get('status', 'phase4_ev_operator_closeout_consistent')} "
+            f"checked={_safe_int(_mapping(phase4_ev.get('operator_closeout_consistency_summary')).get('checked_cycle_count'))} "
+            f"issues={_positive_count_tokens(_mapping(_mapping(phase4_ev.get('operator_closeout_consistency_summary')).get('issue_counts')))} "
+            "examples="
+            + (
+                "; ".join(
+                    "cycle={cycle_id} phase4_status={phase4_ev_status} closeout={operator_closeout_status} "
+                    "expected={expected_operator_closeout_status} issues={issues}".format(
+                        cycle_id=_safe_int(_mapping(example).get("cycle_id")),
+                        phase4_ev_status=_mapping(example).get("phase4_ev_status", "missing"),
+                        operator_closeout_status=_mapping(example).get(
+                            "operator_closeout_status", "missing"
+                        ),
+                        expected_operator_closeout_status=_mapping(example).get(
+                            "expected_operator_closeout_status", "missing"
+                        ),
+                        issues=_list_tokens(_mapping(example).get("issues")),
+                    )
+                    for example in _mapping(phase4_ev.get("operator_closeout_consistency_summary")).get(
+                        "reviewer_examples", []
+                    )
+                    if isinstance(example, Mapping)
+                )
+                or "none"
+            ),
+            "- generated_artifact_snapshot: "
+            f"status={_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('status', 'phase4_ev_generated_artifact_snapshot_consistent')} "
+            f"generated={_safe_int(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('generated_cycle_count'))} "
+            f"consistent={_safe_int(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('consistent_generated_cycle_count'))} "
+            f"inconsistent={_safe_int(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('inconsistent_generated_cycle_count'))} "
+            f"latest={_safe_int(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('latest_cycle_id'))} "
+            f"phase4={_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('latest_phase4_ev_status', 'missing')} "
+            f"operator={_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('latest_operator_closeout_status', 'missing')} "
+            f"issues={_positive_count_tokens(_mapping(_mapping(phase4_ev.get('generated_artifact_snapshot_summary')).get('issue_counts')))}",
+            "- phase4_closeout_audit: "
+            f"status={_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('status', 'phase4_ev_phase_closeout_blocked')} "
+            f"complete={str(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('closeout_complete', False)).lower()} "
+            f"next={_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('next_action', 'repair_phase4_closeout_artifacts_before_collection_claims')} "
+            f"blockers={_positive_count_tokens(_mapping(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('remaining_blocker_counts')))} "
+            f"checks={_list_tokens(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('completed_checks'))}",
+            "- phase4_closeout_guardrail: "
+            f"forbidden_readiness_wording_present={str(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('forbidden_readiness_wording_present', False)).lower()}; "
+            f"observe_only_collection_allowed={str(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('observe_only_collection_allowed', False)).lower()}; "
+            f"future_live_or_canary_requires_separate_review={str(_mapping(phase4_ev.get('phase_closeout_audit_summary')).get('future_live_or_canary_requires_separate_review', True)).lower()}",
+            "- scope: compare-only; advisory-only; not runtime policy; no promotion/live/CLOB authorization",
+            "- authorizations: "
+            f"phase4_ev_promotion_policy_changed={str(phase4_ev.get('promotion_policy_changed', False)).lower()}; "
+            f"phase4_ev_live_execution_authorized={str(phase4_ev.get('live_execution_authorized', False)).lower()}; "
+            f"phase4_ev_clob_submission_authorized={str(phase4_ev.get('clob_submission_authorized', False)).lower()}; "
+            f"phase4_ev_clob_cancellation_authorized={str(phase4_ev.get('clob_cancellation_authorized', False)).lower()}",
+        ]
+    )
+    lines.extend(
+        [
             "",
             "Canary evidence manifest diagnostics:",
             "- manifest_count: "
@@ -2628,9 +4159,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     artifacts = load_cycle_artifacts(args.artifacts_dir, latest_n=args.latest_n)
     canary_evidence_manifests = load_canary_evidence_manifests(args.artifacts_dir, latest_n=args.latest_n)
+    execution_replay_oos_payload = _build_execution_replay_oos_rollup_payload(
+        artifacts_dir=args.artifacts_dir,
+        latest_n=args.latest_n,
+    )
+    execution_replay_oos_summary = _build_execution_replay_oos_summary_from_payload(
+        execution_replay_oos_payload
+    )
+    phase3_governance_summary, phase3_ev_governance_summary = _build_phase3_governance_summaries(
+        cycles=artifacts,
+        execution_replay_rollup_payload=execution_replay_oos_payload,
+    )
     report = build_monetization_operator_report(
         artifacts,
         canary_evidence_manifests=canary_evidence_manifests,
+        execution_replay_oos_summary=execution_replay_oos_summary,
+        phase3_governance_summary=phase3_governance_summary,
+        phase3_ev_governance_summary=phase3_ev_governance_summary,
     )
     if args.format == "json":
         print(json.dumps(report.to_dict(), ensure_ascii=False, sort_keys=True, indent=2))

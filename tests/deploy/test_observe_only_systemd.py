@@ -61,6 +61,8 @@ def test_observe_only_script_forces_safe_mode_and_sanitizes_secret_env() -> None
             "AI_SCREENER_OBSERVE_MARKET_LIMIT": "123",
             "AI_SCREENER_OBSERVE_DISCOVERY_LIMIT": "456",
             "AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT": "78",
+            "AI_SCREENER_OBSERVE_BOOK_PROBE_CHUNK_SIZE": "26",
+            "AI_SCREENER_OBSERVE_BOOK_PROBE_CHUNK_SLEEP_SECONDS": "0.15",
             "AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT": "2345",
             "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS": "37",
             "AI_SCREENER_OBSERVE_STORAGE_DIR": "/tmp/observe-storage-test",
@@ -90,6 +92,8 @@ def test_observe_only_script_forces_safe_mode_and_sanitizes_secret_env() -> None
     assert payload["AI_SCREENER_MARKET_LIMIT"] == "123"
     assert payload["AI_SCREENER_DISCOVERY_LIMIT"] == "456"
     assert payload["AI_SCREENER_BOOK_PROBE_LIMIT"] == "78"
+    assert payload["AI_SCREENER_BOOK_PROBE_CHUNK_SIZE"] == "26"
+    assert payload["AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS"] == "0.15"
     assert payload["AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT"] == "2345"
     assert payload["AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"] == "37"
     assert payload["AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS"] == "37"
@@ -190,6 +194,8 @@ def test_observe_only_emit_heartbeat_once_writes_allowlisted_json_to_stderr(
     assert set(payload) == {
         "artifacts_dir",
         "book_probe_limit",
+        "book_probe_chunk_size",
+        "book_probe_chunk_sleep_seconds",
         "child_pid",
         "discovery_limit",
         "elapsed_seconds",
@@ -217,6 +223,8 @@ def test_observe_only_emit_heartbeat_once_writes_allowlisted_json_to_stderr(
     assert payload["market_limit"] == 12
     assert payload["discovery_limit"] == 34
     assert payload["book_probe_limit"] == 5
+    assert payload["book_probe_chunk_size"] == 200
+    assert payload["book_probe_chunk_sleep_seconds"] == 0.05
     assert payload["execution_mode"] == "paper"
     assert payload["executor_dry_run"] is True
     assert payload["enable_live"] is False
@@ -328,6 +336,11 @@ def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> Non
     assert "EnvironmentFile=-/etc/ai-screener/runner.env" in service
     assert "ExecStart=/opt/ai-screener/deploy/scripts/observe-only-cycle.sh" in service
     assert "StateDirectory=ai-screener-observe" in service
+    assert "AI_SCREENER_OBSERVE_MARKET_LIMIT=1000" in service
+    assert "AI_SCREENER_OBSERVE_DISCOVERY_LIMIT=240000" in service
+    assert "AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=2000" in service
+    assert "AI_SCREENER_OBSERVE_BOOK_PROBE_CHUNK_SIZE=200" in service
+    assert "AI_SCREENER_OBSERVE_BOOK_PROBE_CHUNK_SLEEP_SECONDS=0.05" in service
     assert "AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT=10000" in service
     assert "ReadWritePaths=/var/lib/ai-screener-observe" in service
     assert "ai-screener-cycle.service" not in timer

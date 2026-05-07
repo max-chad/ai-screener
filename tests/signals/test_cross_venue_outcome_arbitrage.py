@@ -122,6 +122,40 @@ def test_cross_venue_outcome_arbitrage_blocks_non_exact_equivalence_even_when_pr
     assert row["blocked_reason"] == "non_exact_equivalence"
 
 
+def test_cross_venue_outcome_arbitrage_prioritizes_equivalence_for_diagnostics() -> None:
+    polymarket = _market(
+        venue="polymarket",
+        side="yes",
+        bid=0.40,
+        ask=0.80,
+        snapshot_ts_ms=1_773_000_000_000,
+        settlement_source="polymarket_rules",
+    )
+    hyperliquid = _market(
+        venue="hyperliquid",
+        side="side_0",
+        bid=0.52,
+        ask=0.53,
+        depth=0.1,
+        settlement_source="hyperliquid_outcome_meta",
+    )
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+    )
+
+    assert artifact["opportunity_count"] == 0
+    assert artifact["blocked_reason_counts"] == {"non_exact_equivalence": 1}
+    [row] = artifact["rows"]
+    assert row["equivalence_class"] == "SOURCE_MISMATCH"
+    assert row["blocked_reason"] == "non_exact_equivalence"
+
+
 def test_cross_venue_outcome_arbitrage_blocks_missing_stale_wide_or_low_capacity_books() -> None:
     cases = {
         "missing_two_sided_book": (

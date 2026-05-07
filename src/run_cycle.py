@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import math
 import os
 import statistics
+import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -67,10 +69,17 @@ from src.validation.shadow_pnl import (
     build_shadow_trade_observations,
     shadow_trade_input_from_journal_entry,
 )
+from src.validation.shadow_execution_replay import (
+    SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION,
+    build_shadow_execution_replay,
+    build_shadow_execution_replay_artifact,
+    summarize_shadow_execution_replay,
+)
 from src.validation.calibration import CalibrationConfig
 from src.validation.cross_venue_ev import build_cross_venue_ev_artifact
 from src.validation.expected_value import (
     build_ev_counterfactual_summary,
+    build_phase4_ev_promotion_diagnostics,
     build_expected_value_diagnostic,
     build_expected_value_input_diagnostic,
 )
@@ -82,6 +91,203 @@ from src.validation.profitability_scorecards import (
 )
 
 
+_ARTIFACT_LINEAGE_SAMPLE_LIMIT = 50
+_LOCK_STALE_SECONDS = 6 * 60 * 60
+_MALFORMED_LOCK_STALE_SECONDS = 5
+
+
+class _ObserveCycleLock:
+    def __init__(self, artifacts_dir: Path, cycle_id: int | None) -> None:
+        self.artifacts_dir = artifacts_dir
+        self.cycle_id = cycle_id
+        self.lock_path = artifacts_dir / ".observe-cycle.lock"
+        self._fd: int | None = None
+
+    def __enter__(self) -> "_ObserveCycleLock":
+        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "lock_schema": "observe_cycle_writer_lock_v1",
+            "cycle_id": self.cycle_id,
+            "pid": os.getpid(),
+            "created_at": _utc_now().isoformat(),
+            "process_start_ticks": _process_start_ticks(os.getpid()),
+        }
+        while True:
+            try:
+                self._fd = os.open(str(self.lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                break
+            except FileExistsError as exc:
+                if self._remove_stale_lock_if_safe():
+                    continue
+                raise RuntimeError("observe_cycle_writer_lock_active") from exc
+        try:
+            os.write(self._fd, json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+            os.fsync(self._fd)
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def _remove_stale_lock_if_safe(self) -> bool:
+        try:
+            payload = json.loads(self.lock_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return self._remove_lock_if_file_mtime_is_stale()
+        except OSError:
+            return False
+        pid = payload.get("pid")
+        expected_start_ticks = payload.get("process_start_ticks")
+        if isinstance(pid, int) and pid > 0 and _pid_is_running(pid):
+            actual_start_ticks = _process_start_ticks(pid)
+            if (
+                isinstance(expected_start_ticks, int)
+                and actual_start_ticks is not None
+                and actual_start_ticks != expected_start_ticks
+            ):
+                return self._unlink_lock_file()
+            created_at = _parse_datetime_utc(payload.get("created_at"))
+            if created_at is not None and (_utc_now() - created_at).total_seconds() >= _LOCK_STALE_SECONDS:
+                return self._unlink_lock_file()
+            return False
+        return self._unlink_lock_file()
+
+    def _remove_lock_if_file_mtime_is_stale(self) -> bool:
+        try:
+            mtime = self.lock_path.stat().st_mtime
+        except OSError:
+            return False
+        if (_utc_now().timestamp() - mtime) < _MALFORMED_LOCK_STALE_SECONDS:
+            return False
+        return self._unlink_lock_file()
+
+    def _unlink_lock_file(self) -> bool:
+        try:
+            self.lock_path.unlink()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return True
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        try:
+            self.lock_path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _acquire_observe_cycle_lock(artifacts_dir: Path, *, cycle_id: int | None) -> _ObserveCycleLock:
+    return _ObserveCycleLock(artifacts_dir, cycle_id)
+
+
+def _parse_datetime_utc(raw: object) -> dt.datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def _pid_is_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _process_start_ticks(pid: int) -> int | None:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    parts = stat.rsplit(")", 1)
+    if len(parts) != 2:
+        return None
+    fields = parts[1].strip().split()
+    if len(fields) <= 19:
+        return None
+    try:
+        return int(fields[19])
+    except ValueError:
+        return None
+
+
+def _write_json_artifact_atomic(path: Path, payload: Mapping[str, Any]) -> dict[str, Any]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    with tmp_path.open("xb") as handle:
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp_path, path)
+    try:
+        directory_fd = os.open(str(path.parent), os.O_RDONLY)
+    except OSError:
+        directory_fd = None
+    if directory_fd is not None:
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    return {
+        "artifact_path": path.name,
+        "artifact_bytes": len(content),
+        "artifact_sha256": hashlib.sha256(content).hexdigest(),
+        "artifact_write_method": "atomic_replace",
+    }
+
+
+def _build_artifact_lineage_summary(artifacts_dir: Path, *, cycle_id: int, since_ts: float | None = None) -> dict[str, Any]:
+    suffix = f"cycle-{int(cycle_id)}.json"
+    rows: list[dict[str, Any]] = []
+    for path in sorted(artifacts_dir.glob("*.json"), key=lambda candidate: candidate.name):
+        if path.name == suffix:
+            continue
+        if not path.name.endswith(f"-cycle-{int(cycle_id)}.json"):
+            continue
+        try:
+            stat = path.stat()
+            if since_ts is not None and stat.st_mtime < since_ts:
+                continue
+            content = path.read_bytes()
+        except OSError:
+            continue
+        rows.append(
+            {
+                "artifact_path": path.name,
+                "artifact_bytes": len(content),
+                "artifact_sha256": hashlib.sha256(content).hexdigest(),
+                "artifact_provenance": "observed_file_hash",
+                "artifact_atomic_write_verified": False,
+            }
+        )
+    truncated_count = max(0, len(rows) - _ARTIFACT_LINEAGE_SAMPLE_LIMIT)
+    return {
+        "artifact_lineage_schema": "artifact_lineage_v1",
+        "artifact_lineage_ready": bool(rows),
+        "artifact_lineage_row_count": len(rows),
+        "artifact_lineage_rows": rows[:_ARTIFACT_LINEAGE_SAMPLE_LIMIT],
+        "artifact_lineage_truncated_count": truncated_count,
+        "artifact_lineage_writer_lock_enabled": True,
+        "artifact_lineage_atomic_writer_available": True,
+        "artifact_lineage_current_cycle_only": True,
+        "artifact_lineage_current_summary_excluded": True,
+    }
+
+
 @dataclass(slots=True, frozen=True)
 class CycleRunnerConfig:
     storage_dir: Path
@@ -89,6 +295,8 @@ class CycleRunnerConfig:
     market_limit: int = 50
     discovery_limit: int | None = None
     book_probe_limit: int | None = None
+    book_probe_chunk_size: int | None = None
+    book_probe_chunk_sleep_seconds: float | None = None
     cycle_id: int | None = None
     enable_live: bool = False
     kill_switch: bool = True
@@ -313,6 +521,15 @@ def _optional_float_env(name: str) -> float | None:
     return value
 
 
+def _optional_positive_float_env(name: str) -> float | None:
+    value = _optional_float_env(name)
+    if value is None:
+        return None
+    if value <= 0.0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
 def _optional_positive_cli_int(raw: Any, name: str) -> int | None:
     if raw is None:
         return None
@@ -322,6 +539,18 @@ def _optional_positive_cli_int(raw: Any, name: str) -> int | None:
         raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
     if value <= 0:
         raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
+def _optional_positive_cli_float(raw: Any, name: str) -> float | None:
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive float, got {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be a finite value > 0, got {raw!r}")
     return value
 
 
@@ -368,6 +597,8 @@ def load_config_from_env() -> CycleRunnerConfig:
         market_limit=_int_env("AI_SCREENER_MARKET_LIMIT", 50),
         discovery_limit=_optional_positive_int_env("AI_SCREENER_DISCOVERY_LIMIT"),
         book_probe_limit=_optional_positive_int_env("AI_SCREENER_BOOK_PROBE_LIMIT"),
+        book_probe_chunk_size=_optional_positive_int_env("AI_SCREENER_BOOK_PROBE_CHUNK_SIZE"),
+        book_probe_chunk_sleep_seconds=_optional_positive_float_env("AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS"),
         cycle_id=cycle_id,
         enable_live=_parse_bool(os.getenv("AI_SCREENER_LIVE_ENABLED"), False),
         kill_switch=_parse_bool(os.getenv("AI_SCREENER_KILL_SWITCH"), True),
@@ -564,6 +795,44 @@ def _market_url_from_row(row: Mapping[str, Any]) -> str:
     return f"https://polymarket.com/event/{slug}" if slug else ""
 
 
+def _market_tags_from_row(row: Mapping[str, Any]) -> tuple[str, ...]:
+    raw = row.get("market_tags", ())
+    if isinstance(raw, str):
+        tokens = raw.split(",")
+    elif isinstance(raw, (list, tuple)):
+        tokens = raw
+    else:
+        tokens = ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        text = str(token).strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+    return tuple(out)
+
+
+def _market_tags_text(row: Mapping[str, Any]) -> str:
+    return ",".join(_market_tags_from_row(row))
+
+
+def _market_category_from_row(row: Mapping[str, Any]) -> str:
+    explicit = str(row.get("market_category", "") or "").strip()
+    if explicit:
+        return explicit
+    tags = _market_tags_from_row(row)
+    return tags[0] if tags else ""
+
+
+def _market_category_source_from_row(row: Mapping[str, Any]) -> str:
+    explicit_source = str(row.get("market_category_source", "") or "").strip()
+    if explicit_source:
+        return explicit_source
+    if _market_category_from_row(row):
+        return "polymarket_tags"
+    return "missing"
+
 def _count_scan_families(scanned: list[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in scanned:
@@ -612,6 +881,33 @@ def _coerce_text_list(raw: Any) -> list[str]:
         if value:
             values.append(value)
     return values
+
+
+def _coerce_manifest_row_list(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    rows: list[dict[str, Any]] = []
+    for row in raw:
+        if isinstance(row, dict):
+            rows.append(dict(row))
+    return rows
+
+
+def _manifest_status_counts(raw: Any, status_field: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in _coerce_manifest_row_list(raw):
+        status = str(row.get(status_field, "") or "").strip()
+        if status:
+            counts[status] = counts.get(status, 0) + 1
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _manifest_sample(raw: Any, *, limit: int = 50) -> list[dict[str, Any]]:
+    return _coerce_manifest_row_list(raw)[: max(0, limit)]
+
+
+def _manifest_truncated_count(raw: Any, *, limit: int = 50) -> int:
+    return max(0, len(_coerce_manifest_row_list(raw)) - max(0, limit))
 
 
 
@@ -675,6 +971,141 @@ def _build_shadow_pnl_summary(observations: list[ShadowTradeObservation]) -> dic
         "shadow_pnl_mean_executable_edge_bps": _mean_rounded([row.executable_edge_bps for row in observed_rows]),
         "shadow_pnl_mean_net_entry_edge_bps": _mean_rounded([row.net_entry_edge_bps for row in observed_rows]),
         "shadow_pnl_by_family": by_family,
+    }
+
+
+def _build_shadow_execution_replay_summary(observations: list[ShadowTradeObservation]) -> dict[str, Any]:
+    return summarize_shadow_execution_replay(build_shadow_execution_replay(observations))
+
+
+def _build_observe_sample_quality_scorecard(
+    *,
+    cycle_id: int,
+    scan_volume_summary: Mapping[str, Any],
+    shadow_execution_replay_summary: Mapping[str, Any],
+    hyperliquid_observe_summary: Mapping[str, Any],
+    cross_venue_ev_summary: Mapping[str, Any],
+) -> dict[str, Any]:
+    usable_bundles = _safe_count(scan_volume_summary.get("discovery_usable_bundle_total", 0))
+    book_probe_attempts = _safe_count(scan_volume_summary.get("discovery_book_probe_attempts", 0))
+    book_probe_budget = _safe_count(scan_volume_summary.get("discovery_book_probe_budget", 0))
+    endpoint_error_counts = _coerce_count_mapping(scan_volume_summary.get("endpoint_error_counts", {}))
+    endpoint_error_total = sum(endpoint_error_counts.values())
+    degradation_reasons = _coerce_text_list(scan_volume_summary.get("degradation_reasons", ()))
+    shadow_replay_rows = _safe_count(shadow_execution_replay_summary.get("shadow_execution_replay_artifact_row_count", 0))
+    hyperliquid_rows = _safe_count(
+        hyperliquid_observe_summary.get(
+            "hyperliquid_observe_rows",
+            hyperliquid_observe_summary.get("hyperliquid_observe_row_count", 0),
+        )
+    )
+    hyperliquid_degraded = _safe_bool(
+        hyperliquid_observe_summary.get(
+            "hyperliquid_degraded",
+            hyperliquid_observe_summary.get("hyperliquid_observe_degraded", False),
+        )
+    )
+    cross_venue_ev_rows = _safe_count(cross_venue_ev_summary.get("cross_venue_ev_row_count", 0))
+    cross_venue_ev_available = _safe_count(cross_venue_ev_summary.get("cross_venue_ev_available_count", 0))
+    quote_book_freshness_row_issue_counts = _coerce_count_mapping(
+        scan_volume_summary.get("quote_book_freshness_row_issue_counts", {})
+    )
+    quote_book_freshness_bundle_issue_counts = _coerce_count_mapping(
+        scan_volume_summary.get("quote_book_freshness_bundle_issue_counts", {})
+    )
+    quote_book_freshness_ready = _safe_bool(scan_volume_summary.get("quote_book_freshness_ready", False))
+
+    blockers: dict[str, int] = {}
+    if usable_bundles <= 0:
+        blockers["polymarket_no_usable_bundles"] = 1
+    if endpoint_error_total > 0:
+        blockers["polymarket_endpoint_errors"] = 1
+    if hyperliquid_rows <= 0 or hyperliquid_degraded:
+        blockers["hyperliquid_degraded_or_missing"] = 1
+    if cross_venue_ev_rows <= 0:
+        blockers["cross_venue_ev_missing"] = 1
+    if shadow_replay_rows <= 0:
+        blockers["shadow_replay_missing"] = 1
+    if not quote_book_freshness_ready and (
+        quote_book_freshness_row_issue_counts or quote_book_freshness_bundle_issue_counts
+    ):
+        blockers["quote_book_freshness_not_ready"] = 1
+    for issue in quote_book_freshness_row_issue_counts:
+        blockers[f"polymarket_quote_book_{issue}"] = 1
+    for issue in quote_book_freshness_bundle_issue_counts:
+        blockers[f"polymarket_quote_book_bundle_{issue}"] = 1
+
+    calibration_blockers = dict(blockers)
+    min_calibration_shadow_replay_rows = 100
+    min_calibration_cross_venue_ev_rows = 2000
+    min_calibration_usable_bundles = 500
+    if usable_bundles < min_calibration_usable_bundles:
+        calibration_blockers["insufficient_polymarket_usable_bundles"] = 1
+    if shadow_replay_rows < min_calibration_shadow_replay_rows:
+        calibration_blockers["insufficient_shadow_replay_rows"] = 1
+    if cross_venue_ev_rows < min_calibration_cross_venue_ev_rows:
+        calibration_blockers["insufficient_cross_venue_ev_rows"] = 1
+
+    status = "observe_sample_quality_ready_for_analysis" if not blockers else "observe_sample_quality_blocked_or_insufficient"
+    calibration_status = "calibration_sample_ready" if not calibration_blockers else "calibration_sample_blocked_or_insufficient"
+    usable_rate = round(usable_bundles / book_probe_attempts, 6) if book_probe_attempts > 0 else 0.0
+    budget_utilization = round(book_probe_attempts / book_probe_budget, 6) if book_probe_budget > 0 else 0.0
+    return {
+        "observe_sample_quality_version": 1,
+        "observe_sample_quality_schema": "observe_sample_quality_scorecard_v1",
+        "observe_sample_quality_cycle_id": int(cycle_id),
+        "observe_sample_quality_advisory_only": True,
+        "observe_sample_quality_not_for_runtime_policy": True,
+        "observe_sample_quality_runtime_policy_changed": False,
+        "observe_sample_quality_live_execution_authorized": False,
+        "observe_sample_quality_clob_submission_authorized": False,
+        "observe_sample_quality_status": status,
+        "observe_sample_quality_blocker_counts": {key: blockers[key] for key in sorted(blockers)},
+        "observe_sample_quality_polymarket_usable_bundles": usable_bundles,
+        "observe_sample_quality_polymarket_book_probe_attempts": book_probe_attempts,
+        "observe_sample_quality_polymarket_book_probe_budget": book_probe_budget,
+        "observe_sample_quality_polymarket_usable_bundle_rate": usable_rate,
+        "observe_sample_quality_polymarket_book_probe_budget_utilization": budget_utilization,
+        "observe_sample_quality_endpoint_error_total": endpoint_error_total,
+        "observe_sample_quality_endpoint_error_counts": endpoint_error_counts,
+        "observe_sample_quality_degradation_reasons": degradation_reasons,
+        "observe_sample_quality_hyperliquid_rows": hyperliquid_rows,
+        "observe_sample_quality_hyperliquid_degraded": hyperliquid_degraded,
+        "observe_sample_quality_cross_venue_ev_rows": cross_venue_ev_rows,
+        "observe_sample_quality_cross_venue_ev_available": cross_venue_ev_available,
+        "observe_sample_quality_shadow_replay_rows": shadow_replay_rows,
+        "observe_sample_quality_quote_book_freshness_row_count": _safe_count(
+            scan_volume_summary.get("quote_book_freshness_row_count", 0)
+        ),
+        "observe_sample_quality_quote_book_freshness_bundle_count": _safe_count(
+            scan_volume_summary.get("quote_book_freshness_bundle_count", 0)
+        ),
+        "observe_sample_quality_quote_book_freshness_row_issue_counts": quote_book_freshness_row_issue_counts,
+        "observe_sample_quality_quote_book_freshness_bundle_issue_counts": quote_book_freshness_bundle_issue_counts,
+        "observe_sample_quality_quote_book_freshness_max_age_seconds": _safe_float(
+            scan_volume_summary.get("quote_book_freshness_max_age_seconds", 0.0),
+            0.0,
+        ),
+        "observe_sample_quality_quote_book_freshness_staleness_threshold_seconds": _safe_float(
+            scan_volume_summary.get("quote_book_freshness_staleness_threshold_seconds", 0.0),
+            0.0,
+        ),
+        "observe_sample_quality_quote_book_freshness_ready": quote_book_freshness_ready,
+        "observe_profitability_calibration_version": 1,
+        "observe_profitability_calibration_schema": "observe_profitability_calibration_sample_v1",
+        "observe_profitability_calibration_advisory_only": True,
+        "observe_profitability_calibration_not_for_runtime_policy": True,
+        "observe_profitability_calibration_runtime_policy_changed": False,
+        "observe_profitability_calibration_live_execution_authorized": False,
+        "observe_profitability_calibration_clob_submission_authorized": False,
+        "observe_profitability_calibration_status": calibration_status,
+        "observe_profitability_calibration_blocker_counts": {
+            key: calibration_blockers[key] for key in sorted(calibration_blockers)
+        },
+        "observe_profitability_calibration_min_polymarket_usable_bundles": min_calibration_usable_bundles,
+        "observe_profitability_calibration_min_shadow_replay_rows": min_calibration_shadow_replay_rows,
+        "observe_profitability_calibration_min_cross_venue_ev_rows": min_calibration_cross_venue_ev_rows,
+        "observe_profitability_calibration_cross_venue_ev_available": cross_venue_ev_available,
     }
 
 
@@ -1154,6 +1585,50 @@ def _shadow_observation_identity(row: ShadowTradeObservation) -> tuple[object, .
     return (row.cycle_id, row.family, row.market_id, row.token_id, row.trade_side)
 
 
+def _shadow_execution_replay_observations_by_artifact_cycle(
+    *,
+    current_cycle_id: int,
+    current_observations: list[ShadowTradeObservation],
+    prior_observations: list[ShadowTradeObservation],
+    enriched_prior_observations: list[ShadowTradeObservation],
+) -> dict[int, list[ShadowTradeObservation]]:
+    """Rows to persist into advisory replay artifacts, keyed by artifact cycle.
+
+    Current-cycle promoted observations are written immediately. Delayed markout
+    enrichments must be written back to their original cycle artifacts because the
+    strict loader rejects rows whose row cycle_id does not match the artifact cycle_id.
+    """
+    by_cycle: dict[int, dict[tuple[object, ...], ShadowTradeObservation]] = {
+        int(current_cycle_id): {
+            _shadow_observation_identity(row): row
+            for row in current_observations
+        }
+    }
+    affected_prior_cycles = {int(row.cycle_id) for row in enriched_prior_observations}
+    latest_enriched_by_identity = {_shadow_observation_identity(row): row for row in enriched_prior_observations}
+    for row in prior_observations:
+        cycle_id = int(row.cycle_id)
+        if cycle_id not in affected_prior_cycles:
+            continue
+        identity = _shadow_observation_identity(row)
+        by_cycle.setdefault(cycle_id, {})[identity] = latest_enriched_by_identity.get(identity, row)
+    for row in enriched_prior_observations:
+        by_cycle.setdefault(int(row.cycle_id), {})[_shadow_observation_identity(row)] = row
+    return {
+        cycle_id: sorted(
+            rows.values(),
+            key=lambda row: (
+                int(row.cycle_id),
+                str(row.candidate_key),
+                str(row.family),
+                str(row.market_id),
+                str(row.token_id),
+            ),
+        )
+        for cycle_id, rows in sorted(by_cycle.items())
+    }
+
+
 def _merge_shadow_observations_for_monetization(
     *groups: list[ShadowTradeObservation],
 ) -> list[ShadowTradeObservation]:
@@ -1337,7 +1812,19 @@ def _unit_probability_present(raw: Any) -> bool:
     if raw is None or str(raw).strip() == "":
         return False
     value = _safe_float(raw, math.nan)
-    return math.isfinite(value) and 0.0 <= value <= 1.0
+    return math.isfinite(value) and 0.0 < value < 1.0
+
+
+def _drop_zero_probability_placeholders(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    cleaned = dict(metadata)
+    for field in _PROBABILITY_METADATA_FIELDS:
+        raw = cleaned.get(field)
+        if raw is None or str(raw).strip() == "":
+            continue
+        value = _safe_float(raw, math.nan)
+        if math.isfinite(value) and value == 0.0:
+            cleaned.pop(field, None)
+    return cleaned
 
 
 def _has_explicit_probability_metadata(metadata: Mapping[str, Any]) -> bool:
@@ -1412,6 +1899,11 @@ def _build_advisory_forecast_probability_map(
         for segment, samples in samples_by_segment.items()
         if len(samples) >= 2
     }
+    scorecard_by_segment = {
+        (str(scorecard.family).strip(), int(scorecard.horizon)): scorecard
+        for scorecard in tuple(forecast_scorecard_summary.scorecards or ())
+        if str(scorecard.family).strip()
+    }
     if not model_by_segment:
         return {}
 
@@ -1428,6 +1920,30 @@ def _build_advisory_forecast_probability_map(
             continue
         for horizon in accepted_segments.get(family, ()):
             model = model_by_segment.get((family, horizon))
+            scorecard = scorecard_by_segment.get((family, horizon))
+            if model is None:
+                continue
+            forecast_metric_metadata: dict[str, str] = {}
+            if scorecard is not None:
+                evaluation = scorecard.evaluation
+                forecast_metric_metadata = {
+                    "forecast_brier_score": str(round(_safe_float(evaluation.mean_hybrid_brier, 0.0), 8)),
+                    "forecast_baseline_brier_score": str(round(_safe_float(evaluation.mean_baseline_brier, 0.0), 8)),
+                    "forecast_log_loss": str(round(_safe_float(evaluation.mean_hybrid_log_loss, 0.0), 8)),
+                    "forecast_baseline_log_loss": str(
+                        round(_safe_float(evaluation.mean_baseline_log_loss, 0.0), 8)
+                    ),
+                    "calibration_bucket_count": str(
+                        _safe_count(getattr(evaluation, "calibration_bucket_count", 0), 0)
+                    ),
+                    "forecast_metric_sample_count": str(
+                        sum(_safe_count(getattr(fold, "test_size", 0), 0) for fold in tuple(evaluation.folds or ()))
+                    ),
+                    "forecast_metrics_advisory_only": "true",
+                    "forecast_metrics_not_for_runtime_policy": "true",
+                    "forecast_evaluation_mode": "walk_forward_oos",
+                    "leakage_check_passed": "true",
+                }
             if model is None:
                 continue
             feature_vector = build_forecast_feature_vector(hypothesis, feedback_summary=feedback_summary)
@@ -1454,6 +1970,7 @@ def _build_advisory_forecast_probability_map(
                 "advisory_forecast_probability_advisory_only": "true",
                 "advisory_forecast_probability_compare_only": "true",
                 "advisory_forecast_probability_not_for_runtime_policy": "true",
+                **forecast_metric_metadata,
             }
             break
     return advisory_by_id
@@ -2135,7 +2652,8 @@ def _build_candidate_evidence(
         if not isinstance(metadata, Mapping):
             metadata = {}
         advisory_metadata = dict((advisory_forecast_probability_by_id or {}).get(hypothesis_id, {}))
-        diagnostic_metadata = {**metadata, **advisory_metadata}
+        diagnostic_metadata_source = _drop_zero_probability_placeholders(metadata) if advisory_metadata else metadata
+        diagnostic_metadata = {**diagnostic_metadata_source, **advisory_metadata}
 
         market_id = _candidate_evidence_text(getattr(trace, "market_id", "")) or _candidate_evidence_text(
             metadata.get("market_id", "")
@@ -2201,6 +2719,41 @@ def _build_candidate_evidence(
     return evidence
 
 
+def _build_phase4_ev_operator_closeout_summary(
+    diagnostics: Mapping[str, Any],
+) -> dict[str, Any]:
+    status = str(diagnostics.get("phase4_ev_status", "")).strip()
+    next_action = str(diagnostics.get("phase4_ev_next_action", "")).strip()
+    if not status:
+        closeout_status = "phase4_ev_operator_closeout_blocked"
+        next_action = "repair_missing_phase4_ev_status_before_policy_discussion"
+    elif status in {
+        "phase4_compare_only_no_trusted_ev_evidence",
+        "phase4_compare_only_evidence_blocked",
+    }:
+        closeout_status = "phase4_ev_operator_closeout_blocked"
+    elif status == "phase4_compare_only_policy_ev_mismatch_detected":
+        closeout_status = "phase4_ev_operator_closeout_review_required"
+    elif status == "phase4_compare_only_policy_ev_aligned_for_review":
+        closeout_status = "phase4_ev_operator_closeout_human_review_only"
+    else:
+        closeout_status = "phase4_ev_operator_closeout_blocked"
+        next_action = "repair_unknown_phase4_ev_status_before_policy_discussion"
+
+    return {
+        "phase4_ev_operator_closeout_version": 1,
+        "phase4_ev_operator_closeout_advisory_only": True,
+        "phase4_ev_operator_closeout_not_for_runtime_policy": True,
+        "phase4_ev_operator_closeout_source_status": status or "missing",
+        "phase4_ev_operator_closeout_status": closeout_status,
+        "phase4_ev_operator_closeout_next_action": next_action or "repair_phase4_ev_evidence_before_policy_discussion",
+        "phase4_ev_operator_closeout_runtime_policy_changed": False,
+        "phase4_ev_operator_closeout_live_execution_authorized": False,
+        "phase4_ev_operator_closeout_clob_submission_authorized": False,
+        "phase4_ev_operator_closeout_clob_cancellation_authorized": False,
+    }
+
+
 def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) -> dict[str, Any]:
     scan_family_counts = _coerce_count_mapping(getattr(scan_report, "scan_family_counts", {}))
     if not scan_family_counts:
@@ -2247,6 +2800,12 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         ),
         "discovery_book_probe_budget_exhausted": _safe_bool(
             getattr(scan_report, "discovery_book_probe_budget_exhausted", False)
+        ),
+        "discovery_book_probe_chunk_size": _safe_count(
+            getattr(scan_report, "discovery_book_probe_chunk_size", 0)
+        ),
+        "discovery_book_probe_pause_count": _safe_count(
+            getattr(scan_report, "discovery_book_probe_pause_count", 0)
         ),
         "discovery_usable_bundle_shortfall": _safe_count(
             getattr(scan_report, "discovery_usable_bundle_shortfall", 0)
@@ -2297,8 +2856,78 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "schema_miss_counts": _coerce_count_mapping(getattr(scan_report, "schema_miss_counts", {})),
         "degraded": _safe_bool(getattr(scan_report, "degraded", False)),
         "degradation_reasons": _coerce_text_list(getattr(scan_report, "degradation_reasons", ())),
+        "discovery_sampling_mode": str(getattr(scan_report, "discovery_sampling_mode", "") or "").strip(),
+        "discovery_market_limit_role": str(getattr(scan_report, "discovery_market_limit_role", "") or "").strip(),
+        "discovery_coverage_candidate_budget_exhausted": _safe_bool(
+            getattr(scan_report, "discovery_coverage_candidate_budget_exhausted", False)
+        ),
+        "discovery_coverage_discovered_ratio": _safe_float(
+            getattr(scan_report, "discovery_coverage_discovered_ratio", 0.0), 0.0
+        ),
+        "discovery_coverage_prefilter_ratio": _safe_float(
+            getattr(scan_report, "discovery_coverage_prefilter_ratio", 0.0), 0.0
+        ),
+        "discovery_coverage_book_probe_ratio": _safe_float(
+            getattr(scan_report, "discovery_coverage_book_probe_ratio", 0.0), 0.0
+        ),
+        "discovery_coverage_unprobed_prefiltered_count": _safe_count(
+            getattr(scan_report, "discovery_coverage_unprobed_prefiltered_count", 0)
+        ),
+        "discovery_coverage_gap_reason_counts": _coerce_count_mapping(
+            getattr(scan_report, "discovery_coverage_gap_reason_counts", {})
+        ),
+        "discovery_universe_complete": _safe_bool(getattr(scan_report, "discovery_universe_complete", False)),
+        "discovery_universe_stop_reason": str(getattr(scan_report, "discovery_universe_stop_reason", "") or "").strip(),
+        "discovery_universe_blockers": _coerce_text_list(
+            getattr(scan_report, "discovery_universe_blockers", ())
+        ),
+        "discovery_manifest_ready": _safe_bool(getattr(scan_report, "discovery_manifest_ready", False)),
+        "probe_manifest_ready": _safe_bool(getattr(scan_report, "probe_manifest_ready", False)),
+        "discovery_manifest_row_count": len(_coerce_manifest_row_list(getattr(scan_report, "discovery_manifest_rows", ()))),
+        "probe_manifest_row_count": len(_coerce_manifest_row_list(getattr(scan_report, "probe_manifest_rows", ()))),
+        "discovery_manifest_rows_sample": _manifest_sample(
+            getattr(scan_report, "discovery_manifest_rows", ())
+        ),
+        "probe_manifest_rows_sample": _manifest_sample(
+            getattr(scan_report, "probe_manifest_rows", ())
+        ),
+        "discovery_manifest_truncated_count": _manifest_truncated_count(
+            getattr(scan_report, "discovery_manifest_rows", ())
+        ),
+        "probe_manifest_truncated_count": _manifest_truncated_count(
+            getattr(scan_report, "probe_manifest_rows", ())
+        ),
+        "discovery_manifest_status_counts": _manifest_status_counts(
+            getattr(scan_report, "discovery_manifest_rows", ()), "prefilter_status"
+        ),
+        "probe_manifest_status_counts": _manifest_status_counts(
+            getattr(scan_report, "probe_manifest_rows", ()), "probe_status"
+        ),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
+        "quote_book_freshness_row_count": _safe_count(
+            getattr(scan_report, "quote_book_freshness_row_count", 0)
+        ),
+        "quote_book_freshness_bundle_count": _safe_count(
+            getattr(scan_report, "quote_book_freshness_bundle_count", 0)
+        ),
+        "quote_book_freshness_row_issue_counts": _coerce_count_mapping(
+            getattr(scan_report, "quote_book_freshness_row_issue_counts", {})
+        ),
+        "quote_book_freshness_bundle_issue_counts": _coerce_count_mapping(
+            getattr(scan_report, "quote_book_freshness_bundle_issue_counts", {})
+        ),
+        "quote_book_freshness_max_age_seconds": _safe_float(
+            getattr(scan_report, "quote_book_freshness_max_age_seconds", 0.0),
+            0.0,
+        ),
+        "quote_book_freshness_staleness_threshold_seconds": _safe_float(
+            getattr(scan_report, "quote_book_freshness_staleness_threshold_seconds", 0.0),
+            0.0,
+        ),
+        "quote_book_freshness_ready": _safe_bool(
+            getattr(scan_report, "quote_book_freshness_ready", False)
+        ),
     }
 
 
@@ -2444,6 +3073,9 @@ def _build_hypotheses(
                     "event_title": str(row.get("event_title", "")),
                     "condition_id": str(row.get("condition_id", "")),
                     "market_url": _market_url_from_row(row),
+                    "market_category": _market_category_from_row(row),
+                    "market_category_source": _market_category_source_from_row(row),
+                    "market_tags": _market_tags_text(row),
                     "best_bid": str(best_bid),
                     "best_ask": str(best_ask),
                     "mid_price": str(mid_price),
@@ -3036,7 +3668,7 @@ def _build_hyperliquid_probability_summary(
         now_ts_utc=config.hyperliquid_probability_now_ts_utc,
         drift=config.hyperliquid_probability_drift,
     )
-    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {
         "hyperliquid_probability_enabled": True,
         "hyperliquid_probability_advisory_only": True,
@@ -3128,7 +3760,7 @@ def _build_hyperliquid_probability_comparison_summary(
         report,
         uncertainty_margin_bps=config.hyperliquid_probability_comparison_uncertainty_margin_bps,
     )
-    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {
         "hyperliquid_probability_comparison_enabled": True,
         "hyperliquid_probability_comparison_advisory_only": True,
@@ -3200,7 +3832,7 @@ def _build_hyperliquid_observe_summary(
         "degraded": report.hyperliquid_degraded,
         "degradation_reasons": list(report.hyperliquid_degradation_reasons),
     }
-    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
 
     return {
         "hyperliquid_observe_enabled": True,
@@ -3234,7 +3866,7 @@ def _build_venue_evidence_summary(
         polymarket_bundles=polymarket_bundles,
         hyperliquid_report=hyperliquid_report,
     )
-    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {
         "venue_evidence_artifact_path": artifact_name,
         "venue_evidence_advisory_only": True,
@@ -3260,7 +3892,7 @@ def _build_cross_venue_equivalence_summary(
         hyperliquid_report=hyperliquid_report,
     )
     artifact_payload = build_cross_venue_equivalence_artifact(normalized_rows)
-    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {
         "cross_venue_equivalence_artifact_path": artifact_name,
         "cross_venue_equivalence_advisory_only": True,
@@ -3296,7 +3928,7 @@ def _build_cross_venue_outcome_arbitrage_summary(
         as_of_ts_ms=as_of_ts_ms,
         taker_fee_bps=max(0.0, _safe_float(config.feedback_fee_bps, 0.0)),
     )
-    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {
         "artifact_payload": artifact_payload,
         "summary": {
@@ -3324,7 +3956,7 @@ def _build_cross_venue_ev_summary(
 ) -> dict[str, Any]:
     artifact_name = f"cross-venue-ev-cycle-{cycle_id}.json"
     artifact_payload = build_cross_venue_ev_artifact(cross_venue_arbitrage_artifact, min_after_cost_edge_bps=0.0)
-    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {
         "cross_venue_ev_artifact_path": artifact_name,
         "cross_venue_ev_advisory_only": True,
@@ -3362,7 +3994,7 @@ def _build_hyperliquid_parity_summary(
         as_of_ts_ms=as_of_ts_ms,
         taker_fee_bps=max(0.0, _safe_float(config.feedback_fee_bps, 0.0)),
     )
-    (config.artifacts_dir / artifact_name).write_text(json.dumps(artifact_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {
         "hyperliquid_parity_artifact_path": artifact_name,
         "hyperliquid_parity_advisory_only": True,
@@ -3381,1842 +4013,1910 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
     config.storage_dir.mkdir(parents=True, exist_ok=True)
     config.artifacts_dir.mkdir(parents=True, exist_ok=True)
 
-    storage = JsonlStorage(root_dir=config.storage_dir)
-    semantic_pipeline = None
-    if config.semantic_shadow_enabled:
-        semantic_pipeline = DSPySemanticPipeline(
-            enabled=True,
-            cache=JsonFileDSPyCache(config.storage_dir / "semantic_shadow_cache.json"),
+    with _acquire_observe_cycle_lock(config.artifacts_dir, cycle_id=config.cycle_id):
+        run_started_for_lineage_ts = _utc_now().timestamp()
+        storage = JsonlStorage(root_dir=config.storage_dir)
+        semantic_pipeline = None
+        if config.semantic_shadow_enabled:
+            semantic_pipeline = DSPySemanticPipeline(
+                enabled=True,
+                cache=JsonFileDSPyCache(config.storage_dir / "semantic_shadow_cache.json"),
+            )
+        scanner = InefficiencyScanner(
+            ingestor=PolymarketIngestor(client=PolymarketClient()),
+            semantic_pipeline=semantic_pipeline,
         )
-    scanner = InefficiencyScanner(
-        ingestor=PolymarketIngestor(client=PolymarketClient()),
-        semantic_pipeline=semantic_pipeline,
-    )
-    scan_kwargs: dict[str, int] = {}
-    if config.discovery_limit is not None:
-        scan_kwargs["discovery_limit"] = config.discovery_limit
-    if config.book_probe_limit is not None:
-        scan_kwargs["book_probe_limit"] = config.book_probe_limit
-    scanned = scanner.scan(limit=config.market_limit, **scan_kwargs)
-    polymarket_bundles = list(getattr(scanner, "last_ingest_bundles", []) or [])
-    scan_volume_summary = _build_scan_volume_summary(scanned, getattr(scanner, "last_scan_report", None))
-    journal_entries_before_cycle = storage.list_decision_journal(max_rows=config.decision_journal_history_limit)
-    feedback_summary = summarize_feedback(
-        journal_entries_before_cycle,
-        scanned,
-        min_samples=config.feedback_min_samples,
-        fee_bps=config.feedback_fee_bps,
-    )
-    historical_forecast_horizons = (1, 2, 3)
-    historical_forecast_samples = build_forecast_training_samples(
-        journal_entries_before_cycle,
-        current_scan_rows=[],
-        horizons=historical_forecast_horizons,
-        include_current_scan_fallback=False,
-    )
-    forecast_coverage_summary = summarize_forecast_coverage(
-        historical_forecast_samples,
-        min_rows_per_family_horizon=3,
-        concentration_threshold=0.7,
-    )
-    forecast_min_train_size = max(4, int(_safe_float(config.feedback_min_samples, 3.0)) * 2)
-    forecast_scorecard_summary = build_forecast_scorecards(
-        historical_forecast_samples,
-        min_rows_per_slice=3,
-        min_train_size=2,
-        n_splits=2,
-        cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
-        current_scan_rows=scanned,
-    )
-    forecast_eval_by_horizon: dict[str, dict[str, object]] = {}
-    for horizon in historical_forecast_horizons:
-        horizon_samples = [sample for sample in historical_forecast_samples if sample.horizon == horizon]
-        if len(horizon_samples) <= forecast_min_train_size:
-            continue
-        forecast_eval_by_horizon[str(horizon)] = asdict(
-            evaluate_forecast_model(
-                list(horizon_samples),
-                min_train_size=forecast_min_train_size,
-                n_splits=3,
-                cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
-                current_scan_rows=scanned,
-            )
+        scan_kwargs: dict[str, int | float] = {}
+        if config.discovery_limit is not None:
+            scan_kwargs["discovery_limit"] = config.discovery_limit
+        if config.book_probe_limit is not None:
+            scan_kwargs["book_probe_limit"] = config.book_probe_limit
+        if config.book_probe_chunk_size is not None:
+            scan_kwargs["book_probe_chunk_size"] = config.book_probe_chunk_size
+        if config.book_probe_chunk_sleep_seconds is not None:
+            scan_kwargs["book_probe_chunk_sleep_seconds"] = config.book_probe_chunk_sleep_seconds
+        scanned = scanner.scan(limit=config.market_limit, **scan_kwargs)
+        polymarket_bundles = list(getattr(scanner, "last_ingest_bundles", []) or [])
+        scan_volume_summary = _build_scan_volume_summary(scanned, getattr(scanner, "last_scan_report", None))
+        journal_entries_before_cycle = storage.list_decision_journal(max_rows=config.decision_journal_history_limit)
+        feedback_summary = summarize_feedback(
+            journal_entries_before_cycle,
+            scanned,
+            min_samples=config.feedback_min_samples,
+            fee_bps=config.feedback_fee_bps,
         )
-    forecast_eval_primary_horizon = None
-    forecast_eval = None
-    for horizon_key in sorted(forecast_eval_by_horizon, key=int):
-        if bool(forecast_eval_by_horizon[horizon_key].get("accepted", False)):
-            forecast_eval_primary_horizon = horizon_key
-            forecast_eval = forecast_eval_by_horizon[horizon_key]
-            break
-    if forecast_eval is None and forecast_eval_by_horizon:
-        forecast_eval_primary_horizon = sorted(forecast_eval_by_horizon, key=int)[0]
-        forecast_eval = forecast_eval_by_horizon[forecast_eval_primary_horizon]
-
-    hypotheses = _attach_runtime_shadow_metadata(
-        _build_hypotheses(scanned, feedback_summary),
-        forecast_scorecard_summary=forecast_scorecard_summary,
-        forecast_eval=forecast_eval,
-    )
-    effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(config, feedback_summary)
-    live_safety_allowed_markets = effective_allowed_markets
-    if config.enable_live and dynamic_allowlist_fail_closed:
-        live_safety_allowed_markets = ("__dynamic_allowlist_empty__",)
-    runtime_regime_metrics = _build_runtime_regime_metrics(hypotheses, feedback_summary)
-    runtime_drift_metrics = _build_runtime_drift_metrics(hypotheses, feedback_summary)
-    cycle_id = _resolve_cycle_id(config, storage)
-
-    promote_threshold = max(0.0, min(1.0, config.promote_threshold))
-    monitor_threshold = max(0.0, min(1.0, config.monitor_threshold))
-    if monitor_threshold > promote_threshold:
-        monitor_threshold = promote_threshold
-    execution_mode = config.execution_mode if config.execution_mode in {"paper", "live_canary"} else "paper"
-    real_submit_mode = config.enable_live and execution_mode == "live_canary" and not config.executor_dry_run
-    runtime_control_plane_required = real_submit_mode and config.enable_target_adapter_runtime
-    batch_live_blocked_families = _BATCH_LIVE_INELIGIBLE_FAMILIES if execution_mode == "live_canary" else ()
-
-    calibration_config = _build_calibration_config(config)
-    auto_calibration_every_n_cycles = max(0, int(_safe_float(config.auto_calibration_every_n_cycles, 0.0)))
-    auto_calibration_window_cycles = max(1, int(_safe_float(config.auto_calibration_window_cycles, 30.0)))
-
-    coordinator = Coordinator(
-        discovery_agent=DiscoveryAgent(seed_hypotheses=hypotheses),
-        validation_agent=ValidationAgent(
-            policy=ValidationPolicy(
-                promote_threshold=promote_threshold,
-                monitor_threshold=monitor_threshold,
-            )
-        ),
-        governance_policy=GovernancePolicy(max_daily_drawdown_bps=config.max_daily_drawdown_bps),
-        live_safety_config=LiveSafetyConfig(
-            enabled=config.enable_live,
-            kill_switch=config.kill_switch,
-            allowed_markets=live_safety_allowed_markets,
-            blocked_families=batch_live_blocked_families,
-            require_resting_order_lifecycle_readiness=real_submit_mode,
-            resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
-            max_order_notional=config.max_order_notional,
-        ),
-        storage=storage,
-        auto_calibration_config=calibration_config,
-        auto_calibration_every_n_cycles=auto_calibration_every_n_cycles,
-        auto_calibration_window_cycles=auto_calibration_window_cycles,
-    )
-
-    record = coordinator.run_cycle(cycle_id=cycle_id, regime_metrics=runtime_regime_metrics, drift_metrics=runtime_drift_metrics)
-    active_validation_policy = getattr(coordinator.validation_agent, "policy", None)
-    active_promote_threshold = max(
-        0.0,
-        min(
-            1.0,
-            _safe_float(getattr(active_validation_policy, "promote_threshold", promote_threshold), promote_threshold),
-        ),
-    )
-    active_monitor_threshold = max(
-        0.0,
-        min(
-            active_promote_threshold,
-            _safe_float(getattr(active_validation_policy, "monitor_threshold", monitor_threshold), monitor_threshold),
-        ),
-    )
-
-    execution_config = PolymarketExecutionConfig(
-        enabled=config.enable_live,
-        mode=execution_mode,
-        dry_run=config.executor_dry_run,
-        require_resting_order_lifecycle_readiness=real_submit_mode,
-        resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
-        require_runtime_control_plane_readiness=runtime_control_plane_required,
-        adapter_kind=config.polymarket_adapter_kind if config.polymarket_adapter_kind in {"legacy", "target"} else "target",
-        enable_target_adapter_runtime=config.enable_target_adapter_runtime,
-        api_key=config.polymarket_api_key,
-        private_key=config.polymarket_private_key,
-        passphrase=config.polymarket_passphrase,
-        address=config.polymarket_address,
-        funder_address=config.polymarket_funder_address,
-        l1_private_key=config.polymarket_l1_private_key,
-        chain_id=max(1, int(config.polymarket_chain_id)),
-        signature_type=max(0, int(config.polymarket_signature_type)),
-        error_burst_limit=max(1, int(config.executor_error_burst_limit)),
-        error_cooldown_seconds=max(0.0, float(config.executor_error_cooldown_seconds)),
-        submit_max_attempts=max(1, int(config.submit_max_attempts)),
-        reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
-        submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
-        reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
-        fallback_taker_fee_bps=max(0.0, float(config.feedback_fee_bps)),
-    )
-    execution_results: list[ExecutionResult] = []
-    execution_result_sides: list[str] = []
-    execution_result_families: list[str] = []
-
-    def _record_execution_result(result: ExecutionResult, trade_side: str, family: str | None = None) -> None:
-        normalized_side = trade_side if trade_side in {"buy", "sell"} else "unknown"
-        normalized_family = str(family or "").strip() or "unknown"
-        execution_results.append(result)
-        execution_result_sides.append(normalized_side)
-        execution_result_families.append(normalized_family)
-
-    guard_path = config.storage_dir / "execution_guard.json"
-    loaded_guard = load_guard_state(guard_path)
-    guard_control = ExecutionGuardControl(
-        force_block=config.executor_force_block,
-        manual_reset=config.executor_manual_reset,
-    )
-    guard_state = apply_guard_control(loaded_guard, guard_control)
-
-    trace_by_id = {trace.hypothesis_id: trace for trace in record.decision_traces}
-    runtime_live_decisions_by_id: dict[str, LiveOrderDecision] = {}
-    runtime_live_rows: list[tuple[LiveOrderDecision, str]] = []
-    batch_live_family_gate_enabled = execution_config.mode == "live_canary"
-
-    for idx, hypothesis in enumerate(record.promoted):
-        family = str(hypothesis.metadata.get("family", "") or "").strip()
-        base_live_decision = record.live_decisions[idx] if idx < len(record.live_decisions) else None
-        if base_live_decision is None:
-            trace = trace_by_id.get(hypothesis.hypothesis_id)
-            base_live_decision = LiveOrderDecision(
-                allowed=bool(getattr(trace, "live_allowed", False)) if trace is not None else False,
-                reasons=tuple(getattr(trace, "live_reasons", ()) or ()) if trace is not None else (),
-            )
-
-        runtime_live_decision = LiveOrderDecision(
-            allowed=bool(getattr(base_live_decision, "allowed", False)),
-            reasons=tuple(getattr(base_live_decision, "reasons", ()) or ()),
+        historical_forecast_horizons = (1, 2, 3)
+        historical_forecast_samples = build_forecast_training_samples(
+            journal_entries_before_cycle,
+            current_scan_rows=[],
+            horizons=historical_forecast_horizons,
+            include_current_scan_fallback=False,
         )
-
-        if batch_live_family_gate_enabled and runtime_live_decision.allowed:
-            trade_side = str(hypothesis.metadata.get("trade_side", "")).strip().lower()
-            normalized_side = trade_side if trade_side in {"buy", "sell"} else "buy"
-            family_eligibility = evaluate_live_family_eligibility(
-                request=LiveOrderRequest(
-                    market_id=str(hypothesis.metadata.get("market_id", hypothesis.hypothesis_id)),
-                    side=normalized_side,
-                    notional=_safe_float(hypothesis.metadata.get("order_notional", config.max_order_notional), 0.0),
-                    family=family,
-                ),
-                config=LiveSafetyConfig(blocked_families=batch_live_blocked_families),
-            )
-            if not family_eligibility.allowed:
-                runtime_live_decision = family_eligibility
-
-        runtime_live_decisions_by_id[hypothesis.hypothesis_id] = runtime_live_decision
-        runtime_live_rows.append((runtime_live_decision, family or "unknown"))
-
-    live_allowed_ids = {
-        hypothesis_id for hypothesis_id, live_decision in runtime_live_decisions_by_id.items() if live_decision.allowed
-    }
-    min_adjusted_score = max(0.0, min(1.0, _safe_float(config.execution_min_adjusted_score, 0.82)))
-    executions_score_blocked = 0
-    executions_allocation_blocked = 0
-    executions_side_blocked = 0
-    executions_cycle_cap_blocked = 0
-    allocation_bankroll = max(0.0, _safe_float(config.allocation_bankroll, 10.0))
-    allocation_metrics = _build_allocation_metrics(
-        record,
-        feedback_summary,
-        min_adjusted_score=min_adjusted_score,
-    )
-    allocation_map = allocate_notional_by_risk(
-        metrics=allocation_metrics,
-        bankroll=allocation_bankroll,
-        config=_build_allocation_config(config),
-        confidence_aware_bankroll=config.allocation_confidence_aware,
-    )
-
-    real_submit_mode = execution_config.enabled and execution_config.mode == "live_canary" and not execution_config.dry_run
-    max_live_submits_per_cycle = max(0, int(_safe_float(config.executor_max_live_submits_per_cycle, 3.0)))
-    max_live_notional_per_cycle = max(0.0, _safe_float(config.executor_max_live_notional_per_cycle, 5.0))
-    live_submit_attempts_in_cycle = 0
-    live_submit_notional_attempted = 0.0
-    live_safety_reference_time = _utc_now()
-    runtime_control_plane = (
-        RuntimeControlPlane(
-            heartbeat_watchdog=HeartbeatWatchdog(),
-            max_active_notional=max_live_notional_per_cycle,
-            max_active_market_notional=config.allocation_max_notional_per_market,
+        forecast_coverage_summary = summarize_forecast_coverage(
+            historical_forecast_samples,
+            min_rows_per_family_horizon=3,
+            concentration_threshold=0.7,
         )
-        if runtime_control_plane_required
-        else None
-    )
-    if runtime_control_plane_required and runtime_control_plane is None:
-        runtime_control_plane_readiness_blockers = ("runtime_control_plane_missing",)
-    elif runtime_control_plane_required and runtime_control_plane is not None:
-        runtime_control_plane_readiness_blockers = tuple(runtime_control_plane.readiness_blockers())
-    else:
-        runtime_control_plane_readiness_blockers = ()
-    runtime_control_plane_ready = bool(runtime_control_plane_required and not runtime_control_plane_readiness_blockers)
-    seen_real_submit_order_keys: set[str] = set()
-    attempted_market_exposure: dict[str, float] = {}
-    attempted_family_exposure: dict[str, float] = {}
-
-    for idx, hypothesis in enumerate(record.promoted):
-        if hypothesis.hypothesis_id not in live_allowed_ids:
-            continue
-        trace = next(trace for trace in record.decision_traces if trace.hypothesis_id == hypothesis.hypothesis_id)
-        if trace.adjusted_validation_score < min_adjusted_score:
-            executions_score_blocked += 1
-            continue
-
-        if allocation_metrics and hypothesis.hypothesis_id not in allocation_map:
-            executions_allocation_blocked += 1
-            continue
-
-        metadata = dict(hypothesis.metadata)
-        market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
-        token_id = str(metadata.get("token_id", ""))
-        family = str(metadata.get("family", "") or "").strip()
-        trade_side = str(metadata.get("trade_side", "")).strip().lower()
-        if trade_side not in {"buy", "sell"}:
-            executions_side_blocked += 1
-            _record_execution_result(
-                ExecutionResult(
-                    submitted=False,
-                    status="blocked",
-                    reasons=("trade_side_invalid",),
-                ),
-                trade_side,
-                family,
+        forecast_min_train_size = max(4, int(_safe_float(config.feedback_min_samples, 3.0)) * 2)
+        forecast_scorecard_summary = build_forecast_scorecards(
+            historical_forecast_samples,
+            min_rows_per_slice=3,
+            min_train_size=2,
+            n_splits=2,
+            cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+            current_scan_rows=scanned,
+        )
+        forecast_eval_by_horizon: dict[str, dict[str, object]] = {}
+        for horizon in historical_forecast_horizons:
+            horizon_samples = [sample for sample in historical_forecast_samples if sample.horizon == horizon]
+            if len(horizon_samples) <= forecast_min_train_size:
+                continue
+            forecast_eval_by_horizon[str(horizon)] = asdict(
+                evaluate_forecast_model(
+                    list(horizon_samples),
+                    min_train_size=forecast_min_train_size,
+                    n_splits=3,
+                    cost_bps=max(0.0, _safe_float(config.feedback_fee_bps, 4.0)),
+                    current_scan_rows=scanned,
+                )
             )
-            continue
-        side = trade_side
-        notional_raw = allocation_map.get(hypothesis.hypothesis_id, metadata.get("order_notional", config.max_order_notional))
-        notional = _safe_float(notional_raw, 0.0)
-        duplicate_order_key = _build_duplicate_order_key(market_id=market_id, token_id=token_id, side=side)
-        current_market_exposure = attempted_market_exposure.get(market_id, 0.0) if real_submit_mode else None
-        current_family_exposure = attempted_family_exposure.get(family, 0.0) if real_submit_mode and family else None
+        forecast_eval_primary_horizon = None
+        forecast_eval = None
+        for horizon_key in sorted(forecast_eval_by_horizon, key=int):
+            if bool(forecast_eval_by_horizon[horizon_key].get("accepted", False)):
+                forecast_eval_primary_horizon = horizon_key
+                forecast_eval = forecast_eval_by_horizon[horizon_key]
+                break
+        if forecast_eval is None and forecast_eval_by_horizon:
+            forecast_eval_primary_horizon = sorted(forecast_eval_by_horizon, key=int)[0]
+            forecast_eval = forecast_eval_by_horizon[forecast_eval_primary_horizon]
 
-        runtime_live_decision = evaluate_live_order(
-            request=LiveOrderRequest(
-                market_id=market_id,
-                side=side,
-                notional=notional,
-                token_id=token_id,
-                family=family,
-                freshness_timestamp=str(metadata.get("market_snapshot_ts", "")),
-                duplicate_order_key=duplicate_order_key,
-                current_market_exposure=current_market_exposure,
-                current_family_exposure=current_family_exposure,
+        hypotheses = _attach_runtime_shadow_metadata(
+            _build_hypotheses(scanned, feedback_summary),
+            forecast_scorecard_summary=forecast_scorecard_summary,
+            forecast_eval=forecast_eval,
+        )
+        effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(config, feedback_summary)
+        live_safety_allowed_markets = effective_allowed_markets
+        if config.enable_live and dynamic_allowlist_fail_closed:
+            live_safety_allowed_markets = ("__dynamic_allowlist_empty__",)
+        runtime_regime_metrics = _build_runtime_regime_metrics(hypotheses, feedback_summary)
+        runtime_drift_metrics = _build_runtime_drift_metrics(hypotheses, feedback_summary)
+        cycle_id = _resolve_cycle_id(config, storage)
+
+        promote_threshold = max(0.0, min(1.0, config.promote_threshold))
+        monitor_threshold = max(0.0, min(1.0, config.monitor_threshold))
+        if monitor_threshold > promote_threshold:
+            monitor_threshold = promote_threshold
+        execution_mode = config.execution_mode if config.execution_mode in {"paper", "live_canary"} else "paper"
+        real_submit_mode = config.enable_live and execution_mode == "live_canary" and not config.executor_dry_run
+        runtime_control_plane_required = real_submit_mode and config.enable_target_adapter_runtime
+        batch_live_blocked_families = _BATCH_LIVE_INELIGIBLE_FAMILIES if execution_mode == "live_canary" else ()
+
+        calibration_config = _build_calibration_config(config)
+        auto_calibration_every_n_cycles = max(0, int(_safe_float(config.auto_calibration_every_n_cycles, 0.0)))
+        auto_calibration_window_cycles = max(1, int(_safe_float(config.auto_calibration_window_cycles, 30.0)))
+
+        coordinator = Coordinator(
+            discovery_agent=DiscoveryAgent(seed_hypotheses=hypotheses),
+            validation_agent=ValidationAgent(
+                policy=ValidationPolicy(
+                    promote_threshold=promote_threshold,
+                    monitor_threshold=monitor_threshold,
+                )
             ),
-            config=LiveSafetyConfig(
-                enabled=execution_config.enabled,
+            governance_policy=GovernancePolicy(max_daily_drawdown_bps=config.max_daily_drawdown_bps),
+            live_safety_config=LiveSafetyConfig(
+                enabled=config.enable_live,
                 kill_switch=config.kill_switch,
                 allowed_markets=live_safety_allowed_markets,
+                blocked_families=batch_live_blocked_families,
                 require_resting_order_lifecycle_readiness=real_submit_mode,
                 resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
                 max_order_notional=config.max_order_notional,
-                require_freshness=real_submit_mode,
-                max_data_age_seconds=_REAL_SUBMIT_MAX_DATA_AGE_SECONDS if real_submit_mode else None,
-                freshness_reference_time=live_safety_reference_time if real_submit_mode else None,
-                require_unique_order=real_submit_mode,
-                seen_order_keys=tuple(seen_real_submit_order_keys) if real_submit_mode else (),
-                enforce_market_exposure_limit=real_submit_mode,
-                max_cumulative_market_notional=config.allocation_max_notional_per_market if real_submit_mode else None,
-                enforce_family_exposure_limit=real_submit_mode,
-                max_cumulative_family_notional=config.allocation_max_notional_per_family if real_submit_mode else None,
+            ),
+            storage=storage,
+            auto_calibration_config=calibration_config,
+            auto_calibration_every_n_cycles=auto_calibration_every_n_cycles,
+            auto_calibration_window_cycles=auto_calibration_window_cycles,
+        )
+
+        record = coordinator.run_cycle(cycle_id=cycle_id, regime_metrics=runtime_regime_metrics, drift_metrics=runtime_drift_metrics)
+        active_validation_policy = getattr(coordinator.validation_agent, "policy", None)
+        active_promote_threshold = max(
+            0.0,
+            min(
+                1.0,
+                _safe_float(getattr(active_validation_policy, "promote_threshold", promote_threshold), promote_threshold),
             ),
         )
-        if not runtime_live_decision.allowed:
-            _record_execution_result(
-                ExecutionResult(
-                    submitted=False,
-                    status="blocked",
-                    reasons=runtime_live_decision.reasons,
-                ),
-                side,
-                family,
-            )
-            continue
-
-        request = ExecutionRequest(
-            market_id=market_id,
-            token_id=token_id,
-            side=side,
-            notional=notional,
-            client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
-            taker_base_fee=_safe_float(hypothesis.metadata.get("taker_base_fee", 0.0), 0.0),
-        )
-        if real_submit_mode:
-            if max_live_submits_per_cycle <= 0 or live_submit_attempts_in_cycle >= max_live_submits_per_cycle:
-                executions_cycle_cap_blocked += 1
-                _record_execution_result(
-                    ExecutionResult(
-                        submitted=False,
-                        status="blocked",
-                        reasons=("cycle_submit_cap_reached",),
-                    ),
-                    side,
-                    family,
-                )
-                continue
-            if max_live_notional_per_cycle <= 0.0 or (
-                live_submit_notional_attempted + request.notional > max_live_notional_per_cycle
-            ):
-                executions_cycle_cap_blocked += 1
-                _record_execution_result(
-                    ExecutionResult(
-                        submitted=False,
-                        status="blocked",
-                        reasons=("cycle_notional_cap_reached",),
-                    ),
-                    side,
-                    family,
-                )
-                continue
-
-        result = execute_live_order(
-            request,
-            config=execution_config,
-            runtime_control_plane=runtime_control_plane,
-            guard_state=guard_state,
-            force_block=config.executor_force_block,
-        )
-        _record_execution_result(result, side, family)
-        if real_submit_mode and duplicate_order_key and (result.submitted or result.status == "error"):
-            seen_real_submit_order_keys.add(duplicate_order_key)
-        if real_submit_mode and (result.submitted or result.status == "error"):
-            live_submit_attempts_in_cycle += 1
-            live_submit_notional_attempted += request.notional
-            attempted_market_exposure[market_id] = attempted_market_exposure.get(market_id, 0.0) + request.notional
-            if family:
-                attempted_family_exposure[family] = attempted_family_exposure.get(family, 0.0) + request.notional
-
-    save_guard_state(guard_path, guard_state)
-
-    current_cycle_journal_entries = storage.list_decision_journal(cycle_id=record.cycle_id)
-    report = build_daily_operator_report(
-        metrics=[],
-        decision_journal_entries=current_cycle_journal_entries,
-        current_cycles=(record.cycle_id,),
-        previous_cycles=(),
-    )
-    execution_reasons = sorted({reason for row in execution_results for reason in row.reasons})
-    execution_rows = tuple(zip(execution_results, execution_result_sides, execution_result_families, strict=True))
-    live_block_reasons = sorted(
-        {
-            reason
-            for live_decision, _ in runtime_live_rows
-            if not live_decision.allowed
-            for reason in live_decision.reasons
-        }
-    )
-    runtime_shadow_traces = tuple(
-        trace for trace in record.decision_traces if bool(getattr(trace, "shadow_evidence_required", False))
-    )
-
-    def _forecast_block_reasons(trace) -> tuple[str, ...]:
-        return tuple(
-            str(reason)
-            for reason in tuple(getattr(trace, "promotion_block_reasons", ()) or ())
-            if str(reason).startswith("forecast_")
-        )
-
-    runtime_shadow_forecast_tier_counts = {
-        tier: sum(1 for trace in runtime_shadow_traces if getattr(trace, "forecast_shadow_tier", "") == tier)
-        for tier in sorted(
-            {
-                str(getattr(trace, "forecast_shadow_tier", "")).strip()
-                for trace in runtime_shadow_traces
-                if str(getattr(trace, "forecast_shadow_tier", "")).strip()
-            }
-        )
-    }
-    blocked_promotion_traces = tuple(
-        trace
-        for trace in runtime_shadow_traces
-        if _forecast_block_reasons(trace)
-        and max(
+        active_monitor_threshold = max(
             0.0,
-            float(getattr(trace, "base_validation_score", 0.0) or 0.0)
-            - max(0.0, float(getattr(trace, "semantic_penalty", 0.0) or 0.0)),
+            min(
+                active_promote_threshold,
+                _safe_float(getattr(active_validation_policy, "monitor_threshold", monitor_threshold), monitor_threshold),
+            ),
         )
-        >= active_promote_threshold
-    )
-    runtime_shadow_promotion_block_reason_counts = {
-        reason: sum(1 for trace in blocked_promotion_traces if reason in _forecast_block_reasons(trace))
-        for reason in sorted(
+
+        execution_config = PolymarketExecutionConfig(
+            enabled=config.enable_live,
+            mode=execution_mode,
+            dry_run=config.executor_dry_run,
+            require_resting_order_lifecycle_readiness=real_submit_mode,
+            resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
+            require_runtime_control_plane_readiness=runtime_control_plane_required,
+            adapter_kind=config.polymarket_adapter_kind if config.polymarket_adapter_kind in {"legacy", "target"} else "target",
+            enable_target_adapter_runtime=config.enable_target_adapter_runtime,
+            api_key=config.polymarket_api_key,
+            private_key=config.polymarket_private_key,
+            passphrase=config.polymarket_passphrase,
+            address=config.polymarket_address,
+            funder_address=config.polymarket_funder_address,
+            l1_private_key=config.polymarket_l1_private_key,
+            chain_id=max(1, int(config.polymarket_chain_id)),
+            signature_type=max(0, int(config.polymarket_signature_type)),
+            error_burst_limit=max(1, int(config.executor_error_burst_limit)),
+            error_cooldown_seconds=max(0.0, float(config.executor_error_cooldown_seconds)),
+            submit_max_attempts=max(1, int(config.submit_max_attempts)),
+            reconcile_max_attempts=max(1, int(config.reconcile_max_attempts)),
+            submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
+            reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
+            fallback_taker_fee_bps=max(0.0, float(config.feedback_fee_bps)),
+        )
+        execution_results: list[ExecutionResult] = []
+        execution_result_sides: list[str] = []
+        execution_result_families: list[str] = []
+
+        def _record_execution_result(result: ExecutionResult, trade_side: str, family: str | None = None) -> None:
+            normalized_side = trade_side if trade_side in {"buy", "sell"} else "unknown"
+            normalized_family = str(family or "").strip() or "unknown"
+            execution_results.append(result)
+            execution_result_sides.append(normalized_side)
+            execution_result_families.append(normalized_family)
+
+        guard_path = config.storage_dir / "execution_guard.json"
+        loaded_guard = load_guard_state(guard_path)
+        guard_control = ExecutionGuardControl(
+            force_block=config.executor_force_block,
+            manual_reset=config.executor_manual_reset,
+        )
+        guard_state = apply_guard_control(loaded_guard, guard_control)
+
+        trace_by_id = {trace.hypothesis_id: trace for trace in record.decision_traces}
+        runtime_live_decisions_by_id: dict[str, LiveOrderDecision] = {}
+        runtime_live_rows: list[tuple[LiveOrderDecision, str]] = []
+        batch_live_family_gate_enabled = execution_config.mode == "live_canary"
+
+        for idx, hypothesis in enumerate(record.promoted):
+            family = str(hypothesis.metadata.get("family", "") or "").strip()
+            base_live_decision = record.live_decisions[idx] if idx < len(record.live_decisions) else None
+            if base_live_decision is None:
+                trace = trace_by_id.get(hypothesis.hypothesis_id)
+                base_live_decision = LiveOrderDecision(
+                    allowed=bool(getattr(trace, "live_allowed", False)) if trace is not None else False,
+                    reasons=tuple(getattr(trace, "live_reasons", ()) or ()) if trace is not None else (),
+                )
+
+            runtime_live_decision = LiveOrderDecision(
+                allowed=bool(getattr(base_live_decision, "allowed", False)),
+                reasons=tuple(getattr(base_live_decision, "reasons", ()) or ()),
+            )
+
+            if batch_live_family_gate_enabled and runtime_live_decision.allowed:
+                trade_side = str(hypothesis.metadata.get("trade_side", "")).strip().lower()
+                normalized_side = trade_side if trade_side in {"buy", "sell"} else "buy"
+                family_eligibility = evaluate_live_family_eligibility(
+                    request=LiveOrderRequest(
+                        market_id=str(hypothesis.metadata.get("market_id", hypothesis.hypothesis_id)),
+                        side=normalized_side,
+                        notional=_safe_float(hypothesis.metadata.get("order_notional", config.max_order_notional), 0.0),
+                        family=family,
+                    ),
+                    config=LiveSafetyConfig(blocked_families=batch_live_blocked_families),
+                )
+                if not family_eligibility.allowed:
+                    runtime_live_decision = family_eligibility
+
+            runtime_live_decisions_by_id[hypothesis.hypothesis_id] = runtime_live_decision
+            runtime_live_rows.append((runtime_live_decision, family or "unknown"))
+
+        live_allowed_ids = {
+            hypothesis_id for hypothesis_id, live_decision in runtime_live_decisions_by_id.items() if live_decision.allowed
+        }
+        min_adjusted_score = max(0.0, min(1.0, _safe_float(config.execution_min_adjusted_score, 0.82)))
+        executions_score_blocked = 0
+        executions_allocation_blocked = 0
+        executions_side_blocked = 0
+        executions_cycle_cap_blocked = 0
+        allocation_bankroll = max(0.0, _safe_float(config.allocation_bankroll, 10.0))
+        allocation_metrics = _build_allocation_metrics(
+            record,
+            feedback_summary,
+            min_adjusted_score=min_adjusted_score,
+        )
+        allocation_map = allocate_notional_by_risk(
+            metrics=allocation_metrics,
+            bankroll=allocation_bankroll,
+            config=_build_allocation_config(config),
+            confidence_aware_bankroll=config.allocation_confidence_aware,
+        )
+
+        real_submit_mode = execution_config.enabled and execution_config.mode == "live_canary" and not execution_config.dry_run
+        max_live_submits_per_cycle = max(0, int(_safe_float(config.executor_max_live_submits_per_cycle, 3.0)))
+        max_live_notional_per_cycle = max(0.0, _safe_float(config.executor_max_live_notional_per_cycle, 5.0))
+        live_submit_attempts_in_cycle = 0
+        live_submit_notional_attempted = 0.0
+        live_safety_reference_time = _utc_now()
+        runtime_control_plane = (
+            RuntimeControlPlane(
+                heartbeat_watchdog=HeartbeatWatchdog(),
+                max_active_notional=max_live_notional_per_cycle,
+                max_active_market_notional=config.allocation_max_notional_per_market,
+            )
+            if runtime_control_plane_required
+            else None
+        )
+        if runtime_control_plane_required and runtime_control_plane is None:
+            runtime_control_plane_readiness_blockers = ("runtime_control_plane_missing",)
+        elif runtime_control_plane_required and runtime_control_plane is not None:
+            runtime_control_plane_readiness_blockers = tuple(runtime_control_plane.readiness_blockers())
+        else:
+            runtime_control_plane_readiness_blockers = ()
+        runtime_control_plane_ready = bool(runtime_control_plane_required and not runtime_control_plane_readiness_blockers)
+        seen_real_submit_order_keys: set[str] = set()
+        attempted_market_exposure: dict[str, float] = {}
+        attempted_family_exposure: dict[str, float] = {}
+
+        for idx, hypothesis in enumerate(record.promoted):
+            if hypothesis.hypothesis_id not in live_allowed_ids:
+                continue
+            trace = next(trace for trace in record.decision_traces if trace.hypothesis_id == hypothesis.hypothesis_id)
+            if trace.adjusted_validation_score < min_adjusted_score:
+                executions_score_blocked += 1
+                continue
+
+            if allocation_metrics and hypothesis.hypothesis_id not in allocation_map:
+                executions_allocation_blocked += 1
+                continue
+
+            metadata = dict(hypothesis.metadata)
+            market_id = str(metadata.get("market_id", hypothesis.hypothesis_id))
+            token_id = str(metadata.get("token_id", ""))
+            family = str(metadata.get("family", "") or "").strip()
+            trade_side = str(metadata.get("trade_side", "")).strip().lower()
+            if trade_side not in {"buy", "sell"}:
+                executions_side_blocked += 1
+                _record_execution_result(
+                    ExecutionResult(
+                        submitted=False,
+                        status="blocked",
+                        reasons=("trade_side_invalid",),
+                    ),
+                    trade_side,
+                    family,
+                )
+                continue
+            side = trade_side
+            notional_raw = allocation_map.get(hypothesis.hypothesis_id, metadata.get("order_notional", config.max_order_notional))
+            notional = _safe_float(notional_raw, 0.0)
+            duplicate_order_key = _build_duplicate_order_key(market_id=market_id, token_id=token_id, side=side)
+            current_market_exposure = attempted_market_exposure.get(market_id, 0.0) if real_submit_mode else None
+            current_family_exposure = attempted_family_exposure.get(family, 0.0) if real_submit_mode and family else None
+
+            runtime_live_decision = evaluate_live_order(
+                request=LiveOrderRequest(
+                    market_id=market_id,
+                    side=side,
+                    notional=notional,
+                    token_id=token_id,
+                    family=family,
+                    freshness_timestamp=str(metadata.get("market_snapshot_ts", "")),
+                    duplicate_order_key=duplicate_order_key,
+                    current_market_exposure=current_market_exposure,
+                    current_family_exposure=current_family_exposure,
+                ),
+                config=LiveSafetyConfig(
+                    enabled=execution_config.enabled,
+                    kill_switch=config.kill_switch,
+                    allowed_markets=live_safety_allowed_markets,
+                    require_resting_order_lifecycle_readiness=real_submit_mode,
+                    resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
+                    max_order_notional=config.max_order_notional,
+                    require_freshness=real_submit_mode,
+                    max_data_age_seconds=_REAL_SUBMIT_MAX_DATA_AGE_SECONDS if real_submit_mode else None,
+                    freshness_reference_time=live_safety_reference_time if real_submit_mode else None,
+                    require_unique_order=real_submit_mode,
+                    seen_order_keys=tuple(seen_real_submit_order_keys) if real_submit_mode else (),
+                    enforce_market_exposure_limit=real_submit_mode,
+                    max_cumulative_market_notional=config.allocation_max_notional_per_market if real_submit_mode else None,
+                    enforce_family_exposure_limit=real_submit_mode,
+                    max_cumulative_family_notional=config.allocation_max_notional_per_family if real_submit_mode else None,
+                ),
+            )
+            if not runtime_live_decision.allowed:
+                _record_execution_result(
+                    ExecutionResult(
+                        submitted=False,
+                        status="blocked",
+                        reasons=runtime_live_decision.reasons,
+                    ),
+                    side,
+                    family,
+                )
+                continue
+
+            request = ExecutionRequest(
+                market_id=market_id,
+                token_id=token_id,
+                side=side,
+                notional=notional,
+                client_order_id=f"{record.cycle_id}:{hypothesis.hypothesis_id}:{idx}",
+                taker_base_fee=_safe_float(hypothesis.metadata.get("taker_base_fee", 0.0), 0.0),
+            )
+            if real_submit_mode:
+                if max_live_submits_per_cycle <= 0 or live_submit_attempts_in_cycle >= max_live_submits_per_cycle:
+                    executions_cycle_cap_blocked += 1
+                    _record_execution_result(
+                        ExecutionResult(
+                            submitted=False,
+                            status="blocked",
+                            reasons=("cycle_submit_cap_reached",),
+                        ),
+                        side,
+                        family,
+                    )
+                    continue
+                if max_live_notional_per_cycle <= 0.0 or (
+                    live_submit_notional_attempted + request.notional > max_live_notional_per_cycle
+                ):
+                    executions_cycle_cap_blocked += 1
+                    _record_execution_result(
+                        ExecutionResult(
+                            submitted=False,
+                            status="blocked",
+                            reasons=("cycle_notional_cap_reached",),
+                        ),
+                        side,
+                        family,
+                    )
+                    continue
+
+            result = execute_live_order(
+                request,
+                config=execution_config,
+                runtime_control_plane=runtime_control_plane,
+                guard_state=guard_state,
+                force_block=config.executor_force_block,
+            )
+            _record_execution_result(result, side, family)
+            if real_submit_mode and duplicate_order_key and (result.submitted or result.status == "error"):
+                seen_real_submit_order_keys.add(duplicate_order_key)
+            if real_submit_mode and (result.submitted or result.status == "error"):
+                live_submit_attempts_in_cycle += 1
+                live_submit_notional_attempted += request.notional
+                attempted_market_exposure[market_id] = attempted_market_exposure.get(market_id, 0.0) + request.notional
+                if family:
+                    attempted_family_exposure[family] = attempted_family_exposure.get(family, 0.0) + request.notional
+
+        save_guard_state(guard_path, guard_state)
+
+        current_cycle_journal_entries = storage.list_decision_journal(cycle_id=record.cycle_id)
+        report = build_daily_operator_report(
+            metrics=[],
+            decision_journal_entries=current_cycle_journal_entries,
+            current_cycles=(record.cycle_id,),
+            previous_cycles=(),
+        )
+        execution_reasons = sorted({reason for row in execution_results for reason in row.reasons})
+        execution_rows = tuple(zip(execution_results, execution_result_sides, execution_result_families, strict=True))
+        live_block_reasons = sorted(
             {
                 reason
-                for trace in blocked_promotion_traces
-                for reason in _forecast_block_reasons(trace)
-                if reason
+                for live_decision, _ in runtime_live_rows
+                if not live_decision.allowed
+                for reason in live_decision.reasons
             }
         )
-    }
-    runtime_validation_overlay_reason_counts = {
-        reason: sum(
-            1
-            for trace in record.decision_traces
-            if reason in tuple(getattr(trace, "validation_overlay_reasons", ()) or ())
+        runtime_shadow_traces = tuple(
+            trace for trace in record.decision_traces if bool(getattr(trace, "shadow_evidence_required", False))
         )
-        for reason in sorted(
-            {
-                str(reason)
-                for trace in record.decision_traces
-                for reason in tuple(getattr(trace, "validation_overlay_reasons", ()) or ())
-                if str(reason)
-            }
-        )
-    }
-    shadow_counterfactual_metrics = _build_shadow_counterfactual_metrics(
-        record,
-        promote_threshold=active_promote_threshold,
-        governance_min_promote_confidence=_safe_float(
-            getattr(coordinator.governance_policy, "min_promote_confidence", active_promote_threshold),
-            active_promote_threshold,
-        ),
-    )
-    advisory_forecast_probability_by_id = _build_advisory_forecast_probability_map(
-        tuple(record.proposed),
-        historical_forecast_samples=tuple(historical_forecast_samples),
-        forecast_scorecard_summary=forecast_scorecard_summary,
-        feedback_summary=feedback_summary,
-    )
-    candidate_evidence = _build_candidate_evidence(
-        record,
-        advisory_forecast_probability_by_id=advisory_forecast_probability_by_id,
-    )
-    shadow_trade_observations = build_shadow_trade_observations(
-        current_cycle_journal_entries,
-        default_requested_notional=config.max_order_notional,
-    )
-    relaxed_paper_discovery_summary = _build_relaxed_paper_discovery_summary(
-        candidate_evidence,
-        current_cycle_journal_entries,
-        enabled=config.relaxed_paper_discovery_enabled,
-        score_threshold=config.relaxed_paper_discovery_score_threshold,
-        max_observations=config.relaxed_paper_discovery_max_observations,
-    )
-    relaxed_paper_shadow_observations = _build_relaxed_paper_shadow_observations(
-        list(relaxed_paper_discovery_summary.get("relaxed_paper_discovery_incremental_candidate_keys", [])),
-        current_cycle_journal_entries,
-        default_requested_notional=config.max_order_notional,
-    )
-    relaxed_paper_shadow_pnl_summary = _prefix_shadow_pnl_summary(
-        _build_shadow_pnl_summary(relaxed_paper_shadow_observations),
-        prefix="relaxed_paper_shadow_pnl",
-    )
-    shadow_price_observations = _build_shadow_price_observations(scanned, observed_ts=_utc_now().timestamp())
-    prior_shadow_trade_observations = storage.list_shadow_trade_observations()
-    enriched_shadow_trade_observations = _enrich_prior_shadow_trade_observations(
-        prior_shadow_trade_observations,
-        shadow_price_observations,
-        current_cycle_id=record.cycle_id,
-    )
-    storage.save_shadow_trade_observations(
-        enriched_shadow_trade_observations + shadow_trade_observations + relaxed_paper_shadow_observations
-    )
-    shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
-    shadow_markout_enrichment_summary = _build_shadow_markout_enrichment_summary(
-        prior_observations=prior_shadow_trade_observations,
-        price_observations=shadow_price_observations,
-        enriched_observations=enriched_shadow_trade_observations,
-    )
-    monetization_observations = _merge_shadow_observations_for_monetization(
-        prior_shadow_trade_observations,
-        enriched_shadow_trade_observations,
-        shadow_trade_observations,
-        relaxed_paper_shadow_observations,
-    )
-    monetization_live_readiness_blockers = _normalized_blockers(
-        (*_monetization_live_readiness_blockers(config), *runtime_control_plane_readiness_blockers)
-    )
-    monetization_scorecard_summary = _build_monetization_scorecard_summary(
-        monetization_observations,
-        intended_live_order_size=max(0.0, min(1.0, _safe_float(config.max_order_notional, 1.0))),
-        live_readiness_blockers=monetization_live_readiness_blockers,
-    )
-    monetization_candidate_distribution_summary = _build_monetization_candidate_distribution_summary(
-        monetization_observations,
-    )
-    hyperliquid_report = _ingest_hyperliquid_observe(config)
-    hyperliquid_observe_summary = _build_hyperliquid_observe_summary(
-        config,
-        cycle_id=record.cycle_id,
-        report=hyperliquid_report,
-    )
-    hyperliquid_probability_summary = _build_hyperliquid_probability_summary(
-        config,
-        cycle_id=record.cycle_id,
-        report=hyperliquid_report,
-    )
-    hyperliquid_probability_comparison_summary = _build_hyperliquid_probability_comparison_summary(
-        config,
-        cycle_id=record.cycle_id,
-        report=hyperliquid_report,
-    )
-    venue_evidence_summary = _build_venue_evidence_summary(
-        config,
-        cycle_id=record.cycle_id,
-        polymarket_bundles=polymarket_bundles,
-        hyperliquid_report=hyperliquid_report,
-    )
-    cross_venue_equivalence_summary = _build_cross_venue_equivalence_summary(
-        config,
-        cycle_id=record.cycle_id,
-        polymarket_bundles=polymarket_bundles,
-        hyperliquid_report=hyperliquid_report,
-    )
-    cross_venue_outcome_arbitrage_result = _build_cross_venue_outcome_arbitrage_summary(
-        config,
-        cycle_id=record.cycle_id,
-        polymarket_bundles=polymarket_bundles,
-        hyperliquid_report=hyperliquid_report,
-    )
-    cross_venue_outcome_arbitrage_summary = dict(cross_venue_outcome_arbitrage_result["summary"])
-    cross_venue_ev_summary = _build_cross_venue_ev_summary(
-        config,
-        cycle_id=record.cycle_id,
-        cross_venue_arbitrage_artifact=cross_venue_outcome_arbitrage_result["artifact_payload"],
-    )
-    hyperliquid_parity_summary = _build_hyperliquid_parity_summary(
-        config,
-        cycle_id=record.cycle_id,
-        polymarket_bundles=polymarket_bundles,
-        hyperliquid_report=hyperliquid_report,
-    )
 
-    summary = {
-        "cycle_id": record.cycle_id,
-        "scanned_hypotheses": len(scanned),
-        **scan_volume_summary,
-        "proposed": len(record.proposed),
-        "decisions": len(record.decisions),
-        "promoted": len(record.promoted),
-        "monitored": len(record.monitored),
-        "rejected": len(record.rejected),
-        "candidate_evidence_version": 1,
-        "candidate_evidence_available": bool(candidate_evidence),
-        "candidate_evidence_count": len(candidate_evidence),
-        "candidate_evidence_truncated": False,
-        "candidate_evidence": candidate_evidence,
-        **_build_advisory_forecast_probability_summary(candidate_evidence),
-        **_build_rejection_diagnostics_summary(
-            candidate_evidence,
-            regime_reasons=tuple(getattr(record.regime_decision, "reasons", ()) or ()),
-            monitor_threshold=active_monitor_threshold,
+        def _forecast_block_reasons(trace) -> tuple[str, ...]:
+            return tuple(
+                str(reason)
+                for reason in tuple(getattr(trace, "promotion_block_reasons", ()) or ())
+                if str(reason).startswith("forecast_")
+            )
+
+        runtime_shadow_forecast_tier_counts = {
+            tier: sum(1 for trace in runtime_shadow_traces if getattr(trace, "forecast_shadow_tier", "") == tier)
+            for tier in sorted(
+                {
+                    str(getattr(trace, "forecast_shadow_tier", "")).strip()
+                    for trace in runtime_shadow_traces
+                    if str(getattr(trace, "forecast_shadow_tier", "")).strip()
+                }
+            )
+        }
+        blocked_promotion_traces = tuple(
+            trace
+            for trace in runtime_shadow_traces
+            if _forecast_block_reasons(trace)
+            and max(
+                0.0,
+                float(getattr(trace, "base_validation_score", 0.0) or 0.0)
+                - max(0.0, float(getattr(trace, "semantic_penalty", 0.0) or 0.0)),
+            )
+            >= active_promote_threshold
+        )
+        runtime_shadow_promotion_block_reason_counts = {
+            reason: sum(1 for trace in blocked_promotion_traces if reason in _forecast_block_reasons(trace))
+            for reason in sorted(
+                {
+                    reason
+                    for trace in blocked_promotion_traces
+                    for reason in _forecast_block_reasons(trace)
+                    if reason
+                }
+            )
+        }
+        runtime_validation_overlay_reason_counts = {
+            reason: sum(
+                1
+                for trace in record.decision_traces
+                if reason in tuple(getattr(trace, "validation_overlay_reasons", ()) or ())
+            )
+            for reason in sorted(
+                {
+                    str(reason)
+                    for trace in record.decision_traces
+                    for reason in tuple(getattr(trace, "validation_overlay_reasons", ()) or ())
+                    if str(reason)
+                }
+            )
+        }
+        shadow_counterfactual_metrics = _build_shadow_counterfactual_metrics(
+            record,
             promote_threshold=active_promote_threshold,
-        ),
-        **_build_forecast_gate_relaxation_summary(
+            governance_min_promote_confidence=_safe_float(
+                getattr(coordinator.governance_policy, "min_promote_confidence", active_promote_threshold),
+                active_promote_threshold,
+            ),
+        )
+        advisory_forecast_probability_by_id = _build_advisory_forecast_probability_map(
+            tuple(record.proposed),
+            historical_forecast_samples=tuple(historical_forecast_samples),
+            forecast_scorecard_summary=forecast_scorecard_summary,
+            feedback_summary=feedback_summary,
+        )
+        candidate_evidence = _build_candidate_evidence(
+            record,
+            advisory_forecast_probability_by_id=advisory_forecast_probability_by_id,
+        )
+        shadow_trade_observations = build_shadow_trade_observations(
+            current_cycle_journal_entries,
+            default_requested_notional=config.max_order_notional,
+        )
+        relaxed_paper_discovery_summary = _build_relaxed_paper_discovery_summary(
             candidate_evidence,
-            forecast_scorecard_summary,
-            promote_threshold=active_promote_threshold,
-        ),
-        **build_ev_counterfactual_summary(candidate_evidence),
-        **shadow_pnl_summary,
-        **shadow_markout_enrichment_summary,
-        **relaxed_paper_discovery_summary,
-        **relaxed_paper_shadow_pnl_summary,
-        **monetization_scorecard_summary,
-        **monetization_candidate_distribution_summary,
-        **hyperliquid_observe_summary,
-        **hyperliquid_probability_summary,
-        **hyperliquid_probability_comparison_summary,
-        **venue_evidence_summary,
-        **cross_venue_equivalence_summary,
-        **cross_venue_outcome_arbitrage_summary,
-        **cross_venue_ev_summary,
-        **hyperliquid_parity_summary,
-        "effective_allowed_markets": list(effective_allowed_markets),
-        "dynamic_allowed_markets": list(dynamic_allowed_markets),
-        "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
-        "allocator_candidates": len(allocation_metrics),
-        "allocated_notional_total": round(sum(allocation_map.values()), 6),
-        "runtime_regime_metrics": runtime_regime_metrics,
-        "runtime_drift_metrics": runtime_drift_metrics,
-        "semantic_shadow_enabled": config.semantic_shadow_enabled,
-        "semantic_shadow_claims": sum(
-            1 for row in scanned if str(row.get("semantic_claim_id", "")).strip()
-        ),
-        "semantic_shadow_claim_provider_counts": {
-            provider: sum(
-                1 for row in scanned if str(row.get("semantic_claim_provider", "")).strip() == provider
+            current_cycle_journal_entries,
+            enabled=config.relaxed_paper_discovery_enabled,
+            score_threshold=config.relaxed_paper_discovery_score_threshold,
+            max_observations=config.relaxed_paper_discovery_max_observations,
+        )
+        relaxed_paper_shadow_observations = _build_relaxed_paper_shadow_observations(
+            list(relaxed_paper_discovery_summary.get("relaxed_paper_discovery_incremental_candidate_keys", [])),
+            current_cycle_journal_entries,
+            default_requested_notional=config.max_order_notional,
+        )
+        relaxed_paper_shadow_pnl_summary = _prefix_shadow_pnl_summary(
+            _build_shadow_pnl_summary(relaxed_paper_shadow_observations),
+            prefix="relaxed_paper_shadow_pnl",
+        )
+        shadow_price_observations = _build_shadow_price_observations(scanned, observed_ts=_utc_now().timestamp())
+        prior_shadow_trade_observations = storage.list_shadow_trade_observations()
+        enriched_shadow_trade_observations = _enrich_prior_shadow_trade_observations(
+            prior_shadow_trade_observations,
+            shadow_price_observations,
+            current_cycle_id=record.cycle_id,
+        )
+        storage.save_shadow_trade_observations(
+            enriched_shadow_trade_observations + shadow_trade_observations + relaxed_paper_shadow_observations
+        )
+        shadow_pnl_summary = _build_shadow_pnl_summary(shadow_trade_observations)
+        shadow_execution_replay_observations_by_cycle = _shadow_execution_replay_observations_by_artifact_cycle(
+            current_cycle_id=record.cycle_id,
+            current_observations=shadow_trade_observations,
+            prior_observations=prior_shadow_trade_observations,
+            enriched_prior_observations=enriched_shadow_trade_observations,
+        )
+        shadow_execution_replay_rows = build_shadow_execution_replay(
+            shadow_execution_replay_observations_by_cycle.get(record.cycle_id, [])
+        )
+        shadow_execution_replay_summary = summarize_shadow_execution_replay(shadow_execution_replay_rows)
+        shadow_execution_replay_artifact_name = f"shadow-execution-replay-cycle-{record.cycle_id}.json"
+        shadow_execution_replay_artifact_paths: list[str] = []
+        for artifact_cycle_id, artifact_observations in shadow_execution_replay_observations_by_cycle.items():
+            artifact_rows = build_shadow_execution_replay(artifact_observations)
+            artifact_name = f"shadow-execution-replay-cycle-{artifact_cycle_id}.json"
+            artifact_payload = build_shadow_execution_replay_artifact(
+                artifact_cycle_id,
+                artifact_rows,
             )
-            for provider in sorted(
-                {str(row.get("semantic_claim_provider", "")).strip() for row in scanned if str(row.get("semantic_claim_provider", "")).strip()}
-            )
-        },
-        "semantic_shadow_ambiguity_provider_counts": {
-            provider: sum(
-                1 for row in scanned if str(row.get("semantic_ambiguity_provider", "")).strip() == provider
-            )
-            for provider in sorted(
-                {str(row.get("semantic_ambiguity_provider", "")).strip() for row in scanned if str(row.get("semantic_ambiguity_provider", "")).strip()}
-            )
-        },
-        "semantic_shadow_ambiguity_level_counts": {
-            level: sum(
-                1 for row in scanned if str(row.get("semantic_ambiguity_level", "")).strip() == level
-            )
-            for level in sorted(
-                {str(row.get("semantic_ambiguity_level", "")).strip() for row in scanned if str(row.get("semantic_ambiguity_level", "")).strip()}
-            )
-        },
-        "semantic_shadow_ambiguity_blocked": sum(
-            1 for row in scanned if bool(row.get("semantic_ambiguity_blocked", False))
-        ),
-        "claim_graph_clustered_hypotheses": sum(
-            1 for row in scanned if int(_safe_float(row.get("claim_graph_peer_count", 0.0), 0.0)) > 0
-        ),
-        "claim_graph_relation_type_counts": {
-            relation_type: sum(
-                1
-                for row in scanned
-                if relation_type in {
-                    str(token).strip()
-                    for token in row.get("claim_graph_relation_types", [])
-                    if str(token).strip()
-                }
-            )
-            for relation_type in sorted(
-                {
-                    str(token).strip()
+            _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+            shadow_execution_replay_artifact_paths.append(artifact_name)
+        shadow_execution_replay_summary.update(
+            {
+                "shadow_execution_replay_artifact_available": True,
+                "shadow_execution_replay_artifact_path": shadow_execution_replay_artifact_name,
+                "shadow_execution_replay_artifact_paths": shadow_execution_replay_artifact_paths,
+                "shadow_execution_replay_prior_artifact_update_count": max(
+                    0,
+                    len(shadow_execution_replay_artifact_paths) - 1,
+                ),
+                "shadow_execution_replay_artifact_schema_version": SHADOW_EXECUTION_REPLAY_ARTIFACT_VERSION,
+                "shadow_execution_replay_artifact_row_count": len(shadow_execution_replay_rows),
+                "shadow_execution_replay_artifact_schema_valid": True,
+            }
+        )
+        shadow_markout_enrichment_summary = _build_shadow_markout_enrichment_summary(
+            prior_observations=prior_shadow_trade_observations,
+            price_observations=shadow_price_observations,
+            enriched_observations=enriched_shadow_trade_observations,
+        )
+        monetization_observations = _merge_shadow_observations_for_monetization(
+            prior_shadow_trade_observations,
+            enriched_shadow_trade_observations,
+            shadow_trade_observations,
+            relaxed_paper_shadow_observations,
+        )
+        monetization_live_readiness_blockers = _normalized_blockers(
+            (*_monetization_live_readiness_blockers(config), *runtime_control_plane_readiness_blockers)
+        )
+        monetization_scorecard_summary = _build_monetization_scorecard_summary(
+            monetization_observations,
+            intended_live_order_size=max(0.0, min(1.0, _safe_float(config.max_order_notional, 1.0))),
+            live_readiness_blockers=monetization_live_readiness_blockers,
+        )
+        monetization_candidate_distribution_summary = _build_monetization_candidate_distribution_summary(
+            monetization_observations,
+        )
+        hyperliquid_report = _ingest_hyperliquid_observe(config)
+        hyperliquid_observe_summary = _build_hyperliquid_observe_summary(
+            config,
+            cycle_id=record.cycle_id,
+            report=hyperliquid_report,
+        )
+        hyperliquid_probability_summary = _build_hyperliquid_probability_summary(
+            config,
+            cycle_id=record.cycle_id,
+            report=hyperliquid_report,
+        )
+        hyperliquid_probability_comparison_summary = _build_hyperliquid_probability_comparison_summary(
+            config,
+            cycle_id=record.cycle_id,
+            report=hyperliquid_report,
+        )
+        venue_evidence_summary = _build_venue_evidence_summary(
+            config,
+            cycle_id=record.cycle_id,
+            polymarket_bundles=polymarket_bundles,
+            hyperliquid_report=hyperliquid_report,
+        )
+        cross_venue_equivalence_summary = _build_cross_venue_equivalence_summary(
+            config,
+            cycle_id=record.cycle_id,
+            polymarket_bundles=polymarket_bundles,
+            hyperliquid_report=hyperliquid_report,
+        )
+        cross_venue_outcome_arbitrage_result = _build_cross_venue_outcome_arbitrage_summary(
+            config,
+            cycle_id=record.cycle_id,
+            polymarket_bundles=polymarket_bundles,
+            hyperliquid_report=hyperliquid_report,
+        )
+        cross_venue_outcome_arbitrage_summary = dict(cross_venue_outcome_arbitrage_result["summary"])
+        cross_venue_ev_summary = _build_cross_venue_ev_summary(
+            config,
+            cycle_id=record.cycle_id,
+            cross_venue_arbitrage_artifact=cross_venue_outcome_arbitrage_result["artifact_payload"],
+        )
+        hyperliquid_parity_summary = _build_hyperliquid_parity_summary(
+            config,
+            cycle_id=record.cycle_id,
+            polymarket_bundles=polymarket_bundles,
+            hyperliquid_report=hyperliquid_report,
+        )
+        observe_sample_quality_summary = _build_observe_sample_quality_scorecard(
+            cycle_id=record.cycle_id,
+            scan_volume_summary=scan_volume_summary,
+            shadow_execution_replay_summary=shadow_execution_replay_summary,
+            hyperliquid_observe_summary=hyperliquid_observe_summary,
+            cross_venue_ev_summary=cross_venue_ev_summary,
+        )
+        observe_sample_quality_artifact_name = f"observe-sample-quality-cycle-{record.cycle_id}.json"
+        _write_json_artifact_atomic(config.artifacts_dir / observe_sample_quality_artifact_name, observe_sample_quality_summary)
+        observe_sample_quality_summary = {
+            **observe_sample_quality_summary,
+            "observe_sample_quality_artifact_path": observe_sample_quality_artifact_name,
+        }
+
+        phase4_ev_promotion_diagnostics = build_phase4_ev_promotion_diagnostics(candidate_evidence)
+
+        summary = {
+            "cycle_id": record.cycle_id,
+            "scanned_hypotheses": len(scanned),
+            **scan_volume_summary,
+            "proposed": len(record.proposed),
+            "decisions": len(record.decisions),
+            "promoted": len(record.promoted),
+            "monitored": len(record.monitored),
+            "rejected": len(record.rejected),
+            "candidate_evidence_version": 1,
+            "candidate_evidence_available": bool(candidate_evidence),
+            "candidate_evidence_count": len(candidate_evidence),
+            "candidate_evidence_truncated": False,
+            "candidate_evidence": candidate_evidence,
+            **_build_advisory_forecast_probability_summary(candidate_evidence),
+            **_build_rejection_diagnostics_summary(
+                candidate_evidence,
+                regime_reasons=tuple(getattr(record.regime_decision, "reasons", ()) or ()),
+                monitor_threshold=active_monitor_threshold,
+                promote_threshold=active_promote_threshold,
+            ),
+            **_build_forecast_gate_relaxation_summary(
+                candidate_evidence,
+                forecast_scorecard_summary,
+                promote_threshold=active_promote_threshold,
+            ),
+            **build_ev_counterfactual_summary(candidate_evidence),
+            **phase4_ev_promotion_diagnostics,
+            **_build_phase4_ev_operator_closeout_summary(phase4_ev_promotion_diagnostics),
+            **shadow_pnl_summary,
+            **shadow_execution_replay_summary,
+            **shadow_markout_enrichment_summary,
+            **relaxed_paper_discovery_summary,
+            **relaxed_paper_shadow_pnl_summary,
+            **monetization_scorecard_summary,
+            **monetization_candidate_distribution_summary,
+            **hyperliquid_observe_summary,
+            **hyperliquid_probability_summary,
+            **hyperliquid_probability_comparison_summary,
+            **venue_evidence_summary,
+            **cross_venue_equivalence_summary,
+            **cross_venue_outcome_arbitrage_summary,
+            **cross_venue_ev_summary,
+            **hyperliquid_parity_summary,
+            **observe_sample_quality_summary,
+            "effective_allowed_markets": list(effective_allowed_markets),
+            "dynamic_allowed_markets": list(dynamic_allowed_markets),
+            "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,
+            "allocator_candidates": len(allocation_metrics),
+            "allocated_notional_total": round(sum(allocation_map.values()), 6),
+            "runtime_regime_metrics": runtime_regime_metrics,
+            "runtime_drift_metrics": runtime_drift_metrics,
+            "semantic_shadow_enabled": config.semantic_shadow_enabled,
+            "semantic_shadow_claims": sum(
+                1 for row in scanned if str(row.get("semantic_claim_id", "")).strip()
+            ),
+            "semantic_shadow_claim_provider_counts": {
+                provider: sum(
+                    1 for row in scanned if str(row.get("semantic_claim_provider", "")).strip() == provider
+                )
+                for provider in sorted(
+                    {str(row.get("semantic_claim_provider", "")).strip() for row in scanned if str(row.get("semantic_claim_provider", "")).strip()}
+                )
+            },
+            "semantic_shadow_ambiguity_provider_counts": {
+                provider: sum(
+                    1 for row in scanned if str(row.get("semantic_ambiguity_provider", "")).strip() == provider
+                )
+                for provider in sorted(
+                    {str(row.get("semantic_ambiguity_provider", "")).strip() for row in scanned if str(row.get("semantic_ambiguity_provider", "")).strip()}
+                )
+            },
+            "semantic_shadow_ambiguity_level_counts": {
+                level: sum(
+                    1 for row in scanned if str(row.get("semantic_ambiguity_level", "")).strip() == level
+                )
+                for level in sorted(
+                    {str(row.get("semantic_ambiguity_level", "")).strip() for row in scanned if str(row.get("semantic_ambiguity_level", "")).strip()}
+                )
+            },
+            "semantic_shadow_ambiguity_blocked": sum(
+                1 for row in scanned if bool(row.get("semantic_ambiguity_blocked", False))
+            ),
+            "claim_graph_clustered_hypotheses": sum(
+                1 for row in scanned if int(_safe_float(row.get("claim_graph_peer_count", 0.0), 0.0)) > 0
+            ),
+            "claim_graph_relation_type_counts": {
+                relation_type: sum(
+                    1
                     for row in scanned
-                    for token in row.get("claim_graph_relation_types", [])
-                    if str(token).strip()
-                }
-            )
-        },
-        "structural_monitor_rows": sum(
-            1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("claim_relation_type", "")).strip()
-        ),
-        "structural_relation_type_counts": {
-            relation_type: sum(
+                    if relation_type in {
+                        str(token).strip()
+                        for token in row.get("claim_graph_relation_types", [])
+                        if str(token).strip()
+                    }
+                )
+                for relation_type in sorted(
+                    {
+                        str(token).strip()
+                        for row in scanned
+                        for token in row.get("claim_graph_relation_types", [])
+                        if str(token).strip()
+                    }
+                )
+            },
+            "structural_monitor_rows": sum(
+                1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("claim_relation_type", "")).strip()
+            ),
+            "structural_relation_type_counts": {
+                relation_type: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("claim_relation_type", "")).strip() == relation_type
+                )
+                for relation_type in sorted(
+                    {
+                        str(row.get("claim_relation_type", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False)) and str(row.get("claim_relation_type", "")).strip()
+                    }
+                )
+            },
+            "structural_dislocation_case_counts": {
+                case: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("structural_dislocation_case", "")).strip() == case
+                )
+                for case in sorted(
+                    {
+                        str(row.get("structural_dislocation_case", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False)) and str(row.get("structural_dislocation_case", "")).strip()
+                    }
+                )
+            },
+            "structural_opportunity_candidates": sum(
                 1
                 for row in scanned
                 if bool(row.get("monitor_only", False))
-                and str(row.get("claim_relation_type", "")).strip() == relation_type
-            )
-            for relation_type in sorted(
-                {
-                    str(row.get("claim_relation_type", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False)) and str(row.get("claim_relation_type", "")).strip()
-                }
-            )
-        },
-        "structural_dislocation_case_counts": {
-            case: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and str(row.get("structural_dislocation_case", "")).strip() == case
-            )
-            for case in sorted(
-                {
-                    str(row.get("structural_dislocation_case", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False)) and str(row.get("structural_dislocation_case", "")).strip()
-                }
-            )
-        },
-        "structural_opportunity_candidates": sum(
-            1
-            for row in scanned
-            if bool(row.get("monitor_only", False))
-            and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
-        ),
-        "structural_opportunity_family_counts": {
-            family: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and str(row.get("family", "")).strip() == family
                 and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
-            )
-            for family in sorted(
-                {
-                    str(row.get("family", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False))
-                    and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
-                    and str(row.get("family", "")).strip()
-                }
-            )
-        },
-        "structural_trade_template_counts": {
-            template: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and str(row.get("structural_trade_template", "")).strip() == template
-            )
-            for template in sorted(
-                {
-                    str(row.get("structural_trade_template", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False)) and str(row.get("structural_trade_template", "")).strip()
-                }
-            )
-        },
-        "structural_pair_candidates": sum(
-            1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_id", "")).strip()
-        ),
-        "structural_pair_viability_counts": {
-            status: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and str(row.get("structural_pair_viability_status", "")).strip() == status
-            )
-            for status in sorted(
-                {
-                    str(row.get("structural_pair_viability_status", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_viability_status", "")).strip()
-                }
-            )
-        },
-        "structural_pair_partial_fill_status_counts": {
-            status: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and str(row.get("structural_pair_partial_fill_status", "")).strip() == status
-            )
-            for status in sorted(
-                {
-                    str(row.get("structural_pair_partial_fill_status", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_partial_fill_status", "")).strip()
-                }
-            )
-        },
-        "structural_pair_composition_mode_counts": {
-            mode: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and str(row.get("structural_pair_composition_mode", "")).strip() == mode
-            )
-            for mode in sorted(
-                {
-                    str(row.get("structural_pair_composition_mode", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_composition_mode", "")).strip()
-                }
-            )
-        },
-        "structural_pair_selection_reason_counts": {
-            reason: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and str(row.get("structural_pair_selection_reason", "")).strip() == reason
-            )
-            for reason in sorted(
-                {
-                    str(row.get("structural_pair_selection_reason", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_selection_reason", "")).strip()
-                }
-            )
-        },
-        "structural_pair_comparison_mode_counts": {
-            mode: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and str(row.get("structural_pair_comparison_mode", "")).strip() == mode
-            )
-            for mode in sorted(
-                {
-                    str(row.get("structural_pair_comparison_mode", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_comparison_mode", "")).strip()
-                }
-            )
-        },
-        "structural_pair_stress_driver_reason_counts": {
-            reason: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and reason in {
-                    str(token).strip()
-                    for token in row.get("structural_pair_stress_driver_reasons", [])
-                    if str(token).strip()
-                }
-            )
-            for reason in sorted(
-                {
-                    str(token).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False))
-                    for token in row.get("structural_pair_stress_driver_reasons", [])
-                    if str(token).strip()
-                }
-            )
-        },
-        "structural_pair_comparison_reason_counts": {
-            reason: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and reason in {
-                    str(token).strip()
-                    for token in row.get("structural_pair_comparison_reasons", [])
-                    if str(token).strip()
-                }
-            )
-            for reason in sorted(
-                {
-                    str(token).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False))
-                    for token in row.get("structural_pair_comparison_reasons", [])
-                    if str(token).strip()
-                }
-            )
-        },
-        "structural_pair_comparison_degraded_market_counts": {
-            market_id: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and market_id in {
-                    str(token).strip()
-                    for token in row.get("structural_pair_comparison_degraded_market_ids", [])
-                    if str(token).strip()
-                }
-            )
-            for market_id in sorted(
-                {
-                    str(token).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False))
-                    for token in row.get("structural_pair_comparison_degraded_market_ids", [])
-                    if str(token).strip()
-                }
-            )
-        },
-        "structural_pair_comparison_reference_stress_driver_reason_counts": {
-            reason: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and reason in {
-                    str(token).strip()
-                    for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
-                    if str(token).strip()
-                }
-            )
-            for reason in sorted(
-                {
-                    str(token).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False))
-                    for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
-                    if str(token).strip()
-                }
-            )
-        },
-        "structural_opportunity_max_score": max(
-            [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
-            default=0.0,
-        ),
-        "structural_opportunity_top_candidates": [
-            {
-                "row_id": str(row.get("id", "")),
-                "market_id": str(row.get("market_id", "")),
-                "family": str(row.get("family", "")),
-                "score": _safe_float(row.get("structural_opportunity_score", 0.0), 0.0),
-                "gap_bps": _safe_float(row.get("structural_gap_bps", 0.0), 0.0),
-                "rank": int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)),
-                "case": str(row.get("structural_dislocation_case", "")),
-                "peer_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_gap_peer_market_ids", [])
-                    if str(token).strip()
-                ],
-                "template": str(row.get("structural_trade_template", "")),
-                "anchor_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_anchor_market_ids", [])
-                    if str(token).strip()
-                ],
-                "net_edge_bps": _safe_float(row.get("structural_net_edge_bps", 0.0), 0.0),
-                "pair_id": str(row.get("structural_pair_id", "")),
-                "leg_plan": [
-                    {
-                        "market_id": str(leg.get("market_id", "")).strip(),
-                        "action": str(leg.get("action", "")).strip(),
-                        "role": str(leg.get("role", "")).strip(),
-                    }
-                    for leg in row.get("structural_leg_plan", [])
-                    if isinstance(leg, dict)
-                ],
-                "pair_notional_hint": _safe_float(row.get("structural_pair_notional_hint", 0.0), 0.0),
-                "pair_cost_floor_bps": _safe_float(row.get("structural_pair_cost_floor_bps", 0.0), 0.0),
-                "pair_displayed_edge_bps": _safe_float(row.get("structural_pair_displayed_edge_bps", 0.0), 0.0),
-                "pair_effective_spread_bps": _safe_float(row.get("structural_pair_effective_spread_bps", 0.0), 0.0),
-                "pair_slippage_reserve_bps": _safe_float(row.get("structural_pair_slippage_reserve_bps", 0.0), 0.0),
-                "pair_fee_floor_bps": _safe_float(row.get("structural_pair_fee_floor_bps", 0.0), 0.0),
-                "pair_target_notional": _safe_float(row.get("structural_pair_target_notional", 0.0), 0.0),
-                "pair_executable_notional": _safe_float(row.get("structural_pair_executable_notional", 0.0), 0.0),
-                "pair_unfilled_notional": _safe_float(row.get("structural_pair_unfilled_notional", 0.0), 0.0),
-                "pair_fill_ratio": _safe_float(row.get("structural_pair_fill_ratio", 0.0), 0.0),
-                "pair_partial_fill_status": str(row.get("structural_pair_partial_fill_status", "")),
-                "pair_recommended_notional": _safe_float(row.get("structural_pair_recommended_notional", 0.0), 0.0),
-                "pair_composition_mode": str(row.get("structural_pair_composition_mode", "")),
-                "pair_composition_leg_count": int(_safe_float(row.get("structural_pair_composition_leg_count", 0.0), 0.0)),
-                "pair_composition_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_composition_market_ids", [])
-                    if str(token).strip()
-                ],
-                "pair_search_leg_count": int(_safe_float(row.get("structural_pair_search_leg_count", 0.0), 0.0)),
-                "pair_search_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_search_market_ids", [])
-                    if str(token).strip()
-                ],
-                "pair_excluded_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_excluded_market_ids", [])
-                    if str(token).strip()
-                ],
-                "pair_selection_reason": str(row.get("structural_pair_selection_reason", "")),
-                "pair_admissible_combination_count": int(
-                    _safe_float(row.get("structural_pair_admissible_combination_count", 0.0), 0.0)
-                ),
-                "pair_comparison_mode": str(row.get("structural_pair_comparison_mode", "")),
-                "pair_comparison_reference_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_comparison_reference_market_ids", [])
-                    if str(token).strip()
-                ],
-                "pair_comparison_reference_leg_count": int(
-                    _safe_float(row.get("structural_pair_comparison_reference_leg_count", 0.0), 0.0)
-                ),
-                "pair_comparison_reference_partial_fill_status": str(
-                    row.get("structural_pair_comparison_reference_partial_fill_status", "")
-                ),
-                "pair_comparison_reference_viability_status": str(
-                    row.get("structural_pair_comparison_reference_viability_status", "")
-                ),
-                "pair_comparison_reference_score": _safe_float(
-                    row.get("structural_pair_comparison_reference_score", 0.0), 0.0
-                ),
-                "pair_comparison_reference_recommended_notional": _safe_float(
-                    row.get("structural_pair_comparison_reference_recommended_notional", 0.0), 0.0
-                ),
-                "pair_comparison_reference_recommended_edge_bps": _safe_float(
-                    row.get("structural_pair_comparison_reference_recommended_edge_bps", 0.0), 0.0
-                ),
-                "pair_comparison_score_delta": _safe_float(row.get("structural_pair_comparison_score_delta", 0.0), 0.0),
-                "pair_comparison_recommended_notional_delta": _safe_float(
-                    row.get("structural_pair_comparison_recommended_notional_delta", 0.0), 0.0
-                ),
-                "pair_comparison_recommended_edge_bps_delta": _safe_float(
-                    row.get("structural_pair_comparison_recommended_edge_bps_delta", 0.0), 0.0
-                ),
-                "pair_comparison_degraded_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_comparison_degraded_market_ids", [])
-                    if str(token).strip()
-                ],
-                "pair_comparison_reasons": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_comparison_reasons", [])
-                    if str(token).strip()
-                ],
-                "pair_comparison_reference_stress_leg_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_comparison_reference_stress_leg_market_ids", [])
-                    if str(token).strip()
-                ],
-                "pair_comparison_reference_stress_driver_reasons": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
-                    if str(token).strip()
-                ],
-                "pair_depth_asymmetry_ratio": _safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
-                "pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
-                "pair_resize_driver_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_resize_driver_market_ids", [])
-                    if str(token).strip()
-                ],
-                "pair_stress_leg_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_stress_leg_market_ids", [])
-                    if str(token).strip()
-                ],
-                "pair_stress_driver_reasons": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_stress_driver_reasons", [])
-                    if str(token).strip()
-                ],
-                "pair_capacity_bottleneck_market_ids": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_capacity_bottleneck_market_ids", [])
-                    if str(token).strip()
-                ],
-                "pair_depth_capacity_notional": _safe_float(row.get("structural_pair_depth_capacity_notional", 0.0), 0.0),
-                "pair_depth_utilization": _safe_float(row.get("structural_pair_depth_utilization", 0.0), 0.0),
-                "pair_executable_edge_bps": _safe_float(row.get("structural_pair_executable_edge_bps", 0.0), 0.0),
-                "pair_recommended_edge_bps": _safe_float(row.get("structural_pair_recommended_edge_bps", 0.0), 0.0),
-                "pair_viability_status": str(row.get("structural_pair_viability_status", "")),
-                "pair_viability_reasons": [
-                    str(token).strip()
-                    for token in row.get("structural_pair_viability_reasons", [])
-                    if str(token).strip()
-                ],
-                "simulated_edge_bps": _safe_float(row.get("structural_pair_simulated_edge_bps", 0.0), 0.0),
-                "fill_confidence": _safe_float(row.get("structural_pair_fill_confidence", 0.0), 0.0),
-                "leg_fill_assumptions": [
-                    {
-                        "market_id": str(leg.get("market_id", "")).strip(),
-                        "action": str(leg.get("action", "")).strip(),
-                        "reference_price": _safe_float(leg.get("reference_price", 0.0), 0.0),
-                        "assumed_fill_price": _safe_float(leg.get("assumed_fill_price", 0.0), 0.0),
-                        "half_spread_bps": _safe_float(leg.get("half_spread_bps", 0.0), 0.0),
-                        "effective_spread_bps": _safe_float(leg.get("effective_spread_bps", 0.0), 0.0),
-                        "target_notional": _safe_float(leg.get("target_notional", 0.0), 0.0),
-                        "available_depth_notional": _safe_float(leg.get("available_depth_notional", 0.0), 0.0),
-                        "depth_utilization": _safe_float(leg.get("depth_utilization", 0.0), 0.0),
-                        "depth_penalty_bps": _safe_float(leg.get("depth_penalty_bps", 0.0), 0.0),
-                        "filled_notional": _safe_float(leg.get("filled_notional", 0.0), 0.0),
-                        "unfilled_notional": _safe_float(leg.get("unfilled_notional", 0.0), 0.0),
-                        "levels_consumed": int(_safe_float(leg.get("levels_consumed", 0.0), 0.0)),
-                        "slippage_bps": _safe_float(leg.get("slippage_bps", 0.0), 0.0),
-                    }
-                    for leg in row.get("structural_leg_fill_assumptions", [])
-                    if isinstance(leg, dict)
-                ],
-            }
-            for row in sorted(
-                [
-                    row
-                    for row in scanned
-                    if bool(row.get("monitor_only", False))
-                    and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
-                ],
-                key=lambda row: (
-                    int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)) or 999999,
-                    -_safe_float(row.get("structural_opportunity_score", 0.0), 0.0),
-                    str(row.get("id", "")),
-                ),
-            )[:5]
-        ],
-        "semantic_risk_monitor_rows": sum(
-            1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("semantic_risk_type", "")).strip()
-        ),
-        "semantic_risk_type_counts": {
-            risk_type: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and str(row.get("semantic_risk_type", "")).strip() == risk_type
-            )
-            for risk_type in sorted(
-                {
-                    str(row.get("semantic_risk_type", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False)) and str(row.get("semantic_risk_type", "")).strip()
-                }
-            )
-        },
-        "semantic_risk_level_counts": {
-            risk_level: sum(
-                1
-                for row in scanned
-                if bool(row.get("monitor_only", False))
-                and str(row.get("semantic_risk_level", "")).strip() == risk_level
-            )
-            for risk_level in sorted(
-                {
-                    str(row.get("semantic_risk_level", "")).strip()
-                    for row in scanned
-                    if bool(row.get("monitor_only", False)) and str(row.get("semantic_risk_level", "")).strip()
-                }
-            )
-        },
-        "calibration_report": asdict(record.calibration_report) if record.calibration_report is not None else None,
-        "forecast_dataset_rows": len(historical_forecast_samples),
-        "forecast_dataset_family_counts": {
-            family: sum(1 for sample in historical_forecast_samples if sample.feature_vector.family == family)
-            for family in sorted({sample.feature_vector.family for sample in historical_forecast_samples})
-        },
-        "forecast_dataset_horizon_counts": {
-            str(horizon): sum(1 for sample in historical_forecast_samples if sample.horizon == horizon)
-            for horizon in sorted({sample.horizon for sample in historical_forecast_samples})
-        },
-        "forecast_dataset_label_source_counts": {
-            source: sum(1 for sample in historical_forecast_samples if sample.label_source == source)
-            for source in sorted({sample.label_source for sample in historical_forecast_samples})
-        },
-        "forecast_coverage_family_horizon_counts": {
-            family: dict(counts)
-            for family, counts in forecast_coverage_summary.family_horizon_counts.items()
-        },
-        "forecast_coverage_market_counts": dict(forecast_coverage_summary.market_counts),
-        "forecast_coverage_sparse_slices": [
-            {"family": slice_.family, "horizon": str(slice_.horizon), "rows": slice_.rows}
-            for slice_ in forecast_coverage_summary.sparse_family_horizon_slices
-        ],
-        "forecast_coverage_warning_codes": list(forecast_coverage_summary.warning_codes),
-        "forecast_coverage_dominant_family": forecast_coverage_summary.dominant_family,
-        "forecast_coverage_dominant_family_share": round(forecast_coverage_summary.dominant_family_share, 6),
-        "forecast_coverage_dominant_market": forecast_coverage_summary.dominant_market,
-        "forecast_coverage_dominant_market_share": round(forecast_coverage_summary.dominant_market_share, 6),
-        "forecast_scorecards": [
-            {
-                "family": scorecard.family,
-                "horizon": str(scorecard.horizon),
-                "rows": scorecard.rows,
-                "accepted": scorecard.evaluation.accepted,
-                "market_counts": dict(scorecard.market_counts),
-                "dominant_market": scorecard.dominant_market,
-                "dominant_market_share": round(scorecard.dominant_market_share, 6),
-                "dominance_warning": scorecard.dominance_warning,
-                "recency": {
-                    "recent_rows": scorecard.recency.recent_rows,
-                    "legacy_rows": scorecard.recency.legacy_rows,
-                    "recent_row_share": round(scorecard.recency.recent_row_share, 6),
-                    "sufficient_recent_rows": scorecard.recency.sufficient_recent_rows,
-                    "staleness_warning": scorecard.recency.staleness_warning,
-                },
-                "evidence": {
-                    "label_source_counts": dict(scorecard.evidence.label_source_counts),
-                    "primary_label_source": scorecard.evidence.primary_label_source,
-                    "primary_label_source_share": round(scorecard.evidence.primary_label_source_share, 6),
-                    "future_journal_rows": scorecard.evidence.future_journal_rows,
-                    "future_journal_share": round(scorecard.evidence.future_journal_share, 6),
-                    "sufficient_future_journal_support": scorecard.evidence.sufficient_future_journal_support,
-                    "evidence_warning": scorecard.evidence.evidence_warning,
-                },
-                "market_rollups": [
-                    {
-                        "market_id": rollup.market_id,
-                        "rows": rollup.rows,
-                        "row_share": round(rollup.row_share, 6),
-                    }
-                    for rollup in scorecard.market_rollups
-                ],
-                "skipped_market_slices": [
-                    {
-                        "market_id": skipped.market_id,
-                        "rows": skipped.rows,
-                        "reason": skipped.reason,
-                    }
-                    for skipped in scorecard.skipped_market_slices
-                ],
-                "forecast_calibration": (
-                    asdict(scorecard.forecast_calibration)
-                    if scorecard.forecast_calibration is not None
-                    else None
-                ),
-                "mean_baseline_brier": scorecard.evaluation.mean_baseline_brier,
-                "mean_hybrid_brier": scorecard.evaluation.mean_hybrid_brier,
-                "mean_baseline_log_loss": scorecard.evaluation.mean_baseline_log_loss,
-                "mean_hybrid_log_loss": scorecard.evaluation.mean_hybrid_log_loss,
-                "mean_baseline_net_pnl_bps": scorecard.evaluation.mean_baseline_net_pnl_bps,
-                "mean_hybrid_net_pnl_bps": scorecard.evaluation.mean_hybrid_net_pnl_bps,
-            }
-            for scorecard in forecast_scorecard_summary.scorecards
-        ],
-        "forecast_scorecard_accepted_segments": list(forecast_scorecard_summary.accepted_segment_keys),
-        "forecast_scorecard_rejected_segments": list(forecast_scorecard_summary.rejected_segment_keys),
-        "forecast_scorecard_dominance_warning_segments": list(forecast_scorecard_summary.dominance_warning_segments),
-        "forecast_scorecard_market_rollup_segments": list(forecast_scorecard_summary.market_rollup_segments),
-        "forecast_scorecard_recent_support_segments": list(forecast_scorecard_summary.recent_support_segments),
-        "forecast_scorecard_stale_segments": list(forecast_scorecard_summary.stale_segments),
-        "forecast_scorecard_future_journal_support_segments": list(forecast_scorecard_summary.future_journal_support_segments),
-        "forecast_scorecard_evidence_warning_segments": list(forecast_scorecard_summary.evidence_warning_segments),
-        "forecast_scorecard_calibration_report": (
-            asdict(forecast_scorecard_summary.forecast_calibration_report)
-            if forecast_scorecard_summary.forecast_calibration_report is not None
-            else None
-        ),
-        "forecast_scorecard_alpha_positive_segments": list(forecast_scorecard_summary.forecast_alpha_positive_segments),
-        "forecast_scorecard_harmful_segments": list(forecast_scorecard_summary.forecast_harmful_segments),
-        "forecast_scorecard_insufficient_recent_segments": list(
-            forecast_scorecard_summary.forecast_insufficient_recent_segments
-        ),
-        "forecast_scorecard_family_consistency": [
-            {
-                "family": row.family,
-                "horizons_present": [str(horizon) for horizon in row.horizons_present],
-                "accepted_horizons": [str(horizon) for horizon in row.accepted_horizons],
-                "rejected_horizons": [str(horizon) for horizon in row.rejected_horizons],
-                "accepted_horizon_share": round(row.accepted_horizon_share, 6),
-                "robust_across_horizons": row.robust_across_horizons,
-                "consistency_warning": row.consistency_warning,
-                "inconsistent_adjacent_pairs": list(row.inconsistent_adjacent_pairs),
-            }
-            for row in forecast_scorecard_summary.family_consistency
-        ],
-        "forecast_scorecard_family_leaderboard": [
-            {
-                "family": row.family,
-                "leaderboard_tier": row.leaderboard_tier,
-                "robust_across_horizons": row.robust_across_horizons,
-                "accepted_horizon_share": round(row.accepted_horizon_share, 6),
-                "recent_support_horizon_share": round(row.recent_support_horizon_share, 6),
-                "future_journal_support_horizon_share": round(row.future_journal_support_horizon_share, 6),
-                "warning_signal_count": row.warning_signal_count,
-                "warning_reasons": list(row.warning_reasons),
-                "mean_brier_improvement": round(row.mean_brier_improvement, 6),
-                "mean_hybrid_net_pnl_bps": round(row.mean_hybrid_net_pnl_bps, 6),
-            }
-            for row in forecast_scorecard_summary.family_leaderboard
-        ],
-        "forecast_scorecard_family_trends": [
-            {
-                "family": row.family,
-                "full_history_horizon_count": row.full_history_horizon_count,
-                "recent_history_horizon_count": row.recent_history_horizon_count,
-                "full_history_tier": row.full_history_tier,
-                "recent_history_tier": row.recent_history_tier,
-                "full_history_robust_across_horizons": row.full_history_robust_across_horizons,
-                "recent_history_robust_across_horizons": row.recent_history_robust_across_horizons,
-                "full_history_accepted_horizon_share": round(row.full_history_accepted_horizon_share, 6),
-                "recent_history_accepted_horizon_share": (
-                    round(row.recent_history_accepted_horizon_share, 6)
-                    if row.recent_history_accepted_horizon_share is not None
-                    else None
-                ),
-                "accepted_horizon_share_delta": (
-                    round(row.accepted_horizon_share_delta, 6)
-                    if row.accepted_horizon_share_delta is not None
-                    else None
-                ),
-                "full_history_warning_signal_count": row.full_history_warning_signal_count,
-                "recent_history_warning_signal_count": row.recent_history_warning_signal_count,
-                "warning_signal_count_delta": row.warning_signal_count_delta,
-                "full_history_mean_brier_improvement": round(row.full_history_mean_brier_improvement, 6),
-                "recent_history_mean_brier_improvement": (
-                    round(row.recent_history_mean_brier_improvement, 6)
-                    if row.recent_history_mean_brier_improvement is not None
-                    else None
-                ),
-                "mean_brier_improvement_delta": (
-                    round(row.mean_brier_improvement_delta, 6)
-                    if row.mean_brier_improvement_delta is not None
-                    else None
-                ),
-                "full_history_mean_hybrid_net_pnl_bps": round(row.full_history_mean_hybrid_net_pnl_bps, 6),
-                "recent_history_mean_hybrid_net_pnl_bps": (
-                    round(row.recent_history_mean_hybrid_net_pnl_bps, 6)
-                    if row.recent_history_mean_hybrid_net_pnl_bps is not None
-                    else None
-                ),
-                "mean_hybrid_net_pnl_bps_delta": (
-                    round(row.mean_hybrid_net_pnl_bps_delta, 6)
-                    if row.mean_hybrid_net_pnl_bps_delta is not None
-                    else None
-                ),
-                "trend_label": row.trend_label,
-            }
-            for row in forecast_scorecard_summary.family_trends
-        ],
-        "forecast_scorecard_family_concentration_drift": [
-            {
-                "family": row.family,
-                "full_history_horizon_count": row.full_history_horizon_count,
-                "recent_history_horizon_count": row.recent_history_horizon_count,
-                "full_history_market_ids": list(row.full_history_market_ids),
-                "recent_history_market_ids": list(row.recent_history_market_ids),
-                "full_history_supported_market_count": row.full_history_supported_market_count,
-                "recent_history_supported_market_count": row.recent_history_supported_market_count,
-                "supported_market_count_delta": row.supported_market_count_delta,
-                "full_history_mean_dominant_market_share": round(row.full_history_mean_dominant_market_share, 6),
-                "recent_history_mean_dominant_market_share": (
-                    round(row.recent_history_mean_dominant_market_share, 6)
-                    if row.recent_history_mean_dominant_market_share is not None
-                    else None
-                ),
-                "dominant_market_share_delta": (
-                    round(row.dominant_market_share_delta, 6)
-                    if row.dominant_market_share_delta is not None
-                    else None
-                ),
-                "full_history_dominance_warning_share": round(row.full_history_dominance_warning_share, 6),
-                "recent_history_dominance_warning_share": (
-                    round(row.recent_history_dominance_warning_share, 6)
-                    if row.recent_history_dominance_warning_share is not None
-                    else None
-                ),
-                "dominance_warning_share_delta": (
-                    round(row.dominance_warning_share_delta, 6)
-                    if row.dominance_warning_share_delta is not None
-                    else None
-                ),
-                "concentration_trend_label": row.concentration_trend_label,
-            }
-            for row in forecast_scorecard_summary.family_concentration_drift
-        ],
-        "forecast_scorecard_family_dominant_market_churn": [
-            {
-                "family": row.family,
-                "full_history_horizon_count": row.full_history_horizon_count,
-                "recent_history_horizon_count": row.recent_history_horizon_count,
-                "full_history_dominant_market_ids": list(row.full_history_dominant_market_ids),
-                "recent_history_dominant_market_ids": list(row.recent_history_dominant_market_ids),
-                "full_history_primary_dominant_market": row.full_history_primary_dominant_market,
-                "recent_history_primary_dominant_market": row.recent_history_primary_dominant_market,
-                "stable_core_market_ids": list(row.stable_core_market_ids),
-                "dominant_market_overlap_count": row.dominant_market_overlap_count,
-                "dominant_market_turnover_count": row.dominant_market_turnover_count,
-                "dominant_market_overlap_share": (
-                    round(row.dominant_market_overlap_share, 6)
-                    if row.dominant_market_overlap_share is not None
-                    else None
-                ),
-                "primary_dominant_market_changed": row.primary_dominant_market_changed,
-                "dominant_market_churn_label": row.dominant_market_churn_label,
-            }
-            for row in forecast_scorecard_summary.family_dominant_market_churn
-        ],
-        "forecast_scorecard_family_support_core_overlap": [
-            {
-                "family": row.family,
-                "full_history_horizon_count": row.full_history_horizon_count,
-                "recent_history_horizon_count": row.recent_history_horizon_count,
-                "full_history_support_market_ids": list(row.full_history_support_market_ids),
-                "recent_history_support_market_ids": list(row.recent_history_support_market_ids),
-                "stable_support_core_market_ids": list(row.stable_support_core_market_ids),
-                "support_market_overlap_count": row.support_market_overlap_count,
-                "support_market_turnover_count": row.support_market_turnover_count,
-                "support_market_overlap_share": (
-                    round(row.support_market_overlap_share, 6)
-                    if row.support_market_overlap_share is not None
-                    else None
-                ),
-                "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
-                "support_core_overlap_label": row.support_core_overlap_label,
-            }
-            for row in forecast_scorecard_summary.family_support_core_overlap
-        ],
-        "forecast_scorecard_family_support_basket_stability": [
-            {
-                "family": row.family,
-                "full_history_horizon_count": row.full_history_horizon_count,
-                "recent_history_horizon_count": row.recent_history_horizon_count,
-                "full_history_support_market_ids": list(row.full_history_support_market_ids),
-                "recent_history_support_market_ids": list(row.recent_history_support_market_ids),
-                "stable_support_core_market_ids": list(row.stable_support_core_market_ids),
-                "full_history_mean_dominant_market_share": round(row.full_history_mean_dominant_market_share, 6),
-                "recent_history_mean_dominant_market_share": (
-                    round(row.recent_history_mean_dominant_market_share, 6)
-                    if row.recent_history_mean_dominant_market_share is not None
-                    else None
-                ),
-                "dominant_market_share_delta": (
-                    round(row.dominant_market_share_delta, 6)
-                    if row.dominant_market_share_delta is not None
-                    else None
-                ),
-                "full_history_dominance_warning_share": round(row.full_history_dominance_warning_share, 6),
-                "recent_history_dominance_warning_share": (
-                    round(row.recent_history_dominance_warning_share, 6)
-                    if row.recent_history_dominance_warning_share is not None
-                    else None
-                ),
-                "dominance_warning_share_delta": (
-                    round(row.dominance_warning_share_delta, 6)
-                    if row.dominance_warning_share_delta is not None
-                    else None
-                ),
-                "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
-                "support_basket_stability_label": row.support_basket_stability_label,
-            }
-            for row in forecast_scorecard_summary.family_support_basket_stability
-        ],
-        "forecast_scorecard_family_support_basket_balance_leaderboard": [
-            {
-                "family": row.family,
-                "support_basket_stability_label": row.support_basket_stability_label,
-                "stable_support_core_size": row.stable_support_core_size,
-                "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
-                "dominant_market_share_delta": (
-                    round(row.dominant_market_share_delta, 6)
-                    if row.dominant_market_share_delta is not None
-                    else None
-                ),
-                "dominance_warning_share_delta": (
-                    round(row.dominance_warning_share_delta, 6)
-                    if row.dominance_warning_share_delta is not None
-                    else None
-                ),
-                "balance_instability_score": (
-                    round(row.balance_instability_score, 6)
-                    if row.balance_instability_score is not None
-                    else None
-                ),
-                "balance_leaderboard_tier": row.balance_leaderboard_tier,
-                "balance_leaderboard_rank": row.balance_leaderboard_rank,
-            }
-            for row in forecast_scorecard_summary.family_support_basket_balance_leaderboard
-        ],
-        "forecast_scorecard_family_support_basket_balance_contributors": [
-            {
-                "family": row.family,
-                "support_basket_stability_label": row.support_basket_stability_label,
-                "balance_leaderboard_tier": row.balance_leaderboard_tier,
-                "balance_leaderboard_rank": row.balance_leaderboard_rank,
-                "balance_instability_score": (
-                    round(row.balance_instability_score, 6)
-                    if row.balance_instability_score is not None
-                    else None
-                ),
-                "support_rotation_instability_component": (
-                    round(row.support_rotation_instability_component, 6)
-                    if row.support_rotation_instability_component is not None
-                    else None
-                ),
-                "dominant_share_instability_component": (
-                    round(row.dominant_share_instability_component, 6)
-                    if row.dominant_share_instability_component is not None
-                    else None
-                ),
-                "dominance_warning_instability_component": (
-                    round(row.dominance_warning_instability_component, 6)
-                    if row.dominance_warning_instability_component is not None
-                    else None
-                ),
-                "dominant_market_switch_instability_component": (
-                    round(row.dominant_market_switch_instability_component, 6)
-                    if row.dominant_market_switch_instability_component is not None
-                    else None
-                ),
-                "balance_contributor_label": row.balance_contributor_label,
-            }
-            for row in forecast_scorecard_summary.family_support_basket_balance_contributors
-        ],
-        "forecast_scorecard_family_support_basket_driver_concentration": [
-            {
-                "family": row.family,
-                "balance_contributor_label": row.balance_contributor_label,
-                "balance_leaderboard_tier": row.balance_leaderboard_tier,
-                "balance_leaderboard_rank": row.balance_leaderboard_rank,
-                "balance_instability_score": (
-                    round(row.balance_instability_score, 6)
-                    if row.balance_instability_score is not None
-                    else None
-                ),
-                "active_instability_driver_count": row.active_instability_driver_count,
-                "primary_instability_driver": row.primary_instability_driver,
-                "primary_instability_driver_score": (
-                    round(row.primary_instability_driver_score, 6)
-                    if row.primary_instability_driver_score is not None
-                    else None
-                ),
-                "primary_instability_driver_share": (
-                    round(row.primary_instability_driver_share, 6)
-                    if row.primary_instability_driver_share is not None
-                    else None
-                ),
-                "secondary_instability_driver": row.secondary_instability_driver,
-                "secondary_instability_driver_score": (
-                    round(row.secondary_instability_driver_score, 6)
-                    if row.secondary_instability_driver_score is not None
-                    else None
-                ),
-                "driver_concentration_gap": (
-                    round(row.driver_concentration_gap, 6)
-                    if row.driver_concentration_gap is not None
-                    else None
-                ),
-                "driver_concentration_label": row.driver_concentration_label,
-            }
-            for row in forecast_scorecard_summary.family_support_basket_driver_concentration
-        ],
-        "forecast_scorecard_family_support_basket_driver_persistence": [
-            {
-                "family": row.family,
-                "balance_contributor_label": row.balance_contributor_label,
-                "driver_concentration_label": row.driver_concentration_label,
-                "balance_leaderboard_tier": row.balance_leaderboard_tier,
-                "balance_leaderboard_rank": row.balance_leaderboard_rank,
-                "balance_instability_score": (
-                    round(row.balance_instability_score, 6)
-                    if row.balance_instability_score is not None
-                    else None
-                ),
-                "active_instability_driver_count": row.active_instability_driver_count,
-                "primary_instability_driver": row.primary_instability_driver,
-                "primary_instability_driver_score": (
-                    round(row.primary_instability_driver_score, 6)
-                    if row.primary_instability_driver_score is not None
-                    else None
-                ),
-                "primary_instability_driver_share": (
-                    round(row.primary_instability_driver_share, 6)
-                    if row.primary_instability_driver_share is not None
-                    else None
-                ),
-                "secondary_instability_driver": row.secondary_instability_driver,
-                "secondary_instability_driver_score": (
-                    round(row.secondary_instability_driver_score, 6)
-                    if row.secondary_instability_driver_score is not None
-                    else None
-                ),
-                "driver_concentration_gap": (
-                    round(row.driver_concentration_gap, 6)
-                    if row.driver_concentration_gap is not None
-                    else None
-                ),
-                "driver_persistence_label": row.driver_persistence_label,
-            }
-            for row in forecast_scorecard_summary.family_support_basket_driver_persistence
-        ],
-        "forecast_scorecard_family_support_basket_driver_switch_severity": [
-            {
-                "family": row.family,
-                "driver_persistence_label": row.driver_persistence_label,
-                "balance_contributor_label": row.balance_contributor_label,
-                "driver_concentration_label": row.driver_concentration_label,
-                "balance_leaderboard_tier": row.balance_leaderboard_tier,
-                "balance_leaderboard_rank": row.balance_leaderboard_rank,
-                "balance_instability_score": (
-                    round(row.balance_instability_score, 6)
-                    if row.balance_instability_score is not None
-                    else None
-                ),
-                "active_instability_driver_count": row.active_instability_driver_count,
-                "primary_instability_driver": row.primary_instability_driver,
-                "primary_instability_driver_share": (
-                    round(row.primary_instability_driver_share, 6)
-                    if row.primary_instability_driver_share is not None
-                    else None
-                ),
-                "secondary_instability_driver": row.secondary_instability_driver,
-                "driver_concentration_gap": (
-                    round(row.driver_concentration_gap, 6)
-                    if row.driver_concentration_gap is not None
-                    else None
-                ),
-                "driver_switching_pressure": (
-                    round(row.driver_switching_pressure, 6)
-                    if row.driver_switching_pressure is not None
-                    else None
-                ),
-                "switch_severity_score": (
-                    round(row.switch_severity_score, 6)
-                    if row.switch_severity_score is not None
-                    else None
-                ),
-                "switch_severity_label": row.switch_severity_label,
-            }
-            for row in forecast_scorecard_summary.family_support_basket_driver_switch_severity
-        ],
-        "forecast_scorecard_family_support_basket_driver_handoff": [
-            {
-                "family": row.family,
-                "switch_severity_label": row.switch_severity_label,
-                "driver_persistence_label": row.driver_persistence_label,
-                "balance_contributor_label": row.balance_contributor_label,
-                "driver_concentration_label": row.driver_concentration_label,
-                "balance_leaderboard_tier": row.balance_leaderboard_tier,
-                "balance_leaderboard_rank": row.balance_leaderboard_rank,
-                "active_instability_driver_count": row.active_instability_driver_count,
-                "primary_instability_driver": row.primary_instability_driver,
-                "primary_instability_driver_share": (
-                    round(row.primary_instability_driver_share, 6)
-                    if row.primary_instability_driver_share is not None
-                    else None
-                ),
-                "secondary_instability_driver": row.secondary_instability_driver,
-                "secondary_instability_driver_share": (
-                    round(row.secondary_instability_driver_share, 6)
-                    if row.secondary_instability_driver_share is not None
-                    else None
-                ),
-                "switch_severity_score": (
-                    round(row.switch_severity_score, 6)
-                    if row.switch_severity_score is not None
-                    else None
-                ),
-                "top_two_instability_driver_share": (
-                    round(row.top_two_instability_driver_share, 6)
-                    if row.top_two_instability_driver_share is not None
-                    else None
-                ),
-                "driver_handoff": row.driver_handoff,
-                "driver_handoff_label": row.driver_handoff_label,
-            }
-            for row in forecast_scorecard_summary.family_support_basket_driver_handoff
-        ],
-        "forecast_scorecard_family_support_basket_driver_handoff_pair_leaderboard": [
-            {
-                "driver_handoff": row.driver_handoff,
-                "families": list(row.families),
-                "handoff_pair_rank": row.handoff_pair_rank,
-                "family_count": row.family_count,
-                "clear_handoff_family_count": row.clear_handoff_family_count,
-                "ambiguous_switch_family_count": row.ambiguous_switch_family_count,
-                "severe_switch_family_count": row.severe_switch_family_count,
-                "mild_switch_family_count": row.mild_switch_family_count,
-                "severe_switch_share": round(row.severe_switch_share, 6),
-                "mild_switch_share": round(row.mild_switch_share, 6),
-                "mean_switch_severity_score": round(row.mean_switch_severity_score, 6),
-                "mean_top_two_instability_driver_share": round(row.mean_top_two_instability_driver_share, 6),
-                "handoff_pair_label": row.handoff_pair_label,
-                "switch_severity_mix_label": row.switch_severity_mix_label,
-            }
-            for row in forecast_scorecard_summary.family_support_basket_driver_handoff_pair_leaderboard
-        ],
-        "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
-        "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
-        "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
-        "forecast_scorecard_top_warning_prone_families": list(forecast_scorecard_summary.top_warning_prone_families),
-        "forecast_scorecard_top_improving_families": list(forecast_scorecard_summary.top_improving_families),
-        "forecast_scorecard_top_decaying_families": list(forecast_scorecard_summary.top_decaying_families),
-        "forecast_scorecard_top_broadening_families": list(forecast_scorecard_summary.top_broadening_families),
-        "forecast_scorecard_top_narrowing_families": list(forecast_scorecard_summary.top_narrowing_families),
-        "forecast_scorecard_top_rotating_families": list(forecast_scorecard_summary.top_rotating_families),
-        "forecast_scorecard_top_stable_core_families": list(forecast_scorecard_summary.top_stable_core_families),
-        "forecast_scorecard_top_support_rotation_families": list(forecast_scorecard_summary.top_support_rotation_families),
-        "forecast_scorecard_top_stable_support_core_families": list(forecast_scorecard_summary.top_stable_support_core_families),
-        "forecast_scorecard_top_weight_rotation_families": list(forecast_scorecard_summary.top_weight_rotation_families),
-        "forecast_scorecard_top_stable_balance_families": list(forecast_scorecard_summary.top_stable_balance_families),
-        "forecast_scorecard_top_dominant_share_drift_families": list(forecast_scorecard_summary.top_dominant_share_drift_families),
-        "forecast_scorecard_top_dominance_warning_drift_families": list(forecast_scorecard_summary.top_dominance_warning_drift_families),
-        "forecast_scorecard_top_mixed_driver_families": list(forecast_scorecard_summary.top_mixed_driver_families),
-        "forecast_scorecard_top_concentrated_driver_families": list(forecast_scorecard_summary.top_concentrated_driver_families),
-        "forecast_scorecard_top_persistent_driver_families": list(forecast_scorecard_summary.top_persistent_driver_families),
-        "forecast_scorecard_top_driver_switching_families": list(forecast_scorecard_summary.top_driver_switching_families),
-        "forecast_scorecard_top_severe_switch_families": list(forecast_scorecard_summary.top_severe_switch_families),
-        "forecast_scorecard_top_mild_switch_families": list(forecast_scorecard_summary.top_mild_switch_families),
-        "forecast_scorecard_top_clear_handoff_families": list(forecast_scorecard_summary.top_clear_handoff_families),
-        "forecast_scorecard_top_ambiguous_switch_families": list(forecast_scorecard_summary.top_ambiguous_switch_families),
-        "forecast_scorecard_top_recurring_clear_handoff_pairs": list(forecast_scorecard_summary.top_recurring_clear_handoff_pairs),
-        "forecast_scorecard_top_recurring_ambiguous_switch_pairs": list(forecast_scorecard_summary.top_recurring_ambiguous_switch_pairs),
-        "forecast_scorecard_top_severe_recurring_handoff_pairs": list(forecast_scorecard_summary.top_severe_recurring_handoff_pairs),
-        "forecast_scorecard_top_mild_recurring_handoff_pairs": list(forecast_scorecard_summary.top_mild_recurring_handoff_pairs),
-        "forecast_scorecard_skipped_slices": [
-            {
-                "family": skipped.family,
-                "horizon": str(skipped.horizon),
-                "rows": skipped.rows,
-                "reason": skipped.reason,
-            }
-            for skipped in forecast_scorecard_summary.skipped_slices
-        ],
-        "forecast_scorecard_skipped_market_slices": [
-            {
-                "family": skipped.family,
-                "horizon": str(skipped.horizon),
-                "market_id": skipped.market_id,
-                "rows": skipped.rows,
-                "reason": skipped.reason,
-            }
-            for skipped in forecast_scorecard_summary.skipped_market_slices
-        ],
-        "forecast_eval_primary_horizon": forecast_eval_primary_horizon,
-        "forecast_eval": forecast_eval,
-        "forecast_eval_by_horizon": forecast_eval_by_horizon or None,
-        "runtime_shadow_evidence_required": bool(runtime_shadow_traces),
-        "runtime_shadow_promotion_eligible_hypotheses": sum(
-            1 for trace in runtime_shadow_traces if bool(getattr(trace, "shadow_promotion_eligible", False))
-        ),
-        "runtime_shadow_promotion_blocked_hypotheses": len(blocked_promotion_traces),
-        "runtime_shadow_forecast_tier_counts": runtime_shadow_forecast_tier_counts,
-        "runtime_shadow_promotion_block_reason_counts": runtime_shadow_promotion_block_reason_counts,
-        **shadow_counterfactual_metrics,
-        "runtime_validation_semantic_penalty_rows": sum(
-            1 for trace in record.decision_traces if float(getattr(trace, "semantic_penalty", 0.0) or 0.0) > 0.0
-        ),
-        "runtime_validation_forecast_penalty_rows": sum(
-            1 for trace in record.decision_traces if float(getattr(trace, "forecast_penalty", 0.0) or 0.0) > 0.0
-        ),
-        "runtime_validation_overlay_reason_counts": runtime_validation_overlay_reason_counts,
-        "live_allowed": sum(1 for live_decision, _ in runtime_live_rows if live_decision.allowed),
-        "live_blocked": sum(1 for live_decision, _ in runtime_live_rows if not live_decision.allowed),
-        "live_block_reason_counts": {
-            reason: sum(
-                1 for live_decision, _ in runtime_live_rows if (not live_decision.allowed and reason in live_decision.reasons)
-            )
-            for reason in live_block_reasons
-        },
-        "live_block_reason_family_counts": {
-            reason: {
+            ),
+            "structural_opportunity_family_counts": {
                 family: sum(
                     1
-                    for live_decision, row_family in runtime_live_rows
-                    if row_family == family and (not live_decision.allowed and reason in live_decision.reasons)
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("family", "")).strip() == family
+                    and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
                 )
                 for family in sorted(
                     {
-                        row_family
-                        for live_decision, row_family in runtime_live_rows
-                        if not live_decision.allowed and reason in live_decision.reasons
+                        str(row.get("family", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False))
+                        and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
+                        and str(row.get("family", "")).strip()
                     }
                 )
-            }
-            for reason in live_block_reasons
-        },
-        "execution_mode": execution_config.mode,
-        "executor_dry_run": execution_config.dry_run,
-        "target_adapter_runtime_enabled": config.enable_target_adapter_runtime,
-        "runtime_control_plane_required": runtime_control_plane_required,
-        "runtime_control_plane_ready": runtime_control_plane_ready,
-        "runtime_control_plane_readiness_blockers": list(runtime_control_plane_readiness_blockers),
-        "runtime_control_plane_readiness_blocker_counts": {
-            reason: runtime_control_plane_readiness_blockers.count(reason)
-            for reason in sorted(set(runtime_control_plane_readiness_blockers))
-        },
-        "executor_max_live_submits_per_cycle": max_live_submits_per_cycle,
-        "executor_max_live_notional_per_cycle": max_live_notional_per_cycle,
-        "live_submit_attempts_in_cycle": live_submit_attempts_in_cycle,
-        "live_submit_notional_attempted": round(live_submit_notional_attempted, 6),
-        "executions_submitted": sum(1 for row in execution_results if row.submitted),
-        "executions_dry_run": sum(1 for row in execution_results if row.status == "dry_run"),
-        "executions_blocked": sum(1 for row in execution_results if row.status == "blocked"),
-        "executions_reconciled": sum(1 for row in execution_results if row.reconciliation_status),
-        "executions_unreconciled": sum(1 for row in execution_results if row.submitted and not row.reconciliation_status),
-        "executions_kill_switched": sum(
-            1 for row in execution_results if "execution_kill_switch_burst" in row.reasons
-        ),
-        "executions_force_blocked": sum(
-            1 for row in execution_results if "execution_kill_switch_forced" in row.reasons
-        ),
-        "executions_score_blocked": executions_score_blocked,
-        "executions_allocation_blocked": executions_allocation_blocked,
-        "executions_side_blocked": executions_side_blocked,
-        "executions_cycle_cap_blocked": executions_cycle_cap_blocked,
-        "guard_tripped": guard_state.tripped,
-        "guard_error_streak": guard_state.error_streak,
-        "guard_submit_error_streak": guard_state.submit_error_streak,
-        "guard_reconcile_error_streak": guard_state.reconcile_error_streak,
-        "guard_cooldown_until": guard_state.cooldown_until,
-        "execution_status_counts": {
-            status: sum(1 for row in execution_results if row.status == status)
-            for status in sorted({row.status for row in execution_results})
-        },
-        "execution_reconciliation_status_counts": {
-            status: sum(1 for row in execution_results if row.reconciliation_status == status)
-            for status in sorted({row.reconciliation_status for row in execution_results if row.reconciliation_status})
-        },
-        "execution_reason_counts": {
-            reason: sum(1 for row in execution_results if reason in row.reasons)
-            for reason in execution_reasons
-        },
-        "execution_reason_side_counts": {
-            reason: {
-                side: sum(1 for row, row_side, _ in execution_rows if row_side == side and reason in row.reasons)
-                for side in sorted({row_side for row, row_side, _ in execution_rows if reason in row.reasons})
-            }
-            for reason in execution_reasons
-        },
-        "execution_reason_family_counts": {
-            reason: {
-                family: sum(1 for row, _, row_family in execution_rows if row_family == family and reason in row.reasons)
-                for family in sorted({row_family for row, _, row_family in execution_rows if reason in row.reasons})
-            }
-            for reason in execution_reasons
-        },
-        "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
-        "decision_traces": len(record.decision_traces),
-        "journal_entries": len(current_cycle_journal_entries),
-        "degradation_triggers": list(report.degradation_triggers),
-    }
+            },
+            "structural_trade_template_counts": {
+                template: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("structural_trade_template", "")).strip() == template
+                )
+                for template in sorted(
+                    {
+                        str(row.get("structural_trade_template", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False)) and str(row.get("structural_trade_template", "")).strip()
+                    }
+                )
+            },
+            "structural_pair_candidates": sum(
+                1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_id", "")).strip()
+            ),
+            "structural_pair_viability_counts": {
+                status: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("structural_pair_viability_status", "")).strip() == status
+                )
+                for status in sorted(
+                    {
+                        str(row.get("structural_pair_viability_status", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_viability_status", "")).strip()
+                    }
+                )
+            },
+            "structural_pair_partial_fill_status_counts": {
+                status: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("structural_pair_partial_fill_status", "")).strip() == status
+                )
+                for status in sorted(
+                    {
+                        str(row.get("structural_pair_partial_fill_status", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_partial_fill_status", "")).strip()
+                    }
+                )
+            },
+            "structural_pair_composition_mode_counts": {
+                mode: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("structural_pair_composition_mode", "")).strip() == mode
+                )
+                for mode in sorted(
+                    {
+                        str(row.get("structural_pair_composition_mode", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_composition_mode", "")).strip()
+                    }
+                )
+            },
+            "structural_pair_selection_reason_counts": {
+                reason: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("structural_pair_selection_reason", "")).strip() == reason
+                )
+                for reason in sorted(
+                    {
+                        str(row.get("structural_pair_selection_reason", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_selection_reason", "")).strip()
+                    }
+                )
+            },
+            "structural_pair_comparison_mode_counts": {
+                mode: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("structural_pair_comparison_mode", "")).strip() == mode
+                )
+                for mode in sorted(
+                    {
+                        str(row.get("structural_pair_comparison_mode", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False)) and str(row.get("structural_pair_comparison_mode", "")).strip()
+                    }
+                )
+            },
+            "structural_pair_stress_driver_reason_counts": {
+                reason: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and reason in {
+                        str(token).strip()
+                        for token in row.get("structural_pair_stress_driver_reasons", [])
+                        if str(token).strip()
+                    }
+                )
+                for reason in sorted(
+                    {
+                        str(token).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False))
+                        for token in row.get("structural_pair_stress_driver_reasons", [])
+                        if str(token).strip()
+                    }
+                )
+            },
+            "structural_pair_comparison_reason_counts": {
+                reason: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and reason in {
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reasons", [])
+                        if str(token).strip()
+                    }
+                )
+                for reason in sorted(
+                    {
+                        str(token).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False))
+                        for token in row.get("structural_pair_comparison_reasons", [])
+                        if str(token).strip()
+                    }
+                )
+            },
+            "structural_pair_comparison_degraded_market_counts": {
+                market_id: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and market_id in {
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_degraded_market_ids", [])
+                        if str(token).strip()
+                    }
+                )
+                for market_id in sorted(
+                    {
+                        str(token).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False))
+                        for token in row.get("structural_pair_comparison_degraded_market_ids", [])
+                        if str(token).strip()
+                    }
+                )
+            },
+            "structural_pair_comparison_reference_stress_driver_reason_counts": {
+                reason: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and reason in {
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                        if str(token).strip()
+                    }
+                )
+                for reason in sorted(
+                    {
+                        str(token).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False))
+                        for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                        if str(token).strip()
+                    }
+                )
+            },
+            "structural_opportunity_max_score": max(
+                [_safe_float(row.get("structural_opportunity_score", 0.0), 0.0) for row in scanned if bool(row.get("monitor_only", False))],
+                default=0.0,
+            ),
+            "structural_opportunity_top_candidates": [
+                {
+                    "row_id": str(row.get("id", "")),
+                    "market_id": str(row.get("market_id", "")),
+                    "family": str(row.get("family", "")),
+                    "score": _safe_float(row.get("structural_opportunity_score", 0.0), 0.0),
+                    "gap_bps": _safe_float(row.get("structural_gap_bps", 0.0), 0.0),
+                    "rank": int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)),
+                    "case": str(row.get("structural_dislocation_case", "")),
+                    "peer_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_gap_peer_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "template": str(row.get("structural_trade_template", "")),
+                    "anchor_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_anchor_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "net_edge_bps": _safe_float(row.get("structural_net_edge_bps", 0.0), 0.0),
+                    "pair_id": str(row.get("structural_pair_id", "")),
+                    "leg_plan": [
+                        {
+                            "market_id": str(leg.get("market_id", "")).strip(),
+                            "action": str(leg.get("action", "")).strip(),
+                            "role": str(leg.get("role", "")).strip(),
+                        }
+                        for leg in row.get("structural_leg_plan", [])
+                        if isinstance(leg, dict)
+                    ],
+                    "pair_notional_hint": _safe_float(row.get("structural_pair_notional_hint", 0.0), 0.0),
+                    "pair_cost_floor_bps": _safe_float(row.get("structural_pair_cost_floor_bps", 0.0), 0.0),
+                    "pair_displayed_edge_bps": _safe_float(row.get("structural_pair_displayed_edge_bps", 0.0), 0.0),
+                    "pair_effective_spread_bps": _safe_float(row.get("structural_pair_effective_spread_bps", 0.0), 0.0),
+                    "pair_slippage_reserve_bps": _safe_float(row.get("structural_pair_slippage_reserve_bps", 0.0), 0.0),
+                    "pair_fee_floor_bps": _safe_float(row.get("structural_pair_fee_floor_bps", 0.0), 0.0),
+                    "pair_target_notional": _safe_float(row.get("structural_pair_target_notional", 0.0), 0.0),
+                    "pair_executable_notional": _safe_float(row.get("structural_pair_executable_notional", 0.0), 0.0),
+                    "pair_unfilled_notional": _safe_float(row.get("structural_pair_unfilled_notional", 0.0), 0.0),
+                    "pair_fill_ratio": _safe_float(row.get("structural_pair_fill_ratio", 0.0), 0.0),
+                    "pair_partial_fill_status": str(row.get("structural_pair_partial_fill_status", "")),
+                    "pair_recommended_notional": _safe_float(row.get("structural_pair_recommended_notional", 0.0), 0.0),
+                    "pair_composition_mode": str(row.get("structural_pair_composition_mode", "")),
+                    "pair_composition_leg_count": int(_safe_float(row.get("structural_pair_composition_leg_count", 0.0), 0.0)),
+                    "pair_composition_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_composition_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "pair_search_leg_count": int(_safe_float(row.get("structural_pair_search_leg_count", 0.0), 0.0)),
+                    "pair_search_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_search_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "pair_excluded_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_excluded_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "pair_selection_reason": str(row.get("structural_pair_selection_reason", "")),
+                    "pair_admissible_combination_count": int(
+                        _safe_float(row.get("structural_pair_admissible_combination_count", 0.0), 0.0)
+                    ),
+                    "pair_comparison_mode": str(row.get("structural_pair_comparison_mode", "")),
+                    "pair_comparison_reference_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reference_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "pair_comparison_reference_leg_count": int(
+                        _safe_float(row.get("structural_pair_comparison_reference_leg_count", 0.0), 0.0)
+                    ),
+                    "pair_comparison_reference_partial_fill_status": str(
+                        row.get("structural_pair_comparison_reference_partial_fill_status", "")
+                    ),
+                    "pair_comparison_reference_viability_status": str(
+                        row.get("structural_pair_comparison_reference_viability_status", "")
+                    ),
+                    "pair_comparison_reference_score": _safe_float(
+                        row.get("structural_pair_comparison_reference_score", 0.0), 0.0
+                    ),
+                    "pair_comparison_reference_recommended_notional": _safe_float(
+                        row.get("structural_pair_comparison_reference_recommended_notional", 0.0), 0.0
+                    ),
+                    "pair_comparison_reference_recommended_edge_bps": _safe_float(
+                        row.get("structural_pair_comparison_reference_recommended_edge_bps", 0.0), 0.0
+                    ),
+                    "pair_comparison_score_delta": _safe_float(row.get("structural_pair_comparison_score_delta", 0.0), 0.0),
+                    "pair_comparison_recommended_notional_delta": _safe_float(
+                        row.get("structural_pair_comparison_recommended_notional_delta", 0.0), 0.0
+                    ),
+                    "pair_comparison_recommended_edge_bps_delta": _safe_float(
+                        row.get("structural_pair_comparison_recommended_edge_bps_delta", 0.0), 0.0
+                    ),
+                    "pair_comparison_degraded_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_degraded_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "pair_comparison_reasons": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reasons", [])
+                        if str(token).strip()
+                    ],
+                    "pair_comparison_reference_stress_leg_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reference_stress_leg_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "pair_comparison_reference_stress_driver_reasons": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_comparison_reference_stress_driver_reasons", [])
+                        if str(token).strip()
+                    ],
+                    "pair_depth_asymmetry_ratio": _safe_float(row.get("structural_pair_depth_asymmetry_ratio", 0.0), 0.0),
+                    "pair_resize_driver": str(row.get("structural_pair_resize_driver", "")),
+                    "pair_resize_driver_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_resize_driver_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "pair_stress_leg_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_stress_leg_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "pair_stress_driver_reasons": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_stress_driver_reasons", [])
+                        if str(token).strip()
+                    ],
+                    "pair_capacity_bottleneck_market_ids": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_capacity_bottleneck_market_ids", [])
+                        if str(token).strip()
+                    ],
+                    "pair_depth_capacity_notional": _safe_float(row.get("structural_pair_depth_capacity_notional", 0.0), 0.0),
+                    "pair_depth_utilization": _safe_float(row.get("structural_pair_depth_utilization", 0.0), 0.0),
+                    "pair_executable_edge_bps": _safe_float(row.get("structural_pair_executable_edge_bps", 0.0), 0.0),
+                    "pair_recommended_edge_bps": _safe_float(row.get("structural_pair_recommended_edge_bps", 0.0), 0.0),
+                    "pair_viability_status": str(row.get("structural_pair_viability_status", "")),
+                    "pair_viability_reasons": [
+                        str(token).strip()
+                        for token in row.get("structural_pair_viability_reasons", [])
+                        if str(token).strip()
+                    ],
+                    "simulated_edge_bps": _safe_float(row.get("structural_pair_simulated_edge_bps", 0.0), 0.0),
+                    "fill_confidence": _safe_float(row.get("structural_pair_fill_confidence", 0.0), 0.0),
+                    "leg_fill_assumptions": [
+                        {
+                            "market_id": str(leg.get("market_id", "")).strip(),
+                            "action": str(leg.get("action", "")).strip(),
+                            "reference_price": _safe_float(leg.get("reference_price", 0.0), 0.0),
+                            "assumed_fill_price": _safe_float(leg.get("assumed_fill_price", 0.0), 0.0),
+                            "half_spread_bps": _safe_float(leg.get("half_spread_bps", 0.0), 0.0),
+                            "effective_spread_bps": _safe_float(leg.get("effective_spread_bps", 0.0), 0.0),
+                            "target_notional": _safe_float(leg.get("target_notional", 0.0), 0.0),
+                            "available_depth_notional": _safe_float(leg.get("available_depth_notional", 0.0), 0.0),
+                            "depth_utilization": _safe_float(leg.get("depth_utilization", 0.0), 0.0),
+                            "depth_penalty_bps": _safe_float(leg.get("depth_penalty_bps", 0.0), 0.0),
+                            "filled_notional": _safe_float(leg.get("filled_notional", 0.0), 0.0),
+                            "unfilled_notional": _safe_float(leg.get("unfilled_notional", 0.0), 0.0),
+                            "levels_consumed": int(_safe_float(leg.get("levels_consumed", 0.0), 0.0)),
+                            "slippage_bps": _safe_float(leg.get("slippage_bps", 0.0), 0.0),
+                        }
+                        for leg in row.get("structural_leg_fill_assumptions", [])
+                        if isinstance(leg, dict)
+                    ],
+                }
+                for row in sorted(
+                    [
+                        row
+                        for row in scanned
+                        if bool(row.get("monitor_only", False))
+                        and _safe_float(row.get("structural_opportunity_score", 0.0), 0.0) > 0.0
+                    ],
+                    key=lambda row: (
+                        int(_safe_float(row.get("structural_opportunity_rank", 0.0), 0.0)) or 999999,
+                        -_safe_float(row.get("structural_opportunity_score", 0.0), 0.0),
+                        str(row.get("id", "")),
+                    ),
+                )[:5]
+            ],
+            "semantic_risk_monitor_rows": sum(
+                1 for row in scanned if bool(row.get("monitor_only", False)) and str(row.get("semantic_risk_type", "")).strip()
+            ),
+            "semantic_risk_type_counts": {
+                risk_type: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("semantic_risk_type", "")).strip() == risk_type
+                )
+                for risk_type in sorted(
+                    {
+                        str(row.get("semantic_risk_type", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False)) and str(row.get("semantic_risk_type", "")).strip()
+                    }
+                )
+            },
+            "semantic_risk_level_counts": {
+                risk_level: sum(
+                    1
+                    for row in scanned
+                    if bool(row.get("monitor_only", False))
+                    and str(row.get("semantic_risk_level", "")).strip() == risk_level
+                )
+                for risk_level in sorted(
+                    {
+                        str(row.get("semantic_risk_level", "")).strip()
+                        for row in scanned
+                        if bool(row.get("monitor_only", False)) and str(row.get("semantic_risk_level", "")).strip()
+                    }
+                )
+            },
+            "calibration_report": asdict(record.calibration_report) if record.calibration_report is not None else None,
+            "forecast_dataset_rows": len(historical_forecast_samples),
+            "forecast_dataset_family_counts": {
+                family: sum(1 for sample in historical_forecast_samples if sample.feature_vector.family == family)
+                for family in sorted({sample.feature_vector.family for sample in historical_forecast_samples})
+            },
+            "forecast_dataset_horizon_counts": {
+                str(horizon): sum(1 for sample in historical_forecast_samples if sample.horizon == horizon)
+                for horizon in sorted({sample.horizon for sample in historical_forecast_samples})
+            },
+            "forecast_dataset_label_source_counts": {
+                source: sum(1 for sample in historical_forecast_samples if sample.label_source == source)
+                for source in sorted({sample.label_source for sample in historical_forecast_samples})
+            },
+            "forecast_coverage_family_horizon_counts": {
+                family: dict(counts)
+                for family, counts in forecast_coverage_summary.family_horizon_counts.items()
+            },
+            "forecast_coverage_market_counts": dict(forecast_coverage_summary.market_counts),
+            "forecast_coverage_sparse_slices": [
+                {"family": slice_.family, "horizon": str(slice_.horizon), "rows": slice_.rows}
+                for slice_ in forecast_coverage_summary.sparse_family_horizon_slices
+            ],
+            "forecast_coverage_warning_codes": list(forecast_coverage_summary.warning_codes),
+            "forecast_coverage_dominant_family": forecast_coverage_summary.dominant_family,
+            "forecast_coverage_dominant_family_share": round(forecast_coverage_summary.dominant_family_share, 6),
+            "forecast_coverage_dominant_market": forecast_coverage_summary.dominant_market,
+            "forecast_coverage_dominant_market_share": round(forecast_coverage_summary.dominant_market_share, 6),
+            "forecast_scorecards": [
+                {
+                    "family": scorecard.family,
+                    "horizon": str(scorecard.horizon),
+                    "rows": scorecard.rows,
+                    "accepted": scorecard.evaluation.accepted,
+                    "market_counts": dict(scorecard.market_counts),
+                    "dominant_market": scorecard.dominant_market,
+                    "dominant_market_share": round(scorecard.dominant_market_share, 6),
+                    "dominance_warning": scorecard.dominance_warning,
+                    "recency": {
+                        "recent_rows": scorecard.recency.recent_rows,
+                        "legacy_rows": scorecard.recency.legacy_rows,
+                        "recent_row_share": round(scorecard.recency.recent_row_share, 6),
+                        "sufficient_recent_rows": scorecard.recency.sufficient_recent_rows,
+                        "staleness_warning": scorecard.recency.staleness_warning,
+                    },
+                    "evidence": {
+                        "label_source_counts": dict(scorecard.evidence.label_source_counts),
+                        "primary_label_source": scorecard.evidence.primary_label_source,
+                        "primary_label_source_share": round(scorecard.evidence.primary_label_source_share, 6),
+                        "future_journal_rows": scorecard.evidence.future_journal_rows,
+                        "future_journal_share": round(scorecard.evidence.future_journal_share, 6),
+                        "sufficient_future_journal_support": scorecard.evidence.sufficient_future_journal_support,
+                        "evidence_warning": scorecard.evidence.evidence_warning,
+                    },
+                    "market_rollups": [
+                        {
+                            "market_id": rollup.market_id,
+                            "rows": rollup.rows,
+                            "row_share": round(rollup.row_share, 6),
+                        }
+                        for rollup in scorecard.market_rollups
+                    ],
+                    "skipped_market_slices": [
+                        {
+                            "market_id": skipped.market_id,
+                            "rows": skipped.rows,
+                            "reason": skipped.reason,
+                        }
+                        for skipped in scorecard.skipped_market_slices
+                    ],
+                    "forecast_calibration": (
+                        asdict(scorecard.forecast_calibration)
+                        if scorecard.forecast_calibration is not None
+                        else None
+                    ),
+                    "mean_baseline_brier": scorecard.evaluation.mean_baseline_brier,
+                    "mean_hybrid_brier": scorecard.evaluation.mean_hybrid_brier,
+                    "mean_baseline_log_loss": scorecard.evaluation.mean_baseline_log_loss,
+                    "mean_hybrid_log_loss": scorecard.evaluation.mean_hybrid_log_loss,
+                    "mean_baseline_net_pnl_bps": scorecard.evaluation.mean_baseline_net_pnl_bps,
+                    "mean_hybrid_net_pnl_bps": scorecard.evaluation.mean_hybrid_net_pnl_bps,
+                }
+                for scorecard in forecast_scorecard_summary.scorecards
+            ],
+            "forecast_scorecard_accepted_segments": list(forecast_scorecard_summary.accepted_segment_keys),
+            "forecast_scorecard_rejected_segments": list(forecast_scorecard_summary.rejected_segment_keys),
+            "forecast_scorecard_dominance_warning_segments": list(forecast_scorecard_summary.dominance_warning_segments),
+            "forecast_scorecard_market_rollup_segments": list(forecast_scorecard_summary.market_rollup_segments),
+            "forecast_scorecard_recent_support_segments": list(forecast_scorecard_summary.recent_support_segments),
+            "forecast_scorecard_stale_segments": list(forecast_scorecard_summary.stale_segments),
+            "forecast_scorecard_future_journal_support_segments": list(forecast_scorecard_summary.future_journal_support_segments),
+            "forecast_scorecard_evidence_warning_segments": list(forecast_scorecard_summary.evidence_warning_segments),
+            "forecast_scorecard_calibration_report": (
+                asdict(forecast_scorecard_summary.forecast_calibration_report)
+                if forecast_scorecard_summary.forecast_calibration_report is not None
+                else None
+            ),
+            "forecast_scorecard_alpha_positive_segments": list(forecast_scorecard_summary.forecast_alpha_positive_segments),
+            "forecast_scorecard_harmful_segments": list(forecast_scorecard_summary.forecast_harmful_segments),
+            "forecast_scorecard_insufficient_recent_segments": list(
+                forecast_scorecard_summary.forecast_insufficient_recent_segments
+            ),
+            "forecast_scorecard_family_consistency": [
+                {
+                    "family": row.family,
+                    "horizons_present": [str(horizon) for horizon in row.horizons_present],
+                    "accepted_horizons": [str(horizon) for horizon in row.accepted_horizons],
+                    "rejected_horizons": [str(horizon) for horizon in row.rejected_horizons],
+                    "accepted_horizon_share": round(row.accepted_horizon_share, 6),
+                    "robust_across_horizons": row.robust_across_horizons,
+                    "consistency_warning": row.consistency_warning,
+                    "inconsistent_adjacent_pairs": list(row.inconsistent_adjacent_pairs),
+                }
+                for row in forecast_scorecard_summary.family_consistency
+            ],
+            "forecast_scorecard_family_leaderboard": [
+                {
+                    "family": row.family,
+                    "leaderboard_tier": row.leaderboard_tier,
+                    "robust_across_horizons": row.robust_across_horizons,
+                    "accepted_horizon_share": round(row.accepted_horizon_share, 6),
+                    "recent_support_horizon_share": round(row.recent_support_horizon_share, 6),
+                    "future_journal_support_horizon_share": round(row.future_journal_support_horizon_share, 6),
+                    "warning_signal_count": row.warning_signal_count,
+                    "warning_reasons": list(row.warning_reasons),
+                    "mean_brier_improvement": round(row.mean_brier_improvement, 6),
+                    "mean_hybrid_net_pnl_bps": round(row.mean_hybrid_net_pnl_bps, 6),
+                }
+                for row in forecast_scorecard_summary.family_leaderboard
+            ],
+            "forecast_scorecard_family_trends": [
+                {
+                    "family": row.family,
+                    "full_history_horizon_count": row.full_history_horizon_count,
+                    "recent_history_horizon_count": row.recent_history_horizon_count,
+                    "full_history_tier": row.full_history_tier,
+                    "recent_history_tier": row.recent_history_tier,
+                    "full_history_robust_across_horizons": row.full_history_robust_across_horizons,
+                    "recent_history_robust_across_horizons": row.recent_history_robust_across_horizons,
+                    "full_history_accepted_horizon_share": round(row.full_history_accepted_horizon_share, 6),
+                    "recent_history_accepted_horizon_share": (
+                        round(row.recent_history_accepted_horizon_share, 6)
+                        if row.recent_history_accepted_horizon_share is not None
+                        else None
+                    ),
+                    "accepted_horizon_share_delta": (
+                        round(row.accepted_horizon_share_delta, 6)
+                        if row.accepted_horizon_share_delta is not None
+                        else None
+                    ),
+                    "full_history_warning_signal_count": row.full_history_warning_signal_count,
+                    "recent_history_warning_signal_count": row.recent_history_warning_signal_count,
+                    "warning_signal_count_delta": row.warning_signal_count_delta,
+                    "full_history_mean_brier_improvement": round(row.full_history_mean_brier_improvement, 6),
+                    "recent_history_mean_brier_improvement": (
+                        round(row.recent_history_mean_brier_improvement, 6)
+                        if row.recent_history_mean_brier_improvement is not None
+                        else None
+                    ),
+                    "mean_brier_improvement_delta": (
+                        round(row.mean_brier_improvement_delta, 6)
+                        if row.mean_brier_improvement_delta is not None
+                        else None
+                    ),
+                    "full_history_mean_hybrid_net_pnl_bps": round(row.full_history_mean_hybrid_net_pnl_bps, 6),
+                    "recent_history_mean_hybrid_net_pnl_bps": (
+                        round(row.recent_history_mean_hybrid_net_pnl_bps, 6)
+                        if row.recent_history_mean_hybrid_net_pnl_bps is not None
+                        else None
+                    ),
+                    "mean_hybrid_net_pnl_bps_delta": (
+                        round(row.mean_hybrid_net_pnl_bps_delta, 6)
+                        if row.mean_hybrid_net_pnl_bps_delta is not None
+                        else None
+                    ),
+                    "trend_label": row.trend_label,
+                }
+                for row in forecast_scorecard_summary.family_trends
+            ],
+            "forecast_scorecard_family_concentration_drift": [
+                {
+                    "family": row.family,
+                    "full_history_horizon_count": row.full_history_horizon_count,
+                    "recent_history_horizon_count": row.recent_history_horizon_count,
+                    "full_history_market_ids": list(row.full_history_market_ids),
+                    "recent_history_market_ids": list(row.recent_history_market_ids),
+                    "full_history_supported_market_count": row.full_history_supported_market_count,
+                    "recent_history_supported_market_count": row.recent_history_supported_market_count,
+                    "supported_market_count_delta": row.supported_market_count_delta,
+                    "full_history_mean_dominant_market_share": round(row.full_history_mean_dominant_market_share, 6),
+                    "recent_history_mean_dominant_market_share": (
+                        round(row.recent_history_mean_dominant_market_share, 6)
+                        if row.recent_history_mean_dominant_market_share is not None
+                        else None
+                    ),
+                    "dominant_market_share_delta": (
+                        round(row.dominant_market_share_delta, 6)
+                        if row.dominant_market_share_delta is not None
+                        else None
+                    ),
+                    "full_history_dominance_warning_share": round(row.full_history_dominance_warning_share, 6),
+                    "recent_history_dominance_warning_share": (
+                        round(row.recent_history_dominance_warning_share, 6)
+                        if row.recent_history_dominance_warning_share is not None
+                        else None
+                    ),
+                    "dominance_warning_share_delta": (
+                        round(row.dominance_warning_share_delta, 6)
+                        if row.dominance_warning_share_delta is not None
+                        else None
+                    ),
+                    "concentration_trend_label": row.concentration_trend_label,
+                }
+                for row in forecast_scorecard_summary.family_concentration_drift
+            ],
+            "forecast_scorecard_family_dominant_market_churn": [
+                {
+                    "family": row.family,
+                    "full_history_horizon_count": row.full_history_horizon_count,
+                    "recent_history_horizon_count": row.recent_history_horizon_count,
+                    "full_history_dominant_market_ids": list(row.full_history_dominant_market_ids),
+                    "recent_history_dominant_market_ids": list(row.recent_history_dominant_market_ids),
+                    "full_history_primary_dominant_market": row.full_history_primary_dominant_market,
+                    "recent_history_primary_dominant_market": row.recent_history_primary_dominant_market,
+                    "stable_core_market_ids": list(row.stable_core_market_ids),
+                    "dominant_market_overlap_count": row.dominant_market_overlap_count,
+                    "dominant_market_turnover_count": row.dominant_market_turnover_count,
+                    "dominant_market_overlap_share": (
+                        round(row.dominant_market_overlap_share, 6)
+                        if row.dominant_market_overlap_share is not None
+                        else None
+                    ),
+                    "primary_dominant_market_changed": row.primary_dominant_market_changed,
+                    "dominant_market_churn_label": row.dominant_market_churn_label,
+                }
+                for row in forecast_scorecard_summary.family_dominant_market_churn
+            ],
+            "forecast_scorecard_family_support_core_overlap": [
+                {
+                    "family": row.family,
+                    "full_history_horizon_count": row.full_history_horizon_count,
+                    "recent_history_horizon_count": row.recent_history_horizon_count,
+                    "full_history_support_market_ids": list(row.full_history_support_market_ids),
+                    "recent_history_support_market_ids": list(row.recent_history_support_market_ids),
+                    "stable_support_core_market_ids": list(row.stable_support_core_market_ids),
+                    "support_market_overlap_count": row.support_market_overlap_count,
+                    "support_market_turnover_count": row.support_market_turnover_count,
+                    "support_market_overlap_share": (
+                        round(row.support_market_overlap_share, 6)
+                        if row.support_market_overlap_share is not None
+                        else None
+                    ),
+                    "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
+                    "support_core_overlap_label": row.support_core_overlap_label,
+                }
+                for row in forecast_scorecard_summary.family_support_core_overlap
+            ],
+            "forecast_scorecard_family_support_basket_stability": [
+                {
+                    "family": row.family,
+                    "full_history_horizon_count": row.full_history_horizon_count,
+                    "recent_history_horizon_count": row.recent_history_horizon_count,
+                    "full_history_support_market_ids": list(row.full_history_support_market_ids),
+                    "recent_history_support_market_ids": list(row.recent_history_support_market_ids),
+                    "stable_support_core_market_ids": list(row.stable_support_core_market_ids),
+                    "full_history_mean_dominant_market_share": round(row.full_history_mean_dominant_market_share, 6),
+                    "recent_history_mean_dominant_market_share": (
+                        round(row.recent_history_mean_dominant_market_share, 6)
+                        if row.recent_history_mean_dominant_market_share is not None
+                        else None
+                    ),
+                    "dominant_market_share_delta": (
+                        round(row.dominant_market_share_delta, 6)
+                        if row.dominant_market_share_delta is not None
+                        else None
+                    ),
+                    "full_history_dominance_warning_share": round(row.full_history_dominance_warning_share, 6),
+                    "recent_history_dominance_warning_share": (
+                        round(row.recent_history_dominance_warning_share, 6)
+                        if row.recent_history_dominance_warning_share is not None
+                        else None
+                    ),
+                    "dominance_warning_share_delta": (
+                        round(row.dominance_warning_share_delta, 6)
+                        if row.dominance_warning_share_delta is not None
+                        else None
+                    ),
+                    "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
+                    "support_basket_stability_label": row.support_basket_stability_label,
+                }
+                for row in forecast_scorecard_summary.family_support_basket_stability
+            ],
+            "forecast_scorecard_family_support_basket_balance_leaderboard": [
+                {
+                    "family": row.family,
+                    "support_basket_stability_label": row.support_basket_stability_label,
+                    "stable_support_core_size": row.stable_support_core_size,
+                    "dominant_market_changed_with_stable_support_core": row.dominant_market_changed_with_stable_support_core,
+                    "dominant_market_share_delta": (
+                        round(row.dominant_market_share_delta, 6)
+                        if row.dominant_market_share_delta is not None
+                        else None
+                    ),
+                    "dominance_warning_share_delta": (
+                        round(row.dominance_warning_share_delta, 6)
+                        if row.dominance_warning_share_delta is not None
+                        else None
+                    ),
+                    "balance_instability_score": (
+                        round(row.balance_instability_score, 6)
+                        if row.balance_instability_score is not None
+                        else None
+                    ),
+                    "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                    "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                }
+                for row in forecast_scorecard_summary.family_support_basket_balance_leaderboard
+            ],
+            "forecast_scorecard_family_support_basket_balance_contributors": [
+                {
+                    "family": row.family,
+                    "support_basket_stability_label": row.support_basket_stability_label,
+                    "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                    "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                    "balance_instability_score": (
+                        round(row.balance_instability_score, 6)
+                        if row.balance_instability_score is not None
+                        else None
+                    ),
+                    "support_rotation_instability_component": (
+                        round(row.support_rotation_instability_component, 6)
+                        if row.support_rotation_instability_component is not None
+                        else None
+                    ),
+                    "dominant_share_instability_component": (
+                        round(row.dominant_share_instability_component, 6)
+                        if row.dominant_share_instability_component is not None
+                        else None
+                    ),
+                    "dominance_warning_instability_component": (
+                        round(row.dominance_warning_instability_component, 6)
+                        if row.dominance_warning_instability_component is not None
+                        else None
+                    ),
+                    "dominant_market_switch_instability_component": (
+                        round(row.dominant_market_switch_instability_component, 6)
+                        if row.dominant_market_switch_instability_component is not None
+                        else None
+                    ),
+                    "balance_contributor_label": row.balance_contributor_label,
+                }
+                for row in forecast_scorecard_summary.family_support_basket_balance_contributors
+            ],
+            "forecast_scorecard_family_support_basket_driver_concentration": [
+                {
+                    "family": row.family,
+                    "balance_contributor_label": row.balance_contributor_label,
+                    "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                    "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                    "balance_instability_score": (
+                        round(row.balance_instability_score, 6)
+                        if row.balance_instability_score is not None
+                        else None
+                    ),
+                    "active_instability_driver_count": row.active_instability_driver_count,
+                    "primary_instability_driver": row.primary_instability_driver,
+                    "primary_instability_driver_score": (
+                        round(row.primary_instability_driver_score, 6)
+                        if row.primary_instability_driver_score is not None
+                        else None
+                    ),
+                    "primary_instability_driver_share": (
+                        round(row.primary_instability_driver_share, 6)
+                        if row.primary_instability_driver_share is not None
+                        else None
+                    ),
+                    "secondary_instability_driver": row.secondary_instability_driver,
+                    "secondary_instability_driver_score": (
+                        round(row.secondary_instability_driver_score, 6)
+                        if row.secondary_instability_driver_score is not None
+                        else None
+                    ),
+                    "driver_concentration_gap": (
+                        round(row.driver_concentration_gap, 6)
+                        if row.driver_concentration_gap is not None
+                        else None
+                    ),
+                    "driver_concentration_label": row.driver_concentration_label,
+                }
+                for row in forecast_scorecard_summary.family_support_basket_driver_concentration
+            ],
+            "forecast_scorecard_family_support_basket_driver_persistence": [
+                {
+                    "family": row.family,
+                    "balance_contributor_label": row.balance_contributor_label,
+                    "driver_concentration_label": row.driver_concentration_label,
+                    "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                    "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                    "balance_instability_score": (
+                        round(row.balance_instability_score, 6)
+                        if row.balance_instability_score is not None
+                        else None
+                    ),
+                    "active_instability_driver_count": row.active_instability_driver_count,
+                    "primary_instability_driver": row.primary_instability_driver,
+                    "primary_instability_driver_score": (
+                        round(row.primary_instability_driver_score, 6)
+                        if row.primary_instability_driver_score is not None
+                        else None
+                    ),
+                    "primary_instability_driver_share": (
+                        round(row.primary_instability_driver_share, 6)
+                        if row.primary_instability_driver_share is not None
+                        else None
+                    ),
+                    "secondary_instability_driver": row.secondary_instability_driver,
+                    "secondary_instability_driver_score": (
+                        round(row.secondary_instability_driver_score, 6)
+                        if row.secondary_instability_driver_score is not None
+                        else None
+                    ),
+                    "driver_concentration_gap": (
+                        round(row.driver_concentration_gap, 6)
+                        if row.driver_concentration_gap is not None
+                        else None
+                    ),
+                    "driver_persistence_label": row.driver_persistence_label,
+                }
+                for row in forecast_scorecard_summary.family_support_basket_driver_persistence
+            ],
+            "forecast_scorecard_family_support_basket_driver_switch_severity": [
+                {
+                    "family": row.family,
+                    "driver_persistence_label": row.driver_persistence_label,
+                    "balance_contributor_label": row.balance_contributor_label,
+                    "driver_concentration_label": row.driver_concentration_label,
+                    "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                    "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                    "balance_instability_score": (
+                        round(row.balance_instability_score, 6)
+                        if row.balance_instability_score is not None
+                        else None
+                    ),
+                    "active_instability_driver_count": row.active_instability_driver_count,
+                    "primary_instability_driver": row.primary_instability_driver,
+                    "primary_instability_driver_share": (
+                        round(row.primary_instability_driver_share, 6)
+                        if row.primary_instability_driver_share is not None
+                        else None
+                    ),
+                    "secondary_instability_driver": row.secondary_instability_driver,
+                    "driver_concentration_gap": (
+                        round(row.driver_concentration_gap, 6)
+                        if row.driver_concentration_gap is not None
+                        else None
+                    ),
+                    "driver_switching_pressure": (
+                        round(row.driver_switching_pressure, 6)
+                        if row.driver_switching_pressure is not None
+                        else None
+                    ),
+                    "switch_severity_score": (
+                        round(row.switch_severity_score, 6)
+                        if row.switch_severity_score is not None
+                        else None
+                    ),
+                    "switch_severity_label": row.switch_severity_label,
+                }
+                for row in forecast_scorecard_summary.family_support_basket_driver_switch_severity
+            ],
+            "forecast_scorecard_family_support_basket_driver_handoff": [
+                {
+                    "family": row.family,
+                    "switch_severity_label": row.switch_severity_label,
+                    "driver_persistence_label": row.driver_persistence_label,
+                    "balance_contributor_label": row.balance_contributor_label,
+                    "driver_concentration_label": row.driver_concentration_label,
+                    "balance_leaderboard_tier": row.balance_leaderboard_tier,
+                    "balance_leaderboard_rank": row.balance_leaderboard_rank,
+                    "active_instability_driver_count": row.active_instability_driver_count,
+                    "primary_instability_driver": row.primary_instability_driver,
+                    "primary_instability_driver_share": (
+                        round(row.primary_instability_driver_share, 6)
+                        if row.primary_instability_driver_share is not None
+                        else None
+                    ),
+                    "secondary_instability_driver": row.secondary_instability_driver,
+                    "secondary_instability_driver_share": (
+                        round(row.secondary_instability_driver_share, 6)
+                        if row.secondary_instability_driver_share is not None
+                        else None
+                    ),
+                    "switch_severity_score": (
+                        round(row.switch_severity_score, 6)
+                        if row.switch_severity_score is not None
+                        else None
+                    ),
+                    "top_two_instability_driver_share": (
+                        round(row.top_two_instability_driver_share, 6)
+                        if row.top_two_instability_driver_share is not None
+                        else None
+                    ),
+                    "driver_handoff": row.driver_handoff,
+                    "driver_handoff_label": row.driver_handoff_label,
+                }
+                for row in forecast_scorecard_summary.family_support_basket_driver_handoff
+            ],
+            "forecast_scorecard_family_support_basket_driver_handoff_pair_leaderboard": [
+                {
+                    "driver_handoff": row.driver_handoff,
+                    "families": list(row.families),
+                    "handoff_pair_rank": row.handoff_pair_rank,
+                    "family_count": row.family_count,
+                    "clear_handoff_family_count": row.clear_handoff_family_count,
+                    "ambiguous_switch_family_count": row.ambiguous_switch_family_count,
+                    "severe_switch_family_count": row.severe_switch_family_count,
+                    "mild_switch_family_count": row.mild_switch_family_count,
+                    "severe_switch_share": round(row.severe_switch_share, 6),
+                    "mild_switch_share": round(row.mild_switch_share, 6),
+                    "mean_switch_severity_score": round(row.mean_switch_severity_score, 6),
+                    "mean_top_two_instability_driver_share": round(row.mean_top_two_instability_driver_share, 6),
+                    "handoff_pair_label": row.handoff_pair_label,
+                    "switch_severity_mix_label": row.switch_severity_mix_label,
+                }
+                for row in forecast_scorecard_summary.family_support_basket_driver_handoff_pair_leaderboard
+            ],
+            "forecast_scorecard_robust_families": list(forecast_scorecard_summary.robust_families),
+            "forecast_scorecard_consistency_warning_families": list(forecast_scorecard_summary.consistency_warning_families),
+            "forecast_scorecard_top_robust_families": list(forecast_scorecard_summary.top_robust_families),
+            "forecast_scorecard_top_warning_prone_families": list(forecast_scorecard_summary.top_warning_prone_families),
+            "forecast_scorecard_top_improving_families": list(forecast_scorecard_summary.top_improving_families),
+            "forecast_scorecard_top_decaying_families": list(forecast_scorecard_summary.top_decaying_families),
+            "forecast_scorecard_top_broadening_families": list(forecast_scorecard_summary.top_broadening_families),
+            "forecast_scorecard_top_narrowing_families": list(forecast_scorecard_summary.top_narrowing_families),
+            "forecast_scorecard_top_rotating_families": list(forecast_scorecard_summary.top_rotating_families),
+            "forecast_scorecard_top_stable_core_families": list(forecast_scorecard_summary.top_stable_core_families),
+            "forecast_scorecard_top_support_rotation_families": list(forecast_scorecard_summary.top_support_rotation_families),
+            "forecast_scorecard_top_stable_support_core_families": list(forecast_scorecard_summary.top_stable_support_core_families),
+            "forecast_scorecard_top_weight_rotation_families": list(forecast_scorecard_summary.top_weight_rotation_families),
+            "forecast_scorecard_top_stable_balance_families": list(forecast_scorecard_summary.top_stable_balance_families),
+            "forecast_scorecard_top_dominant_share_drift_families": list(forecast_scorecard_summary.top_dominant_share_drift_families),
+            "forecast_scorecard_top_dominance_warning_drift_families": list(forecast_scorecard_summary.top_dominance_warning_drift_families),
+            "forecast_scorecard_top_mixed_driver_families": list(forecast_scorecard_summary.top_mixed_driver_families),
+            "forecast_scorecard_top_concentrated_driver_families": list(forecast_scorecard_summary.top_concentrated_driver_families),
+            "forecast_scorecard_top_persistent_driver_families": list(forecast_scorecard_summary.top_persistent_driver_families),
+            "forecast_scorecard_top_driver_switching_families": list(forecast_scorecard_summary.top_driver_switching_families),
+            "forecast_scorecard_top_severe_switch_families": list(forecast_scorecard_summary.top_severe_switch_families),
+            "forecast_scorecard_top_mild_switch_families": list(forecast_scorecard_summary.top_mild_switch_families),
+            "forecast_scorecard_top_clear_handoff_families": list(forecast_scorecard_summary.top_clear_handoff_families),
+            "forecast_scorecard_top_ambiguous_switch_families": list(forecast_scorecard_summary.top_ambiguous_switch_families),
+            "forecast_scorecard_top_recurring_clear_handoff_pairs": list(forecast_scorecard_summary.top_recurring_clear_handoff_pairs),
+            "forecast_scorecard_top_recurring_ambiguous_switch_pairs": list(forecast_scorecard_summary.top_recurring_ambiguous_switch_pairs),
+            "forecast_scorecard_top_severe_recurring_handoff_pairs": list(forecast_scorecard_summary.top_severe_recurring_handoff_pairs),
+            "forecast_scorecard_top_mild_recurring_handoff_pairs": list(forecast_scorecard_summary.top_mild_recurring_handoff_pairs),
+            "forecast_scorecard_skipped_slices": [
+                {
+                    "family": skipped.family,
+                    "horizon": str(skipped.horizon),
+                    "rows": skipped.rows,
+                    "reason": skipped.reason,
+                }
+                for skipped in forecast_scorecard_summary.skipped_slices
+            ],
+            "forecast_scorecard_skipped_market_slices": [
+                {
+                    "family": skipped.family,
+                    "horizon": str(skipped.horizon),
+                    "market_id": skipped.market_id,
+                    "rows": skipped.rows,
+                    "reason": skipped.reason,
+                }
+                for skipped in forecast_scorecard_summary.skipped_market_slices
+            ],
+            "forecast_eval_primary_horizon": forecast_eval_primary_horizon,
+            "forecast_eval": forecast_eval,
+            "forecast_eval_by_horizon": forecast_eval_by_horizon or None,
+            "runtime_shadow_evidence_required": bool(runtime_shadow_traces),
+            "runtime_shadow_promotion_eligible_hypotheses": sum(
+                1 for trace in runtime_shadow_traces if bool(getattr(trace, "shadow_promotion_eligible", False))
+            ),
+            "runtime_shadow_promotion_blocked_hypotheses": len(blocked_promotion_traces),
+            "runtime_shadow_forecast_tier_counts": runtime_shadow_forecast_tier_counts,
+            "runtime_shadow_promotion_block_reason_counts": runtime_shadow_promotion_block_reason_counts,
+            **shadow_counterfactual_metrics,
+            "runtime_validation_semantic_penalty_rows": sum(
+                1 for trace in record.decision_traces if float(getattr(trace, "semantic_penalty", 0.0) or 0.0) > 0.0
+            ),
+            "runtime_validation_forecast_penalty_rows": sum(
+                1 for trace in record.decision_traces if float(getattr(trace, "forecast_penalty", 0.0) or 0.0) > 0.0
+            ),
+            "runtime_validation_overlay_reason_counts": runtime_validation_overlay_reason_counts,
+            "live_allowed": sum(1 for live_decision, _ in runtime_live_rows if live_decision.allowed),
+            "live_blocked": sum(1 for live_decision, _ in runtime_live_rows if not live_decision.allowed),
+            "live_block_reason_counts": {
+                reason: sum(
+                    1 for live_decision, _ in runtime_live_rows if (not live_decision.allowed and reason in live_decision.reasons)
+                )
+                for reason in live_block_reasons
+            },
+            "live_block_reason_family_counts": {
+                reason: {
+                    family: sum(
+                        1
+                        for live_decision, row_family in runtime_live_rows
+                        if row_family == family and (not live_decision.allowed and reason in live_decision.reasons)
+                    )
+                    for family in sorted(
+                        {
+                            row_family
+                            for live_decision, row_family in runtime_live_rows
+                            if not live_decision.allowed and reason in live_decision.reasons
+                        }
+                    )
+                }
+                for reason in live_block_reasons
+            },
+            "execution_mode": execution_config.mode,
+            "executor_dry_run": execution_config.dry_run,
+            "target_adapter_runtime_enabled": config.enable_target_adapter_runtime,
+            "runtime_control_plane_required": runtime_control_plane_required,
+            "runtime_control_plane_ready": runtime_control_plane_ready,
+            "runtime_control_plane_readiness_blockers": list(runtime_control_plane_readiness_blockers),
+            "runtime_control_plane_readiness_blocker_counts": {
+                reason: runtime_control_plane_readiness_blockers.count(reason)
+                for reason in sorted(set(runtime_control_plane_readiness_blockers))
+            },
+            "executor_max_live_submits_per_cycle": max_live_submits_per_cycle,
+            "executor_max_live_notional_per_cycle": max_live_notional_per_cycle,
+            "live_submit_attempts_in_cycle": live_submit_attempts_in_cycle,
+            "live_submit_notional_attempted": round(live_submit_notional_attempted, 6),
+            "executions_submitted": sum(1 for row in execution_results if row.submitted),
+            "executions_dry_run": sum(1 for row in execution_results if row.status == "dry_run"),
+            "executions_blocked": sum(1 for row in execution_results if row.status == "blocked"),
+            "executions_reconciled": sum(1 for row in execution_results if row.reconciliation_status),
+            "executions_unreconciled": sum(1 for row in execution_results if row.submitted and not row.reconciliation_status),
+            "executions_kill_switched": sum(
+                1 for row in execution_results if "execution_kill_switch_burst" in row.reasons
+            ),
+            "executions_force_blocked": sum(
+                1 for row in execution_results if "execution_kill_switch_forced" in row.reasons
+            ),
+            "executions_score_blocked": executions_score_blocked,
+            "executions_allocation_blocked": executions_allocation_blocked,
+            "executions_side_blocked": executions_side_blocked,
+            "executions_cycle_cap_blocked": executions_cycle_cap_blocked,
+            "guard_tripped": guard_state.tripped,
+            "guard_error_streak": guard_state.error_streak,
+            "guard_submit_error_streak": guard_state.submit_error_streak,
+            "guard_reconcile_error_streak": guard_state.reconcile_error_streak,
+            "guard_cooldown_until": guard_state.cooldown_until,
+            "execution_status_counts": {
+                status: sum(1 for row in execution_results if row.status == status)
+                for status in sorted({row.status for row in execution_results})
+            },
+            "execution_reconciliation_status_counts": {
+                status: sum(1 for row in execution_results if row.reconciliation_status == status)
+                for status in sorted({row.reconciliation_status for row in execution_results if row.reconciliation_status})
+            },
+            "execution_reason_counts": {
+                reason: sum(1 for row in execution_results if reason in row.reasons)
+                for reason in execution_reasons
+            },
+            "execution_reason_side_counts": {
+                reason: {
+                    side: sum(1 for row, row_side, _ in execution_rows if row_side == side and reason in row.reasons)
+                    for side in sorted({row_side for row, row_side, _ in execution_rows if reason in row.reasons})
+                }
+                for reason in execution_reasons
+            },
+            "execution_reason_family_counts": {
+                reason: {
+                    family: sum(1 for row, _, row_family in execution_rows if row_family == family and reason in row.reasons)
+                    for family in sorted({row_family for row, _, row_family in execution_rows if reason in row.reasons})
+                }
+                for reason in execution_reasons
+            },
+            "regime_state": record.regime_decision.state if record.regime_decision else "unknown",
+            "decision_traces": len(record.decision_traces),
+            "journal_entries": len(current_cycle_journal_entries),
+            "degradation_triggers": list(report.degradation_triggers),
+        }
 
-    artifact_path = config.artifacts_dir / f"cycle-{record.cycle_id}.json"
-    artifact_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    return summary
+        summary.update(
+            _build_artifact_lineage_summary(
+                config.artifacts_dir,
+                cycle_id=record.cycle_id,
+                since_ts=run_started_for_lineage_ts,
+            )
+        )
+
+        artifact_path = config.artifacts_dir / f"cycle-{record.cycle_id}.json"
+        _write_json_artifact_atomic(artifact_path, summary)
+        return summary
 
 
 def parse_args() -> argparse.Namespace:
@@ -5226,6 +5926,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--market-limit", type=int, default=None)
     parser.add_argument("--discovery-limit", type=int, default=None)
     parser.add_argument("--book-probe-limit", type=int, default=None)
+    parser.add_argument("--book-probe-chunk-size", type=int, default=None)
+    parser.add_argument("--book-probe-chunk-sleep-seconds", type=float, default=None)
     parser.add_argument("--cycle-id", type=int, default=None)
     parser.add_argument("--live-enabled", action="store_true")
     parser.add_argument("--disable-kill-switch", action="store_true")
@@ -5251,6 +5953,14 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         getattr(args, "book_probe_limit", None),
         "--book-probe-limit",
     )
+    book_probe_chunk_size = _optional_positive_cli_int(
+        getattr(args, "book_probe_chunk_size", None),
+        "--book-probe-chunk-size",
+    )
+    book_probe_chunk_sleep_seconds = _optional_positive_cli_float(
+        getattr(args, "book_probe_chunk_sleep_seconds", None),
+        "--book-probe-chunk-sleep-seconds",
+    )
 
     return CycleRunnerConfig(
         storage_dir=args.storage_dir or base.storage_dir,
@@ -5258,6 +5968,14 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         market_limit=args.market_limit if args.market_limit is not None else base.market_limit,
         discovery_limit=discovery_limit if discovery_limit is not None else base.discovery_limit,
         book_probe_limit=book_probe_limit if book_probe_limit is not None else base.book_probe_limit,
+        book_probe_chunk_size=(
+            book_probe_chunk_size if book_probe_chunk_size is not None else base.book_probe_chunk_size
+        ),
+        book_probe_chunk_sleep_seconds=(
+            book_probe_chunk_sleep_seconds
+            if book_probe_chunk_sleep_seconds is not None
+            else base.book_probe_chunk_sleep_seconds
+        ),
         cycle_id=args.cycle_id if args.cycle_id is not None else base.cycle_id,
         enable_live=True if args.live_enabled else base.enable_live,
         kill_switch=False if args.disable_kill_switch else base.kill_switch,

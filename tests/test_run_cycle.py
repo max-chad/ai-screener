@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -11,12 +12,28 @@ import pytest
 from src.agents.discovery_agent import Hypothesis
 from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
-from src.forecast.scorecards import ForecastFamilyLeaderboardRow, ForecastScorecardSummary
+from src.forecast.scorecards import (
+    ForecastFamilyLeaderboardRow,
+    ForecastScorecard,
+    ForecastScorecardEvidenceDiagnostics,
+    ForecastScorecardRecencyDiagnostics,
+    ForecastScorecardSummary,
+)
+from src.validation.forecast_eval import ForecastEvalResult, ForecastFoldMetrics
 from src.live.polymarket_executor import ExecutionResult
 from src.ingest.hyperliquid_outcome_ingestor import HyperliquidOutcomeIngestReport, HyperliquidOutcomeRow
 from src.storage import DecisionJournalEntry, JsonlStorage
 from src.validation.shadow_pnl import ShadowTradeObservation
+from src.validation.shadow_execution_replay import (
+    build_shadow_execution_replay,
+    build_shadow_execution_replay_artifact,
+    shadow_execution_replay_row_to_dict,
+)
 from src.venues.models import NormalizedOrderBook, OutcomeContractKey
+from src.reporting.cycle_artifacts import rollup_cycle_artifacts
+from src.reporting.shadow_execution_replay_rollup import rollup_shadow_execution_replay_artifacts
+from src.reporting.monetization_report import main as monetization_report_main
+from src import run_cycle as run_cycle_module
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
@@ -25,10 +42,17 @@ from src.run_cycle import (
     _build_forecast_gate_relaxation_summary,
     _build_hyperliquid_probability_comparison_summary,
     _build_hypotheses,
+    _build_phase4_ev_operator_closeout_summary,
     _build_monetization_candidate_distribution_summary,
     _build_monetization_scorecard_summary,
+    _build_observe_sample_quality_scorecard,
     _build_rejection_diagnostics_summary,
+    _build_shadow_execution_replay_summary,
     _build_shadow_pnl_summary,
+    _acquire_observe_cycle_lock,
+    _build_artifact_lineage_summary,
+    _write_json_artifact_atomic,
+    _shadow_execution_replay_observations_by_artifact_cycle,
     _build_relaxed_paper_discovery_summary,
     _build_relaxed_paper_shadow_observations,
     _candidate_evidence_key,
@@ -39,6 +63,167 @@ from src.run_cycle import (
     run_single_cycle,
 )
 from src.signals.scanner import ScanReport
+
+
+def test_artifact_writer_uses_atomic_replace_and_reports_lineage(tmp_path) -> None:
+    artifact_path = tmp_path / "observe-sample-quality-cycle-7.json"
+
+    lineage = _write_json_artifact_atomic(artifact_path, {"cycle_id": 7, "status": "ok"})
+
+    assert artifact_path.exists()
+    assert json.loads(artifact_path.read_text(encoding="utf-8")) == {"cycle_id": 7, "status": "ok"}
+    assert lineage["artifact_path"] == "observe-sample-quality-cycle-7.json"
+    assert lineage["artifact_sha256"]
+    assert lineage["artifact_bytes"] == artifact_path.stat().st_size
+    assert lineage["artifact_write_method"] == "atomic_replace"
+    assert not list(tmp_path.glob("*.tmp"))
+
+    summary = _build_artifact_lineage_summary(tmp_path, cycle_id=7)
+    assert summary["artifact_lineage_ready"] is True
+    assert summary["artifact_lineage_row_count"] == 1
+    assert summary["artifact_lineage_rows"][0]["artifact_path"] == "observe-sample-quality-cycle-7.json"
+    assert summary["artifact_lineage_rows"][0]["artifact_sha256"] == lineage["artifact_sha256"]
+    assert summary["artifact_lineage_rows"][0]["artifact_provenance"] == "observed_file_hash"
+    assert summary["artifact_lineage_rows"][0]["artifact_atomic_write_verified"] is False
+    assert summary["artifact_lineage_current_cycle_only"] is True
+    assert summary["artifact_lineage_current_summary_excluded"] is True
+
+
+def test_artifact_lineage_since_ts_excludes_stale_same_cycle_files(tmp_path) -> None:
+    stale_path = tmp_path / "observe-sample-quality-cycle-8.json"
+    stale_path.write_text(json.dumps({"cycle_id": 8, "stale": True}), encoding="utf-8")
+    stale_epoch = 946684800
+    os.utime(stale_path, (stale_epoch, stale_epoch))
+
+    fresh = _write_json_artifact_atomic(tmp_path / "cross-venue-ev-cycle-8.json", {"cycle_id": 8, "fresh": True})
+    summary = _build_artifact_lineage_summary(tmp_path, cycle_id=8, since_ts=stale_epoch + 1)
+
+    assert summary["artifact_lineage_row_count"] == 1
+    assert summary["artifact_lineage_rows"][0]["artifact_path"] == fresh["artifact_path"]
+
+
+def test_observe_cycle_lock_fails_closed_when_another_writer_is_active(tmp_path) -> None:
+    with _acquire_observe_cycle_lock(tmp_path, cycle_id=11):
+        with pytest.raises(RuntimeError, match="observe_cycle_writer_lock_active"):
+            with _acquire_observe_cycle_lock(tmp_path, cycle_id=12):
+                pass
+
+    assert not (tmp_path / ".observe-cycle.lock").exists()
+
+
+def test_observe_cycle_lock_recovers_dead_stale_writer(tmp_path) -> None:
+    lock_path = tmp_path / ".observe-cycle.lock"
+    lock_path.write_text(
+        json.dumps(
+            {
+                "lock_schema": "observe_cycle_writer_lock_v1",
+                "cycle_id": 9,
+                "pid": 999999999,
+                "created_at": "2000-01-01T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with _acquire_observe_cycle_lock(tmp_path, cycle_id=10):
+        payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        assert payload["cycle_id"] == 10
+
+    assert not lock_path.exists()
+
+
+def test_observe_cycle_lock_recovers_malformed_stale_lock(tmp_path) -> None:
+    lock_path = tmp_path / ".observe-cycle.lock"
+    lock_path.write_text("{not-json", encoding="utf-8")
+    stale_epoch = 946684800
+    os.utime(lock_path, (stale_epoch, stale_epoch))
+
+    with _acquire_observe_cycle_lock(tmp_path, cycle_id=13):
+        payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        assert payload["cycle_id"] == 13
+
+    assert not lock_path.exists()
+
+
+def test_observe_cycle_lock_recovers_dead_recent_writer(tmp_path) -> None:
+    lock_path = tmp_path / ".observe-cycle.lock"
+    lock_path.write_text(
+        json.dumps(
+            {
+                "lock_schema": "observe_cycle_writer_lock_v1",
+                "cycle_id": 14,
+                "pid": 999999999,
+                "created_at": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with _acquire_observe_cycle_lock(tmp_path, cycle_id=15):
+        payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        assert payload["cycle_id"] == 15
+
+    assert not lock_path.exists()
+
+
+def test_observe_cycle_lock_keeps_active_pid_when_start_ticks_unavailable(tmp_path, monkeypatch) -> None:
+    lock_path = tmp_path / ".observe-cycle.lock"
+    lock_path.write_text(
+        json.dumps(
+            {
+                "lock_schema": "observe_cycle_writer_lock_v1",
+                "cycle_id": 16,
+                "pid": os.getpid(),
+                "created_at": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
+                "process_start_ticks": 123,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(run_cycle_module, "_process_start_ticks", lambda pid: None)
+
+    with pytest.raises(RuntimeError, match="observe_cycle_writer_lock_active"):
+        with _acquire_observe_cycle_lock(tmp_path, cycle_id=17):
+            pass
+
+    assert lock_path.exists()
+
+
+def test_observe_cycle_lock_recovers_aged_active_pid_when_start_ticks_unavailable(tmp_path, monkeypatch) -> None:
+    lock_path = tmp_path / ".observe-cycle.lock"
+    old_created_at = (dt.datetime.now(tz=dt.timezone.utc) - dt.timedelta(hours=7)).isoformat()
+    lock_path.write_text(
+        json.dumps(
+            {
+                "lock_schema": "observe_cycle_writer_lock_v1",
+                "cycle_id": 19,
+                "pid": os.getpid(),
+                "created_at": old_created_at,
+                "process_start_ticks": 123,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(run_cycle_module, "_process_start_ticks", lambda pid: None)
+
+    with _acquire_observe_cycle_lock(tmp_path, cycle_id=20):
+        payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        assert payload["cycle_id"] == 20
+
+    assert not lock_path.exists()
+
+
+def test_observe_cycle_lock_cleans_up_when_payload_write_fails(tmp_path, monkeypatch) -> None:
+    def fail_write(fd: int, data: bytes) -> int:
+        raise OSError("write failed")
+
+    monkeypatch.setattr(run_cycle_module.os, "write", fail_write)
+
+    with pytest.raises(OSError, match="write failed"):
+        with _acquire_observe_cycle_lock(tmp_path, cycle_id=18):
+            pass
+
+    assert not (tmp_path / ".observe-cycle.lock").exists()
 
 
 def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() -> None:
@@ -152,6 +337,59 @@ def _shadow_obs(
     )
 
 
+def test_shadow_execution_replay_artifact_includes_enriched_prior_markouts(tmp_path) -> None:
+    current = _shadow_obs(family="fam", candidate_key="current", net_pnl=None, entry_edge_bps=0.0, cycle_id=11)
+    enriched_prior = replace(
+        _shadow_obs(
+            family="fam",
+            candidate_key="prior",
+            net_pnl=None,
+            entry_edge_bps=0.0,
+            cycle_id=10,
+            spread_slippage_bps=5.0,
+        ),
+        markout_30m_bps=-5.0,
+        markout_2h_bps=-7.5,
+        markout_status_by_horizon=(
+            ("5m", "stale"),
+            ("30m", "observed"),
+            ("2h", "observed"),
+            ("24h", "pending"),
+        ),
+    )
+
+    replay_sources_by_cycle = _shadow_execution_replay_observations_by_artifact_cycle(
+        current_cycle_id=11,
+        current_observations=[current],
+        prior_observations=[enriched_prior],
+        enriched_prior_observations=[enriched_prior],
+    )
+    replay_sources = replay_sources_by_cycle[10]
+    replay_rows = build_shadow_execution_replay(replay_sources)
+    replay_payloads = [shadow_execution_replay_row_to_dict(row) for row in replay_rows]
+
+    assert replay_sources_by_cycle[11] == [current]
+    assert replay_sources == [enriched_prior]
+    prior_payload = replay_payloads[0]
+    assert prior_payload["candidate_key"] == "prior"
+    assert prior_payload["observed_markout_bps_by_horizon"] == {"30m": -5.0, "2h": -7.5}
+    assert prior_payload["net_markout_after_entry_cost_bps_by_horizon"] == {"30m": -10.0, "2h": -12.5}
+    assert prior_payload["markout_status_by_horizon"] == {
+        "5m": "stale",
+        "30m": "observed",
+        "2h": "observed",
+        "24h": "pending",
+    }
+    assert prior_payload["observed_markout_horizon_count"] == 2
+
+    artifact = build_shadow_execution_replay_artifact(10, replay_rows)
+    (tmp_path / "shadow-execution-replay-cycle-10.json").write_text(json.dumps(artifact), encoding="utf-8")
+    rollup = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+    [family] = rollup["family_rollups"]
+    assert family["observed_markout_count_by_horizon"] == {"30m": 1, "2h": 1}
+    assert family["mean_net_markout_after_entry_cost_bps_by_horizon"] == {"30m": -10.0, "2h": -12.5}
+
+
 def test_monetization_scorecard_labels_segments_without_runtime_policy_effect() -> None:
     observations = [
         _shadow_obs(family="good", candidate_key=f"good-{idx}", net_pnl=0.11, entry_edge_bps=35.0, markout_5m_bps=60.0)
@@ -189,6 +427,155 @@ def test_monetization_scorecard_labels_segments_without_runtime_policy_effect() 
     assert good["not_for_runtime_policy"] is True
     assert good["live_readiness_blockers"] == ["kill_switch_enabled"]
     assert "live_readiness_clear" in good["gate_failures"]
+
+
+def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() -> None:
+    summary = _build_observe_sample_quality_scorecard(
+        cycle_id=77,
+        scan_volume_summary={
+            "discovery_usable_bundle_total": 500,
+            "discovery_book_probe_attempts": 500,
+            "discovery_book_probe_budget": 1000,
+            "endpoint_error_counts": {},
+            "degradation_reasons": [],
+            "quote_book_freshness_row_count": 1,
+            "quote_book_freshness_bundle_count": 1,
+            "quote_book_freshness_row_issue_counts": {},
+            "quote_book_freshness_bundle_issue_counts": {},
+            "quote_book_freshness_max_age_seconds": 1.2,
+            "quote_book_freshness_staleness_threshold_seconds": 120.0,
+            "quote_book_freshness_ready": True,
+        },
+        shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 100},
+        hyperliquid_observe_summary={"hyperliquid_observe_row_count": 2, "hyperliquid_observe_degraded": False},
+        cross_venue_ev_summary={"cross_venue_ev_row_count": 2000, "cross_venue_ev_available_count": 2000},
+    )
+
+    assert summary["observe_sample_quality_advisory_only"] is True
+    assert summary["observe_sample_quality_not_for_runtime_policy"] is True
+    assert summary["observe_sample_quality_runtime_policy_changed"] is False
+    assert summary["observe_sample_quality_live_execution_authorized"] is False
+    assert summary["observe_sample_quality_status"] == "observe_sample_quality_ready_for_analysis"
+    assert summary["observe_sample_quality_blocker_counts"] == {}
+    assert summary["observe_sample_quality_polymarket_usable_bundle_rate"] == 1.0
+    assert summary["observe_sample_quality_cross_venue_ev_rows"] == 2000
+    assert summary["observe_sample_quality_quote_book_freshness_row_count"] == 1
+    assert summary["observe_sample_quality_quote_book_freshness_bundle_count"] == 1
+    assert summary["observe_sample_quality_quote_book_freshness_row_issue_counts"] == {}
+    assert summary["observe_sample_quality_quote_book_freshness_bundle_issue_counts"] == {}
+    assert summary["observe_sample_quality_quote_book_freshness_max_age_seconds"] == 1.2
+    assert summary["observe_sample_quality_quote_book_freshness_staleness_threshold_seconds"] == 120.0
+    assert summary["observe_sample_quality_quote_book_freshness_ready"] is True
+    assert summary["observe_profitability_calibration_advisory_only"] is True
+    assert summary["observe_profitability_calibration_not_for_runtime_policy"] is True
+    assert summary["observe_profitability_calibration_status"] == "calibration_sample_ready"
+    assert summary["observe_profitability_calibration_live_execution_authorized"] is False
+    assert summary["observe_profitability_calibration_blocker_counts"] == {}
+
+    degraded = _build_observe_sample_quality_scorecard(
+        cycle_id=78,
+        scan_volume_summary={
+            "discovery_usable_bundle_total": 0,
+            "discovery_book_probe_attempts": 10,
+            "discovery_book_probe_budget": 10,
+            "endpoint_error_counts": {"get_book": 2},
+            "degradation_reasons": ["endpoint_errors"],
+            "quote_book_freshness_row_count": 0,
+            "quote_book_freshness_bundle_count": 0,
+            "quote_book_freshness_row_issue_counts": {},
+            "quote_book_freshness_bundle_issue_counts": {},
+            "quote_book_freshness_max_age_seconds": 0.0,
+            "quote_book_freshness_staleness_threshold_seconds": 120.0,
+            "quote_book_freshness_ready": False,
+        },
+        shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 0},
+        hyperliquid_observe_summary={"hyperliquid_observe_row_count": 0, "hyperliquid_observe_degraded": True},
+        cross_venue_ev_summary={"cross_venue_ev_row_count": 0, "cross_venue_ev_available_count": 0},
+    )
+
+    assert degraded["observe_sample_quality_status"] == "observe_sample_quality_blocked_or_insufficient"
+    assert degraded["observe_sample_quality_blocker_counts"] == {
+        "cross_venue_ev_missing": 1,
+        "hyperliquid_degraded_or_missing": 1,
+        "polymarket_endpoint_errors": 1,
+        "polymarket_no_usable_bundles": 1,
+        "shadow_replay_missing": 1,
+    }
+    assert degraded["observe_profitability_calibration_status"] == "calibration_sample_blocked_or_insufficient"
+    assert degraded["observe_profitability_calibration_blocker_counts"] == {
+        "cross_venue_ev_missing": 1,
+        "hyperliquid_degraded_or_missing": 1,
+        "insufficient_cross_venue_ev_rows": 1,
+        "insufficient_polymarket_usable_bundles": 1,
+        "insufficient_shadow_replay_rows": 1,
+        "polymarket_endpoint_errors": 1,
+        "polymarket_no_usable_bundles": 1,
+        "shadow_replay_missing": 1,
+    }
+    zero_ev_available = _build_observe_sample_quality_scorecard(
+        cycle_id=79,
+        scan_volume_summary={"discovery_usable_bundle_total": 5, "discovery_book_probe_attempts": 5},
+        shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 1},
+        hyperliquid_observe_summary={"hyperliquid_observe_row_count": 2, "hyperliquid_observe_degraded": False},
+        cross_venue_ev_summary={"cross_venue_ev_row_count": 10, "cross_venue_ev_available_count": 0},
+    )
+    assert zero_ev_available["observe_sample_quality_status"] == "observe_sample_quality_ready_for_analysis"
+    assert zero_ev_available["observe_profitability_calibration_status"] == "calibration_sample_blocked_or_insufficient"
+    assert zero_ev_available["observe_profitability_calibration_blocker_counts"] == {
+        "insufficient_cross_venue_ev_rows": 1,
+        "insufficient_polymarket_usable_bundles": 1,
+        "insufficient_shadow_replay_rows": 1,
+    }
+    stale = _build_observe_sample_quality_scorecard(
+        cycle_id=80,
+        scan_volume_summary={
+            "discovery_usable_bundle_total": 500,
+            "discovery_book_probe_attempts": 500,
+            "discovery_book_probe_budget": 1000,
+            "endpoint_error_counts": {},
+            "degradation_reasons": [],
+            "cross_venue_ev_row_count": 2000,
+            "cross_venue_ev_available_count": 2000,
+            "hyperliquid_observe_row_count": 2,
+            "hyperliquid_observe_degraded": False,
+            "quote_book_freshness_row_count": 2,
+            "quote_book_freshness_bundle_count": 2,
+            "quote_book_freshness_row_issue_counts": {"stale_quote_book_timestamp": 1},
+            "quote_book_freshness_bundle_issue_counts": {"stale_quote_book_timestamp": 1},
+            "quote_book_freshness_max_age_seconds": 130.0,
+            "quote_book_freshness_staleness_threshold_seconds": 120.0,
+            "quote_book_freshness_ready": False,
+            "shadow_execution_replay_artifact_row_count": 200,
+        },
+        shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 200},
+        hyperliquid_observe_summary={
+            "hyperliquid_observe_row_count": 2,
+            "hyperliquid_observe_degraded": False,
+        },
+        cross_venue_ev_summary={"cross_venue_ev_row_count": 2000, "cross_venue_ev_available_count": 2000},
+    )
+
+    assert stale["observe_sample_quality_status"] == "observe_sample_quality_blocked_or_insufficient"
+    assert stale["observe_sample_quality_blocker_counts"] == {
+        "polymarket_quote_book_bundle_stale_quote_book_timestamp": 1,
+        "polymarket_quote_book_stale_quote_book_timestamp": 1,
+        "quote_book_freshness_not_ready": 1,
+    }
+    assert stale["observe_profitability_calibration_status"] == "calibration_sample_blocked_or_insufficient"
+    assert stale["observe_profitability_calibration_blocker_counts"] == {
+        "polymarket_quote_book_bundle_stale_quote_book_timestamp": 1,
+        "polymarket_quote_book_stale_quote_book_timestamp": 1,
+        "quote_book_freshness_not_ready": 1,
+    }
+    assert stale["observe_sample_quality_quote_book_freshness_row_issue_counts"] == {
+        "stale_quote_book_timestamp": 1,
+    }
+    assert stale["observe_sample_quality_quote_book_freshness_bundle_issue_counts"] == {
+        "stale_quote_book_timestamp": 1,
+    }
+    assert stale["observe_sample_quality_quote_book_freshness_max_age_seconds"] == 130.0
+    assert stale["observe_sample_quality_quote_book_freshness_staleness_threshold_seconds"] == 120.0
+    assert stale["observe_sample_quality_quote_book_freshness_ready"] is False
 
 
 def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows() -> None:
@@ -1099,7 +1486,74 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
         for idx in range(6)
     )
     accepted_summary = ForecastScorecardSummary(
-        scorecards=(),
+        scorecards=(
+            ForecastScorecard(
+                family=family,
+                horizon=1,
+                rows=24,
+                evaluation=ForecastEvalResult(
+                    folds=(
+                        ForecastFoldMetrics(
+                            train_size=12,
+                            test_size=7,
+                            baseline_brier=0.21,
+                            hybrid_brier=0.18,
+                            baseline_log_loss=0.62,
+                            hybrid_log_loss=0.56,
+                            baseline_calibration_error=0.12,
+                            hybrid_calibration_error=0.09,
+                            baseline_net_pnl_bps=0.0,
+                            hybrid_net_pnl_bps=12.0,
+                            brier_improvement=0.03,
+                            log_loss_improvement=0.06,
+                            calibration_bucket_count=4,
+                        ),
+                        ForecastFoldMetrics(
+                            train_size=19,
+                            test_size=5,
+                            baseline_brier=0.21,
+                            hybrid_brier=0.18,
+                            baseline_log_loss=0.62,
+                            hybrid_log_loss=0.56,
+                            baseline_calibration_error=0.12,
+                            hybrid_calibration_error=0.09,
+                            baseline_net_pnl_bps=0.0,
+                            hybrid_net_pnl_bps=12.0,
+                            brier_improvement=0.03,
+                            log_loss_improvement=0.06,
+                            calibration_bucket_count=4,
+                        ),
+                    ),
+                    mean_baseline_brier=0.21,
+                    mean_hybrid_brier=0.18,
+                    mean_baseline_log_loss=0.62,
+                    mean_hybrid_log_loss=0.56,
+                    mean_baseline_calibration_error=0.12,
+                    mean_hybrid_calibration_error=0.09,
+                    mean_baseline_net_pnl_bps=0.0,
+                    mean_hybrid_net_pnl_bps=12.0,
+                    accepted=True,
+                    mean_brier_improvement=0.03,
+                    mean_log_loss_improvement=0.06,
+                    calibration_bucket_count=4,
+                ),
+                market_counts={},
+                recency=ForecastScorecardRecencyDiagnostics(
+                    recent_rows=24,
+                    legacy_rows=0,
+                    recent_row_share=1.0,
+                    sufficient_recent_rows=True,
+                ),
+                evidence=ForecastScorecardEvidenceDiagnostics(
+                    label_source_counts={"future_journal": 24},
+                    primary_label_source="future_journal",
+                    primary_label_source_share=1.0,
+                    future_journal_rows=24,
+                    future_journal_share=1.0,
+                    sufficient_future_journal_support=True,
+                ),
+            ),
+        ),
         skipped_slices=(),
         family_consistency=(),
         family_leaderboard=(
@@ -1154,6 +1608,16 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
     assert payload["advisory_forecast_probability_not_for_runtime_policy"] == "true"
     assert payload["advisory_forecast_probability_horizon"] == "1"
     assert payload["advisory_forecast_probability_samples"] == "6"
+    assert payload["forecast_brier_score"] == "0.18"
+    assert payload["forecast_baseline_brier_score"] == "0.21"
+    assert payload["forecast_log_loss"] == "0.56"
+    assert payload["forecast_baseline_log_loss"] == "0.62"
+    assert payload["calibration_bucket_count"] == "4"
+    assert payload["forecast_metric_sample_count"] == "12"
+    assert payload["forecast_metrics_advisory_only"] == "true"
+    assert payload["forecast_metrics_not_for_runtime_policy"] == "true"
+    assert payload["forecast_evaluation_mode"] == "walk_forward_oos"
+    assert payload["leakage_check_passed"] == "true"
     assert 0.0 <= float(payload["forecast_probability"]) <= 1.0
 
     assert (
@@ -1179,6 +1643,46 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
         )
         == {}
     )
+
+    placeholder_zero_probability_hypothesis = Hypothesis(
+        hypothesis_id="h-placeholder-zero",
+        title="Placeholder zero probability",
+        rationale="zero-valued scanner defaults must not block trusted advisory forecast probability evidence",
+        confidence=0.82,
+        metadata={
+            **hypothesis.metadata,
+            "model_probability": "0.0",
+            "predicted_probability": "0.0",
+            "forecast_probability": "0.0",
+            "hybrid_probability": "0.0",
+        },
+    )
+    zero_placeholder_map = _build_advisory_forecast_probability_map(
+        (placeholder_zero_probability_hypothesis,),
+        historical_forecast_samples=samples,
+        forecast_scorecard_summary=accepted_summary,
+    )
+    assert set(zero_placeholder_map) == {"h-placeholder-zero"}
+    zero_placeholder_evidence = _build_candidate_evidence(
+        SimpleNamespace(
+            proposed=[placeholder_zero_probability_hypothesis],
+            decision_traces=[
+                SimpleNamespace(
+                    hypothesis_id="h-placeholder-zero",
+                    market_id="m-forecast",
+                    governance_decision="monitor",
+                    validation_decision="monitor",
+                )
+            ],
+        ),
+        advisory_forecast_probability_by_id=zero_placeholder_map,
+    )[0]
+    assert zero_placeholder_evidence["expected_value_diagnostics"]["probability_ev_available"] is True
+    assert zero_placeholder_evidence["expected_value_diagnostics"]["probability_source"] == "forecast_probability"
+    assert zero_placeholder_evidence["forecast_probability_advisory"]["source"] == "accepted_forecast_scorecard_hybrid_model"
+    assert zero_placeholder_evidence["forecast_probability_advisory"]["advisory_only"] is True
+    assert zero_placeholder_evidence["forecast_probability_advisory"]["compare_only"] is True
+    assert zero_placeholder_evidence["forecast_probability_advisory"]["not_for_runtime_policy"] is True
 
 
 def test_build_hypotheses_propagates_claim_graph_metadata_from_scan_rows() -> None:
@@ -1374,6 +1878,29 @@ def test_build_hypotheses_propagates_semantic_shadow_metadata_from_scan_rows() -
     assert built[0].metadata["semantic_ambiguity_provider"] == "dspy"
 
 
+def test_run_single_cycle_respects_existing_observe_writer_lock(tmp_path, monkeypatch) -> None:
+    def _unexpected_scan(self, limit: int = 50) -> list[dict]:
+        raise AssertionError("scan should not run while writer lock is active")
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _unexpected_scan)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=43,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-safe",),
+    )
+
+    with _acquire_observe_cycle_lock(config.artifacts_dir, cycle_id=42):
+        with pytest.raises(RuntimeError, match="observe_cycle_writer_lock_active"):
+            run_single_cycle(config)
+
+    assert not (config.artifacts_dir / ".observe-cycle.lock").exists()
+
+
 def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
@@ -1442,6 +1969,13 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     artifact_path = config.artifacts_dir / "cycle-42.json"
     assert artifact_path.exists()
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["artifact_lineage_ready"] is True
+    assert payload["artifact_lineage_writer_lock_enabled"] is True
+    assert payload["artifact_lineage_atomic_writer_available"] is True
+    assert payload["artifact_lineage_current_cycle_only"] is True
+    assert payload["artifact_lineage_current_summary_excluded"] is True
+    assert payload["artifact_lineage_row_count"] >= 1
+    assert any(row["artifact_path"] == "observe-sample-quality-cycle-42.json" for row in payload["artifact_lineage_rows"])
     assert payload["cycle_id"] == 42
     assert "regime_state" in payload
     assert payload["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
@@ -1484,6 +2018,134 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert journal_rows[0].clarification_seen is True
     assert journal_rows[0].revised_data_sensitive is False
     assert journal_rows[0].late_resolution_source_exposure is True
+    assert payload["phase4_ev_status"] == "phase4_compare_only_no_trusted_ev_evidence"
+    assert payload["phase4_ev_operator_closeout_status"] == "phase4_ev_operator_closeout_blocked"
+    assert payload["phase4_ev_operator_closeout_advisory_only"] is True
+    assert payload["phase4_ev_operator_closeout_not_for_runtime_policy"] is True
+    assert payload["phase4_ev_operator_closeout_runtime_policy_changed"] is False
+    assert payload["phase4_ev_operator_closeout_live_execution_authorized"] is False
+    assert payload["phase4_ev_operator_closeout_clob_submission_authorized"] is False
+    assert payload["phase4_ev_operator_closeout_clob_cancellation_authorized"] is False
+    assert payload["phase4_ev_operator_closeout_next_action"] == (
+        "repair_expected_value_evidence_before_policy_discussion"
+    )
+    assert payload["observe_sample_quality_advisory_only"] is True
+    assert payload["observe_sample_quality_not_for_runtime_policy"] is True
+    assert payload["observe_sample_quality_runtime_policy_changed"] is False
+    assert payload["observe_sample_quality_live_execution_authorized"] is False
+    assert payload["observe_sample_quality_artifact_path"] == "observe-sample-quality-cycle-42.json"
+    observe_quality_payload = json.loads(
+        (config.artifacts_dir / "observe-sample-quality-cycle-42.json").read_text(encoding="utf-8")
+    )
+    assert observe_quality_payload["observe_sample_quality_cycle_id"] == 42
+    assert observe_quality_payload["observe_sample_quality_advisory_only"] is True
+
+    rollup = rollup_cycle_artifacts(config.artifacts_dir)
+    phase4_rollup = rollup.phase4_ev_artifact_rollup_summary
+    assert phase4_rollup["production_like_cycle_count"] == 1
+    assert phase4_rollup["status_counts"] == {"phase4_compare_only_no_trusted_ev_evidence": 1}
+    assert phase4_rollup["status"] == "phase4_compare_only_no_trusted_ev_evidence"
+
+
+
+def test_run_cycle_generated_phase4_closeout_is_stable_in_report_cli_snapshots(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [
+            {
+                "id": "spread-mr:m-report-snapshot",
+                "family": "spread_dislocation_mean_reversion",
+                "market_id": "m-report-snapshot",
+                "rules_hash": "abc123",
+                "rules_snapshot_ts": "2026-04-22T08:11:00Z",
+                "source_type": "official",
+                "rule": [],
+            }
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=86,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-report-snapshot",),
+    )
+
+    run_single_cycle(config)
+
+    assert monetization_report_main([str(config.artifacts_dir), "--latest-n", "1", "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    promotion = payload["phase4_ev_promotion_summary"]
+    consistency = promotion["operator_closeout_consistency_summary"]
+    generated_snapshot = promotion["generated_artifact_snapshot_summary"]
+
+    assert consistency["status"] == "phase4_ev_operator_closeout_consistent"
+    assert generated_snapshot == {
+        "version": 1,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "status": "phase4_ev_generated_artifact_snapshot_consistent",
+        "next_action": "continue_phase4_generated_artifact_snapshot_regression",
+        "generated_cycle_count": 1,
+        "consistent_generated_cycle_count": 1,
+        "inconsistent_generated_cycle_count": 0,
+        "latest_cycle_id": 86,
+        "latest_phase4_ev_status": "phase4_compare_only_no_trusted_ev_evidence",
+        "latest_operator_closeout_status": "phase4_ev_operator_closeout_blocked",
+        "issue_counts": {},
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "clob_submission_authorized": False,
+        "clob_cancellation_authorized": False,
+    }
+    assert payload["phase4_ev_generated_artifact_snapshot_summary"] == generated_snapshot
+
+    assert monetization_report_main([str(config.artifacts_dir), "--latest-n", "1", "--format", "markdown"]) == 0
+    markdown = capsys.readouterr().out
+    assert "- generated_artifact_snapshot: status=phase4_ev_generated_artifact_snapshot_consistent" in markdown
+    assert "generated=1 consistent=1 inconsistent=0" in markdown
+    assert "latest=86 phase4=phase4_compare_only_no_trusted_ev_evidence" in markdown
+    assert "operator=phase4_ev_operator_closeout_blocked" in markdown
+    assert "promotion_authorized=true" not in markdown.lower()
+    assert "live_execution_authorized=true" not in markdown.lower()
+
+
+def test_phase4_ev_operator_closeout_summary_maps_statuses_without_authorization() -> None:
+    cases = {
+        "phase4_compare_only_no_trusted_ev_evidence": "phase4_ev_operator_closeout_blocked",
+        "phase4_compare_only_evidence_blocked": "phase4_ev_operator_closeout_blocked",
+        "phase4_compare_only_policy_ev_mismatch_detected": "phase4_ev_operator_closeout_review_required",
+        "phase4_compare_only_policy_ev_aligned_for_review": "phase4_ev_operator_closeout_human_review_only",
+        "unexpected_status": "phase4_ev_operator_closeout_blocked",
+    }
+    for source_status, closeout_status in cases.items():
+        summary = _build_phase4_ev_operator_closeout_summary(
+            {
+                "phase4_ev_status": source_status,
+                "phase4_ev_next_action": "continue_human_review_no_runtime_policy_change",
+            }
+        )
+        assert summary["phase4_ev_operator_closeout_source_status"] == source_status
+        assert summary["phase4_ev_operator_closeout_status"] == closeout_status
+        assert summary["phase4_ev_operator_closeout_advisory_only"] is True
+        assert summary["phase4_ev_operator_closeout_not_for_runtime_policy"] is True
+        assert summary["phase4_ev_operator_closeout_runtime_policy_changed"] is False
+        assert summary["phase4_ev_operator_closeout_live_execution_authorized"] is False
+        assert summary["phase4_ev_operator_closeout_clob_submission_authorized"] is False
+        assert summary["phase4_ev_operator_closeout_clob_cancellation_authorized"] is False
+
+    missing = _build_phase4_ev_operator_closeout_summary({})
+    assert missing["phase4_ev_operator_closeout_status"] == "phase4_ev_operator_closeout_blocked"
+    assert missing["phase4_ev_operator_closeout_source_status"] == "missing"
+    assert missing["phase4_ev_operator_closeout_next_action"] == (
+        "repair_missing_phase4_ev_status_before_policy_discussion"
+    )
 
 
 def test_run_single_cycle_uses_bounded_decision_journal_history(tmp_path, monkeypatch) -> None:
@@ -1632,8 +2294,36 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
             schema_miss_counts={"get_clob_market_info": 1},
             degraded=True,
             degradation_reasons=("endpoint_error:get_book", "schema_miss:get_clob_market_info"),
+            discovery_sampling_mode="coverage_aware_budgeted",
+            discovery_market_limit_role="usable_bundle_target_not_universe_cap",
+            discovery_coverage_candidate_budget_exhausted=True,
+            discovery_coverage_discovered_ratio=0.2,
+            discovery_coverage_prefilter_ratio=0.75,
+            discovery_coverage_book_probe_ratio=0.5,
+            discovery_coverage_unprobed_prefiltered_count=4,
+            discovery_coverage_gap_reason_counts={"candidate_budget_reached": 1},
+            discovery_universe_complete=False,
+            discovery_universe_stop_reason="usable_target_reached_before_prefilter_exhausted",
+            discovery_universe_blockers=("candidate_budget_reached", "usable_target_reached_before_prefilter_exhausted"),
+            discovery_manifest_rows=(
+                {"market_id": "m-primary", "generated_at": "2026-05-07T00:00:00+00:00", "prefilter_status": "passed", "manifest_candidate_key": "m-primary"},
+                {"market_id": "m-event", "generated_at": "2026-05-07T00:00:00+00:00", "prefilter_status": "skipped", "prefilter_block_reason": "no_usable_book", "manifest_candidate_key": "m-event"},
+            ),
+            probe_manifest_rows=(
+                {"market_id": "m-primary", "generated_at": "2026-05-07T00:00:00+00:00", "probe_status": "usable", "manifest_candidate_key": "m-primary"},
+                {"market_id": "m-event", "generated_at": "2026-05-07T00:00:00+00:00", "probe_status": "failed", "probe_block_reason": "no_usable_book", "manifest_candidate_key": "m-event"},
+            ),
+            discovery_manifest_ready=True,
+            probe_manifest_ready=True,
             scan_family_counts={"spread_dislocation_mean_reversion": 2},
             scan_source_counts={"primary": 1, "event": 1},
+            quote_book_freshness_row_count=2,
+            quote_book_freshness_bundle_count=2,
+            quote_book_freshness_row_issue_counts={"stale_quote_book_timestamp": 1},
+            quote_book_freshness_bundle_issue_counts={"stale_quote_book_timestamp": 1},
+            quote_book_freshness_max_age_seconds=130.0,
+            quote_book_freshness_staleness_threshold_seconds=120.0,
+            quote_book_freshness_ready=False,
         )
         return [
             {
@@ -1691,6 +2381,37 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert summary["schema_miss_counts"] == {"get_clob_market_info": 1}
     assert summary["degraded"] is True
     assert summary["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
+    assert summary["discovery_sampling_mode"] == "coverage_aware_budgeted"
+    assert summary["discovery_market_limit_role"] == "usable_bundle_target_not_universe_cap"
+    assert summary["discovery_coverage_candidate_budget_exhausted"] is True
+    assert summary["discovery_coverage_discovered_ratio"] == 0.2
+    assert summary["discovery_coverage_prefilter_ratio"] == 0.75
+    assert summary["discovery_coverage_book_probe_ratio"] == 0.5
+    assert summary["discovery_coverage_unprobed_prefiltered_count"] == 4
+    assert summary["discovery_coverage_gap_reason_counts"] == {"candidate_budget_reached": 1}
+    assert summary["discovery_universe_complete"] is False
+    assert summary["discovery_universe_stop_reason"] == "usable_target_reached_before_prefilter_exhausted"
+    assert summary["discovery_universe_blockers"] == [
+        "candidate_budget_reached",
+        "usable_target_reached_before_prefilter_exhausted",
+    ]
+    assert summary["discovery_manifest_ready"] is True
+    assert summary["probe_manifest_ready"] is True
+    assert summary["discovery_manifest_status_counts"] == {"passed": 1, "skipped": 1}
+    assert summary["probe_manifest_status_counts"] == {"failed": 1, "usable": 1}
+    assert summary["discovery_manifest_row_count"] == 2
+    assert summary["probe_manifest_row_count"] == 2
+    assert summary["discovery_manifest_truncated_count"] == 0
+    assert summary["probe_manifest_truncated_count"] == 0
+    assert summary["quote_book_freshness_row_count"] == 2
+    assert summary["quote_book_freshness_bundle_count"] == 2
+    assert summary["quote_book_freshness_row_issue_counts"] == {"stale_quote_book_timestamp": 1}
+    assert summary["quote_book_freshness_bundle_issue_counts"] == {"stale_quote_book_timestamp": 1}
+    assert summary["quote_book_freshness_max_age_seconds"] == 130.0
+    assert summary["quote_book_freshness_staleness_threshold_seconds"] == 120.0
+    assert summary["quote_book_freshness_ready"] is False
+    assert [row["market_id"] for row in summary["discovery_manifest_rows_sample"]] == ["m-primary", "m-event"]
+    assert [row["market_id"] for row in summary["probe_manifest_rows_sample"]] == ["m-primary", "m-event"]
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
     assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
 
@@ -1714,6 +2435,33 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert payload["schema_miss_counts"] == {"get_clob_market_info": 1}
     assert payload["degraded"] is True
     assert payload["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
+    assert payload["discovery_sampling_mode"] == "coverage_aware_budgeted"
+    assert payload["discovery_market_limit_role"] == "usable_bundle_target_not_universe_cap"
+    assert payload["discovery_coverage_candidate_budget_exhausted"] is True
+    assert payload["discovery_coverage_gap_reason_counts"] == {"candidate_budget_reached": 1}
+    assert payload["quote_book_freshness_row_count"] == 2
+    assert payload["quote_book_freshness_bundle_count"] == 2
+    assert payload["quote_book_freshness_row_issue_counts"] == {"stale_quote_book_timestamp": 1}
+    assert payload["quote_book_freshness_bundle_issue_counts"] == {"stale_quote_book_timestamp": 1}
+    assert payload["quote_book_freshness_max_age_seconds"] == 130.0
+    assert payload["quote_book_freshness_staleness_threshold_seconds"] == 120.0
+    assert payload["quote_book_freshness_ready"] is False
+    assert payload["discovery_universe_complete"] is False
+    assert payload["discovery_universe_stop_reason"] == "usable_target_reached_before_prefilter_exhausted"
+    assert payload["discovery_universe_blockers"] == [
+        "candidate_budget_reached",
+        "usable_target_reached_before_prefilter_exhausted",
+    ]
+    assert payload["discovery_manifest_ready"] is True
+    assert payload["probe_manifest_ready"] is True
+    assert payload["discovery_manifest_status_counts"] == {"passed": 1, "skipped": 1}
+    assert payload["probe_manifest_status_counts"] == {"failed": 1, "usable": 1}
+    assert payload["discovery_manifest_row_count"] == 2
+    assert payload["probe_manifest_row_count"] == 2
+    assert payload["discovery_manifest_truncated_count"] == 0
+    assert payload["probe_manifest_truncated_count"] == 0
+    assert [row["market_id"] for row in payload["discovery_manifest_rows_sample"]] == ["m-primary", "m-event"]
+    assert [row["market_id"] for row in payload["probe_manifest_rows_sample"]] == ["m-primary", "m-event"]
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 
@@ -1726,12 +2474,16 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
         *,
         discovery_limit: int | None = None,
         book_probe_limit: int | None = None,
+        book_probe_chunk_size: int | None = None,
+        book_probe_chunk_sleep_seconds: float | None = None,
     ) -> list[dict]:
         received.update(
             {
                 "limit": limit,
                 "discovery_limit": discovery_limit,
                 "book_probe_limit": book_probe_limit,
+                "book_probe_chunk_size": book_probe_chunk_size,
+                "book_probe_chunk_sleep_seconds": book_probe_chunk_sleep_seconds,
             }
         )
         self.last_scan_report = ScanReport(
@@ -1747,6 +2499,8 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
             discovery_prefilter_passed_count=320,
             discovery_book_probe_budget=25,
             discovery_book_probe_budget_exhausted=True,
+            discovery_book_probe_chunk_size=25,
+            discovery_book_probe_pause_count=0,
             discovery_gamma_pagination_enabled=True,
             discovery_gamma_page_size=500,
             discovery_gamma_markets_pages_fetched=2,
@@ -1772,6 +2526,8 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
         market_limit=50,
         discovery_limit=1000,
         book_probe_limit=25,
+        book_probe_chunk_size=25,
+        book_probe_chunk_sleep_seconds=0.05,
         cycle_id=44,
         enable_live=False,
         kill_switch=True,
@@ -1779,11 +2535,19 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
 
     summary = run_single_cycle(config)
 
-    assert received == {"limit": 50, "discovery_limit": 1000, "book_probe_limit": 25}
+    assert received == {
+        "limit": 50,
+        "discovery_limit": 1000,
+        "book_probe_limit": 25,
+        "book_probe_chunk_size": 25,
+        "book_probe_chunk_sleep_seconds": 0.05,
+    }
     assert summary["discovery_wide_mode_enabled"] is True
     assert summary["discovery_prefilter_passed_count"] == 320
     assert summary["discovery_book_probe_budget"] == 25
     assert summary["discovery_book_probe_budget_exhausted"] is True
+    assert summary["discovery_book_probe_chunk_size"] == 25
+    assert summary["discovery_book_probe_pause_count"] == 0
     assert summary["discovery_gamma_market_offsets"] == [0, 500]
     assert summary["discovery_gamma_pagination_mode"] == "keyset"
     assert summary["discovery_gamma_keyset_missing_cursor_count"] == 1
@@ -1803,6 +2567,8 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["discovery_wide_mode_enabled"] is True
     assert payload["discovery_book_probe_budget"] == 25
+    assert payload["discovery_book_probe_chunk_size"] == 25
+    assert payload["discovery_book_probe_pause_count"] == 0
     assert payload["discovery_gamma_pagination_mode"] == "keyset"
     assert payload["discovery_gamma_keyset_missing_cursor_count"] == 1
     assert payload["discovery_gamma_keyset_duplicate_cursor_count"] == 2
@@ -4794,6 +5560,8 @@ def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
         market_limit=None,
         discovery_limit=1000,
         book_probe_limit=300,
+        book_probe_chunk_size=50,
+        book_probe_chunk_sleep_seconds=0.1,
         cycle_id=None,
         live_enabled=False,
         disable_kill_switch=False,
@@ -4808,6 +5576,8 @@ def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
     assert overridden.market_limit == 50
     assert overridden.discovery_limit == 1000
     assert overridden.book_probe_limit == 300
+    assert overridden.book_probe_chunk_size == 50
+    assert overridden.book_probe_chunk_sleep_seconds == 0.1
 
 
 def test_apply_cli_overrides_rejects_non_positive_wide_discovery_controls(tmp_path) -> None:
@@ -5253,6 +6023,8 @@ def test_load_config_from_env_parses_wide_discovery_controls(monkeypatch, tmp_pa
     monkeypatch.setenv("AI_SCREENER_MARKET_LIMIT", "300")
     monkeypatch.setenv("AI_SCREENER_DISCOVERY_LIMIT", "5000")
     monkeypatch.setenv("AI_SCREENER_BOOK_PROBE_LIMIT", "400")
+    monkeypatch.setenv("AI_SCREENER_BOOK_PROBE_CHUNK_SIZE", "100")
+    monkeypatch.setenv("AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS", "0.2")
     monkeypatch.setenv("AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT", "1234")
 
     config = load_config_from_env()
@@ -5260,6 +6032,8 @@ def test_load_config_from_env_parses_wide_discovery_controls(monkeypatch, tmp_pa
     assert config.market_limit == 300
     assert config.discovery_limit == 5000
     assert config.book_probe_limit == 400
+    assert config.book_probe_chunk_size == 100
+    assert config.book_probe_chunk_sleep_seconds == 0.2
     assert config.decision_journal_history_limit == 1234
 
 
@@ -5913,6 +6687,64 @@ def test_shadow_pnl_summary_reports_execution_adjustment_costs() -> None:
     assert summary["shadow_pnl_by_family"]["execution_adjusted"]["mean_spread_slippage_bps"] == 85.0
 
 
+def test_shadow_execution_replay_summary_is_advisory_only() -> None:
+    observations = [
+        ShadowTradeObservation(
+            cycle_id=1,
+            candidate_key="full",
+            market_id="market-full",
+            token_id="token-full",
+            family="execution_adjusted",
+            trade_side="buy",
+            observation_status="observed",
+            entry_price=0.42,
+            simulated_fill_price=0.42,
+            requested_notional=5.0,
+            executable_notional=5.0,
+            fee_notional=0.0,
+            spread_slippage_bps=0.0,
+            executable_edge_bps=0.0,
+            net_entry_edge_bps=0.0,
+            blocked_reasons=(),
+            book_ts="100",
+            ask_book_levels="[[0.43, 20.0]]",
+            entry_ts=120.0,
+        ),
+        ShadowTradeObservation(
+            cycle_id=1,
+            candidate_key="missing-quote",
+            market_id="market-missing-quote",
+            token_id="token-missing-quote",
+            family="execution_adjusted",
+            trade_side="buy",
+            observation_status="observed",
+            entry_price=0.42,
+            simulated_fill_price=0.42,
+            requested_notional=5.0,
+            executable_notional=5.0,
+            fee_notional=0.0,
+            spread_slippage_bps=0.0,
+            executable_edge_bps=0.0,
+            net_entry_edge_bps=0.0,
+            blocked_reasons=(),
+            book_ts="",
+            ask_book_levels="[[0.43, 20.0]]",
+            entry_ts=120.0,
+        ),
+    ]
+
+    summary = _build_shadow_execution_replay_summary(observations)
+
+    assert summary["execution_replay_advisory_only"] is True
+    assert summary["execution_replay_not_for_runtime_policy"] is True
+    assert summary["execution_replay_total_count"] == 2
+    assert summary["execution_replay_fill_qualified_count"] == 1
+    assert summary["execution_replay_markout_eligible_count"] == 1
+    assert summary["execution_replay_blocked_count"] == 1
+    assert summary["execution_replay_quote_age_missing_count"] == 1
+    assert summary["execution_replay_reason_counts"] == {"quote_age_missing": 1}
+
+
 def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
@@ -5995,6 +6827,21 @@ def test_run_single_cycle_persists_shadow_trade_observations_and_summary_fields(
     assert artifact_payload["shadow_pnl_observation_count"] == summary["shadow_pnl_observation_count"]
     assert artifact_payload["shadow_pnl_blocked_reason_counts"] == summary["shadow_pnl_blocked_reason_counts"]
     assert artifact_payload["shadow_pnl_by_family"] == summary["shadow_pnl_by_family"]
+
+    replay_artifact_path = config.artifacts_dir / "shadow-execution-replay-cycle-77.json"
+    assert replay_artifact_path.exists()
+    replay_artifact_payload = json.loads(replay_artifact_path.read_text(encoding="utf-8"))
+    assert replay_artifact_payload["schema_version"] == 1
+    assert replay_artifact_payload["advisory_only"] is True
+    assert replay_artifact_payload["not_for_runtime_policy"] is True
+    assert replay_artifact_payload["execution_replay_version"] == 1
+    assert replay_artifact_payload["row_count"] == summary["shadow_execution_replay_artifact_row_count"]
+    assert summary["shadow_execution_replay_artifact_available"] is True
+    assert summary["shadow_execution_replay_artifact_path"] == "shadow-execution-replay-cycle-77.json"
+    assert summary["shadow_execution_replay_artifact_row_count"] == len(replay_artifact_payload["rows"])
+    assert summary["shadow_execution_replay_artifact_schema_version"] == 1
+    assert summary["shadow_execution_replay_artifact_schema_valid"] is True
+    assert replay_artifact_payload["summary"]["execution_replay_total_count"] == summary["execution_replay_total_count"]
 
 
 def test_run_single_cycle_upserts_prior_shadow_markouts_from_later_scan_prices(tmp_path, monkeypatch) -> None:

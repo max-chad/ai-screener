@@ -88,6 +88,43 @@ def _first_numeric(payload: Any, *keys: str) -> float:
     return 0.0
 
 
+def _quote_batch_payload_to_map(payload: Any) -> dict[str, float]:
+    rows: list[tuple[str, Any]] = []
+    if isinstance(payload, dict):
+        data = payload.get("data")
+        if isinstance(data, list):
+            payload = data
+        else:
+            for token_id, raw in payload.items():
+                if isinstance(raw, dict):
+                    rows.append((str(token_id), raw.get("price", raw.get("mid", raw.get("mid_price", raw.get("spread"))))))
+                else:
+                    rows.append((str(token_id), raw))
+    if isinstance(payload, list):
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            token_id = _first_non_empty(
+                item.get("token_id"),
+                item.get("asset_id"),
+                item.get("market"),
+                item.get("tokenId"),
+                item.get("assetId"),
+            )
+            if not token_id:
+                continue
+            rows.append((token_id, item.get("price", item.get("mid", item.get("mid_price", item.get("spread"))))))
+    quotes: dict[str, float] = {}
+    for token_id, raw in rows:
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if value == value:
+            quotes[token_id] = value
+    return quotes
+
+
 def _first_numeric_field(payload: dict[str, Any], *keys: str) -> float:
     for key in keys:
         value = payload.get(key)
@@ -164,7 +201,21 @@ class PolymarketClient:
         with urlopen(req, timeout=timeout) as resp:  # nosec - public GET API only
             return json.loads(resp.read().decode("utf-8"))
 
-    def _request_json(self, url: str, timeout_budget: float | None = None) -> Json:
+    def _http_post_json(self, url: str, payload: Any, timeout: float) -> Json:
+        req = Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "User-Agent": self.user_agent,
+            },
+            method="POST",
+        )
+        with urlopen(req, timeout=timeout) as resp:  # nosec - public POST API only
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _request_json_with_method(self, url: str, *, method: str = "GET", payload: Any = None, timeout_budget: float | None = None) -> Json:
         budget = timeout_budget if timeout_budget is not None else self.timeout_seconds
         last: Exception | None = None
         started = time.monotonic()
@@ -174,6 +225,8 @@ class PolymarketClient:
             if remaining <= 0:
                 raise TimeoutError("timeout budget exhausted") from last
             try:
+                if method == "POST":
+                    return self._http_post_json(url, payload, min(self.timeout_seconds, remaining))
                 fn = self.requester or self._http_get
                 return fn(url, min(self.timeout_seconds, remaining))
             except HTTPError as exc:
@@ -187,6 +240,9 @@ class PolymarketClient:
         if isinstance(last, Exception):
             raise last
         raise RuntimeError("request failed")
+
+    def _request_json(self, url: str, timeout_budget: float | None = None) -> Json:
+        return self._request_json_with_method(url, timeout_budget=timeout_budget)
 
     def parse_market(self, market: dict[str, Any]) -> dict[str, Any]:
         outcomes = _to_list(market.get("outcomes", market.get("outcome_names", [])))
@@ -336,10 +392,16 @@ class PolymarketClient:
         return self._extract_items(raw, ("events", "data", "items"))
 
     def get_markets_keyset(self, limit: int = 50, cursor: str | None = None) -> tuple[list[dict[str, Any]], str]:
-        params: dict[str, Any] = {"limit": limit, "active": "true", "closed": "false"}
+        params: dict[str, Any] = {
+            "limit": limit,
+            "active": "true",
+            "closed": "false",
+            "order": "updatedAt",
+            "ascending": "false",
+        }
         normalized_cursor = _clean_cursor(cursor)
         if normalized_cursor:
-            params["cursor"] = normalized_cursor
+            params["after_cursor"] = normalized_cursor
         payload = self._request_json(f"{self.gamma_base}/markets/keyset?{urlencode(params)}")
         return (
             [self.parse_market(m) for m in self._extract_items(payload, ("markets", "data", "items"))],
@@ -347,10 +409,16 @@ class PolymarketClient:
         )
 
     def get_events_keyset(self, limit: int = 50, cursor: str | None = None) -> tuple[list[dict[str, Any]], str]:
-        params: dict[str, Any] = {"limit": limit, "active": "true", "closed": "false"}
+        params: dict[str, Any] = {
+            "limit": limit,
+            "active": "true",
+            "closed": "false",
+            "order": "updatedAt",
+            "ascending": "false",
+        }
         normalized_cursor = _clean_cursor(cursor)
         if normalized_cursor:
-            params["cursor"] = normalized_cursor
+            params["after_cursor"] = normalized_cursor
         payload = self._request_json(f"{self.gamma_base}/events/keyset?{urlencode(params)}")
         return self._extract_items(payload, ("events", "data", "items")), _extract_next_cursor(payload)
 
@@ -414,6 +482,26 @@ class PolymarketClient:
             max_pages=max_pages,
             fetch_page=lambda page_limit, offset: self.get_events(limit=page_limit, offset=offset),
         )
+
+    def _batch_quote_map(self, endpoint: str, token_ids: list[str], *, side: str | None = None) -> dict[str, float]:
+        tokens = [str(token_id).strip() for token_id in token_ids if str(token_id).strip()]
+        if not tokens:
+            return {}
+        payload_rows = [{"token_id": token_id} for token_id in tokens]
+        if side is not None:
+            clob_side = _clob_price_side(side)
+            payload_rows = [{"token_id": token_id, "side": clob_side} for token_id in tokens]
+        payload = self._request_json_with_method(f"{self.clob_base}/{endpoint}", method="POST", payload=payload_rows)
+        return _quote_batch_payload_to_map(payload)
+
+    def get_midpoints(self, token_ids: list[str]) -> dict[str, float]:
+        return self._batch_quote_map("midpoints", token_ids)
+
+    def get_prices(self, token_ids: list[str], side: str = "BUY") -> dict[str, float]:
+        return self._batch_quote_map("prices", token_ids, side=side)
+
+    def get_spreads(self, token_ids: list[str]) -> dict[str, float]:
+        return self._batch_quote_map("spreads", token_ids)
 
     def get_book(self, token_id: str) -> dict[str, Any]:
         return dict(self._request_json(f"{self.clob_base}/book?{urlencode({'token_id': token_id})}"))

@@ -3,7 +3,155 @@ from __future__ import annotations
 import pytest
 
 from src.signals.features import MarketFeature
-from src.sim.fill_simulator import simulate_structural_pair_fill
+from src.sim.fill_simulator import simulate_orderbook_fill, simulate_structural_pair_fill
+
+
+def test_simulate_orderbook_fill_walks_asks_for_full_buy() -> None:
+    result = simulate_orderbook_fill(
+        action="buy",
+        requested_notional=20.0,
+        reference_price=0.50,
+        bid_book_levels=((0.49, 100.0),),
+        ask_book_levels=((0.51, 20.0), (0.52, 30.0)),
+        quote_timestamp=100.0,
+        as_of_timestamp=130.0,
+        max_quote_age_seconds=60.0,
+        fee_bps=12.5,
+    )
+
+    assert result.action == "buy"
+    assert result.side == "buy"
+    assert result.status == "full"
+    assert result.reasons == ()
+    assert result.requested_notional == pytest.approx(20.0)
+    assert result.executable_notional == pytest.approx(20.0)
+    assert result.unfilled_notional == pytest.approx(0.0)
+    assert result.fill_ratio == pytest.approx(1.0)
+    assert result.average_fill_price == pytest.approx(0.514851, abs=0.000001)
+    assert result.levels_consumed == 2
+    assert result.capacity_notional == pytest.approx(25.8)
+    assert result.fee_bps == pytest.approx(12.5)
+    assert result.fee_notional == pytest.approx(0.025)
+    assert result.spread_slippage_bps == pytest.approx(297.02, abs=0.001)
+    assert result.quote_age_seconds == pytest.approx(30.0)
+
+
+def test_simulate_orderbook_fill_walks_bids_for_partial_sell() -> None:
+    result = simulate_orderbook_fill(
+        action="sell",
+        requested_notional=12.0,
+        reference_price=0.50,
+        bid_book_levels=((0.49, 10.0), (0.48, 10.0)),
+        ask_book_levels=((0.51, 100.0),),
+        quote_timestamp=100.0,
+        as_of_timestamp=101.0,
+    )
+
+    assert result.status == "partial"
+    assert result.reasons == ("partial_fill",)
+    assert result.executable_notional == pytest.approx(9.7)
+    assert result.unfilled_notional == pytest.approx(2.3)
+    assert result.fill_ratio == pytest.approx(0.808333, abs=0.000001)
+    assert result.average_fill_price == pytest.approx(0.485)
+    assert result.levels_consumed == 2
+    assert result.capacity_notional == pytest.approx(9.7)
+    assert result.spread_slippage_bps == pytest.approx(300.0)
+
+
+def test_simulate_orderbook_fill_blocks_invalid_probability_level() -> None:
+    result = simulate_orderbook_fill(
+        action="buy",
+        requested_notional=5.0,
+        reference_price=0.50,
+        ask_book_levels=((1.01, 10.0),),
+        quote_timestamp=100.0,
+        as_of_timestamp=101.0,
+    )
+
+    assert result.status == "blocked"
+    assert result.reasons == ("invalid_book_level",)
+    assert result.executable_notional == pytest.approx(0.0)
+    assert result.unfilled_notional == pytest.approx(5.0)
+    assert result.average_fill_price is None
+
+
+def test_simulate_orderbook_fill_blocks_missing_and_stale_quote_age() -> None:
+    missing = simulate_orderbook_fill(
+        action="buy",
+        requested_notional=5.0,
+        reference_price=0.50,
+        ask_book_levels=((0.51, 20.0),),
+        as_of_timestamp=101.0,
+    )
+    stale = simulate_orderbook_fill(
+        action="buy",
+        requested_notional=5.0,
+        reference_price=0.50,
+        ask_book_levels=((0.51, 20.0),),
+        quote_timestamp=100.0,
+        as_of_timestamp=500.0,
+        max_quote_age_seconds=60.0,
+    )
+
+    assert missing.status == "blocked"
+    assert missing.reasons == ("quote_age_missing",)
+    assert missing.quote_age_seconds is None
+    assert stale.status == "blocked"
+    assert stale.reasons == ("quote_stale",)
+    assert stale.quote_age_seconds == pytest.approx(400.0)
+
+
+def test_simulate_orderbook_fill_blocks_future_quote_age() -> None:
+    result = simulate_orderbook_fill(
+        action="buy",
+        requested_notional=5.0,
+        reference_price=0.50,
+        ask_book_levels=((0.51, 20.0),),
+        quote_timestamp=200.0,
+        as_of_timestamp=100.0,
+    )
+
+    assert result.status == "blocked"
+    assert result.reasons == ("quote_from_future",)
+    assert result.quote_age_seconds == pytest.approx(-100.0)
+    assert result.executable_notional == pytest.approx(0.0)
+
+
+def test_simulate_orderbook_fill_applies_min_order_tick_and_fee_terms() -> None:
+    filled = simulate_orderbook_fill(
+        action="buy",
+        requested_notional=6.0,
+        reference_price=0.50,
+        ask_book_levels=((0.503, 100.0),),
+        quote_timestamp=100.0,
+        as_of_timestamp=101.0,
+        tick_size=0.01,
+        minimum_order_size=5.0,
+        taker_base_fee=100.0,
+    )
+    blocked = simulate_orderbook_fill(
+        action="buy",
+        requested_notional=2.0,
+        reference_price=0.50,
+        ask_book_levels=((0.503, 100.0),),
+        quote_timestamp=100.0,
+        as_of_timestamp=101.0,
+        tick_size=0.01,
+        minimum_order_size=5.0,
+        taker_base_fee=100.0,
+    )
+
+    assert filled.status == "full"
+    assert filled.average_fill_price == pytest.approx(0.51)
+    assert filled.tick_size == pytest.approx(0.01)
+    assert filled.minimum_order_size == pytest.approx(5.0)
+    assert filled.filled_size == pytest.approx(11.764706, abs=0.000001)
+    assert filled.fee_bps == pytest.approx(49.0)
+    assert filled.fee_notional == pytest.approx(0.0294)
+    assert filled.spread_slippage_bps == pytest.approx(200.0)
+    assert blocked.status == "blocked"
+    assert blocked.reasons == ("below_min_order_size",)
+    assert blocked.executable_notional == pytest.approx(0.0)
 
 
 def test_simulate_structural_pair_fill_estimates_sell_buy_pair() -> None:

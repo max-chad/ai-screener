@@ -82,6 +82,16 @@ def _complete_artifact(cycle_id: int, **overrides: object) -> dict[str, object]:
         "ev_counterfactual_current_promoted_ev_negative_count": 0,
         "ev_counterfactual_ev_positive_not_promoted_count": 0,
         "ev_counterfactual_family_counts": {},
+        "phase4_ev_trusted_ev_row_count": 0,
+        "phase4_ev_untrusted_or_missing_row_count": 0,
+        "phase4_ev_current_promotes": 0,
+        "phase4_ev_positive_candidates": 0,
+        "phase4_ev_overlap_count": 0,
+        "phase4_ev_current_promoted_ev_negative_count": 0,
+        "phase4_ev_positive_not_promoted_count": 0,
+        "phase4_ev_mismatch_count": 0,
+        "phase4_ev_blocker_counts": {},
+        "phase4_ev_positive_family_counts": {},
     }
     payload.update(overrides)
     if "candidate_evidence" in payload:
@@ -1972,3 +1982,242 @@ def test_per_candidate_evidence_rollup_summarizes_expected_value_input_diagnosti
         "momentum": 1,
     }
     assert ev_input["expected_value_input_available_price_missing_probability_count"] == 1
+
+
+def test_cycle_artifact_rollup_aggregates_phase4_ev_compare_only_fields() -> None:
+    from src.reporting.cycle_artifacts import build_cycle_artifact_rollup
+
+    rollup = build_cycle_artifact_rollup(
+        [
+            _complete_artifact(31, phase4_ev_trusted_ev_row_count=2, phase4_ev_mismatch_count=1, phase4_ev_blocker_counts={"unsafe_expected_value_scope_flags": 1}, phase4_ev_positive_family_counts={"alpha": 1}),
+            _complete_artifact(32, phase4_ev_trusted_ev_row_count=3, phase4_ev_mismatch_count=2, phase4_ev_blocker_counts={"missing_expected_value_diagnostics": 2}, phase4_ev_positive_family_counts={"alpha": 1, "beta": 1}),
+        ]
+    )
+
+    payload = rollup.to_dict()
+    assert payload["phase4_ev_trusted_ev_row_count"] == 5
+    assert payload["phase4_ev_mismatch_count"] == 3
+    assert payload["phase4_ev_blocker_counts"] == {
+        "missing_expected_value_diagnostics": 2,
+        "unsafe_expected_value_scope_flags": 1,
+    }
+    assert payload["phase4_ev_positive_family_counts"] == {"alpha": 2, "beta": 1}
+
+
+
+def _phase4_rollup_artifact(cycle_id: int, **overrides: object) -> dict[str, object]:
+    payload = _complete_artifact(
+        cycle_id,
+        phase4_ev_status="phase4_compare_only_policy_ev_aligned_for_review",
+        phase4_ev_compare_only_advisory_only=True,
+        phase4_ev_not_for_runtime_policy=True,
+        phase4_ev_promotion_policy_changed=False,
+        phase4_ev_live_execution_authorized=False,
+        phase4_ev_clob_submission_authorized=False,
+        phase4_ev_clob_cancellation_authorized=False,
+        phase4_ev_trusted_ev_row_count=1,
+        phase4_ev_current_promotes=1,
+        phase4_ev_positive_candidates=1,
+        phase4_ev_overlap_count=1,
+    )
+    payload.update(overrides)
+    return payload
+
+
+def test_cycle_artifact_rollup_phase4_summary_fails_closed_on_stale_status_and_unsafe_scope() -> None:
+    rollup = build_cycle_artifact_rollup(
+        [
+            _phase4_rollup_artifact(41),
+            _phase4_rollup_artifact(
+                42,
+                phase4_ev_status="phase4_compare_only_policy_ev_aligned_for_review",
+                phase4_ev_mismatch_count=1,
+            ),
+            _phase4_rollup_artifact(
+                43,
+                phase4_ev_compare_only_advisory_only="true",
+                phase4_ev_not_for_runtime_policy=True,
+            ),
+            _phase4_rollup_artifact(
+                44,
+                phase4_ev_status="phase4_compare_only_evidence_blocked",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_untrusted_or_missing_row_count=1,
+                phase4_ev_blocker_counts={"missing_expected_value_diagnostics": 1},
+            ),
+        ]
+    )
+
+    payload = rollup.to_dict()
+    summary = payload["phase4_ev_artifact_rollup_summary"]
+
+    assert payload["evidence_complete"] is False
+    assert summary["status"] == "phase4_compare_only_evidence_blocked"
+    assert summary["production_like_cycle_count"] == 4
+    assert summary["coverage_complete"] is False
+    assert summary["stale_status_by_cycle"] == {
+        "42": {
+            "source_status": "phase4_compare_only_policy_ev_aligned_for_review",
+            "classified_status": "phase4_compare_only_policy_ev_mismatch_detected",
+        }
+    }
+    assert summary["unsafe_scope_cycle_ids"] == [43]
+    assert summary["status_counts"] == {
+        "phase4_compare_only_evidence_blocked": 2,
+        "phase4_compare_only_policy_ev_aligned_for_review": 1,
+        "phase4_compare_only_policy_ev_mismatch_detected": 1,
+    }
+    assert summary["blocker_counts"] == {
+        "phase4_ev_source_status_stale": 1,
+        "phase4_ev_source_scope_flags_unsafe": 1,
+        "missing_expected_value_diagnostics": 1,
+    }
+    assert payload["invalid_fields_by_cycle"] == {
+        "42": ["phase4_ev_source_status_stale"],
+        "43": ["phase4_ev_compare_only_advisory_only", "phase4_ev_source_scope_flags_unsafe"],
+    }
+
+
+
+
+
+
+def test_cycle_artifact_rollup_phase4_summary_prioritizes_valid_evidence_blockers_over_mismatch() -> None:
+    payload = build_cycle_artifact_rollup(
+        [
+            _phase4_rollup_artifact(
+                57,
+                phase4_ev_status="phase4_compare_only_policy_ev_mismatch_detected",
+                phase4_ev_mismatch_count=1,
+            ),
+            _phase4_rollup_artifact(
+                58,
+                phase4_ev_status="phase4_compare_only_evidence_blocked",
+                phase4_ev_trusted_ev_row_count=1,
+                phase4_ev_untrusted_or_missing_row_count=1,
+                phase4_ev_blocker_counts={"missing_expected_value_diagnostics": 1},
+            ),
+        ]
+    ).to_dict()
+    summary = payload["phase4_ev_artifact_rollup_summary"]
+
+    assert payload["evidence_complete"] is True
+    assert payload["invalid_fields_by_cycle"] == {}
+    assert summary["status"] == "phase4_compare_only_evidence_blocked"
+    assert summary["next_action"] == "repair_phase4_artifact_rollup_evidence_before_policy_discussion"
+    assert summary["status_counts"] == {
+        "phase4_compare_only_evidence_blocked": 1,
+        "phase4_compare_only_policy_ev_mismatch_detected": 1,
+    }
+
+
+def test_cycle_artifact_rollup_preserves_generated_no_trusted_phase4_status_with_blockers() -> None:
+    artifact = _phase4_rollup_artifact(
+        53,
+        phase4_ev_status="phase4_compare_only_no_trusted_ev_evidence",
+        phase4_ev_trusted_ev_row_count=0,
+        phase4_ev_untrusted_or_missing_row_count=2,
+        phase4_ev_current_promotes=1,
+        phase4_ev_positive_candidates=0,
+        phase4_ev_overlap_count=0,
+        phase4_ev_blocker_counts={"unsafe_expected_value_scope_flags": 2},
+    )
+
+    payload = build_cycle_artifact_rollup([artifact]).to_dict()
+    summary = payload["phase4_ev_artifact_rollup_summary"]
+
+    assert payload["evidence_complete"] is True
+    assert payload["invalid_fields_by_cycle"] == {}
+    assert summary["status"] == "phase4_compare_only_no_trusted_ev_evidence"
+    assert summary["status_counts"] == {"phase4_compare_only_no_trusted_ev_evidence": 1}
+    assert summary["stale_status_by_cycle"] == {}
+    assert summary["blocker_counts"] == {"unsafe_expected_value_scope_flags": 2}
+
+
+
+
+def test_cycle_artifact_rollup_phase4_summary_fails_closed_on_malformed_phase4_fields() -> None:
+    malformed_numeric = _complete_artifact(54)
+    malformed_numeric["phase4_ev_mismatch_count"] = "bad"
+    malformed_mapping = _complete_artifact(55)
+    malformed_mapping["phase4_ev_blocker_counts"] = {"missing_expected_value_diagnostics": "bad"}
+
+    payload = build_cycle_artifact_rollup([malformed_numeric, malformed_mapping]).to_dict()
+    summary = payload["phase4_ev_artifact_rollup_summary"]
+
+    assert payload["evidence_complete"] is False
+    assert summary["production_like_cycle_count"] == 2
+    assert summary["legacy_cycle_count"] == 0
+    assert summary["status"] == "phase4_compare_only_evidence_blocked"
+    assert summary["invalid_fields_by_cycle"] == {
+        "54": [
+            "phase4_ev_mismatch_count",
+            "phase4_ev_source_scope_flags_unsafe",
+            "phase4_ev_source_status_missing",
+        ],
+        "55": [
+            "phase4_ev_blocker_counts",
+            "phase4_ev_source_scope_flags_unsafe",
+            "phase4_ev_source_status_missing",
+        ],
+    }
+    assert payload["invalid_fields_by_cycle"] == {
+        "54": [
+            "phase4_ev_mismatch_count",
+            "phase4_ev_source_scope_flags_unsafe",
+            "phase4_ev_source_status_missing",
+        ],
+        "55": [
+            "phase4_ev_blocker_counts",
+            "phase4_ev_source_scope_flags_unsafe",
+            "phase4_ev_source_status_missing",
+        ],
+    }
+
+
+
+
+def test_cycle_artifact_rollup_phase4_summary_fails_closed_on_next_action_only_payload() -> None:
+    next_action_only = _complete_artifact(56)
+    for key in tuple(next_action_only):
+        if key.startswith("phase4_ev_"):
+            next_action_only.pop(key)
+    next_action_only["phase4_ev_next_action"] = "repair_expected_value_evidence_before_alignment_review"
+
+    payload = build_cycle_artifact_rollup([next_action_only]).to_dict()
+    summary = payload["phase4_ev_artifact_rollup_summary"]
+
+    assert payload["evidence_complete"] is False
+    assert summary["production_like_cycle_count"] == 1
+    assert summary["legacy_cycle_count"] == 0
+    assert summary["missing_status_cycle_ids"] == [56]
+    assert summary["unsafe_scope_cycle_ids"] == [56]
+    assert summary["invalid_fields_by_cycle"] == {
+        "56": ["phase4_ev_source_scope_flags_unsafe", "phase4_ev_source_status_missing"]
+    }
+
+
+def test_cycle_artifact_rollup_phase4_summary_ignores_legacy_cycles_and_reports_missing_status() -> None:
+    phase4_without_status = _phase4_rollup_artifact(52)
+    phase4_without_status.pop("phase4_ev_status")
+
+    legacy_cycle = _complete_artifact(51, scanned_hypotheses=2)
+    for key in tuple(legacy_cycle):
+        if key.startswith("phase4_ev_"):
+            legacy_cycle.pop(key)
+
+    rollup = build_cycle_artifact_rollup([
+        legacy_cycle,
+        phase4_without_status,
+    ])
+
+    payload = rollup.to_dict()
+    summary = payload["phase4_ev_artifact_rollup_summary"]
+
+    assert summary["production_like_cycle_count"] == 1
+    assert summary["legacy_cycle_count"] == 1
+    assert summary["status"] == "phase4_compare_only_evidence_blocked"
+    assert summary["missing_status_cycle_ids"] == [52]
+    assert summary["coverage_complete"] is False
+    assert summary["blocker_counts"] == {"phase4_ev_source_status_missing": 1}
+    assert payload["invalid_fields_by_cycle"] == {"52": ["phase4_ev_source_status_missing"]}

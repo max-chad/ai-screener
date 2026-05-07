@@ -43,6 +43,9 @@ class DecisionJournalEntry:
     event_title: str = ""
     condition_id: str = ""
     market_url: str = ""
+    market_category: str = ""
+    market_category_source: str = "missing"
+    market_tags: str = ""
     best_bid: float = 0.0
     best_ask: float = 0.0
     mid_price: float = 0.0
@@ -339,6 +342,9 @@ class JsonlStorage:
                 event_title=str(row.get("event_title", "")),
                 condition_id=str(row.get("condition_id", "")),
                 market_url=str(row.get("market_url", "")),
+                market_category=str(row.get("market_category", "")),
+                market_category_source=str(row.get("market_category_source", "missing")),
+                market_tags=str(row.get("market_tags", "")),
                 best_bid=float(row.get("best_bid", 0.0) or 0.0),
                 best_ask=float(row.get("best_ask", 0.0) or 0.0),
                 mid_price=float(row.get("mid_price", 0.0) or 0.0),

@@ -33,6 +33,8 @@ class ScanReport:
     discovery_prefilter_passed_count: int = 0
     discovery_book_probe_budget: int = 0
     discovery_book_probe_budget_exhausted: bool = False
+    discovery_book_probe_chunk_size: int = 0
+    discovery_book_probe_pause_count: int = 0
     discovery_usable_bundle_shortfall: int = 0
     discovery_budget_exhausted: bool = False
     discovery_exhaustion_reason_counts: dict[str, int] = field(default_factory=dict)
@@ -51,11 +53,33 @@ class ScanReport:
     schema_miss_counts: dict[str, int] = field(default_factory=dict)
     degraded: bool = False
     degradation_reasons: tuple[str, ...] = field(default_factory=tuple)
+    discovery_sampling_mode: str = ""
+    discovery_market_limit_role: str = ""
+    discovery_coverage_candidate_budget_exhausted: bool = False
+    discovery_coverage_discovered_ratio: float = 0.0
+    discovery_coverage_prefilter_ratio: float = 0.0
+    discovery_coverage_book_probe_ratio: float = 0.0
+    discovery_coverage_unprobed_prefiltered_count: int = 0
+    discovery_coverage_gap_reason_counts: dict[str, int] = field(default_factory=dict)
+    discovery_universe_complete: bool = False
+    discovery_universe_stop_reason: str = ""
+    discovery_universe_blockers: tuple[str, ...] = field(default_factory=tuple)
+    discovery_manifest_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    probe_manifest_rows: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    discovery_manifest_ready: bool = False
+    probe_manifest_ready: bool = False
     scan_family_counts: dict[str, int] = field(default_factory=dict)
     scan_source_counts: dict[str, int] = field(default_factory=dict)
     data_mode_blocked_count: int = 0
     data_mode_blocked_family_counts: dict[str, int] = field(default_factory=dict)
     data_mode_blocked_reason_counts: dict[str, int] = field(default_factory=dict)
+    quote_book_freshness_row_count: int = 0
+    quote_book_freshness_bundle_count: int = 0
+    quote_book_freshness_row_issue_counts: dict[str, int] = field(default_factory=dict)
+    quote_book_freshness_bundle_issue_counts: dict[str, int] = field(default_factory=dict)
+    quote_book_freshness_max_age_seconds: float = 0.0
+    quote_book_freshness_staleness_threshold_seconds: float = 0.0
+    quote_book_freshness_ready: bool = False
 
 
 def _count_by_field(rows: list[dict], field_name: str) -> dict[str, int]:
@@ -119,6 +143,23 @@ def _coerce_text_tuple(raw: Any) -> tuple[str, ...]:
         if value:
             values.append(value)
     return tuple(values)
+
+
+def _coerce_float(raw: Any, default: float = 0.0) -> float:
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_manifest_rows(raw: Any) -> tuple[dict[str, Any], ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    rows: list[dict[str, Any]] = []
+    for row in raw:
+        if isinstance(row, dict):
+            rows.append(dict(row))
+    return tuple(rows)
 
 
 def _coerce_offsets(raw: Any) -> tuple[int, ...]:
@@ -210,15 +251,24 @@ class InefficiencyScanner:
         *,
         discovery_limit: int | None = None,
         book_probe_limit: int | None = None,
+        book_probe_chunk_size: int | None = None,
+        book_probe_chunk_sleep_seconds: float | None = None,
     ) -> list[dict]:
         ingest_report = None
         ingest_with_report = getattr(self.ingestor, "ingest_with_report", None)
         if _should_use_ingest_with_report(self.ingestor, ingest_with_report):
-            if discovery_limit is not None or book_probe_limit is not None:
+            if (
+                discovery_limit is not None
+                or book_probe_limit is not None
+                or book_probe_chunk_size is not None
+                or book_probe_chunk_sleep_seconds is not None
+            ):
                 ingest_report = ingest_with_report(
                     limit=limit,
                     discovery_limit=discovery_limit,
                     book_probe_limit=book_probe_limit,
+                    book_probe_chunk_size=book_probe_chunk_size,
+                    book_probe_chunk_sleep_seconds=book_probe_chunk_sleep_seconds,
                 )
             else:
                 ingest_report = ingest_with_report(limit=limit)
@@ -286,6 +336,12 @@ class InefficiencyScanner:
             discovery_book_probe_budget_exhausted=_coerce_bool(
                 getattr(ingest_report, "discovery_book_probe_budget_exhausted", False)
             ),
+            discovery_book_probe_chunk_size=_coerce_int(
+                getattr(ingest_report, "discovery_book_probe_chunk_size", 0)
+            ),
+            discovery_book_probe_pause_count=_coerce_int(
+                getattr(ingest_report, "discovery_book_probe_pause_count", 0)
+            ),
             discovery_usable_bundle_shortfall=_coerce_int(
                 getattr(ingest_report, "discovery_usable_bundle_shortfall", 0)
             ),
@@ -334,10 +390,74 @@ class InefficiencyScanner:
             ),
             degraded=_coerce_bool(getattr(ingest_report, "degraded", False)),
             degradation_reasons=_coerce_text_tuple(getattr(ingest_report, "degradation_reasons", ())),
+            discovery_sampling_mode=str(getattr(ingest_report, "discovery_sampling_mode", "") or "").strip(),
+            discovery_market_limit_role=str(getattr(ingest_report, "discovery_market_limit_role", "") or "").strip(),
+            discovery_coverage_candidate_budget_exhausted=_coerce_bool(
+                getattr(ingest_report, "discovery_coverage_candidate_budget_exhausted", False)
+            ),
+            discovery_coverage_discovered_ratio=float(
+                getattr(ingest_report, "discovery_coverage_discovered_ratio", 0.0) or 0.0
+            ),
+            discovery_coverage_prefilter_ratio=float(
+                getattr(ingest_report, "discovery_coverage_prefilter_ratio", 0.0) or 0.0
+            ),
+            discovery_coverage_book_probe_ratio=float(
+                getattr(ingest_report, "discovery_coverage_book_probe_ratio", 0.0) or 0.0
+            ),
+            discovery_coverage_unprobed_prefiltered_count=_coerce_int(
+                getattr(ingest_report, "discovery_coverage_unprobed_prefiltered_count", 0)
+            ),
+            discovery_coverage_gap_reason_counts=_coerce_count_mapping(
+                getattr(ingest_report, "discovery_coverage_gap_reason_counts", {})
+            ),
+            discovery_universe_complete=_coerce_bool(
+                getattr(ingest_report, "discovery_universe_complete", False)
+            ),
+            discovery_universe_stop_reason=_coerce_text(
+                getattr(ingest_report, "discovery_universe_stop_reason", "")
+            ),
+            discovery_universe_blockers=_coerce_text_tuple(
+                getattr(ingest_report, "discovery_universe_blockers", ())
+            ),
+            discovery_manifest_rows=_coerce_manifest_rows(
+                getattr(ingest_report, "discovery_manifest_rows", ())
+            ),
+            probe_manifest_rows=_coerce_manifest_rows(
+                getattr(ingest_report, "probe_manifest_rows", ())
+            ),
+            discovery_manifest_ready=_coerce_bool(
+                getattr(ingest_report, "discovery_manifest_ready", False)
+            ),
+            probe_manifest_ready=_coerce_bool(
+                getattr(ingest_report, "probe_manifest_ready", False)
+            ),
             scan_family_counts=_count_by_field(rows, "family"),
             scan_source_counts=_source_counts(rows, {str(k): str(v) for k, v in source_by_market_id.items()}),
             data_mode_blocked_count=sum(data_mode_blocked_family_counts.values()),
             data_mode_blocked_family_counts=data_mode_blocked_family_counts,
             data_mode_blocked_reason_counts=data_mode_blocked_reason_counts,
+            quote_book_freshness_row_count=_coerce_int(
+                getattr(ingest_report, "quote_book_freshness_row_count", 0)
+            ),
+            quote_book_freshness_bundle_count=_coerce_int(
+                getattr(ingest_report, "quote_book_freshness_bundle_count", 0)
+            ),
+            quote_book_freshness_row_issue_counts=_coerce_count_mapping(
+                getattr(ingest_report, "quote_book_freshness_row_issue_counts", {})
+            ),
+            quote_book_freshness_bundle_issue_counts=_coerce_count_mapping(
+                getattr(ingest_report, "quote_book_freshness_bundle_issue_counts", {})
+            ),
+            quote_book_freshness_max_age_seconds=_coerce_float(
+                getattr(ingest_report, "quote_book_freshness_max_age_seconds", 0.0),
+                0.0,
+            ),
+            quote_book_freshness_staleness_threshold_seconds=_coerce_float(
+                getattr(ingest_report, "quote_book_freshness_staleness_threshold_seconds", 0.0),
+                0.0,
+            ),
+            quote_book_freshness_ready=_coerce_bool(
+                getattr(ingest_report, "quote_book_freshness_ready", False)
+            ),
         )
         return rows

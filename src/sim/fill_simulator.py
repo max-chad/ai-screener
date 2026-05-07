@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import datetime as dt
+import json
 import math
+from collections.abc import Mapping as MappingABC, Sequence
 from dataclasses import dataclass, replace
 from typing import Mapping
 
@@ -43,6 +46,29 @@ class SimulatedLegFill:
 
 
 @dataclass(slots=True, frozen=True)
+class OrderbookFillResult:
+    side: str
+    action: str
+    requested_notional: float
+    executable_notional: float
+    unfilled_notional: float
+    fill_ratio: float
+    average_fill_price: float | None
+    levels_consumed: int
+    capacity_notional: float
+    fee_bps: float
+    fee_notional: float
+    spread_slippage_bps: float
+    quote_age_seconds: float | None
+    status: str
+    reasons: tuple[str, ...]
+    tick_size: float = 0.0
+    minimum_order_size: float = 0.0
+    filled_size: float = 0.0
+    fee_source: str = "missing"
+
+
+@dataclass(slots=True, frozen=True)
 class StructuralFillSimulation:
     pair_id: str
     target_notional: float = 0.0
@@ -77,8 +103,174 @@ def _safe_float(raw: object, default: float = 0.0) -> float:
     return value if value == value and value not in {float("inf"), float("-inf")} else default
 
 
+def _finite_float_or_none(raw: object) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _clamp(value: float, low: float, high: float) -> float:
     return min(high, max(low, value))
+
+
+def _round6(value: float) -> float:
+    return round(value, 6) if math.isfinite(value) else 0.0
+
+
+def _round3(value: float) -> float:
+    return round(value, 3) if math.isfinite(value) else 0.0
+
+
+def _timestamp_seconds(raw: object) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, dt.datetime):
+        value = raw if raw.tzinfo is not None else raw.replace(tzinfo=dt.timezone.utc)
+        return value.timestamp()
+    numeric = _finite_float_or_none(raw)
+    if numeric is not None:
+        return numeric
+    text = str(raw).strip()
+    if not text:
+        return None
+    numeric = _finite_float_or_none(text)
+    if numeric is not None:
+        return numeric
+    try:
+        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.timestamp()
+
+
+def _quote_age(
+    *,
+    quote_timestamp: object,
+    as_of_timestamp: object,
+    max_quote_age_seconds: float,
+) -> tuple[float | None, str | None]:
+    quote_ts = _timestamp_seconds(quote_timestamp)
+    as_of_ts = _timestamp_seconds(as_of_timestamp)
+    if quote_ts is None or as_of_ts is None:
+        return None, "quote_age_missing"
+    age = as_of_ts - quote_ts
+    if age < -1e-9:
+        return _round3(age), "quote_from_future"
+    age = max(0.0, age)
+    max_age = _finite_float_or_none(max_quote_age_seconds)
+    if max_age is not None and max_age >= 0.0 and age > max_age + 1e-9:
+        return _round3(age), "quote_stale"
+    return _round3(age), None
+
+
+def _raw_level_fields(level: object) -> tuple[object, object] | None:
+    if isinstance(level, MappingABC):
+        price = level.get("price", level.get("px"))
+        size = level.get("size", level.get("sz", level.get("quantity")))
+        return price, size
+    if isinstance(level, Sequence) and not isinstance(level, (str, bytes, bytearray)) and len(level) >= 2:
+        return level[0], level[1]
+    return None
+
+
+def _strict_book_levels(raw: object, *, side: str) -> tuple[tuple[tuple[float, float], ...], str | None]:
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return (), None
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError:
+            return (), "invalid_book_level"
+    if raw is None:
+        return (), None
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return (), "invalid_book_level"
+
+    levels: list[tuple[float, float]] = []
+    for level in raw:
+        fields = _raw_level_fields(level)
+        if fields is None:
+            return (), "invalid_book_level"
+        price = _finite_float_or_none(fields[0])
+        size = _finite_float_or_none(fields[1])
+        if price is None or size is None or price <= 0.0 or price > 1.0 or size <= 0.0:
+            return (), "invalid_book_level"
+        levels.append((price, size))
+    levels.sort(key=lambda item: item[0], reverse=side == "bid")
+    return tuple(levels), None
+
+
+def _orderbook_capacity_notional(levels: tuple[tuple[float, float], ...]) -> float:
+    return _round6(sum(price * size for price, size in levels))
+
+
+def _fee_from_terms(
+    *,
+    price: float | None,
+    notional: float,
+    fee_bps: float | None,
+    taker_base_fee: float | None,
+    fallback_fee_bps: float,
+) -> tuple[float, float, str]:
+    explicit_fee_bps = _finite_float_or_none(fee_bps)
+    if explicit_fee_bps is not None and explicit_fee_bps >= 0.0:
+        effective_fee_bps = explicit_fee_bps
+        source = "explicit_fee_bps"
+    else:
+        fee_rate = _finite_float_or_none(taker_base_fee)
+        if fee_rate is not None and fee_rate >= 0.0 and price is not None and 0.0 < price <= 1.0:
+            effective_fee_bps = fee_rate * max(0.0, 1.0 - price)
+            source = "taker_base_fee"
+        else:
+            fallback = _finite_float_or_none(fallback_fee_bps)
+            effective_fee_bps = max(0.0, fallback or 0.0)
+            source = "fallback_fee_bps" if effective_fee_bps > 0.0 else "missing"
+    rounded_fee_bps = _round3(max(0.0, effective_fee_bps))
+    fee_notional = _round6(max(0.0, notional) * rounded_fee_bps / 10_000.0)
+    return rounded_fee_bps, fee_notional, source
+
+
+def _blocked_orderbook_fill_result(
+    *,
+    action: str,
+    requested_notional: float,
+    unfilled_notional: float | None = None,
+    capacity_notional: float = 0.0,
+    quote_age_seconds: float | None = None,
+    reasons: tuple[str, ...],
+    fee_bps: float = 0.0,
+    fee_source: str = "missing",
+    tick_size: float = 0.0,
+    minimum_order_size: float = 0.0,
+) -> OrderbookFillResult:
+    requested = _round6(max(0.0, requested_notional))
+    return OrderbookFillResult(
+        side=action,
+        action=action,
+        requested_notional=requested,
+        executable_notional=0.0,
+        unfilled_notional=_round6(requested if unfilled_notional is None else max(0.0, unfilled_notional)),
+        fill_ratio=0.0,
+        average_fill_price=None,
+        levels_consumed=0,
+        capacity_notional=_round6(max(0.0, capacity_notional)),
+        fee_bps=_round3(max(0.0, fee_bps)),
+        fee_notional=0.0,
+        spread_slippage_bps=0.0,
+        quote_age_seconds=quote_age_seconds,
+        status="blocked",
+        reasons=reasons,
+        tick_size=_round6(max(0.0, tick_size)),
+        minimum_order_size=_round6(max(0.0, minimum_order_size)),
+        fee_source=fee_source,
+    )
 
 
 def _volume_factor(feature: MarketFeature) -> float:
@@ -224,6 +416,190 @@ def _simulate_book_execution(
         return 0.0, 0.0, max(0.0, target_notional), 0
     vwap_price = spent_or_received / quantity
     return round(vwap_price, 6), round(spent_or_received, 6), round(max(0.0, remaining), 6), levels_consumed
+
+
+def simulate_orderbook_fill(
+    *,
+    action: str | None = None,
+    side: str | None = None,
+    requested_notional: float,
+    bid_book_levels: object = None,
+    ask_book_levels: object = None,
+    reference_price: float | None = None,
+    quote_timestamp: object = None,
+    as_of_timestamp: object = None,
+    max_quote_age_seconds: float = 300.0,
+    minimum_order_size: float = 0.0,
+    tick_size: float = 0.0,
+    fee_bps: float | None = None,
+    taker_base_fee: float | None = None,
+    fallback_fee_bps: float = 0.0,
+) -> OrderbookFillResult:
+    normalized_action = str(action or side or "").strip().lower()
+    requested = _finite_float_or_none(requested_notional)
+    requested = requested if requested is not None else 0.0
+    normalized_tick_size = _feature_tick_size(
+        MarketFeature(market_id="strict_orderbook_fill", minimum_tick_size=tick_size)
+    )
+    normalized_minimum_order_size = max(0.0, _safe_float(minimum_order_size, 0.0))
+
+    if normalized_action not in {"buy", "sell"}:
+        return _blocked_orderbook_fill_result(
+            action=normalized_action,
+            requested_notional=max(0.0, requested),
+            reasons=("invalid_action",),
+            tick_size=normalized_tick_size,
+            minimum_order_size=normalized_minimum_order_size,
+        )
+    if requested <= 0.0:
+        return _blocked_orderbook_fill_result(
+            action=normalized_action,
+            requested_notional=max(0.0, requested),
+            reasons=("invalid_requested_notional",),
+            tick_size=normalized_tick_size,
+            minimum_order_size=normalized_minimum_order_size,
+        )
+
+    quote_age_seconds, quote_age_reason = _quote_age(
+        quote_timestamp=quote_timestamp,
+        as_of_timestamp=as_of_timestamp,
+        max_quote_age_seconds=max_quote_age_seconds,
+    )
+    if quote_age_reason is not None:
+        fee_terms = _fee_from_terms(
+            price=None,
+            notional=0.0,
+            fee_bps=fee_bps,
+            taker_base_fee=taker_base_fee,
+            fallback_fee_bps=fallback_fee_bps,
+        )
+        return _blocked_orderbook_fill_result(
+            action=normalized_action,
+            requested_notional=requested,
+            quote_age_seconds=quote_age_seconds,
+            reasons=(quote_age_reason,),
+            fee_bps=fee_terms[0],
+            fee_source=fee_terms[2],
+            tick_size=normalized_tick_size,
+            minimum_order_size=normalized_minimum_order_size,
+        )
+
+    raw_levels = ask_book_levels if normalized_action == "buy" else bid_book_levels
+    book_side = "ask" if normalized_action == "buy" else "bid"
+    levels, level_reason = _strict_book_levels(raw_levels, side=book_side)
+    if level_reason is not None:
+        fee_terms = _fee_from_terms(
+            price=None,
+            notional=0.0,
+            fee_bps=fee_bps,
+            taker_base_fee=taker_base_fee,
+            fallback_fee_bps=fallback_fee_bps,
+        )
+        return _blocked_orderbook_fill_result(
+            action=normalized_action,
+            requested_notional=requested,
+            quote_age_seconds=quote_age_seconds,
+            reasons=(level_reason,),
+            fee_bps=fee_terms[0],
+            fee_source=fee_terms[2],
+            tick_size=normalized_tick_size,
+            minimum_order_size=normalized_minimum_order_size,
+        )
+
+    capacity_notional = _orderbook_capacity_notional(levels)
+    if not levels or capacity_notional <= 0.0:
+        fee_terms = _fee_from_terms(
+            price=None,
+            notional=0.0,
+            fee_bps=fee_bps,
+            taker_base_fee=taker_base_fee,
+            fallback_fee_bps=fallback_fee_bps,
+        )
+        return _blocked_orderbook_fill_result(
+            action=normalized_action,
+            requested_notional=requested,
+            capacity_notional=capacity_notional,
+            quote_age_seconds=quote_age_seconds,
+            reasons=("book_levels_missing",),
+            fee_bps=fee_terms[0],
+            fee_source=fee_terms[2],
+            tick_size=normalized_tick_size,
+            minimum_order_size=normalized_minimum_order_size,
+        )
+
+    raw_average_fill_price, executable_notional, unfilled_notional, levels_consumed = _simulate_book_execution(
+        levels=levels,
+        target_notional=requested,
+    )
+    if raw_average_fill_price <= 0.0 or executable_notional <= 0.0:
+        fee_terms = _fee_from_terms(
+            price=None,
+            notional=0.0,
+            fee_bps=fee_bps,
+            taker_base_fee=taker_base_fee,
+            fallback_fee_bps=fallback_fee_bps,
+        )
+        return _blocked_orderbook_fill_result(
+            action=normalized_action,
+            requested_notional=requested,
+            capacity_notional=capacity_notional,
+            quote_age_seconds=quote_age_seconds,
+            reasons=("book_levels_missing",),
+            fee_bps=fee_terms[0],
+            fee_source=fee_terms[2],
+            tick_size=normalized_tick_size,
+            minimum_order_size=normalized_minimum_order_size,
+        )
+
+    average_fill_price = _round_fill_price_for_tick(raw_average_fill_price, normalized_tick_size, normalized_action)
+    average_fill_price = round(average_fill_price, 6)
+    filled_size = _round6(_order_size_for_notional(executable_notional, average_fill_price))
+    fee_terms = _fee_from_terms(
+        price=average_fill_price,
+        notional=executable_notional,
+        fee_bps=fee_bps,
+        taker_base_fee=taker_base_fee,
+        fallback_fee_bps=fallback_fee_bps,
+    )
+
+    if normalized_minimum_order_size > 0.0 and filled_size + 1e-9 < normalized_minimum_order_size:
+        return _blocked_orderbook_fill_result(
+            action=normalized_action,
+            requested_notional=requested,
+            capacity_notional=capacity_notional,
+            quote_age_seconds=quote_age_seconds,
+            reasons=("below_min_order_size",),
+            fee_bps=fee_terms[0],
+            fee_source=fee_terms[2],
+            tick_size=normalized_tick_size,
+            minimum_order_size=normalized_minimum_order_size,
+        )
+
+    ref = _finite_float_or_none(reference_price)
+    spread_slippage_bps = _round3(_execution_bps(ref or 0.0, average_fill_price, normalized_action))
+    fill_ratio = _round6(min(1.0, executable_notional / requested)) if requested > 0.0 else 0.0
+    reasons = ("partial_fill",) if unfilled_notional > 1e-6 else ()
+    return OrderbookFillResult(
+        side=normalized_action,
+        action=normalized_action,
+        requested_notional=_round6(requested),
+        executable_notional=_round6(executable_notional),
+        unfilled_notional=_round6(unfilled_notional),
+        fill_ratio=fill_ratio,
+        average_fill_price=average_fill_price,
+        levels_consumed=levels_consumed,
+        capacity_notional=capacity_notional,
+        fee_bps=fee_terms[0],
+        fee_notional=fee_terms[1],
+        spread_slippage_bps=spread_slippage_bps,
+        quote_age_seconds=quote_age_seconds,
+        status="partial" if reasons else "full",
+        reasons=reasons,
+        tick_size=_round6(normalized_tick_size),
+        minimum_order_size=_round6(normalized_minimum_order_size),
+        filled_size=filled_size,
+        fee_source=fee_terms[2],
+    )
 
 
 def _leg_slippage_bps(

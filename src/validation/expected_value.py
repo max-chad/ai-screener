@@ -19,6 +19,41 @@ _PROBABILITY_FIELDS = (
 _SIDE_FIELDS = ("trade_side", "side", "action")
 _ADVERSE_SELECTION_BPS_FIELDS = ("adverse_selection_bps", "adverse_selection_allowance_bps")
 _STRUCTURAL_EDGE_FIELD = "structural_pair_executable_edge_bps"
+_ADVISORY_EV_GOVERNANCE_PASSTHROUGH_FIELDS = (
+    "forecast_quality_label",
+    "family_horizon_calibration_label",
+    "calibration_label",
+    "forecast_brier_score",
+    "brier_score",
+    "forecast_baseline_brier_score",
+    "baseline_brier_score",
+    "forecast_log_loss",
+    "log_loss",
+    "forecast_baseline_log_loss",
+    "baseline_log_loss",
+    "calibration_error",
+    "forecast_calibration_error",
+    "forecast_metric_sample_count",
+    "forecast_sample_count",
+    "calibration_bucket_count",
+    "forecast_metrics_advisory_only",
+    "forecast_metrics_not_for_runtime_policy",
+    "forecast_evaluation_mode",
+    "forecast_split_mode",
+    "time_split_mode",
+    "train_window_end_cycle_id",
+    "evaluation_cycle_id",
+    "leakage_check_passed",
+    "leak_check_passed",
+    "semantic_ambiguity_blocked",
+    "semantic_ambiguity_score",
+    "semantic_risk_score",
+    "semantic_ambiguity_level",
+    "semantic_risk_level",
+    "resolution_risk_score",
+    "resolution_ambiguity_level",
+    "resolution_risk_label",
+)
 
 
 def build_expected_value_diagnostic(
@@ -84,7 +119,7 @@ def build_expected_value_diagnostic(
         net_ev_per_share = round(net_ev_bps / 10_000.0, 8)
         positive_after_cost = net_ev_bps > 0.0
 
-    return {
+    diagnostic: dict[str, object] = {
         "version": DIAGNOSTIC_VERSION,
         "advisory_only": True,
         "compare_only": True,
@@ -122,6 +157,10 @@ def build_expected_value_diagnostic(
             "structural_executable_edge_not_probability_ev" if structural_edge_available else "missing"
         ),
     }
+    for field in _ADVISORY_EV_GOVERNANCE_PASSTHROUGH_FIELDS:
+        if field in candidate:
+            diagnostic[field] = candidate[field]
+    return diagnostic
 
 
 def build_expected_value_input_diagnostic(candidate: Mapping[str, Any]) -> dict[str, object]:
@@ -346,6 +385,107 @@ def build_ev_counterfactual_summary(rows: Sequence[Mapping[str, Any]]) -> dict[s
         "ev_counterfactual_current_promoted_ev_negative_count": current_promoted_ev_negative_count,
         "ev_counterfactual_ev_positive_not_promoted_count": ev_positive_not_promoted_count,
         "ev_counterfactual_family_counts": _sorted_positive_counts(ev_positive_family_counts),
+    }
+
+
+def build_phase4_ev_promotion_diagnostics(rows: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+    """Build Phase 4 compare-only EV/promotion alignment diagnostics.
+
+    Phase 4 is reporting-only here: it compares the current promote set with
+    trusted EV-positive evidence and never authorizes promotion, CLOB submit,
+    cancellation, or live execution.  Missing/unsafe EV diagnostics fail closed
+    into blocker counts rather than being treated as neutral proof.
+    """
+
+    current_promotes = 0
+    ev_positive_candidates = 0
+    overlap_count = 0
+    current_promoted_ev_negative_count = 0
+    ev_positive_not_promoted_count = 0
+    trusted_ev_rows = 0
+    untrusted_or_missing_rows = 0
+    ev_positive_family_counts: Counter[str] = Counter()
+    blocker_counts: Counter[str] = Counter()
+
+    for row in rows:
+        decision = _text(row.get("decision") or row.get("governance_decision"))
+        is_current_promote = decision == "promote"
+        if is_current_promote:
+            current_promotes += 1
+
+        diagnostic = row.get("expected_value_diagnostics")
+        if not isinstance(diagnostic, Mapping):
+            untrusted_or_missing_rows += 1
+            blocker_counts["missing_expected_value_diagnostics"] += 1
+            continue
+
+        safety_flags_ok = (
+            diagnostic.get("advisory_only") is True
+            and diagnostic.get("compare_only") is True
+            and diagnostic.get("not_for_runtime_policy") is True
+        )
+        if not safety_flags_ok:
+            untrusted_or_missing_rows += 1
+            blocker_counts["unsafe_expected_value_scope_flags"] += 1
+            continue
+
+        if diagnostic.get("probability_ev_available") is not True:
+            untrusted_or_missing_rows += 1
+            reasons = _texts(diagnostic.get("unavailable_reasons")) or ("unknown_ev_unavailable",)
+            for reason in reasons:
+                blocker_counts[f"ev_unavailable:{reason}"] += 1
+            continue
+
+        net_ev_bps = _finite_float(diagnostic.get("net_ev_bps"))
+        if net_ev_bps is None:
+            untrusted_or_missing_rows += 1
+            blocker_counts["missing_net_ev_bps"] += 1
+            continue
+
+        trusted_ev_rows += 1
+        if net_ev_bps > 0.0:
+            ev_positive_candidates += 1
+            ev_positive_family_counts[_text(row.get("family")) or "missing"] += 1
+            if is_current_promote:
+                overlap_count += 1
+            else:
+                ev_positive_not_promoted_count += 1
+        elif net_ev_bps < 0.0 and is_current_promote:
+            current_promoted_ev_negative_count += 1
+
+    mismatch_count = current_promoted_ev_negative_count + ev_positive_not_promoted_count
+    if trusted_ev_rows <= 0:
+        status = "phase4_compare_only_no_trusted_ev_evidence"
+        next_action = "repair_expected_value_evidence_before_policy_discussion"
+    elif untrusted_or_missing_rows > 0:
+        status = "phase4_compare_only_evidence_blocked"
+        next_action = "repair_expected_value_evidence_before_alignment_review"
+    elif mismatch_count:
+        status = "phase4_compare_only_policy_ev_mismatch_detected"
+        next_action = "review_current_policy_vs_ev_counterfactual_before_any_policy_change"
+    else:
+        status = "phase4_compare_only_policy_ev_aligned_for_review"
+        next_action = "continue_human_review_no_runtime_policy_change"
+
+    return {
+        "phase4_ev_compare_only_advisory_only": True,
+        "phase4_ev_not_for_runtime_policy": True,
+        "phase4_ev_status": status,
+        "phase4_ev_next_action": next_action,
+        "phase4_ev_trusted_ev_row_count": trusted_ev_rows,
+        "phase4_ev_untrusted_or_missing_row_count": untrusted_or_missing_rows,
+        "phase4_ev_current_promotes": current_promotes,
+        "phase4_ev_positive_candidates": ev_positive_candidates,
+        "phase4_ev_overlap_count": overlap_count,
+        "phase4_ev_current_promoted_ev_negative_count": current_promoted_ev_negative_count,
+        "phase4_ev_positive_not_promoted_count": ev_positive_not_promoted_count,
+        "phase4_ev_mismatch_count": mismatch_count,
+        "phase4_ev_blocker_counts": _sorted_positive_counts(blocker_counts),
+        "phase4_ev_positive_family_counts": _sorted_positive_counts(ev_positive_family_counts),
+        "phase4_ev_promotion_policy_changed": False,
+        "phase4_ev_live_execution_authorized": False,
+        "phase4_ev_clob_submission_authorized": False,
+        "phase4_ev_clob_cancellation_authorized": False,
     }
 
 
