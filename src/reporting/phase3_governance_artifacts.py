@@ -163,6 +163,13 @@ def _category_readiness_rows(payload: Mapping[str, object]) -> dict[str, dict[st
     return readiness
 
 
+def _strategy_taxonomy_rows(payload: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+    rows: dict[str, Mapping[str, object]] = {}
+    for row in _coerce_rows(payload.get("strategy_taxonomy_rows")):
+        rows[_normalize_family(row.get("family"))] = row
+    return rows
+
+
 def _bool_field(row: Mapping[str, object] | None, key: str, default: bool = False) -> bool:
     if row is None:
         return default
@@ -256,6 +263,7 @@ def _build_row(
     replay_payload: Mapping[str, object] | None,
     replay_row: Mapping[str, object] | None,
     category_readiness_by_category: Mapping[str, Mapping[str, object]],
+    strategy_taxonomy_row: Mapping[str, object] | None,
 ) -> dict[str, object]:
     blockers: list[str] = []
 
@@ -360,6 +368,17 @@ def _build_row(
         "market_category": market_category,
         "category_repeatability_met": category_repeatability_met,
         "category_repeatability_blockers": list(category_blockers),
+        "strategy_taxonomy_label": _row_string(
+            strategy_taxonomy_row,
+            "strategy_taxonomy_label",
+            "uncategorized_insufficient_evidence",
+        ),
+        "strategy_taxonomy_advisory_only": _bool_field(strategy_taxonomy_row, "advisory_only", default=False),
+        "strategy_taxonomy_not_for_runtime_policy": _bool_field(
+            strategy_taxonomy_row,
+            "not_for_runtime_policy",
+            default=False,
+        ),
         "governance_label": governance_label,
         "governance_action": governance_action,
         "governance_gate_results": _gate_results(blockers=gate_failures),
@@ -394,6 +413,7 @@ def build_phase3_governance_artifacts(
     profitability_by_family = _profitability_rows(profitability_payload)
     replay_by_family = _replay_rows(replay_payload or {})
     category_readiness_by_category = _category_readiness_rows(profitability_payload)
+    strategy_taxonomy_by_family = _strategy_taxonomy_rows(profitability_payload)
     families = sorted(set(profitability_by_family) | set(replay_by_family))
 
     rows = _sort_rows(
@@ -405,6 +425,7 @@ def build_phase3_governance_artifacts(
                 replay_payload=replay_payload,
                 replay_row=replay_by_family.get(family),
                 category_readiness_by_category=category_readiness_by_category,
+                strategy_taxonomy_row=strategy_taxonomy_by_family.get(family),
             )
             for family in families
         ]

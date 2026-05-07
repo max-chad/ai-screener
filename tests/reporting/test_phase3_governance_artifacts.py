@@ -165,6 +165,43 @@ def test_phase3_governance_blocks_sparse_positive_category_from_allowlist_review
     assert "category_repeatability_blocked" in row["governance_gate_failures"]
 
 
+def test_phase3_governance_carries_strategy_taxonomy_without_overriding_readiness() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [_profitability_row("politics-whale", market_category="politics")],
+            category_rollups=[
+                _category_rollup(
+                    "politics",
+                    replay_fill_qualified_count=1,
+                    independent_cycle_count=1,
+                    independent_day_count=1,
+                    market_family_count=1,
+                )
+            ],
+            strategy_taxonomy_rows=[
+                {
+                    "family": "politics-whale",
+                    "strategy_taxonomy_label": "high_conviction_sparse",
+                    "dominant_category": "politics",
+                    "dominant_category_share": 1.0,
+                    "fill_qualified_count": 1,
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                }
+            ],
+        ),
+        _replay_payload([_replay_row("politics-whale")]),
+    )
+
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["strategy_taxonomy_label"] == "high_conviction_sparse"
+    assert row["strategy_taxonomy_advisory_only"] is True
+    assert row["strategy_taxonomy_not_for_runtime_policy"] is True
+    assert row["governance_label"] == "advisory_positive_watch"
+    assert "category_repeatability_blocked" in row["governance_gate_failures"]
+
+
 def test_phase3_governance_fails_closed_when_replay_oos_evidence_is_missing() -> None:
     payload = build_phase3_governance_artifacts(
         _profitability_payload([_profitability_row("alpha")]),

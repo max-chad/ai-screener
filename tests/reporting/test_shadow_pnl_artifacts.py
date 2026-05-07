@@ -210,6 +210,117 @@ def test_shadow_pnl_rollup_includes_trusted_market_category_summary() -> None:
         },
     ]
 
+def test_shadow_pnl_rollup_labels_sparse_high_conviction_strategy_taxonomy() -> None:
+    rows = [
+        _observation(
+            cycle_id=1,
+            candidate_key="whale-politics-1",
+            family="politics-whale",
+            market_id="election-1",
+            market_category="politics",
+            market_category_source="polymarket_tags",
+            requested_notional=10.0,
+            executable_notional=10.0,
+            net_entry_edge_bps=250.0,
+            resolution_status="resolved",
+            net_resolution_pnl=5.0,
+            resolved_win_loss="win",
+        ),
+        _observation(
+            cycle_id=2,
+            candidate_key="whale-politics-2",
+            family="politics-whale",
+            market_id="election-1",
+            market_category="politics",
+            market_category_source="polymarket_tags",
+            requested_notional=10.0,
+            executable_notional=10.0,
+            net_entry_edge_bps=200.0,
+            resolution_status="resolved",
+            net_resolution_pnl=4.0,
+            resolved_win_loss="win",
+        ),
+    ]
+
+    rollup = build_shadow_pnl_rollup(rows).to_dict()
+
+    assert rollup["strategy_taxonomy_schema_version"] == "strategy_taxonomy_v1"
+    assert rollup["strategy_taxonomy_advisory_only"] is True
+    assert rollup["strategy_taxonomy_not_for_runtime_policy"] is True
+    assert rollup["strategy_taxonomy_rows"] == [
+        {
+            "family": "politics-whale",
+            "strategy_taxonomy_label": "high_conviction_sparse",
+            "dominant_category": "politics",
+            "dominant_category_share": 1.0,
+            "category_count": 1,
+            "fill_qualified_count": 2,
+            "independent_cycle_count": 2,
+            "independent_day_count": 1,
+            "market_family_count": 1,
+            "mean_net_entry_edge_bps": 225.0,
+            "mean_net_resolution_pnl": 4.5,
+            "taxonomy_inputs": {
+                "high_category_concentration": True,
+                "low_fill_qualified_count": True,
+                "high_per_observation_edge_or_pnl": True,
+                "high_volume_repeatability": False,
+                "broad_cross_category": False,
+            },
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        }
+    ]
+
+
+def test_shadow_pnl_rollup_labels_systematic_and_cross_category_strategy_taxonomy() -> None:
+    systematic_rows = [
+        _observation(
+            cycle_id=i,
+            candidate_key=f"sports-system-{i}",
+            family="sports-system",
+            market_id=f"nba-{i % 4}",
+            market_category="sports",
+            market_category_source="polymarket_tags",
+            net_entry_edge_bps=20.0,
+            resolution_status="resolved",
+            net_resolution_pnl=0.2,
+            resolved_win_loss="win",
+            entry_ts=86_400.0 * i,
+        )
+        for i in range(1, 13)
+    ]
+    broad_rows = [
+        _observation(
+            cycle_id=20 + i,
+            candidate_key=f"broad-{i}",
+            family="broad-scanner",
+            market_id=f"broad-{i}",
+            market_category=category,
+            market_category_source="polymarket_tags",
+            net_entry_edge_bps=45.0,
+            resolution_status="pending",
+            entry_ts=86_400.0 * (20 + i),
+        )
+        for i, category in enumerate(["sports", "crypto", "politics", "culture", "sports", "crypto"], start=1)
+    ]
+
+    rollup = build_shadow_pnl_rollup([*systematic_rows, *broad_rows]).to_dict()
+    rows = {row["family"]: row for row in rollup["strategy_taxonomy_rows"]}
+
+    assert rows["sports-system"]["strategy_taxonomy_label"] == "systematic_volume"
+    assert rows["sports-system"]["dominant_category"] == "sports"
+    assert rows["sports-system"]["dominant_category_share"] == 1.0
+    assert rows["sports-system"]["fill_qualified_count"] == 12
+    assert rows["sports-system"]["market_family_count"] == 4
+    assert rows["sports-system"]["taxonomy_inputs"]["high_volume_repeatability"] is True
+
+    assert rows["broad-scanner"]["strategy_taxonomy_label"] == "cross_category_broad"
+    assert rows["broad-scanner"]["dominant_category_share"] == 0.333333
+    assert rows["broad-scanner"]["category_count"] == 4
+    assert rows["broad-scanner"]["taxonomy_inputs"]["broad_cross_category"] is True
+
+
 def test_shadow_pnl_loader_accepts_minimal_rows_and_direct_jsonl_path(tmp_path: Path) -> None:
     jsonl_path = tmp_path / "shadow_trade_observations.jsonl"
     jsonl_path.write_text(

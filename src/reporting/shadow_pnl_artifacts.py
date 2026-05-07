@@ -25,6 +25,16 @@ from src.validation.shadow_pnl import ShadowTradeObservation, shadow_trade_obser
 from src.validation.shadow_execution_replay import build_shadow_execution_replay, summarize_shadow_execution_replay
 
 _SHADOW_OBSERVATIONS_FILE = "shadow_trade_observations.jsonl"
+_STRATEGY_TAXONOMY_SCHEMA_VERSION = "strategy_taxonomy_v1"
+_STRATEGY_LOW_FILL_QUALIFIED_MAX = 2
+_STRATEGY_HIGH_EDGE_BPS = 100.0
+_STRATEGY_HIGH_MEAN_PNL = 1.0
+_STRATEGY_SYSTEMATIC_MIN_FILL_QUALIFIED = 10
+_STRATEGY_SYSTEMATIC_MIN_INDEPENDENT_CYCLES = 5
+_STRATEGY_SYSTEMATIC_MIN_MARKET_FAMILIES = 3
+_STRATEGY_SYSTEMATIC_MAX_ABS_EDGE_BPS = 50.0
+_STRATEGY_CROSS_CATEGORY_MIN_COUNT = 3
+_STRATEGY_CROSS_CATEGORY_MAX_DOMINANT_SHARE = 0.60
 _MARKOUT_FIELD_BY_HORIZON = {
     "5m": "markout_5m_bps",
     "30m": "markout_30m_bps",
@@ -43,6 +53,7 @@ class ShadowPnlRollup:
     family_rollups: list[dict[str, object]]
     market_rollups: list[dict[str, object]]
     category_rollups: list[dict[str, object]]
+    strategy_taxonomy_rows: list[dict[str, object]]
     entry_edge_distribution: dict[str, float | int]
     capacity_summary: dict[str, float]
     thin_evidence_families: list[str]
@@ -61,6 +72,10 @@ class ShadowPnlRollup:
             "family_rollups": list(self.family_rollups),
             "market_rollups": list(self.market_rollups),
             "category_rollups": list(self.category_rollups),
+            "strategy_taxonomy_schema_version": _STRATEGY_TAXONOMY_SCHEMA_VERSION,
+            "strategy_taxonomy_advisory_only": True,
+            "strategy_taxonomy_not_for_runtime_policy": True,
+            "strategy_taxonomy_rows": list(self.strategy_taxonomy_rows),
             "entry_edge_distribution": dict(self.entry_edge_distribution),
             "capacity_summary": dict(self.capacity_summary),
             "thin_evidence_families": list(self.thin_evidence_families),
@@ -391,6 +406,86 @@ def _category_rollups(rows: Sequence[ShadowTradeObservation]) -> list[dict[str, 
         )
     return rollups
 
+
+def _strategy_taxonomy_rows(rows: Sequence[ShadowTradeObservation]) -> list[dict[str, object]]:
+    grouped: dict[str, list[ShadowTradeObservation]] = {}
+    for row in rows:
+        family = str(row.family).strip() or "unknown"
+        grouped.setdefault(family, []).append(row)
+
+    taxonomy_rows: list[dict[str, object]] = []
+    for family in sorted(grouped):
+        group = grouped[family]
+        fill_qualified = [row for row in group if _artifact_fill_qualified(row)]
+        resolved_pnls = [float(row.net_resolution_pnl) for row in _resolved_rows(group) if row.net_resolution_pnl is not None]
+        category_counts: dict[str, int] = {}
+        for row in fill_qualified:
+            category = str(getattr(row, "market_category", "")).strip() or "unknown"
+            category_counts[category] = category_counts.get(category, 0) + 1
+        fill_count = len(fill_qualified)
+        if category_counts:
+            dominant_category, dominant_count = sorted(category_counts.items(), key=lambda item: (-item[1], item[0]))[0]
+            dominant_share = _round6(dominant_count / fill_count) if fill_count else 0.0
+        else:
+            dominant_category = "unknown"
+            dominant_share = 0.0
+        mean_edge = _mean([row.net_entry_edge_bps for row in fill_qualified])
+        mean_pnl = _round6(sum(resolved_pnls) / len(resolved_pnls)) if resolved_pnls else None
+        independent_cycle_count = len({row.cycle_id for row in fill_qualified})
+        independent_day_count = _independent_day_count(fill_qualified)
+        market_family_count = len({row.market_id for row in fill_qualified if str(row.market_id).strip()})
+        high_category_concentration = dominant_share >= 0.80
+        low_fill_qualified_count = 0 < fill_count <= _STRATEGY_LOW_FILL_QUALIFIED_MAX
+        high_per_observation_edge_or_pnl = abs(mean_edge) >= _STRATEGY_HIGH_EDGE_BPS or (
+            mean_pnl is not None and abs(mean_pnl) >= _STRATEGY_HIGH_MEAN_PNL
+        )
+        high_volume_repeatability = (
+            fill_count >= _STRATEGY_SYSTEMATIC_MIN_FILL_QUALIFIED
+            and independent_cycle_count >= _STRATEGY_SYSTEMATIC_MIN_INDEPENDENT_CYCLES
+            and market_family_count >= _STRATEGY_SYSTEMATIC_MIN_MARKET_FAMILIES
+            and abs(mean_edge) <= _STRATEGY_SYSTEMATIC_MAX_ABS_EDGE_BPS
+        )
+        broad_cross_category = (
+            len(category_counts) >= _STRATEGY_CROSS_CATEGORY_MIN_COUNT
+            and dominant_share <= _STRATEGY_CROSS_CATEGORY_MAX_DOMINANT_SHARE
+        )
+        if not fill_qualified:
+            label = "uncategorized_insufficient_evidence"
+        elif broad_cross_category:
+            label = "cross_category_broad"
+        elif high_volume_repeatability:
+            label = "systematic_volume"
+        elif high_category_concentration and low_fill_qualified_count and high_per_observation_edge_or_pnl:
+            label = "high_conviction_sparse"
+        else:
+            label = "uncategorized_insufficient_evidence"
+        taxonomy_rows.append(
+            {
+                "family": family,
+                "strategy_taxonomy_label": label,
+                "dominant_category": dominant_category,
+                "dominant_category_share": dominant_share,
+                "category_count": len(category_counts),
+                "fill_qualified_count": fill_count,
+                "independent_cycle_count": independent_cycle_count,
+                "independent_day_count": independent_day_count,
+                "market_family_count": market_family_count,
+                "mean_net_entry_edge_bps": mean_edge,
+                "mean_net_resolution_pnl": mean_pnl,
+                "taxonomy_inputs": {
+                    "high_category_concentration": high_category_concentration,
+                    "low_fill_qualified_count": low_fill_qualified_count,
+                    "high_per_observation_edge_or_pnl": high_per_observation_edge_or_pnl,
+                    "high_volume_repeatability": high_volume_repeatability,
+                    "broad_cross_category": broad_cross_category,
+                },
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return taxonomy_rows
+
+
 def build_shadow_pnl_rollup(
     observations: Sequence[ShadowTradeObservation],
     *,
@@ -446,6 +541,7 @@ def build_shadow_pnl_rollup(
         family_rollups=family_rollups,
         market_rollups=market_rollups,
         category_rollups=_category_rollups(rows),
+        strategy_taxonomy_rows=_strategy_taxonomy_rows(rows),
         entry_edge_distribution=_edge_distribution([row.net_entry_edge_bps for row in observed]),
         capacity_summary={
             "requested_notional": requested_notional,

@@ -152,6 +152,8 @@ Especially for politics whales, a large PnL can be one election/event call rathe
 
 **Acceptance criteria:** Reports explain what kind of apparent edge is being observed without using the label as permission to trade.
 
+**Implementation checkpoint (2026-05-07):** Implemented in PR #21 as advisory-only telemetry. `shadow_pnl_artifacts` now emits `strategy_taxonomy_rows` with schema/advisory/not-for-runtime flags and per-family labels for `high_conviction_sparse`, `systematic_volume`, `cross_category_broad`, and `uncategorized_insufficient_evidence`. The taxonomy inputs include dominant category/share, category count, fill-qualified count, independent cycles/days, distinct market count, mean entry edge, and mean resolved PnL. Phase 3 governance carries the strategy label into family rows for operator diagnostics, but labels do not override category repeatability/readiness blockers and cannot promote a family into allowlist review.
+
 ---
 
 ### Task 5: Add leaderboard-derived caution notes to reports/runbooks
