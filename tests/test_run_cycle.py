@@ -273,7 +273,7 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
             "endpoint_error_counts": {},
             "degradation_reasons": [],
         },
-        shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 38},
+        shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 100},
         hyperliquid_observe_summary={"hyperliquid_observe_row_count": 2, "hyperliquid_observe_degraded": False},
         cross_venue_ev_summary={"cross_venue_ev_row_count": 2000, "cross_venue_ev_available_count": 2000},
     )
@@ -286,6 +286,11 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
     assert summary["observe_sample_quality_blocker_counts"] == {}
     assert summary["observe_sample_quality_polymarket_usable_bundle_rate"] == 1.0
     assert summary["observe_sample_quality_cross_venue_ev_rows"] == 2000
+    assert summary["observe_profitability_calibration_advisory_only"] is True
+    assert summary["observe_profitability_calibration_not_for_runtime_policy"] is True
+    assert summary["observe_profitability_calibration_status"] == "calibration_sample_ready"
+    assert summary["observe_profitability_calibration_live_execution_authorized"] is False
+    assert summary["observe_profitability_calibration_blocker_counts"] == {}
 
     degraded = _build_observe_sample_quality_scorecard(
         cycle_id=78,
@@ -309,6 +314,17 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
         "polymarket_no_usable_bundles": 1,
         "shadow_replay_missing": 1,
     }
+    assert degraded["observe_profitability_calibration_status"] == "calibration_sample_blocked_or_insufficient"
+    assert degraded["observe_profitability_calibration_blocker_counts"] == {
+        "cross_venue_ev_missing": 1,
+        "hyperliquid_degraded_or_missing": 1,
+        "insufficient_cross_venue_ev_rows": 1,
+        "insufficient_polymarket_usable_bundles": 1,
+        "insufficient_shadow_replay_rows": 1,
+        "polymarket_endpoint_errors": 1,
+        "polymarket_no_usable_bundles": 1,
+        "shadow_replay_missing": 1,
+    }
     zero_ev_available = _build_observe_sample_quality_scorecard(
         cycle_id=79,
         scan_volume_summary={"discovery_usable_bundle_total": 5, "discovery_book_probe_attempts": 5},
@@ -317,6 +333,12 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
         cross_venue_ev_summary={"cross_venue_ev_row_count": 10, "cross_venue_ev_available_count": 0},
     )
     assert zero_ev_available["observe_sample_quality_status"] == "observe_sample_quality_ready_for_analysis"
+    assert zero_ev_available["observe_profitability_calibration_status"] == "calibration_sample_blocked_or_insufficient"
+    assert zero_ev_available["observe_profitability_calibration_blocker_counts"] == {
+        "insufficient_cross_venue_ev_rows": 1,
+        "insufficient_polymarket_usable_bundles": 1,
+        "insufficient_shadow_replay_rows": 1,
+    }
 
 
 def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows() -> None:

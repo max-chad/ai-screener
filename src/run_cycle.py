@@ -756,7 +756,19 @@ def _build_observe_sample_quality_scorecard(
     if shadow_replay_rows <= 0:
         blockers["shadow_replay_missing"] = 1
 
+    calibration_blockers = dict(blockers)
+    min_calibration_shadow_replay_rows = 100
+    min_calibration_cross_venue_ev_rows = 2000
+    min_calibration_usable_bundles = 500
+    if usable_bundles < min_calibration_usable_bundles:
+        calibration_blockers["insufficient_polymarket_usable_bundles"] = 1
+    if shadow_replay_rows < min_calibration_shadow_replay_rows:
+        calibration_blockers["insufficient_shadow_replay_rows"] = 1
+    if cross_venue_ev_rows < min_calibration_cross_venue_ev_rows:
+        calibration_blockers["insufficient_cross_venue_ev_rows"] = 1
+
     status = "observe_sample_quality_ready_for_analysis" if not blockers else "observe_sample_quality_blocked_or_insufficient"
+    calibration_status = "calibration_sample_ready" if not calibration_blockers else "calibration_sample_blocked_or_insufficient"
     usable_rate = round(usable_bundles / book_probe_attempts, 6) if book_probe_attempts > 0 else 0.0
     budget_utilization = round(book_probe_attempts / book_probe_budget, 6) if book_probe_budget > 0 else 0.0
     return {
@@ -783,6 +795,21 @@ def _build_observe_sample_quality_scorecard(
         "observe_sample_quality_cross_venue_ev_rows": cross_venue_ev_rows,
         "observe_sample_quality_cross_venue_ev_available": cross_venue_ev_available,
         "observe_sample_quality_shadow_replay_rows": shadow_replay_rows,
+        "observe_profitability_calibration_version": 1,
+        "observe_profitability_calibration_schema": "observe_profitability_calibration_sample_v1",
+        "observe_profitability_calibration_advisory_only": True,
+        "observe_profitability_calibration_not_for_runtime_policy": True,
+        "observe_profitability_calibration_runtime_policy_changed": False,
+        "observe_profitability_calibration_live_execution_authorized": False,
+        "observe_profitability_calibration_clob_submission_authorized": False,
+        "observe_profitability_calibration_status": calibration_status,
+        "observe_profitability_calibration_blocker_counts": {
+            key: calibration_blockers[key] for key in sorted(calibration_blockers)
+        },
+        "observe_profitability_calibration_min_polymarket_usable_bundles": min_calibration_usable_bundles,
+        "observe_profitability_calibration_min_shadow_replay_rows": min_calibration_shadow_replay_rows,
+        "observe_profitability_calibration_min_cross_venue_ev_rows": min_calibration_cross_venue_ev_rows,
+        "observe_profitability_calibration_cross_venue_ev_available": cross_venue_ev_available,
     }
 
 

@@ -336,7 +336,9 @@ def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> Non
     assert "EnvironmentFile=-/etc/ai-screener/runner.env" in service
     assert "ExecStart=/opt/ai-screener/deploy/scripts/observe-only-cycle.sh" in service
     assert "StateDirectory=ai-screener-observe" in service
-    assert "AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=1000" in service
+    assert "AI_SCREENER_OBSERVE_MARKET_LIMIT=1000" in service
+    assert "AI_SCREENER_OBSERVE_DISCOVERY_LIMIT=240000" in service
+    assert "AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=2000" in service
     assert "AI_SCREENER_OBSERVE_BOOK_PROBE_CHUNK_SIZE=200" in service
     assert "AI_SCREENER_OBSERVE_BOOK_PROBE_CHUNK_SLEEP_SECONDS=0.05" in service
     assert "AI_SCREENER_OBSERVE_DECISION_JOURNAL_HISTORY_LIMIT=10000" in service
