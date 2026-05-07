@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -32,6 +33,7 @@ from src.venues.models import NormalizedOrderBook, OutcomeContractKey
 from src.reporting.cycle_artifacts import rollup_cycle_artifacts
 from src.reporting.shadow_execution_replay_rollup import rollup_shadow_execution_replay_artifacts
 from src.reporting.monetization_report import main as monetization_report_main
+from src import run_cycle as run_cycle_module
 from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
@@ -47,6 +49,9 @@ from src.run_cycle import (
     _build_rejection_diagnostics_summary,
     _build_shadow_execution_replay_summary,
     _build_shadow_pnl_summary,
+    _acquire_observe_cycle_lock,
+    _build_artifact_lineage_summary,
+    _write_json_artifact_atomic,
     _shadow_execution_replay_observations_by_artifact_cycle,
     _build_relaxed_paper_discovery_summary,
     _build_relaxed_paper_shadow_observations,
@@ -58,6 +63,167 @@ from src.run_cycle import (
     run_single_cycle,
 )
 from src.signals.scanner import ScanReport
+
+
+def test_artifact_writer_uses_atomic_replace_and_reports_lineage(tmp_path) -> None:
+    artifact_path = tmp_path / "observe-sample-quality-cycle-7.json"
+
+    lineage = _write_json_artifact_atomic(artifact_path, {"cycle_id": 7, "status": "ok"})
+
+    assert artifact_path.exists()
+    assert json.loads(artifact_path.read_text(encoding="utf-8")) == {"cycle_id": 7, "status": "ok"}
+    assert lineage["artifact_path"] == "observe-sample-quality-cycle-7.json"
+    assert lineage["artifact_sha256"]
+    assert lineage["artifact_bytes"] == artifact_path.stat().st_size
+    assert lineage["artifact_write_method"] == "atomic_replace"
+    assert not list(tmp_path.glob("*.tmp"))
+
+    summary = _build_artifact_lineage_summary(tmp_path, cycle_id=7)
+    assert summary["artifact_lineage_ready"] is True
+    assert summary["artifact_lineage_row_count"] == 1
+    assert summary["artifact_lineage_rows"][0]["artifact_path"] == "observe-sample-quality-cycle-7.json"
+    assert summary["artifact_lineage_rows"][0]["artifact_sha256"] == lineage["artifact_sha256"]
+    assert summary["artifact_lineage_rows"][0]["artifact_provenance"] == "observed_file_hash"
+    assert summary["artifact_lineage_rows"][0]["artifact_atomic_write_verified"] is False
+    assert summary["artifact_lineage_current_cycle_only"] is True
+    assert summary["artifact_lineage_current_summary_excluded"] is True
+
+
+def test_artifact_lineage_since_ts_excludes_stale_same_cycle_files(tmp_path) -> None:
+    stale_path = tmp_path / "observe-sample-quality-cycle-8.json"
+    stale_path.write_text(json.dumps({"cycle_id": 8, "stale": True}), encoding="utf-8")
+    stale_epoch = 946684800
+    os.utime(stale_path, (stale_epoch, stale_epoch))
+
+    fresh = _write_json_artifact_atomic(tmp_path / "cross-venue-ev-cycle-8.json", {"cycle_id": 8, "fresh": True})
+    summary = _build_artifact_lineage_summary(tmp_path, cycle_id=8, since_ts=stale_epoch + 1)
+
+    assert summary["artifact_lineage_row_count"] == 1
+    assert summary["artifact_lineage_rows"][0]["artifact_path"] == fresh["artifact_path"]
+
+
+def test_observe_cycle_lock_fails_closed_when_another_writer_is_active(tmp_path) -> None:
+    with _acquire_observe_cycle_lock(tmp_path, cycle_id=11):
+        with pytest.raises(RuntimeError, match="observe_cycle_writer_lock_active"):
+            with _acquire_observe_cycle_lock(tmp_path, cycle_id=12):
+                pass
+
+    assert not (tmp_path / ".observe-cycle.lock").exists()
+
+
+def test_observe_cycle_lock_recovers_dead_stale_writer(tmp_path) -> None:
+    lock_path = tmp_path / ".observe-cycle.lock"
+    lock_path.write_text(
+        json.dumps(
+            {
+                "lock_schema": "observe_cycle_writer_lock_v1",
+                "cycle_id": 9,
+                "pid": 999999999,
+                "created_at": "2000-01-01T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with _acquire_observe_cycle_lock(tmp_path, cycle_id=10):
+        payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        assert payload["cycle_id"] == 10
+
+    assert not lock_path.exists()
+
+
+def test_observe_cycle_lock_recovers_malformed_stale_lock(tmp_path) -> None:
+    lock_path = tmp_path / ".observe-cycle.lock"
+    lock_path.write_text("{not-json", encoding="utf-8")
+    stale_epoch = 946684800
+    os.utime(lock_path, (stale_epoch, stale_epoch))
+
+    with _acquire_observe_cycle_lock(tmp_path, cycle_id=13):
+        payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        assert payload["cycle_id"] == 13
+
+    assert not lock_path.exists()
+
+
+def test_observe_cycle_lock_recovers_dead_recent_writer(tmp_path) -> None:
+    lock_path = tmp_path / ".observe-cycle.lock"
+    lock_path.write_text(
+        json.dumps(
+            {
+                "lock_schema": "observe_cycle_writer_lock_v1",
+                "cycle_id": 14,
+                "pid": 999999999,
+                "created_at": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with _acquire_observe_cycle_lock(tmp_path, cycle_id=15):
+        payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        assert payload["cycle_id"] == 15
+
+    assert not lock_path.exists()
+
+
+def test_observe_cycle_lock_keeps_active_pid_when_start_ticks_unavailable(tmp_path, monkeypatch) -> None:
+    lock_path = tmp_path / ".observe-cycle.lock"
+    lock_path.write_text(
+        json.dumps(
+            {
+                "lock_schema": "observe_cycle_writer_lock_v1",
+                "cycle_id": 16,
+                "pid": os.getpid(),
+                "created_at": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
+                "process_start_ticks": 123,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(run_cycle_module, "_process_start_ticks", lambda pid: None)
+
+    with pytest.raises(RuntimeError, match="observe_cycle_writer_lock_active"):
+        with _acquire_observe_cycle_lock(tmp_path, cycle_id=17):
+            pass
+
+    assert lock_path.exists()
+
+
+def test_observe_cycle_lock_recovers_aged_active_pid_when_start_ticks_unavailable(tmp_path, monkeypatch) -> None:
+    lock_path = tmp_path / ".observe-cycle.lock"
+    old_created_at = (dt.datetime.now(tz=dt.timezone.utc) - dt.timedelta(hours=7)).isoformat()
+    lock_path.write_text(
+        json.dumps(
+            {
+                "lock_schema": "observe_cycle_writer_lock_v1",
+                "cycle_id": 19,
+                "pid": os.getpid(),
+                "created_at": old_created_at,
+                "process_start_ticks": 123,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(run_cycle_module, "_process_start_ticks", lambda pid: None)
+
+    with _acquire_observe_cycle_lock(tmp_path, cycle_id=20):
+        payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        assert payload["cycle_id"] == 20
+
+    assert not lock_path.exists()
+
+
+def test_observe_cycle_lock_cleans_up_when_payload_write_fails(tmp_path, monkeypatch) -> None:
+    def fail_write(fd: int, data: bytes) -> int:
+        raise OSError("write failed")
+
+    monkeypatch.setattr(run_cycle_module.os, "write", fail_write)
+
+    with pytest.raises(OSError, match="write failed"):
+        with _acquire_observe_cycle_lock(tmp_path, cycle_id=18):
+            pass
+
+    assert not (tmp_path / ".observe-cycle.lock").exists()
 
 
 def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() -> None:
@@ -1712,6 +1878,29 @@ def test_build_hypotheses_propagates_semantic_shadow_metadata_from_scan_rows() -
     assert built[0].metadata["semantic_ambiguity_provider"] == "dspy"
 
 
+def test_run_single_cycle_respects_existing_observe_writer_lock(tmp_path, monkeypatch) -> None:
+    def _unexpected_scan(self, limit: int = 50) -> list[dict]:
+        raise AssertionError("scan should not run while writer lock is active")
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _unexpected_scan)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        market_limit=5,
+        cycle_id=43,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+        allowed_markets=("m-safe",),
+    )
+
+    with _acquire_observe_cycle_lock(config.artifacts_dir, cycle_id=42):
+        with pytest.raises(RuntimeError, match="observe_cycle_writer_lock_active"):
+            run_single_cycle(config)
+
+    assert not (config.artifacts_dir / ".observe-cycle.lock").exists()
+
+
 def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [
@@ -1780,6 +1969,13 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     artifact_path = config.artifacts_dir / "cycle-42.json"
     assert artifact_path.exists()
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["artifact_lineage_ready"] is True
+    assert payload["artifact_lineage_writer_lock_enabled"] is True
+    assert payload["artifact_lineage_atomic_writer_available"] is True
+    assert payload["artifact_lineage_current_cycle_only"] is True
+    assert payload["artifact_lineage_current_summary_excluded"] is True
+    assert payload["artifact_lineage_row_count"] >= 1
+    assert any(row["artifact_path"] == "observe-sample-quality-cycle-42.json" for row in payload["artifact_lineage_rows"])
     assert payload["cycle_id"] == 42
     assert "regime_state" in payload
     assert payload["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
