@@ -188,6 +188,40 @@ def _row_list(row: Mapping[str, object] | None, key: str) -> tuple[str, ...]:
     return _string_list(row.get(key))
 
 
+def _float_field(row: Mapping[str, object] | None, key: str, default: float = 0.0) -> float:
+    if row is None:
+        return default
+    value = row.get(key)
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return default
+    return default
+
+
+def _operator_caution_notes(strategy_taxonomy_row: Mapping[str, object] | None) -> tuple[str, ...]:
+    if strategy_taxonomy_row is None:
+        return ()
+    label = _row_string(
+        strategy_taxonomy_row,
+        "strategy_taxonomy_label",
+        "uncategorized_insufficient_evidence",
+    )
+    notes: list[str] = ["leaderboard_pnl_is_taxonomy_not_proof"]
+    if label == "high_conviction_sparse":
+        notes.append("positive_result_is_sparse_high_conviction_anecdote")
+    if label == "systematic_volume":
+        notes.append("systematic_volume_still_requires_repeatability_and_ev_review")
+    if _float_field(strategy_taxonomy_row, "dominant_category_share") >= 0.8:
+        notes.append("positive_result_dominated_by_single_category")
+    return _dedup(notes)
+
+
 def _gate_results(*, blockers: Sequence[str]) -> dict[str, bool]:
     blocker_set = set(blockers)
     return {
@@ -379,6 +413,7 @@ def _build_row(
             "not_for_runtime_policy",
             default=False,
         ),
+        "operator_caution_notes": list(_operator_caution_notes(strategy_taxonomy_row)),
         "governance_label": governance_label,
         "governance_action": governance_action,
         "governance_gate_results": _gate_results(blockers=gate_failures),

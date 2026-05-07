@@ -3727,6 +3727,31 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             f"- advisory_only: {str(payload['phase3_ev_governance_advisory_only']).lower()}",
             f"- not_for_runtime_policy: {str(payload['phase3_ev_governance_not_for_runtime_policy']).lower()}",
             "",
+            "Phase 3 leaderboard caution notes:",
+        ]
+    )
+    phase3_rows = payload.get("phase3_family_governance_rows", [])
+    caution_rows = []
+    if isinstance(phase3_rows, Sequence) and not isinstance(phase3_rows, (str, bytes)):
+        caution_rows = [
+            _mapping(row)
+            for row in phase3_rows
+            if _string_list(_mapping(row).get("operator_caution_notes"))
+        ]
+    if caution_rows:
+        for row in caution_rows[:top_n]:
+            lines.append(
+                "- "
+                f"{row.get('family', 'unknown')}: "
+                f"taxonomy={row.get('strategy_taxonomy_label', 'uncategorized_insufficient_evidence')}; "
+                f"notes={','.join(_string_list(row.get('operator_caution_notes')))}; "
+                "advisory-only; not runtime policy"
+            )
+    else:
+        lines.append("- none")
+    lines.extend(
+        [
+            "",
             "Phase 3 EV reviewer queue:",
             "- status_counts: "
             f"{_positive_count_tokens(_mapping(payload.get('phase3_ev_reviewer_status_counts')))}",

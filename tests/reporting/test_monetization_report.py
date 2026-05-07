@@ -329,6 +329,43 @@ def test_monetization_report_markdown_is_operator_readable() -> None:
     assert "do_not_enable_live_from_report" in markdown
 
 
+def test_monetization_report_markdown_warns_sparse_taxonomy_is_not_proof() -> None:
+    report = build_monetization_operator_report(
+        [_artifact(12, [_segment("family:momentum_exhaustion_reversal", "positive_watch")])],
+        phase3_governance_summary={
+            "phase3_governance_advisory_only": True,
+            "phase3_governance_not_for_runtime_policy": True,
+            "phase3_family_governance_rows": [
+                {
+                    "family": "momentum_exhaustion_reversal",
+                    "governance_label": "advisory_positive_watch",
+                    "strategy_taxonomy_label": "high_conviction_sparse",
+                    "operator_caution_notes": [
+                        "leaderboard_pnl_is_taxonomy_not_proof",
+                        "positive_result_is_sparse_high_conviction_anecdote",
+                        "positive_result_dominated_by_single_category",
+                    ],
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                }
+            ],
+            "phase3_advisory_allowlist_review_families": [],
+            "phase3_advisory_kill_review_families": [],
+            "phase3_advisory_suppressed_families": [],
+            "phase3_advisory_watch_families": ["momentum_exhaustion_reversal"],
+            "phase3_insufficient_evidence_families": [],
+        },
+    )
+
+    markdown = render_monetization_operator_report_markdown(report)
+
+    assert "Phase 3 leaderboard caution notes:" in markdown
+    assert "momentum_exhaustion_reversal: taxonomy=high_conviction_sparse" in markdown
+    assert "leaderboard_pnl_is_taxonomy_not_proof" in markdown
+    assert "positive_result_is_sparse_high_conviction_anecdote" in markdown
+    assert "advisory-only; not runtime policy" in markdown
+
+
 def test_monetization_report_adds_advisory_out_of_sample_stability() -> None:
     report = build_monetization_operator_report(
         [

@@ -176,6 +176,8 @@ Especially for politics whales, a large PnL can be one election/event call rathe
 
 **Acceptance criteria:** Future operators reviewing a profitable-looking scorecard see whether the result is repeatable or just a concentrated anecdote.
 
+**Implementation checkpoint (2026-05-07):** Implemented in PR #21. Added `docs/runbooks/leaderboard-repeatability-cautions.md` with the operator rule “Leaderboard PnL is taxonomy, not proof” and the Kiyotaka/article/profile caveats. Phase 3 governance rows now emit advisory-only `operator_caution_notes`; monetization markdown renders a “Phase 3 leaderboard caution notes” section for sparse/dominated positives. These notes do not affect readiness, allowlist, submit paths, thresholds, or runtime policy.
+
 ---
 
 ### Task 6: Add anti-middle diagnostics
