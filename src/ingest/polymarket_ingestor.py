@@ -364,6 +364,10 @@ def _batch_quote_rank_key(market: dict[str, Any], quotes_by_token: dict[str, dic
     return (0, best_spread, midpoint_balance, -_safe_float(market.get("volume"), 0.0), _market_key(market))
 
 
+_BATCH_QUOTE_TOKEN_CHUNK_SIZE = 200
+_BATCH_QUOTE_MAX_PROBE_SPREAD = 0.20
+
+
 @dataclass(slots=True)
 class PolymarketIngestor:
     client: PolymarketClient
@@ -589,7 +593,7 @@ class PolymarketIngestor:
 
         def _call_batch(endpoint: str, fn) -> dict[str, Any]:
             merged: dict[str, Any] = {}
-            chunk_size = 200
+            chunk_size = _BATCH_QUOTE_TOKEN_CHUNK_SIZE
             for start in range(0, len(token_ids), chunk_size):
                 chunk = token_ids[start : start + chunk_size]
                 self._record_endpoint_call(endpoint_call_counts, endpoint)
@@ -607,29 +611,38 @@ class PolymarketIngestor:
             return sorted(markets, key=_cheap_probe_rank_key), Counter()
 
         quotes_by_token: dict[str, dict[str, float]] = {}
+        quality_quotes_by_token: dict[str, dict[str, float]] = {}
         for token_id in token_ids:
             midpoint = _valid_batch_probability(midpoint_payload.get(token_id))
             price = _valid_batch_probability(price_payload.get(token_id))
             spread = _positive_float(spread_payload.get(token_id))
             if midpoint is None and price is None and spread is None:
                 continue
-            quotes_by_token[token_id] = {
+            quote = {
                 "midpoint": midpoint or 0.0,
                 "price": price or 0.0,
                 "spread": spread or 0.0,
             }
+            quotes_by_token[token_id] = quote
+            if spread is not None and spread <= _BATCH_QUOTE_MAX_PROBE_SPREAD and (midpoint is not None or price is not None):
+                quality_quotes_by_token[token_id] = quote
 
         if not quotes_by_token:
+            return sorted(markets, key=_cheap_probe_rank_key), Counter()
+        if not quality_quotes_by_token:
             return sorted(markets, key=_cheap_probe_rank_key), Counter()
 
         drop_reason_counts: Counter[str] = Counter()
         quote_screened: list[dict[str, Any]] = []
         for market in markets:
-            if any(token_id in quotes_by_token for token_id in _usable_token_ids(market)):
+            tokens = _usable_token_ids(market)
+            if any(token_id in quality_quotes_by_token for token_id in tokens):
                 quote_screened.append(market)
+            elif any(token_id in quotes_by_token for token_id in tokens):
+                drop_reason_counts["low_quality_batch_quote"] += 1
             else:
                 drop_reason_counts["no_batch_quote"] += 1
-        return sorted(quote_screened, key=lambda market: _batch_quote_rank_key(market, quotes_by_token)), drop_reason_counts
+        return sorted(quote_screened, key=lambda market: _batch_quote_rank_key(market, quality_quotes_by_token)), drop_reason_counts
 
     def _market_bundle_from_token_data(
         self,

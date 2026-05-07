@@ -1329,6 +1329,41 @@ def test_wide_discovery_paces_book_probes_between_configured_chunks(monkeypatch)
     assert sleep_calls == [0.25, 0.25]
 
 
+def test_wide_discovery_filters_low_quality_batch_quotes_before_book_probes(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 10, raising=False)
+    client = _QuoteScreeningClient(
+        markets=[
+            _market("m-wide", "tok-wide", volume=1000.0),
+            _market("m-price-only", "tok-price-only", volume=900.0),
+            _market("m-liquid", "tok-liquid", volume=100.0),
+            _market("m-ok", "tok-ok", volume=50.0),
+        ],
+        quotes={
+            "tok-wide": {"midpoint": 0.50, "price": 0.70, "spread": 0.40},
+            "tok-price-only": {"midpoint": 0.50, "price": 0.51, "spread": 0.0},
+            "tok-liquid": {"midpoint": 0.51, "price": 0.52, "spread": 0.02},
+            "tok-ok": {"midpoint": 0.49, "price": 0.50, "spread": 0.03},
+        },
+        books={
+            "tok-liquid": {"bids": [{"price": "0.50", "size": "5"}], "asks": [{"price": "0.52", "size": "5"}]},
+            "tok-ok": {"bids": [{"price": "0.48", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]},
+            "tok-wide": {"bids": [{"price": "0.30", "size": "5"}], "asks": [{"price": "0.70", "size": "5"}]},
+            "tok-price-only": {"bids": [], "asks": [{"price": "0.51", "size": "5"}]},
+        },
+    )
+    ingestor = _NativeWideIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=2, discovery_limit=4, book_probe_limit=4)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-liquid", "m-ok"]
+    assert client.book_calls == ["tok-liquid", "tok-ok"]
+    assert "tok-wide" not in client.book_calls
+    assert "tok-price-only" not in client.book_calls
+    assert report.discovery_prefilter_passed_count == 2
+    assert report.discovery_book_probe_attempts == 2
+    assert report.discovery_drop_reason_counts == {"low_quality_batch_quote": 2}
+
+
 def test_wide_discovery_uses_batch_quotes_to_shortlist_book_probes(monkeypatch) -> None:
     monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 10, raising=False)
     client = _QuoteScreeningClient(
