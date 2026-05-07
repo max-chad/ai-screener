@@ -714,6 +714,78 @@ def _build_shadow_execution_replay_summary(observations: list[ShadowTradeObserva
     return summarize_shadow_execution_replay(build_shadow_execution_replay(observations))
 
 
+def _build_observe_sample_quality_scorecard(
+    *,
+    cycle_id: int,
+    scan_volume_summary: Mapping[str, Any],
+    shadow_execution_replay_summary: Mapping[str, Any],
+    hyperliquid_observe_summary: Mapping[str, Any],
+    cross_venue_ev_summary: Mapping[str, Any],
+) -> dict[str, Any]:
+    usable_bundles = _safe_count(scan_volume_summary.get("discovery_usable_bundle_total", 0))
+    book_probe_attempts = _safe_count(scan_volume_summary.get("discovery_book_probe_attempts", 0))
+    book_probe_budget = _safe_count(scan_volume_summary.get("discovery_book_probe_budget", 0))
+    endpoint_error_counts = _coerce_count_mapping(scan_volume_summary.get("endpoint_error_counts", {}))
+    endpoint_error_total = sum(endpoint_error_counts.values())
+    degradation_reasons = _coerce_text_list(scan_volume_summary.get("degradation_reasons", ()))
+    shadow_replay_rows = _safe_count(shadow_execution_replay_summary.get("shadow_execution_replay_artifact_row_count", 0))
+    hyperliquid_rows = _safe_count(
+        hyperliquid_observe_summary.get(
+            "hyperliquid_observe_rows",
+            hyperliquid_observe_summary.get("hyperliquid_observe_row_count", 0),
+        )
+    )
+    hyperliquid_degraded = _safe_bool(
+        hyperliquid_observe_summary.get(
+            "hyperliquid_degraded",
+            hyperliquid_observe_summary.get("hyperliquid_observe_degraded", False),
+        )
+    )
+    cross_venue_ev_rows = _safe_count(cross_venue_ev_summary.get("cross_venue_ev_row_count", 0))
+    cross_venue_ev_available = _safe_count(cross_venue_ev_summary.get("cross_venue_ev_available_count", 0))
+
+    blockers: dict[str, int] = {}
+    if usable_bundles <= 0:
+        blockers["polymarket_no_usable_bundles"] = 1
+    if endpoint_error_total > 0:
+        blockers["polymarket_endpoint_errors"] = 1
+    if hyperliquid_rows <= 0 or hyperliquid_degraded:
+        blockers["hyperliquid_degraded_or_missing"] = 1
+    if cross_venue_ev_rows <= 0 or cross_venue_ev_available <= 0:
+        blockers["cross_venue_ev_missing"] = 1
+    if shadow_replay_rows <= 0:
+        blockers["shadow_replay_missing"] = 1
+
+    status = "observe_sample_quality_ready_for_analysis" if not blockers else "observe_sample_quality_blocked_or_insufficient"
+    usable_rate = round(usable_bundles / book_probe_attempts, 6) if book_probe_attempts > 0 else 0.0
+    budget_utilization = round(book_probe_attempts / book_probe_budget, 6) if book_probe_budget > 0 else 0.0
+    return {
+        "observe_sample_quality_version": 1,
+        "observe_sample_quality_schema": "observe_sample_quality_scorecard_v1",
+        "observe_sample_quality_cycle_id": int(cycle_id),
+        "observe_sample_quality_advisory_only": True,
+        "observe_sample_quality_not_for_runtime_policy": True,
+        "observe_sample_quality_runtime_policy_changed": False,
+        "observe_sample_quality_live_execution_authorized": False,
+        "observe_sample_quality_clob_submission_authorized": False,
+        "observe_sample_quality_status": status,
+        "observe_sample_quality_blocker_counts": {key: blockers[key] for key in sorted(blockers)},
+        "observe_sample_quality_polymarket_usable_bundles": usable_bundles,
+        "observe_sample_quality_polymarket_book_probe_attempts": book_probe_attempts,
+        "observe_sample_quality_polymarket_book_probe_budget": book_probe_budget,
+        "observe_sample_quality_polymarket_usable_bundle_rate": usable_rate,
+        "observe_sample_quality_polymarket_book_probe_budget_utilization": budget_utilization,
+        "observe_sample_quality_endpoint_error_total": endpoint_error_total,
+        "observe_sample_quality_endpoint_error_counts": endpoint_error_counts,
+        "observe_sample_quality_degradation_reasons": degradation_reasons,
+        "observe_sample_quality_hyperliquid_rows": hyperliquid_rows,
+        "observe_sample_quality_hyperliquid_degraded": hyperliquid_degraded,
+        "observe_sample_quality_cross_venue_ev_rows": cross_venue_ev_rows,
+        "observe_sample_quality_cross_venue_ev_available": cross_venue_ev_available,
+        "observe_sample_quality_shadow_replay_rows": shadow_replay_rows,
+    }
+
+
 def _normalized_blockers(values: Iterable[str]) -> tuple[str, ...]:
     blockers: list[str] = []
     seen: set[str] = set()
@@ -4184,6 +4256,22 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         polymarket_bundles=polymarket_bundles,
         hyperliquid_report=hyperliquid_report,
     )
+    observe_sample_quality_summary = _build_observe_sample_quality_scorecard(
+        cycle_id=record.cycle_id,
+        scan_volume_summary=scan_volume_summary,
+        shadow_execution_replay_summary=shadow_execution_replay_summary,
+        hyperliquid_observe_summary=hyperliquid_observe_summary,
+        cross_venue_ev_summary=cross_venue_ev_summary,
+    )
+    observe_sample_quality_artifact_name = f"observe-sample-quality-cycle-{record.cycle_id}.json"
+    (config.artifacts_dir / observe_sample_quality_artifact_name).write_text(
+        json.dumps(observe_sample_quality_summary, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    observe_sample_quality_summary = {
+        **observe_sample_quality_summary,
+        "observe_sample_quality_artifact_path": observe_sample_quality_artifact_name,
+    }
 
     phase4_ev_promotion_diagnostics = build_phase4_ev_promotion_diagnostics(candidate_evidence)
 
@@ -4231,6 +4319,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         **cross_venue_outcome_arbitrage_summary,
         **cross_venue_ev_summary,
         **hyperliquid_parity_summary,
+        **observe_sample_quality_summary,
         "effective_allowed_markets": list(effective_allowed_markets),
         "dynamic_allowed_markets": list(dynamic_allowed_markets),
         "dynamic_allowlist_fail_closed": dynamic_allowlist_fail_closed,

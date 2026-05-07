@@ -43,6 +43,7 @@ from src.run_cycle import (
     _build_phase4_ev_operator_closeout_summary,
     _build_monetization_candidate_distribution_summary,
     _build_monetization_scorecard_summary,
+    _build_observe_sample_quality_scorecard,
     _build_rejection_diagnostics_summary,
     _build_shadow_execution_replay_summary,
     _build_shadow_pnl_summary,
@@ -260,6 +261,54 @@ def test_monetization_scorecard_labels_segments_without_runtime_policy_effect() 
     assert good["not_for_runtime_policy"] is True
     assert good["live_readiness_blockers"] == ["kill_switch_enabled"]
     assert "live_readiness_clear" in good["gate_failures"]
+
+
+def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() -> None:
+    summary = _build_observe_sample_quality_scorecard(
+        cycle_id=77,
+        scan_volume_summary={
+            "discovery_usable_bundle_total": 500,
+            "discovery_book_probe_attempts": 500,
+            "discovery_book_probe_budget": 1000,
+            "endpoint_error_counts": {},
+            "degradation_reasons": [],
+        },
+        shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 38},
+        hyperliquid_observe_summary={"hyperliquid_observe_row_count": 2, "hyperliquid_observe_degraded": False},
+        cross_venue_ev_summary={"cross_venue_ev_row_count": 2000, "cross_venue_ev_available_count": 2000},
+    )
+
+    assert summary["observe_sample_quality_advisory_only"] is True
+    assert summary["observe_sample_quality_not_for_runtime_policy"] is True
+    assert summary["observe_sample_quality_runtime_policy_changed"] is False
+    assert summary["observe_sample_quality_live_execution_authorized"] is False
+    assert summary["observe_sample_quality_status"] == "observe_sample_quality_ready_for_analysis"
+    assert summary["observe_sample_quality_blocker_counts"] == {}
+    assert summary["observe_sample_quality_polymarket_usable_bundle_rate"] == 1.0
+    assert summary["observe_sample_quality_cross_venue_ev_rows"] == 2000
+
+    degraded = _build_observe_sample_quality_scorecard(
+        cycle_id=78,
+        scan_volume_summary={
+            "discovery_usable_bundle_total": 0,
+            "discovery_book_probe_attempts": 10,
+            "discovery_book_probe_budget": 10,
+            "endpoint_error_counts": {"get_book": 2},
+            "degradation_reasons": ["endpoint_errors"],
+        },
+        shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 0},
+        hyperliquid_observe_summary={"hyperliquid_observe_row_count": 0, "hyperliquid_observe_degraded": True},
+        cross_venue_ev_summary={"cross_venue_ev_row_count": 0, "cross_venue_ev_available_count": 0},
+    )
+
+    assert degraded["observe_sample_quality_status"] == "observe_sample_quality_blocked_or_insufficient"
+    assert degraded["observe_sample_quality_blocker_counts"] == {
+        "cross_venue_ev_missing": 1,
+        "hyperliquid_degraded_or_missing": 1,
+        "polymarket_endpoint_errors": 1,
+        "polymarket_no_usable_bundles": 1,
+        "shadow_replay_missing": 1,
+    }
 
 
 def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows() -> None:
@@ -1683,6 +1732,16 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert payload["phase4_ev_operator_closeout_next_action"] == (
         "repair_expected_value_evidence_before_policy_discussion"
     )
+    assert payload["observe_sample_quality_advisory_only"] is True
+    assert payload["observe_sample_quality_not_for_runtime_policy"] is True
+    assert payload["observe_sample_quality_runtime_policy_changed"] is False
+    assert payload["observe_sample_quality_live_execution_authorized"] is False
+    assert payload["observe_sample_quality_artifact_path"] == "observe-sample-quality-cycle-42.json"
+    observe_quality_payload = json.loads(
+        (config.artifacts_dir / "observe-sample-quality-cycle-42.json").read_text(encoding="utf-8")
+    )
+    assert observe_quality_payload["observe_sample_quality_cycle_id"] == 42
+    assert observe_quality_payload["observe_sample_quality_advisory_only"] is True
 
     rollup = rollup_cycle_artifacts(config.artifacts_dir)
     phase4_rollup = rollup.phase4_ev_artifact_rollup_summary
