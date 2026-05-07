@@ -53,6 +53,14 @@ class ScanReport:
     schema_miss_counts: dict[str, int] = field(default_factory=dict)
     degraded: bool = False
     degradation_reasons: tuple[str, ...] = field(default_factory=tuple)
+    discovery_sampling_mode: str = ""
+    discovery_market_limit_role: str = ""
+    discovery_coverage_candidate_budget_exhausted: bool = False
+    discovery_coverage_discovered_ratio: float = 0.0
+    discovery_coverage_prefilter_ratio: float = 0.0
+    discovery_coverage_book_probe_ratio: float = 0.0
+    discovery_coverage_unprobed_prefiltered_count: int = 0
+    discovery_coverage_gap_reason_counts: dict[str, int] = field(default_factory=dict)
     scan_family_counts: dict[str, int] = field(default_factory=dict)
     scan_source_counts: dict[str, int] = field(default_factory=dict)
     data_mode_blocked_count: int = 0
@@ -351,6 +359,26 @@ class InefficiencyScanner:
             ),
             degraded=_coerce_bool(getattr(ingest_report, "degraded", False)),
             degradation_reasons=_coerce_text_tuple(getattr(ingest_report, "degradation_reasons", ())),
+            discovery_sampling_mode=str(getattr(ingest_report, "discovery_sampling_mode", "") or "").strip(),
+            discovery_market_limit_role=str(getattr(ingest_report, "discovery_market_limit_role", "") or "").strip(),
+            discovery_coverage_candidate_budget_exhausted=_coerce_bool(
+                getattr(ingest_report, "discovery_coverage_candidate_budget_exhausted", False)
+            ),
+            discovery_coverage_discovered_ratio=float(
+                getattr(ingest_report, "discovery_coverage_discovered_ratio", 0.0) or 0.0
+            ),
+            discovery_coverage_prefilter_ratio=float(
+                getattr(ingest_report, "discovery_coverage_prefilter_ratio", 0.0) or 0.0
+            ),
+            discovery_coverage_book_probe_ratio=float(
+                getattr(ingest_report, "discovery_coverage_book_probe_ratio", 0.0) or 0.0
+            ),
+            discovery_coverage_unprobed_prefiltered_count=_coerce_int(
+                getattr(ingest_report, "discovery_coverage_unprobed_prefiltered_count", 0)
+            ),
+            discovery_coverage_gap_reason_counts=_coerce_count_mapping(
+                getattr(ingest_report, "discovery_coverage_gap_reason_counts", {})
+            ),
             scan_family_counts=_count_by_field(rows, "family"),
             scan_source_counts=_source_counts(rows, {str(k): str(v) for k, v in source_by_market_id.items()}),
             data_mode_blocked_count=sum(data_mode_blocked_family_counts.values()),

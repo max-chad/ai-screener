@@ -2027,6 +2027,14 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
             schema_miss_counts={"get_clob_market_info": 1},
             degraded=True,
             degradation_reasons=("endpoint_error:get_book", "schema_miss:get_clob_market_info"),
+            discovery_sampling_mode="coverage_aware_budgeted",
+            discovery_market_limit_role="usable_bundle_target_not_universe_cap",
+            discovery_coverage_candidate_budget_exhausted=True,
+            discovery_coverage_discovered_ratio=0.2,
+            discovery_coverage_prefilter_ratio=0.75,
+            discovery_coverage_book_probe_ratio=0.5,
+            discovery_coverage_unprobed_prefiltered_count=4,
+            discovery_coverage_gap_reason_counts={"candidate_budget_reached": 1},
             scan_family_counts={"spread_dislocation_mean_reversion": 2},
             scan_source_counts={"primary": 1, "event": 1},
         )
@@ -2086,6 +2094,14 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert summary["schema_miss_counts"] == {"get_clob_market_info": 1}
     assert summary["degraded"] is True
     assert summary["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
+    assert summary["discovery_sampling_mode"] == "coverage_aware_budgeted"
+    assert summary["discovery_market_limit_role"] == "usable_bundle_target_not_universe_cap"
+    assert summary["discovery_coverage_candidate_budget_exhausted"] is True
+    assert summary["discovery_coverage_discovered_ratio"] == 0.2
+    assert summary["discovery_coverage_prefilter_ratio"] == 0.75
+    assert summary["discovery_coverage_book_probe_ratio"] == 0.5
+    assert summary["discovery_coverage_unprobed_prefiltered_count"] == 4
+    assert summary["discovery_coverage_gap_reason_counts"] == {"candidate_budget_reached": 1}
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
     assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
 
@@ -2109,6 +2125,10 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert payload["schema_miss_counts"] == {"get_clob_market_info": 1}
     assert payload["degraded"] is True
     assert payload["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
+    assert payload["discovery_sampling_mode"] == "coverage_aware_budgeted"
+    assert payload["discovery_market_limit_role"] == "usable_bundle_target_not_universe_cap"
+    assert payload["discovery_coverage_candidate_budget_exhausted"] is True
+    assert payload["discovery_coverage_gap_reason_counts"] == {"candidate_budget_reached": 1}
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
 
 

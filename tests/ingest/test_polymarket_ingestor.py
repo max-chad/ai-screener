@@ -1276,6 +1276,34 @@ def test_wide_discovery_prefilters_and_caps_expensive_book_probes(monkeypatch) -
     assert report.discovery_gamma_event_offsets == ()
 
 
+def test_wide_discovery_reports_coverage_aware_sampling_gaps_when_target_reached(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 10, raising=False)
+    client = _DiscoveryClient(
+        markets=[
+            _market("m-best", "tok-best", volume=100.0),
+            _market("m-covered-but-unprobed", "tok-covered-but-unprobed", volume=90.0),
+            _market("m-no-token", volume=80.0),
+        ],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=1, discovery_limit=3, book_probe_limit=3)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-best"]
+    assert ingestor.collected_market_ids == ["m-best"]
+    assert report.discovery_sampling_mode == "coverage_aware_budgeted"
+    assert report.discovery_market_limit_role == "usable_bundle_target_not_universe_cap"
+    assert report.discovery_coverage_candidate_budget_exhausted is True
+    assert report.discovery_coverage_discovered_ratio == 1.0
+    assert report.discovery_coverage_prefilter_ratio == 2 / 3
+    assert report.discovery_coverage_book_probe_ratio == 0.5
+    assert report.discovery_coverage_unprobed_prefiltered_count == 1
+    assert report.discovery_coverage_gap_reason_counts == {
+        "candidate_budget_reached": 1,
+        "usable_target_reached_before_prefilter_exhausted": 1,
+    }
+
+
 class _QuoteScreeningClient(_DiscoveryClient):
     def __init__(self, markets: list[dict], *, quotes: dict[str, dict[str, float]], books: dict[str, dict]) -> None:
         super().__init__(markets=markets)

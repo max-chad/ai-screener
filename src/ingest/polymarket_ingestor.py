@@ -46,6 +46,14 @@ class MarketDiscoveryReport:
     discovery_gamma_pagination_mode: str = "offset"
     discovery_gamma_keyset_missing_cursor_count: int = 0
     discovery_gamma_keyset_duplicate_cursor_count: int = 0
+    discovery_sampling_mode: str = ""
+    discovery_market_limit_role: str = ""
+    discovery_coverage_candidate_budget_exhausted: bool = False
+    discovery_coverage_discovered_ratio: float = 0.0
+    discovery_coverage_prefilter_ratio: float = 0.0
+    discovery_coverage_book_probe_ratio: float = 0.0
+    discovery_coverage_unprobed_prefiltered_count: int = 0
+    discovery_coverage_gap_reason_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)
@@ -86,6 +94,14 @@ class IngestReport:
     schema_miss_counts: dict[str, int] = field(default_factory=dict)
     degraded: bool = False
     degradation_reasons: tuple[str, ...] = field(default_factory=tuple)
+    discovery_sampling_mode: str = ""
+    discovery_market_limit_role: str = ""
+    discovery_coverage_candidate_budget_exhausted: bool = False
+    discovery_coverage_discovered_ratio: float = 0.0
+    discovery_coverage_prefilter_ratio: float = 0.0
+    discovery_coverage_book_probe_ratio: float = 0.0
+    discovery_coverage_unprobed_prefiltered_count: int = 0
+    discovery_coverage_gap_reason_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -248,6 +264,12 @@ def _safe_float(raw: Any, default: float = 0.0) -> float:
         return float(raw)
     except (TypeError, ValueError):
         return default
+
+
+def _safe_ratio(numerator: int, denominator: int) -> float:
+    if denominator <= 0:
+        return 0.0
+    return max(0.0, min(1.0, numerator / denominator))
 
 
 def _cheap_probe_rank_key(market: dict[str, Any]) -> tuple[float, str]:
@@ -1217,6 +1239,12 @@ class PolymarketIngestor:
             and book_probe_attempts >= book_probe_budget
             and len(prefiltered) > book_probe_attempts
         )
+        coverage_unprobed_prefiltered_count = max(0, len(prefiltered) - book_probe_attempts)
+        coverage_gap_reason_counts: Counter[str] = Counter()
+        if len(bundles) >= target and coverage_unprobed_prefiltered_count > 0:
+            coverage_gap_reason_counts["usable_target_reached_before_prefilter_exhausted"] += 1
+        if book_probe_budget_exhausted:
+            coverage_gap_reason_counts["book_probe_budget_reached_before_prefilter_exhausted"] += 1
         return self._finalize_ingest_report(
             bundles=bundles,
             target=target,
@@ -1241,6 +1269,10 @@ class PolymarketIngestor:
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
             schema_miss_counts=schema_miss_counts,
+            sampling_mode="coverage_aware_budgeted",
+            market_limit_role="usable_bundle_target_not_universe_cap",
+            coverage_unprobed_prefiltered_count=coverage_unprobed_prefiltered_count,
+            coverage_gap_reason_counts=coverage_gap_reason_counts,
         )
 
     def _collect_ingest_report_from_discovery(
@@ -1331,9 +1363,14 @@ class PolymarketIngestor:
         endpoint_call_counts: Counter[str] | dict[str, int] | None = None,
         endpoint_error_counts: Counter[str] | dict[str, int] | None = None,
         schema_miss_counts: Counter[str] | dict[str, int] | None = None,
+        sampling_mode: str = "",
+        market_limit_role: str = "",
+        coverage_unprobed_prefiltered_count: int = 0,
+        coverage_gap_reason_counts: Counter[str] | dict[str, int] | None = None,
     ) -> IngestReport:
         shortfall = max(0, target - len(bundles))
-        budget_exhausted = bool(shortfall and candidate_budget > 0 and candidate_rows_seen >= candidate_budget)
+        candidate_budget_exhausted = bool(candidate_budget > 0 and candidate_rows_seen >= candidate_budget)
+        budget_exhausted = bool(shortfall and candidate_budget_exhausted)
         exhaustion_reason_counts: Counter[str] = Counter()
         if shortfall:
             if book_probe_budget_exhausted:
@@ -1344,6 +1381,9 @@ class PolymarketIngestor:
                 exhaustion_reason_counts["event_candidates_exhausted"] += 1
             else:
                 exhaustion_reason_counts["primary_candidates_exhausted"] += 1
+        coverage_gaps = Counter(_positive_count_mapping(coverage_gap_reason_counts))
+        if candidate_budget_exhausted:
+            coverage_gaps["candidate_budget_reached"] += 1
         endpoint_errors = _positive_count_mapping(endpoint_error_counts)
         schema_misses = _positive_count_mapping(schema_miss_counts)
         degradation_reasons = tuple(
@@ -1382,6 +1422,16 @@ class PolymarketIngestor:
             schema_miss_counts=schema_misses,
             degraded=bool(degradation_reasons),
             degradation_reasons=degradation_reasons,
+            discovery_sampling_mode=str(sampling_mode or "").strip(),
+            discovery_market_limit_role=str(market_limit_role or "").strip(),
+            discovery_coverage_candidate_budget_exhausted=candidate_budget_exhausted,
+            discovery_coverage_discovered_ratio=_safe_ratio(discovered_total, candidate_budget),
+            discovery_coverage_prefilter_ratio=_safe_ratio(prefilter_passed_count, discovered_total),
+            discovery_coverage_book_probe_ratio=_safe_ratio(book_probe_attempts, prefilter_passed_count),
+            discovery_coverage_unprobed_prefiltered_count=max(0, int(coverage_unprobed_prefiltered_count)),
+            discovery_coverage_gap_reason_counts={
+                reason: coverage_gaps[reason] for reason in sorted(coverage_gaps)
+            },
             **(gamma_telemetry or {}),
         )
 

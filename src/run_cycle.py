@@ -2560,6 +2560,26 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "schema_miss_counts": _coerce_count_mapping(getattr(scan_report, "schema_miss_counts", {})),
         "degraded": _safe_bool(getattr(scan_report, "degraded", False)),
         "degradation_reasons": _coerce_text_list(getattr(scan_report, "degradation_reasons", ())),
+        "discovery_sampling_mode": str(getattr(scan_report, "discovery_sampling_mode", "") or "").strip(),
+        "discovery_market_limit_role": str(getattr(scan_report, "discovery_market_limit_role", "") or "").strip(),
+        "discovery_coverage_candidate_budget_exhausted": _safe_bool(
+            getattr(scan_report, "discovery_coverage_candidate_budget_exhausted", False)
+        ),
+        "discovery_coverage_discovered_ratio": _safe_float(
+            getattr(scan_report, "discovery_coverage_discovered_ratio", 0.0), 0.0
+        ),
+        "discovery_coverage_prefilter_ratio": _safe_float(
+            getattr(scan_report, "discovery_coverage_prefilter_ratio", 0.0), 0.0
+        ),
+        "discovery_coverage_book_probe_ratio": _safe_float(
+            getattr(scan_report, "discovery_coverage_book_probe_ratio", 0.0), 0.0
+        ),
+        "discovery_coverage_unprobed_prefiltered_count": _safe_count(
+            getattr(scan_report, "discovery_coverage_unprobed_prefiltered_count", 0)
+        ),
+        "discovery_coverage_gap_reason_counts": _coerce_count_mapping(
+            getattr(scan_report, "discovery_coverage_gap_reason_counts", {})
+        ),
         "scan_family_counts": scan_family_counts,
         "scan_source_counts": _coerce_count_mapping(getattr(scan_report, "scan_source_counts", {})),
     }
