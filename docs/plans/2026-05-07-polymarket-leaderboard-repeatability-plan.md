@@ -1,0 +1,228 @@
+# Polymarket Leaderboard Repeatability Implementation Plan
+
+> **For Hermes:** Use subagent-driven-development skill to implement this plan task-by-task. Keep every slice observe-only/paper-only. This plan captures the verified takeaway from the Teletype/Kiyotaka leaderboard analysis: leaderboard PnL is useful for taxonomy, not proof of a reproducible small-capital edge.
+
+**Goal:** Add category- and strategy-aware telemetry so ai-screener does not treat Polymarket leaderboard PnL, especially politics whale wins, as evidence of repeatable exploitable edge.
+
+**Architecture:** Keep the existing simulation-first pipeline fail-closed. Add explicit category segmentation, strategy taxonomy labels, repeatability gates, and scorecard fields that separate one-off high-conviction wins from systematic edges that can be replayed, simulated, and tested at small size.
+
+**Tech Stack:** Python telemetry/scorecard/reporting code under `src/`, existing observe/replay artifacts, tests under `tests/`, docs under `docs/plans/` and `docs/runbooks/`.
+
+**Source context:** Teletype article `https://teletype.in/@cryptotimurka/top-poly` was read and partially verified on 2026-05-07. The strategic taxonomy is useful, but exact figures are not audit-grade: key PnL numbers for Theo4/swisstony/kch123/alexmulti roughly match current Polymarket profile data; crypto leader and MonsieurDimanche claims have material discrepancies; Kiyotaka API methodology is opaque.
+
+---
+
+## Operating Principle
+
+Do not trust leaderboard PnL as proof of reproducible edge.
+
+Especially for politics whales, a large PnL can be one election/event call rather than a repeatable strategy. In MVP and canary readiness, prioritize only signals that can be:
+
+- replayed from historical point-in-time evidence;
+- simulated with realistic execution costs and fill constraints;
+- repeated across independent cycles/days/market families;
+- executed at small size without relying on whale-scale conviction or liquidity assumptions.
+
+---
+
+## Verified Lessons to Encode
+
+1. **Leaderboards mix different jobs.**
+   - Politics high-conviction whales: few positions, huge PnL per position, low repeat count.
+   - Sports systematizers: many positions, low PnL per position, infrastructure/model dependent.
+   - Cross-category universalists: broad coverage, hard to verify without category-specific diagnostics.
+
+2. **Category is a first-class dimension.**
+   - Politics, sports, crypto, and other categories must not share a single profitability gate without segment diagnostics.
+   - A global positive result can hide that only one non-repeatable event drove the score.
+
+3. **Concentration and selectivity are independent.**
+   - A trader can be 100% concentrated in one category and still be either high-conviction/low-count or high-volume/systematic.
+   - ai-screener should track both category concentration and observation/position count.
+
+4. **Leaderboard figures are research hints, not acceptance criteria.**
+   - The article's strategic claims are useful, but exact numbers should not be copied as ground truth because Kiyotaka's endpoint, definitions, period, and wallet aggregation rules are not reproducible from the article.
+
+---
+
+## Proposed Implementation Tasks
+
+### Task 1: Add category segmentation to scorecard outputs
+
+**Objective:** Make every profitability/replay summary report metrics by Polymarket category as well as globally.
+
+**Files:**
+- Inspect/modify: `src/reporting/`, `src/signals/`, `src/run_cycle.py`
+- Test: relevant scorecard/reporting tests under `tests/`
+
+**Steps:**
+1. Find the current scorecard artifact builders and replay summary serializers.
+2. Add per-category buckets for at least: `politics`, `sports`, `crypto`, `other`, and `unknown`.
+3. For each bucket, report:
+   - observations/rows;
+   - replay-qualified rows;
+   - fill-qualified rows;
+   - net PnL / net probability edge after costs;
+   - lower confidence bound;
+   - blocker counts.
+4. Add tests proving a mixed-category fixture emits both global and per-category metrics.
+5. Run the targeted reporting tests.
+
+**Acceptance criteria:** A positive global score cannot be inspected without seeing which category produced it and how much strict replay coverage that category had.
+
+---
+
+### Task 2: Add repeatability gates for MVP/canary readiness
+
+**Objective:** Prevent one-off wins or sparse categories from being promoted as reproducible edge.
+
+**Files:**
+- Inspect/modify: readiness/governance code under `src/`
+- Test: readiness/governance tests under `tests/`
+
+**Steps:**
+1. Add readiness fields for repeatability evidence:
+   - `independent_cycle_count`;
+   - `independent_day_count`;
+   - `market_family_count`;
+   - `min_replay_qualified_rows_met`;
+   - `category_repeatability_met`;
+   - `repeatability_blockers`.
+2. Set conservative defaults: missing field means false/blocker.
+3. Require per-category evidence before a category can contribute to canary readiness.
+4. Add tests where a single large positive market is blocked despite high PnL.
+5. Add tests where repeated small positive fill-qualified observations can pass the repeatability gate only after thresholds are met.
+
+**Acceptance criteria:** A Theo4-style single/rare politics outcome cannot make the system “ready” by itself.
+
+---
+
+### Task 3: Add strategy taxonomy labels to telemetry
+
+**Objective:** Classify observed candidate clusters into high-conviction, high-volume/systematic, or cross-category/broad patterns for diagnostics only.
+
+**Files:**
+- Inspect/modify: telemetry/reporting modules under `src/reporting/` or `src/signals/`
+- Test: focused taxonomy tests under `tests/`
+
+**Steps:**
+1. Define non-trading diagnostic labels:
+   - `high_conviction_sparse`: low count, high concentration, high per-observation edge/PnL;
+   - `systematic_volume`: high count, low per-observation edge, many repeated markets/cycles;
+   - `cross_category_broad`: multiple categories, no dominant category above a configurable share;
+   - `uncategorized_insufficient_evidence`.
+2. Track label inputs:
+   - category share;
+   - observation/position count;
+   - PnL/edge per qualified observation;
+   - category count;
+   - repeatability counts.
+3. Keep labels informational; do not let labels override hard readiness gates.
+4. Add tests covering sparse whale-like fixtures and high-volume fixtures.
+
+**Acceptance criteria:** Reports explain what kind of apparent edge is being observed without using the label as permission to trade.
+
+---
+
+### Task 4: Add leaderboard-derived caution notes to reports/runbooks
+
+**Objective:** Encode the analysis lesson in operator-facing docs and generated summaries.
+
+**Files:**
+- Modify/create: `docs/runbooks/` note or extend existing MVP/prelive runbook
+- Optionally modify: generated report text under `src/reporting/`
+- Test: snapshot/text tests if generated report output changes
+
+**Steps:**
+1. Add a short runbook section: “Leaderboard PnL is taxonomy, not proof.”
+2. Document the verified caveats:
+   - article useful but exact numbers partially inconsistent;
+   - Kiyotaka methodology opaque;
+   - Polymarket profile PnL/marketsTraded may not equal Kiyotaka category trading PnL/positions.
+3. Add report warning when a segment's positive result is dominated by one market/day/category.
+4. Add tests if report output is generated from code.
+
+**Acceptance criteria:** Future operators reviewing a profitable-looking scorecard see whether the result is repeatable or just a concentrated anecdote.
+
+---
+
+### Task 5: Add anti-middle diagnostics
+
+**Objective:** Detect “a little bit of everything” behavior that produces noisy, non-actionable experiments.
+
+**Files:**
+- Inspect/modify: scorecard/diagnostic modules under `src/`
+- Test: focused diagnostics tests
+
+**Steps:**
+1. Add diagnostic fields:
+   - `category_entropy` or equivalent concentration metric;
+   - `dominant_category_share`;
+   - `qualified_rows_by_category`;
+   - `edge_lcb_by_category`;
+   - `segment_stability_blockers`.
+2. Emit a blocker/warning when:
+   - global sample is spread across categories;
+   - no category has enough qualified rows;
+   - no category has positive LCB after costs;
+   - global average looks better than every stable subsegment.
+3. Add tests where global result is positive but every category subsegment is unstable/underpowered.
+
+**Acceptance criteria:** The system does not reward unfocused broad sampling unless a stable subsegment survives diagnostics.
+
+---
+
+## Validation Plan
+
+Run targeted tests after each slice, then full repo gates before PR update:
+
+```bash
+./scripts/lint.sh
+./scripts/test.sh
+./scripts/build.sh
+```
+
+Additional manual validation:
+
+- Inspect latest observe/replay artifacts and confirm new fields are present with fail-closed defaults.
+- Confirm all readiness/canary paths remain disabled when repeatability evidence is missing.
+- Confirm docs and report warnings do not claim the Teletype/Kiyotaka figures as authoritative.
+
+---
+
+## Non-goals
+
+- No live trading enablement.
+- No threshold relaxation.
+- No wallet-copying or leaderboard-following strategy.
+- No attempt to clone politics whale behavior for small-capital MVP.
+- No dependency on Kiyotaka API unless its endpoint/methodology becomes reproducible and licensed/usable.
+- No new write/trade side effects.
+
+---
+
+## Premortem
+
+**Frame:** 6 months from now this plan failed; ai-screener wasted cycles chasing leaderboard-like PnL stories and still did not find a repeatable small-capital edge.
+
+**Most likely failure:** we added labels and docs but did not wire repeatability into readiness. Reports looked smarter, yet a sparse positive segment still made its way into promotion because global PnL/EV stayed the easiest metric to optimize.
+
+**Most dangerous failure:** a politics/event-driven sparse signal was mistaken for an executable strategy. It passed paper review due to one large historical outcome, then failed live because the opportunity was non-repeatable, liquidity/size assumptions were wrong, or the next event had different information dynamics.
+
+**Hidden assumption:** taxonomy is enough. It is not. The taxonomy only helps if promotion gates require strict replay coverage, independent samples, category stability, and realistic small-size execution.
+
+**Plan changes from premortem:**
+
+- Put repeatability gates before taxonomy labels in implementation order.
+- Make missing repeatability fields hard blockers, not warnings.
+- Require per-category subsegment diagnostics before global promotion.
+- Keep leaderboard-derived labels informational only.
+- Add tests where high total PnL fails because it is sparse/non-repeatable.
+
+**Pre-execution checklist:**
+
+- [ ] Identify the canonical scorecard/readiness artifact builders before editing.
+- [ ] Confirm existing safety defaults: paper/dry-run/force-block/kill-switch remain unchanged.
+- [ ] Define minimum repeatability thresholds as config with conservative defaults.
+- [ ] Add RED tests for sparse one-off positive PnL being blocked.
+- [ ] Verify full `./scripts/lint.sh`, `./scripts/test.sh`, and `./scripts/build.sh` before PR publication.
