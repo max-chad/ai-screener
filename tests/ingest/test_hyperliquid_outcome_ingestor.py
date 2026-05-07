@@ -46,8 +46,9 @@ def _fixture(name: str) -> dict[str, Any]:
 def _live_outcome_books(*, two_sided: bool = True) -> dict[str, dict[str, Any]]:
     books = _fixture("l2_book_yes_no.json")
     if two_sided:
-        return {"@42": books["100000420"]}
-    return {"@42": {"levels": [[{"px": "0.44", "sz": "10"}], []], "time": 1710000000001}}
+        return {"#420": books["100000420"], "#421": books["100000421"]}
+    one_sided = {"levels": [[{"px": "0.44", "sz": "10"}], []], "time": 1710000000001}
+    return {"#420": one_sided, "#421": one_sided}
 
 
 def test_ingestor_builds_outcome_keys_and_normalized_books_from_outcome_meta() -> None:
@@ -67,7 +68,7 @@ def test_ingestor_builds_outcome_keys_and_normalized_books_from_outcome_meta() -
     assert report.hyperliquid_degradation_reasons == ()
     assert client.all_mids_called is False
 
-    assert client.l2_book_calls == ["@42", "@42"]
+    assert client.l2_book_calls == ["#420", "#421"]
     assert len(report.rows) == 2
 
     yes_row = report.rows[0]
@@ -194,7 +195,7 @@ def test_ingestor_counts_l2_book_schema_miss_without_fake_executable_book() -> N
     assert report.hyperliquid_books_schema_miss == 2
     assert report.hyperliquid_degraded is True
     assert report.schema_miss_counts == {"l2Book.levels": 2}
-    assert client.l2_book_calls == ["@42", "@42"]
+    assert client.l2_book_calls == ["#420", "#421"]
     missing_books = [row for row in report.rows if row.book is None]
     assert len(missing_books) == 2
     assert missing_books[0].executable_evidence is False

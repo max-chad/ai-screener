@@ -117,7 +117,7 @@ class HyperliquidOutcomeIngestor:
                     settlement_source=self.settlement_source,
                     contract_class=spec.contract_class,
                 )
-                book_result = self.client.l2_book(_book_coin_for_outcome(outcome_id))
+                book_result = self.client.l2_book(_book_coin_for_outcome_side(outcome_id, side))
                 _merge_result_telemetry(book_result, endpoint_errors, schema_misses, degradation_reasons)
                 if book_result.degraded:
                     books_schema_miss += _schema_miss_increment(book_result)
@@ -222,10 +222,14 @@ def _normalized_event_id(underlying: str, description: str) -> str:
     return f"hyperliquid:{underlying}:{expiry}:{target}:{period}"
 
 
-def _book_coin_for_outcome(outcome_id: int) -> str:
-    """Return Hyperliquid's live l2Book coin identifier for HIP-4 outcomes."""
+def _book_coin_for_outcome_side(outcome_id: int, side: int) -> str:
+    """Return Hyperliquid's official HIP-4 outcome-side spot coin identifier."""
 
-    return f"@{outcome_id}"
+    if side not in (0, 1):
+        raise ValueError("Hyperliquid outcome side must be 0 or 1")
+    if outcome_id < 0:
+        raise ValueError("Hyperliquid outcome_id must be non-negative")
+    return f"#{10 * outcome_id + side}"
 
 
 def _iter_description_fields(description: str) -> list[tuple[str, str]]:
