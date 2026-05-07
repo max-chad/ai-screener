@@ -1,3 +1,5 @@
+import datetime as dt
+
 from src.clients.polymarket_client import PolymarketClient
 from src.ingest.polymarket_ingestor import (
     IngestReport,
@@ -92,6 +94,7 @@ def test_normal_ingest_reports_full_collection_endpoint_counts() -> None:
                     "conditionId": "c-full",
                     "clobTokenIds": '["tok-a", "tok-b"]',
                     "volume": "10",
+                    "updatedAt": "2026-01-01T00:00:00Z",
                 }
             ]
         if url.startswith("https://gamma-api.polymarket.com/events"):
@@ -112,9 +115,14 @@ def test_normal_ingest_reports_full_collection_endpoint_counts() -> None:
 
     ingestor = PolymarketIngestor(client=PolymarketClient(requester=requester))
 
+    started_at = dt.datetime.now(tz=dt.timezone.utc)
     report = ingestor.ingest_with_report(limit=1)
+    finished_at = dt.datetime.now(tz=dt.timezone.utc)
 
     assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-full"]
+    snapshot_ts = dt.datetime.fromisoformat(report.bundles[0]["snapshot_ts"].replace("Z", "+00:00"))
+    assert started_at.replace(microsecond=0) <= snapshot_ts <= finished_at.replace(microsecond=0)
+    assert report.bundles[0]["snapshot_ts"] != "2026-01-01T00:00:00Z"
     assert report.collection_mode == "full"
     assert report.endpoint_call_counts == {
         "get_book": 2,
