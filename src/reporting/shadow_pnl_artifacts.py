@@ -313,6 +313,34 @@ def _rollups_by_key(rows: Sequence[ShadowTradeObservation], *, key_name: str) ->
     return rollups
 
 
+def _normal_lcb(values: Sequence[float], *, confidence_level: float = 0.95) -> float | None:
+    finite = [value for value in values if math.isfinite(value)]
+    if len(finite) < 2:
+        return None
+    z_score = 1.96 if confidence_level == 0.95 else 1.96
+    mean = sum(finite) / len(finite)
+    sample_stdev = statistics.stdev(finite)
+    return _round6(mean - z_score * sample_stdev / math.sqrt(len(finite)))
+
+
+def _artifact_fill_qualified(row: ShadowTradeObservation) -> bool:
+    if row.observation_status != "observed":
+        return False
+    requested = _finite_optional(row.requested_notional) or 0.0
+    executable = _finite_optional(row.executable_notional) or 0.0
+    return executable > 0.0 and (requested <= 0.0 or executable + 1e-12 >= requested)
+
+
+def _artifact_markout_eligible(row: ShadowTradeObservation) -> bool:
+    if not _artifact_fill_qualified(row):
+        return False
+    statuses = _status_by_horizon(row)
+    return any(
+        statuses.get(horizon) == "observed" and _finite_optional(getattr(row, field_name)) is not None
+        for horizon, field_name in _MARKOUT_FIELD_BY_HORIZON.items()
+    )
+
+
 def _category_rollups(rows: Sequence[ShadowTradeObservation]) -> list[dict[str, object]]:
     grouped: dict[tuple[str, str], list[ShadowTradeObservation]] = {}
     for row in rows:
@@ -324,6 +352,8 @@ def _category_rollups(rows: Sequence[ShadowTradeObservation]) -> list[dict[str, 
     for category, source in sorted(grouped):
         group = grouped[(category, source)]
         observed = [row for row in group if row.observation_status == "observed"]
+        fill_qualified = [row for row in group if _artifact_fill_qualified(row)]
+        resolved_pnls = [float(row.net_resolution_pnl) for row in _resolved_rows(group) if row.net_resolution_pnl is not None]
         rollups.append(
             {
                 "market_category": category,
@@ -331,6 +361,16 @@ def _category_rollups(rows: Sequence[ShadowTradeObservation]) -> list[dict[str, 
                 "observation_count": len(group),
                 "trade_candidate_count": len(observed),
                 "market_count": len({row.market_id for row in group if str(row.market_id).strip()}),
+                "replay_row_count": len(group),
+                "replay_fill_qualified_count": len(fill_qualified),
+                "replay_markout_eligible_count": sum(1 for row in group if _artifact_markout_eligible(row)),
+                "fill_qualified_count": len(fill_qualified),
+                "mean_net_entry_edge_bps": _mean([row.net_entry_edge_bps for row in fill_qualified]),
+                "mean_net_resolution_pnl": _round6(sum(resolved_pnls) / len(resolved_pnls)) if resolved_pnls else None,
+                "lower_confidence_bound_net_pnl": _normal_lcb(resolved_pnls),
+                "blocked_reason_counts": _blocked_reason_counts(group),
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
             }
         )
     return rollups
