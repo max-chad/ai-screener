@@ -33,6 +33,8 @@ class ScanReport:
     discovery_prefilter_passed_count: int = 0
     discovery_book_probe_budget: int = 0
     discovery_book_probe_budget_exhausted: bool = False
+    discovery_book_probe_chunk_size: int = 0
+    discovery_book_probe_pause_count: int = 0
     discovery_usable_bundle_shortfall: int = 0
     discovery_budget_exhausted: bool = False
     discovery_exhaustion_reason_counts: dict[str, int] = field(default_factory=dict)
@@ -210,15 +212,24 @@ class InefficiencyScanner:
         *,
         discovery_limit: int | None = None,
         book_probe_limit: int | None = None,
+        book_probe_chunk_size: int | None = None,
+        book_probe_chunk_sleep_seconds: float | None = None,
     ) -> list[dict]:
         ingest_report = None
         ingest_with_report = getattr(self.ingestor, "ingest_with_report", None)
         if _should_use_ingest_with_report(self.ingestor, ingest_with_report):
-            if discovery_limit is not None or book_probe_limit is not None:
+            if (
+                discovery_limit is not None
+                or book_probe_limit is not None
+                or book_probe_chunk_size is not None
+                or book_probe_chunk_sleep_seconds is not None
+            ):
                 ingest_report = ingest_with_report(
                     limit=limit,
                     discovery_limit=discovery_limit,
                     book_probe_limit=book_probe_limit,
+                    book_probe_chunk_size=book_probe_chunk_size,
+                    book_probe_chunk_sleep_seconds=book_probe_chunk_sleep_seconds,
                 )
             else:
                 ingest_report = ingest_with_report(limit=limit)
@@ -285,6 +296,12 @@ class InefficiencyScanner:
             ),
             discovery_book_probe_budget_exhausted=_coerce_bool(
                 getattr(ingest_report, "discovery_book_probe_budget_exhausted", False)
+            ),
+            discovery_book_probe_chunk_size=_coerce_int(
+                getattr(ingest_report, "discovery_book_probe_chunk_size", 0)
+            ),
+            discovery_book_probe_pause_count=_coerce_int(
+                getattr(ingest_report, "discovery_book_probe_pause_count", 0)
             ),
             discovery_usable_bundle_shortfall=_coerce_int(
                 getattr(ingest_report, "discovery_usable_bundle_shortfall", 0)

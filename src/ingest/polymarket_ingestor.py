@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
@@ -31,6 +32,8 @@ class MarketDiscoveryReport:
     discovery_prefilter_passed_count: int = 0
     discovery_book_probe_budget: int = 0
     discovery_book_probe_budget_exhausted: bool = False
+    discovery_book_probe_chunk_size: int = 0
+    discovery_book_probe_pause_count: int = 0
     discovery_usable_bundle_shortfall: int = 0
     discovery_budget_exhausted: bool = False
     discovery_exhaustion_reason_counts: dict[str, int] = field(default_factory=dict)
@@ -63,6 +66,8 @@ class IngestReport:
     discovery_prefilter_passed_count: int = 0
     discovery_book_probe_budget: int = 0
     discovery_book_probe_budget_exhausted: bool = False
+    discovery_book_probe_chunk_size: int = 0
+    discovery_book_probe_pause_count: int = 0
     discovery_usable_bundle_shortfall: int = 0
     discovery_budget_exhausted: bool = False
     discovery_exhaustion_reason_counts: dict[str, int] = field(default_factory=dict)
@@ -296,9 +301,35 @@ def _positive_float(raw: Any) -> float | None:
         value = float(raw)
     except (TypeError, ValueError):
         return None
-    if not math.isfinite(value):
+    if not math.isfinite(value) or value <= 0.0:
         return None
-    return value if value > 0.0 else None
+    return value
+
+
+def _sleep_book_probe_pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _sanitize_book_probe_chunk_size(raw: int | None) -> int:
+    if raw is None:
+        return 0
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return value if value > 0 else 0
+
+
+def _sanitize_book_probe_chunk_sleep_seconds(raw: float | None) -> float:
+    if raw is None:
+        return 0.0
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value) or value <= 0.0:
+        return 0.0
+    return value
 
 
 def _quote_probability_float_with_block_reason(raw: Any) -> tuple[float | None, str]:
@@ -846,12 +877,16 @@ class PolymarketIngestor:
         *,
         discovery_limit: int | None = None,
         book_probe_limit: int | None = None,
+        book_probe_chunk_size: int | None = None,
+        book_probe_chunk_sleep_seconds: float | None = None,
     ) -> IngestReport:
         if discovery_limit is not None or book_probe_limit is not None:
             return self._ingest_wide_target(
                 limit=limit,
                 discovery_limit=discovery_limit,
                 book_probe_limit=book_probe_limit,
+                book_probe_chunk_size=book_probe_chunk_size,
+                book_probe_chunk_sleep_seconds=book_probe_chunk_sleep_seconds,
             )
         if self._should_use_legacy_discovery_for_ingest():
             discovery = self._discovery_report_for_ingest(limit=limit)
@@ -1010,12 +1045,16 @@ class PolymarketIngestor:
         limit: int,
         discovery_limit: int | None,
         book_probe_limit: int | None,
+        book_probe_chunk_size: int | None,
+        book_probe_chunk_sleep_seconds: float | None,
     ) -> IngestReport:
         target = _usable_target(limit)
         discovery_budget = _usable_target(discovery_limit if discovery_limit is not None else _source_candidate_budget(target))
         if target > 0 and discovery_budget <= 0:
             discovery_budget = _source_candidate_budget(target)
         book_probe_budget = _usable_target(book_probe_limit if book_probe_limit is not None else target)
+        probe_chunk_size = _sanitize_book_probe_chunk_size(book_probe_chunk_size)
+        probe_chunk_sleep_seconds = _sanitize_book_probe_chunk_sleep_seconds(book_probe_chunk_sleep_seconds)
         gamma_pagination = _new_gamma_pagination_state(discovery_budget, client=self.client)
         endpoint_call_counts: Counter[str] = Counter()
         endpoint_error_counts: Counter[str] = Counter()
@@ -1130,9 +1169,18 @@ class PolymarketIngestor:
         )
         drop_reason_counts.update(batch_quote_drop_reason_counts)
         book_probe_attempts = 0
+        book_probe_pause_count = 0
         for market in prefiltered:
             if len(bundles) >= target or book_probe_attempts >= book_probe_budget:
                 break
+            if (
+                book_probe_attempts > 0
+                and probe_chunk_size > 0
+                and probe_chunk_sleep_seconds > 0.0
+                and book_probe_attempts % probe_chunk_size == 0
+            ):
+                _sleep_book_probe_pause(probe_chunk_sleep_seconds)
+                book_probe_pause_count += 1
             book_probe_attempts += 1
             try:
                 bundle = self._collect_bundle_for_ingest(
@@ -1174,6 +1222,8 @@ class PolymarketIngestor:
             prefilter_passed_count=len(prefiltered),
             book_probe_budget=book_probe_budget,
             book_probe_budget_exhausted=book_probe_budget_exhausted,
+            book_probe_chunk_size=probe_chunk_size,
+            book_probe_pause_count=book_probe_pause_count,
             collection_mode=collection_mode,
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
@@ -1262,6 +1312,8 @@ class PolymarketIngestor:
         prefilter_passed_count: int = 0,
         book_probe_budget: int = 0,
         book_probe_budget_exhausted: bool = False,
+        book_probe_chunk_size: int = 0,
+        book_probe_pause_count: int = 0,
         collection_mode: str = "",
         endpoint_call_counts: Counter[str] | dict[str, int] | None = None,
         endpoint_error_counts: Counter[str] | dict[str, int] | None = None,
@@ -1304,6 +1356,8 @@ class PolymarketIngestor:
             discovery_prefilter_passed_count=max(0, int(prefilter_passed_count)),
             discovery_book_probe_budget=max(0, int(book_probe_budget)),
             discovery_book_probe_budget_exhausted=book_probe_budget_exhausted,
+            discovery_book_probe_chunk_size=max(0, int(book_probe_chunk_size)),
+            discovery_book_probe_pause_count=max(0, int(book_probe_pause_count)),
             discovery_usable_bundle_shortfall=shortfall,
             discovery_budget_exhausted=budget_exhausted,
             discovery_exhaustion_reason_counts={

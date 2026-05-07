@@ -1305,6 +1305,30 @@ class _NativeWideIngestor(PolymarketIngestor):
         super().__init__(client=client)  # type: ignore[arg-type]
 
 
+def test_wide_discovery_paces_book_probes_between_configured_chunks(monkeypatch) -> None:
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 10, raising=False)
+    sleep_calls: list[float] = []
+    monkeypatch.setattr("src.ingest.polymarket_ingestor._sleep_book_probe_pause", sleep_calls.append, raising=False)
+    client = _DiscoveryClient(
+        markets=[_market(f"m-{index}", f"tok-{index}", volume=float(100 - index)) for index in range(5)],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(
+        limit=5,
+        discovery_limit=5,
+        book_probe_limit=5,
+        book_probe_chunk_size=2,
+        book_probe_chunk_sleep_seconds=0.25,
+    )
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-0", "m-1", "m-2", "m-3", "m-4"]
+    assert report.discovery_book_probe_attempts == 5
+    assert report.discovery_book_probe_chunk_size == 2
+    assert report.discovery_book_probe_pause_count == 2
+    assert sleep_calls == [0.25, 0.25]
+
+
 def test_wide_discovery_uses_batch_quotes_to_shortlist_book_probes(monkeypatch) -> None:
     monkeypatch.setattr("src.ingest.polymarket_ingestor._DISCOVERY_PAGE_SIZE", 10, raising=False)
     client = _QuoteScreeningClient(

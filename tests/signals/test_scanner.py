@@ -36,12 +36,16 @@ class WideReportIngestor:
         *,
         discovery_limit: int | None = None,
         book_probe_limit: int | None = None,
+        book_probe_chunk_size: int | None = None,
+        book_probe_chunk_sleep_seconds: float | None = None,
     ) -> IngestReport:
         self.calls.append(
             {
                 "limit": limit,
                 "discovery_limit": discovery_limit,
                 "book_probe_limit": book_probe_limit,
+                "book_probe_chunk_size": book_probe_chunk_size,
+                "book_probe_chunk_sleep_seconds": book_probe_chunk_sleep_seconds,
             }
         )
         return self.report
@@ -163,6 +167,8 @@ def test_scanner_passes_wide_discovery_controls_and_reports_budget_telemetry() -
         discovery_prefilter_passed_count=7,
         discovery_book_probe_budget=1,
         discovery_book_probe_budget_exhausted=True,
+        discovery_book_probe_chunk_size=25,
+        discovery_book_probe_pause_count=3,
         discovery_gamma_pagination_enabled=True,
         discovery_gamma_page_size=500,
         discovery_gamma_markets_pages_fetched=2,
@@ -175,15 +181,31 @@ def test_scanner_passes_wide_discovery_controls_and_reports_budget_telemetry() -
     ingestor = WideReportIngestor(report=ingest_report)
 
     scanner = InefficiencyScanner(ingestor=ingestor)
-    rows = scanner.scan(limit=4, discovery_limit=1000, book_probe_limit=1)
+    rows = scanner.scan(
+        limit=4,
+        discovery_limit=1000,
+        book_probe_limit=1,
+        book_probe_chunk_size=25,
+        book_probe_chunk_sleep_seconds=0.05,
+    )
 
     assert rows
-    assert ingestor.calls == [{"limit": 4, "discovery_limit": 1000, "book_probe_limit": 1}]
+    assert ingestor.calls == [
+        {
+            "limit": 4,
+            "discovery_limit": 1000,
+            "book_probe_limit": 1,
+            "book_probe_chunk_size": 25,
+            "book_probe_chunk_sleep_seconds": 0.05,
+        }
+    ]
     assert scanner.last_scan_report is not None
     assert scanner.last_scan_report.discovery_wide_mode_enabled is True
     assert scanner.last_scan_report.discovery_prefilter_passed_count == 7
     assert scanner.last_scan_report.discovery_book_probe_budget == 1
     assert scanner.last_scan_report.discovery_book_probe_budget_exhausted is True
+    assert scanner.last_scan_report.discovery_book_probe_chunk_size == 25
+    assert scanner.last_scan_report.discovery_book_probe_pause_count == 3
     assert scanner.last_scan_report.discovery_gamma_pagination_enabled is True
     assert scanner.last_scan_report.discovery_gamma_market_offsets == (0, 500)
     assert scanner.last_scan_report.discovery_gamma_event_offsets == (0,)

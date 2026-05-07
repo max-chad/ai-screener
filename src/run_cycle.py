@@ -96,6 +96,8 @@ class CycleRunnerConfig:
     market_limit: int = 50
     discovery_limit: int | None = None
     book_probe_limit: int | None = None
+    book_probe_chunk_size: int | None = None
+    book_probe_chunk_sleep_seconds: float | None = None
     cycle_id: int | None = None
     enable_live: bool = False
     kill_switch: bool = True
@@ -320,6 +322,15 @@ def _optional_float_env(name: str) -> float | None:
     return value
 
 
+def _optional_positive_float_env(name: str) -> float | None:
+    value = _optional_float_env(name)
+    if value is None:
+        return None
+    if value <= 0.0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
 def _optional_positive_cli_int(raw: Any, name: str) -> int | None:
     if raw is None:
         return None
@@ -329,6 +340,18 @@ def _optional_positive_cli_int(raw: Any, name: str) -> int | None:
         raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
     if value <= 0:
         raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
+def _optional_positive_cli_float(raw: Any, name: str) -> float | None:
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive float, got {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be a finite value > 0, got {raw!r}")
     return value
 
 
@@ -375,6 +398,8 @@ def load_config_from_env() -> CycleRunnerConfig:
         market_limit=_int_env("AI_SCREENER_MARKET_LIMIT", 50),
         discovery_limit=_optional_positive_int_env("AI_SCREENER_DISCOVERY_LIMIT"),
         book_probe_limit=_optional_positive_int_env("AI_SCREENER_BOOK_PROBE_LIMIT"),
+        book_probe_chunk_size=_optional_positive_int_env("AI_SCREENER_BOOK_PROBE_CHUNK_SIZE"),
+        book_probe_chunk_sleep_seconds=_optional_positive_float_env("AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS"),
         cycle_id=cycle_id,
         enable_live=_parse_bool(os.getenv("AI_SCREENER_LIVE_ENABLED"), False),
         kill_switch=_parse_bool(os.getenv("AI_SCREENER_KILL_SWITCH"), True),
@@ -2381,6 +2406,12 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "discovery_book_probe_budget_exhausted": _safe_bool(
             getattr(scan_report, "discovery_book_probe_budget_exhausted", False)
         ),
+        "discovery_book_probe_chunk_size": _safe_count(
+            getattr(scan_report, "discovery_book_probe_chunk_size", 0)
+        ),
+        "discovery_book_probe_pause_count": _safe_count(
+            getattr(scan_report, "discovery_book_probe_pause_count", 0)
+        ),
         "discovery_usable_bundle_shortfall": _safe_count(
             getattr(scan_report, "discovery_usable_bundle_shortfall", 0)
         ),
@@ -3525,11 +3556,15 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         ingestor=PolymarketIngestor(client=PolymarketClient()),
         semantic_pipeline=semantic_pipeline,
     )
-    scan_kwargs: dict[str, int] = {}
+    scan_kwargs: dict[str, int | float] = {}
     if config.discovery_limit is not None:
         scan_kwargs["discovery_limit"] = config.discovery_limit
     if config.book_probe_limit is not None:
         scan_kwargs["book_probe_limit"] = config.book_probe_limit
+    if config.book_probe_chunk_size is not None:
+        scan_kwargs["book_probe_chunk_size"] = config.book_probe_chunk_size
+    if config.book_probe_chunk_sleep_seconds is not None:
+        scan_kwargs["book_probe_chunk_sleep_seconds"] = config.book_probe_chunk_sleep_seconds
     scanned = scanner.scan(limit=config.market_limit, **scan_kwargs)
     polymarket_bundles = list(getattr(scanner, "last_ingest_bundles", []) or [])
     scan_volume_summary = _build_scan_volume_summary(scanned, getattr(scanner, "last_scan_report", None))
@@ -5406,6 +5441,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--market-limit", type=int, default=None)
     parser.add_argument("--discovery-limit", type=int, default=None)
     parser.add_argument("--book-probe-limit", type=int, default=None)
+    parser.add_argument("--book-probe-chunk-size", type=int, default=None)
+    parser.add_argument("--book-probe-chunk-sleep-seconds", type=float, default=None)
     parser.add_argument("--cycle-id", type=int, default=None)
     parser.add_argument("--live-enabled", action="store_true")
     parser.add_argument("--disable-kill-switch", action="store_true")
@@ -5431,6 +5468,14 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         getattr(args, "book_probe_limit", None),
         "--book-probe-limit",
     )
+    book_probe_chunk_size = _optional_positive_cli_int(
+        getattr(args, "book_probe_chunk_size", None),
+        "--book-probe-chunk-size",
+    )
+    book_probe_chunk_sleep_seconds = _optional_positive_cli_float(
+        getattr(args, "book_probe_chunk_sleep_seconds", None),
+        "--book-probe-chunk-sleep-seconds",
+    )
 
     return CycleRunnerConfig(
         storage_dir=args.storage_dir or base.storage_dir,
@@ -5438,6 +5483,14 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         market_limit=args.market_limit if args.market_limit is not None else base.market_limit,
         discovery_limit=discovery_limit if discovery_limit is not None else base.discovery_limit,
         book_probe_limit=book_probe_limit if book_probe_limit is not None else base.book_probe_limit,
+        book_probe_chunk_size=(
+            book_probe_chunk_size if book_probe_chunk_size is not None else base.book_probe_chunk_size
+        ),
+        book_probe_chunk_sleep_seconds=(
+            book_probe_chunk_sleep_seconds
+            if book_probe_chunk_sleep_seconds is not None
+            else base.book_probe_chunk_sleep_seconds
+        ),
         cycle_id=args.cycle_id if args.cycle_id is not None else base.cycle_id,
         enable_live=True if args.live_enabled else base.enable_live,
         kill_switch=False if args.disable_kill_switch else base.kill_switch,

@@ -2032,12 +2032,16 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
         *,
         discovery_limit: int | None = None,
         book_probe_limit: int | None = None,
+        book_probe_chunk_size: int | None = None,
+        book_probe_chunk_sleep_seconds: float | None = None,
     ) -> list[dict]:
         received.update(
             {
                 "limit": limit,
                 "discovery_limit": discovery_limit,
                 "book_probe_limit": book_probe_limit,
+                "book_probe_chunk_size": book_probe_chunk_size,
+                "book_probe_chunk_sleep_seconds": book_probe_chunk_sleep_seconds,
             }
         )
         self.last_scan_report = ScanReport(
@@ -2053,6 +2057,8 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
             discovery_prefilter_passed_count=320,
             discovery_book_probe_budget=25,
             discovery_book_probe_budget_exhausted=True,
+            discovery_book_probe_chunk_size=25,
+            discovery_book_probe_pause_count=0,
             discovery_gamma_pagination_enabled=True,
             discovery_gamma_page_size=500,
             discovery_gamma_markets_pages_fetched=2,
@@ -2078,6 +2084,8 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
         market_limit=50,
         discovery_limit=1000,
         book_probe_limit=25,
+        book_probe_chunk_size=25,
+        book_probe_chunk_sleep_seconds=0.05,
         cycle_id=44,
         enable_live=False,
         kill_switch=True,
@@ -2085,11 +2093,19 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
 
     summary = run_single_cycle(config)
 
-    assert received == {"limit": 50, "discovery_limit": 1000, "book_probe_limit": 25}
+    assert received == {
+        "limit": 50,
+        "discovery_limit": 1000,
+        "book_probe_limit": 25,
+        "book_probe_chunk_size": 25,
+        "book_probe_chunk_sleep_seconds": 0.05,
+    }
     assert summary["discovery_wide_mode_enabled"] is True
     assert summary["discovery_prefilter_passed_count"] == 320
     assert summary["discovery_book_probe_budget"] == 25
     assert summary["discovery_book_probe_budget_exhausted"] is True
+    assert summary["discovery_book_probe_chunk_size"] == 25
+    assert summary["discovery_book_probe_pause_count"] == 0
     assert summary["discovery_gamma_market_offsets"] == [0, 500]
     assert summary["discovery_gamma_pagination_mode"] == "keyset"
     assert summary["discovery_gamma_keyset_missing_cursor_count"] == 1
@@ -2109,6 +2125,8 @@ def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, mo
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert payload["discovery_wide_mode_enabled"] is True
     assert payload["discovery_book_probe_budget"] == 25
+    assert payload["discovery_book_probe_chunk_size"] == 25
+    assert payload["discovery_book_probe_pause_count"] == 0
     assert payload["discovery_gamma_pagination_mode"] == "keyset"
     assert payload["discovery_gamma_keyset_missing_cursor_count"] == 1
     assert payload["discovery_gamma_keyset_duplicate_cursor_count"] == 2
@@ -5100,6 +5118,8 @@ def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
         market_limit=None,
         discovery_limit=1000,
         book_probe_limit=300,
+        book_probe_chunk_size=50,
+        book_probe_chunk_sleep_seconds=0.1,
         cycle_id=None,
         live_enabled=False,
         disable_kill_switch=False,
@@ -5114,6 +5134,8 @@ def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
     assert overridden.market_limit == 50
     assert overridden.discovery_limit == 1000
     assert overridden.book_probe_limit == 300
+    assert overridden.book_probe_chunk_size == 50
+    assert overridden.book_probe_chunk_sleep_seconds == 0.1
 
 
 def test_apply_cli_overrides_rejects_non_positive_wide_discovery_controls(tmp_path) -> None:
@@ -5559,6 +5581,8 @@ def test_load_config_from_env_parses_wide_discovery_controls(monkeypatch, tmp_pa
     monkeypatch.setenv("AI_SCREENER_MARKET_LIMIT", "300")
     monkeypatch.setenv("AI_SCREENER_DISCOVERY_LIMIT", "5000")
     monkeypatch.setenv("AI_SCREENER_BOOK_PROBE_LIMIT", "400")
+    monkeypatch.setenv("AI_SCREENER_BOOK_PROBE_CHUNK_SIZE", "100")
+    monkeypatch.setenv("AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS", "0.2")
     monkeypatch.setenv("AI_SCREENER_DECISION_JOURNAL_HISTORY_LIMIT", "1234")
 
     config = load_config_from_env()
@@ -5566,6 +5590,8 @@ def test_load_config_from_env_parses_wide_discovery_controls(monkeypatch, tmp_pa
     assert config.market_limit == 300
     assert config.discovery_limit == 5000
     assert config.book_probe_limit == 400
+    assert config.book_probe_chunk_size == 100
+    assert config.book_probe_chunk_sleep_seconds == 0.2
     assert config.decision_journal_history_limit == 1234
 
 
