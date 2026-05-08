@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import os
+
+import pytest
+
+import src.storage as storage_module
 from src.models import Opportunity
-from src.storage import DecisionJournalEntry, JsonlStorage
+from src.storage import DecisionJournalEntry, JsonlStorage, JsonlStorageError
 
 
 def test_jsonl_storage_roundtrip_for_opportunities_and_journal(tmp_path) -> None:
@@ -305,3 +310,43 @@ def test_jsonl_storage_filters_decision_journal_by_cycle_without_full_materializ
 
     assert len(filtered) == 1
     assert filtered[0].hypothesis_id == "h-target"
+
+
+def test_jsonl_storage_fails_closed_on_malformed_jsonl_line(tmp_path) -> None:
+    journal_path = tmp_path / "decision_journal.jsonl"
+    journal_path.write_text('{"cycle_id": 1}\nnot-json\n', encoding="utf-8")
+    storage = JsonlStorage(root_dir=tmp_path)
+
+    with pytest.raises(JsonlStorageError, match="jsonl_malformed_line:decision_journal.jsonl:2"):
+        storage.list_decision_journal()
+
+
+def test_jsonl_storage_fails_closed_on_non_object_jsonl_line(tmp_path) -> None:
+    journal_path = tmp_path / "decision_journal.jsonl"
+    journal_path.write_text('{"cycle_id": 1}\n["not", "object"]\n', encoding="utf-8")
+    storage = JsonlStorage(root_dir=tmp_path)
+
+    with pytest.raises(JsonlStorageError, match="jsonl_non_object_line:decision_journal.jsonl:2"):
+        storage.list_decision_journal()
+
+
+def test_jsonl_storage_append_uses_exclusive_lock_and_fsync(tmp_path, monkeypatch) -> None:
+    storage = JsonlStorage(root_dir=tmp_path)
+    flock_calls: list[int] = []
+    fsync_targets: list[int] = []
+
+    def fake_flock(_fd: int, op: int) -> None:
+        flock_calls.append(op)
+
+    def fake_fsync(fd: int) -> None:
+        fsync_targets.append(fd)
+
+    monkeypatch.setattr(storage_module.fcntl, "flock", fake_flock)
+    monkeypatch.setattr(storage_module.os, "fsync", fake_fsync)
+
+    storage.save_opportunity(Opportunity(opportunity_id="o1", market_id="m1", score=0.42))
+
+    assert storage_module.fcntl.LOCK_EX in flock_calls
+    assert storage_module.fcntl.LOCK_UN in flock_calls
+    assert len(fsync_targets) >= 2  # data file and containing directory
+    assert os.path.exists(tmp_path / "opportunities.jsonl")

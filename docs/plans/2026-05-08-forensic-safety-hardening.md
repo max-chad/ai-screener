@@ -28,7 +28,7 @@ This patch does not enable live trading, submit orders, cancel orders, use crede
 It also does not yet fix:
 
 - durable pre-submit intent persistence (implemented in slice 2; follow-up remains for richer status transitions/reconciliation of intent rows);
-- JSONL storage locking and corruption telemetry;
+- richer submitted/terminal status transitions and reconciliation of live intent rows;
 - category readiness provenance keying;
 - missing-fee/adverse-selection readiness blockers;
 - Polymarket duplicate token/outcome strict parsing;
@@ -82,15 +82,17 @@ python -m compileall -q src tests
 
 ## Follow-up sequence for the same PR
 
-### Slice 2: durable live intent and idempotency — implemented in commit TBD
+### Slice 2: durable live intent and idempotency — implemented in commit `928f3bd`
 
 Persist a pending order intent before external order submission. If persistence fails, block before submit. Duplicate `client_order_id` with the same fingerprint blocks as `pre_submit_intent_duplicate`; the same ID with a different fingerprint blocks as `pre_submit_intent_conflict`. The cycle runner defaults the JSONL path to `artifacts/live/pre_submit_intents.jsonl`, overrideable by `AI_SCREENER_PRE_SUBMIT_INTENT_PATH`.
 
-Remaining follow-up for a later slice: add richer submitted/terminal status transitions and JSONL locking/corruption telemetry.
+Remaining follow-up for a later slice: add richer submitted/terminal status transitions and reconciliation of intent rows.
 
-### Slice 3: storage/artifact integrity
+### Slice 3: storage/artifact integrity — implemented in commit `this commit`
 
-Add JSONL locks, fsync, malformed-line telemetry, strict schema mode and artifact row-count enforcement.
+JSONL storage now serializes appends with `fcntl.flock`, flushes/fsyncs file data and containing directories, and fails closed on malformed or non-object JSONL rows with line-specific `JsonlStorageError` blockers. Shadow trade observation rewrites keep atomic temp-file replace semantics while adding writer locking and fsync before publication.
+
+Remaining follow-up for a later slice: strict schema mode and explicit artifact row-count enforcement for generated replay/report artifacts.
 
 ### Slice 4: category provenance
 
