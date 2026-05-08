@@ -8,6 +8,7 @@ def _profitability_row(
     label: str = "candidate_live_canary",
     *,
     market_category: str = "politics",
+    market_category_source: str = "polymarket_tags",
     gate_failures: list[str] | None = None,
     live_readiness_blockers: list[str] | None = None,
     advisory_only: bool = True,
@@ -16,6 +17,7 @@ def _profitability_row(
     return {
         "family": family,
         "market_category": market_category,
+        "market_category_source": market_category_source,
         "profitability_label": label,
         "gate_failures": list(gate_failures or []),
         "live_readiness_blockers": list(live_readiness_blockers or []),
@@ -119,6 +121,7 @@ def test_phase3_governance_allows_advisory_review_only_when_profitability_and_re
     [row] = payload["phase3_family_governance_rows"]
     assert row["family"] == "alpha"
     assert row["market_category"] == "politics"
+    assert row["market_category_source"] == "polymarket_tags"
     assert row["category_repeatability_met"] is True
     assert row["category_repeatability_blockers"] == []
     assert row["governance_label"] == "advisory_allowlist_review"
@@ -126,6 +129,25 @@ def test_phase3_governance_allows_advisory_review_only_when_profitability_and_re
     assert row["governance_gate_failures"] == []
     assert row["advisory_only"] is True
     assert row["not_for_runtime_policy"] is True
+
+
+def test_phase3_governance_blocks_category_readiness_from_different_source() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [_profitability_row("alpha", market_category="politics", market_category_source="polymarket_tags")],
+            category_rollups=[_category_rollup("politics", source="manual_backfill")],
+        ),
+        _replay_payload([_replay_row("alpha")]),
+    )
+
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    assert payload["phase3_advisory_watch_families"] == ["alpha"]
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["market_category"] == "politics"
+    assert row["market_category_source"] == "polymarket_tags"
+    assert row["category_repeatability_met"] is False
+    assert row["category_repeatability_blockers"] == ["category_source_mismatch"]
+    assert "category_source_mismatch" in row["governance_gate_failures"]
 
 
 def test_phase3_governance_blocks_sparse_positive_category_from_allowlist_review() -> None:

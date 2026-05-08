@@ -94,9 +94,9 @@ JSONL storage now serializes appends with `fcntl.flock`, flushes/fsyncs file dat
 
 Remaining follow-up for a later slice: strict schema mode and explicit artifact row-count enforcement for generated replay/report artifacts.
 
-### Slice 4: category provenance
+### Slice 4: category provenance — implemented in commit `this commit`
 
-Key category readiness by category plus source/provenance. Block source mismatch.
+Phase 3 category readiness is now keyed by `(market_category, market_category_source)`. Family governance rows carry `market_category_source`, require exact source provenance for readiness lookup, and fail closed with `category_source_mismatch` when a ready-looking category rollup exists only under a different source.
 
 ### Slice 5: economic missing-data blockers
 
