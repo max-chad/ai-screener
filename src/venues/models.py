@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -238,7 +239,7 @@ def _normalize_levels(levels: Iterable[LevelLike], *, reverse: bool) -> tuple[tu
     for level in levels:
         parsed = _parse_level(level)
         if parsed is None:
-            continue
+            return ()
         normalized.append(parsed)
     return tuple(sorted(normalized, key=lambda item: item[0], reverse=reverse))
 
@@ -253,12 +254,16 @@ def _parse_level(level: LevelLike) -> tuple[float, float] | None:
         price_raw = level[0]
         size_raw = level[1]
 
+    if isinstance(price_raw, bool) or isinstance(size_raw, bool):
+        return None
     try:
         price = float(price_raw)  # type: ignore[arg-type]
         size = float(size_raw)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
-    if price <= 0 or size <= 0:
+    if not math.isfinite(price) or not math.isfinite(size):
+        return None
+    if price <= 0 or price > 1 or size <= 0:
         return None
     return price, size
 
@@ -272,6 +277,6 @@ def _depth_notional_within_one_pct(
         return 0.0
     lower = mid * 0.99
     upper = mid * 1.01
-    bid_depth = sum(size for price, size in bids if price >= lower)
-    ask_depth = sum(size for price, size in asks if price <= upper)
+    bid_depth = sum(price * size for price, size in bids if price >= lower)
+    ask_depth = sum(price * size for price, size in asks if price <= upper)
     return min(bid_depth, ask_depth)

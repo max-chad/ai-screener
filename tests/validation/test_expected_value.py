@@ -123,6 +123,26 @@ def test_missing_probability_is_unavailable_without_using_confidence_or_signal_s
     assert diagnostic["positive_after_cost"] is None
 
 
+def test_boolean_probability_is_invalid_not_numeric_certainty() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "buy",
+            "reference_price": "0.40",
+            "model_probability": True,
+            "taker_base_fee": "0",
+        },
+        fallback_fee_bps=4.0,
+    )
+
+    assert diagnostic["probability_ev_available"] is False
+    assert diagnostic["status"] == "unavailable"
+    assert diagnostic["unavailable_reasons"] == ["invalid_probability"]
+    assert diagnostic["probability"] is None
+    assert diagnostic["net_ev_bps"] is None
+
+
 def test_structural_edge_is_labeled_separately_from_probability_ev() -> None:
     from src.validation.expected_value import build_expected_value_diagnostic
 

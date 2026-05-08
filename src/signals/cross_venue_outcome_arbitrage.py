@@ -124,7 +124,11 @@ def _pair_block_reason(
     if missing_book_reason is not None:
         return missing_book_reason
     books = [left.book, right.book]
-    if any(book.snapshot_ts_ms <= 0 or as_of_ts_ms - book.snapshot_ts_ms > max_quote_age_ms for book in books):
+    if any(book.snapshot_ts_ms <= 0 for book in books):
+        return "stale_quote"
+    if any(book.snapshot_ts_ms > as_of_ts_ms for book in books):
+        return "future_quote"
+    if any(as_of_ts_ms - book.snapshot_ts_ms > max_quote_age_ms for book in books):
         return "stale_quote"
     if any(book.spread_bps is None or book.spread_bps > max_spread_bps for book in books):
         return "spread_too_wide"

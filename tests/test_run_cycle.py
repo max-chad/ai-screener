@@ -226,6 +226,14 @@ def test_observe_cycle_lock_cleans_up_when_payload_write_fails(tmp_path, monkeyp
     assert not (tmp_path / ".observe-cycle.lock").exists()
 
 
+def test_load_config_rejects_invalid_safety_boolean_env(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_KILL_SWITCH", "definitely-not-a-bool")
+
+    with pytest.raises(ValueError, match="boolean env value"):
+        load_config_from_env()
+
+
 def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() -> None:
     assert _candidate_evidence_strings({"zeta", "alpha", "alpha"}) == ["alpha", "zeta"]
 
@@ -7272,7 +7280,7 @@ def test_run_single_cycle_writes_hyperliquid_observe_summary_and_artifact_when_e
                 "best_ask": 0.503,
                 "mid_executable": 0.5,
                 "spread_bps": pytest.approx(120.0),
-                "depth_notional_1pct": 100.0,
+                "depth_notional_1pct": pytest.approx(49.7),
                 "snapshot_ts_ms": 1773133100000,
                 "is_two_sided": True,
                 "signal_block_reason": None,

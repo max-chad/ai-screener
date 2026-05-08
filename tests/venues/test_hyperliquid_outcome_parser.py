@@ -83,5 +83,5 @@ def test_normalized_order_book_computes_executable_mid_spread_and_depth() -> Non
     assert book.best_ask == pytest.approx(0.503)
     assert book.mid_executable == pytest.approx(0.50)
     assert book.spread_bps == pytest.approx(120.0)
-    assert book.depth_notional_1pct == pytest.approx(100.0)
+    assert book.depth_notional_1pct == pytest.approx(49.7)
     assert book.signal_block_reason is None

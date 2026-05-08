@@ -189,6 +189,23 @@ def test_cross_venue_outcome_arbitrage_blocks_missing_stale_wide_or_low_capacity
         assert artifact["blocked_reason_counts"] == {expected_reason: 1}
 
 
+def test_cross_venue_outcome_arbitrage_blocks_future_quote_books() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48, snapshot_ts_ms=1_773_133_111_000)
+    hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53)
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+    )
+
+    assert artifact["opportunity_count"] == 0
+    assert artifact["blocked_reason_counts"] == {"future_quote": 1}
+
+
 def test_cross_venue_outcome_arbitrage_ignores_same_venue_pairs_and_non_positive_edges() -> None:
     polymarket_yes = _market(venue="polymarket", side="yes", bid=0.47, ask=0.51)
     polymarket_no = _market(venue="polymarket", side="no", bid=0.48, ask=0.50)

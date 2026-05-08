@@ -423,9 +423,25 @@ _MONETIZATION_CANDIDATE_DISTRIBUTION_MAX_ROWS = 5_000
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
+    """Parse boolean env values without silently disabling safety gates.
+
+    Unknown strings must fail closed.  The previous implementation treated any
+    non-truthy token as ``False``; for safety knobs such as kill switches and
+    live/dry-run flags that means a typo can turn into an unsafe runtime
+    configuration.  Empty values preserve the caller's default so optional env
+    variables can still be omitted deliberately.
+    """
+
     if raw is None:
         return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    normalized = raw.strip().lower()
+    if not normalized:
+        return default
+    if normalized in {"1", "true", "yes", "y", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "n", "off"}:
+        return False
+    raise ValueError(f"boolean env value must be true/false-like, got {raw!r}")
 
 
 def _utc_now() -> dt.datetime:

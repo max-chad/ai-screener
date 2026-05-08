@@ -607,6 +607,8 @@ def _absolute_probability_cost_bps(price: float | None, cost_bps: float | None) 
 
 
 def _finite_float(raw: Any) -> float | None:
+    if isinstance(raw, bool):
+        return None
     try:
         value = float(raw)
     except (TypeError, ValueError):
