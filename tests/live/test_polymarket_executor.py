@@ -19,13 +19,18 @@ from src.live.polymarket_submitter import (
 from src.live.runtime_control_plane import RuntimeControlPlane, RuntimeOrderIntent
 
 
-def _request(*, limit_price: float | None = 0.5) -> ExecutionRequest:
+@pytest.fixture(autouse=True)
+def _isolate_default_pre_submit_intent_store(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+
+
+def _request(*, limit_price: float | None = 0.5, client_order_id: str = "cid-1") -> ExecutionRequest:
     return ExecutionRequest(
         market_id="m-safe",
         token_id="token-1",
         side="buy",
         notional=2.0,
-        client_order_id="cid-1",
+        client_order_id=client_order_id,
         limit_price=limit_price,
     )
 
@@ -1049,9 +1054,9 @@ def test_executor_trips_burst_kill_switch_after_repeated_errors() -> None:
         error_burst_limit=2,
     )
 
-    first = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
-    second = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
-    third = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
+    first = execute_live_order(_request(client_order_id="cid-burst-1"), config=config, submitter=_always_fail, guard_state=guard)
+    second = execute_live_order(_request(client_order_id="cid-burst-2"), config=config, submitter=_always_fail, guard_state=guard)
+    third = execute_live_order(_request(client_order_id="cid-burst-3"), config=config, submitter=_always_fail, guard_state=guard)
 
     assert first.status == "error"
     assert second.status == "error"
@@ -1178,9 +1183,9 @@ def test_executor_auto_cooldown_untrips_after_window() -> None:
     def _always_fail(payload: dict[str, object]) -> dict[str, object]:
         raise RuntimeError("submit boom")
 
-    first = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard, now_ts=1000.0)
-    second = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard, now_ts=1001.0)
-    blocked = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard, now_ts=1020.0)
+    first = execute_live_order(_request(client_order_id="cid-cooldown-1"), config=config, submitter=_always_fail, guard_state=guard, now_ts=1000.0)
+    second = execute_live_order(_request(client_order_id="cid-cooldown-2"), config=config, submitter=_always_fail, guard_state=guard, now_ts=1001.0)
+    blocked = execute_live_order(_request(client_order_id="cid-cooldown-3"), config=config, submitter=_always_fail, guard_state=guard, now_ts=1020.0)
 
     def _ok_submit(payload: dict[str, object]) -> dict[str, object]:
         return {"order_id": "ord-ok"}
@@ -1189,7 +1194,7 @@ def test_executor_auto_cooldown_untrips_after_window() -> None:
         return {"status": "open"}
 
     recovered = execute_live_order(
-        _request(),
+        _request(client_order_id="cid-cooldown-recovered"),
         config=config,
         submitter=_ok_submit,
         reconciler=_ok_reconcile,
@@ -1233,7 +1238,7 @@ def test_executor_tracks_submit_and_reconcile_streaks_separately() -> None:
     def _submit_fails(payload: dict[str, object]) -> dict[str, object]:
         raise RuntimeError("submit down")
 
-    first = execute_live_order(_request(), config=config, submitter=_submit_fails, guard_state=guard)
+    first = execute_live_order(_request(client_order_id="cid-streak-submit"), config=config, submitter=_submit_fails, guard_state=guard)
     assert first.status == "error"
     assert guard.error_streak == 1
     assert guard.submit_error_streak == 1
@@ -1246,7 +1251,7 @@ def test_executor_tracks_submit_and_reconcile_streaks_separately() -> None:
         raise RuntimeError("reconcile down")
 
     second = execute_live_order(
-        _request(),
+        _request(client_order_id="cid-streak-reconcile"),
         config=config,
         submitter=_submit_ok,
         reconciler=_reconcile_fails,
@@ -1262,7 +1267,7 @@ def test_executor_tracks_submit_and_reconcile_streaks_separately() -> None:
         return {"status": "open"}
 
     third = execute_live_order(
-        _request(),
+        _request(client_order_id="cid-streak-ok"),
         config=config,
         submitter=_submit_ok,
         reconciler=_reconcile_ok,

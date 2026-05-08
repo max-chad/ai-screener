@@ -27,7 +27,7 @@ This patch does not enable live trading, submit orders, cancel orders, use crede
 
 It also does not yet fix:
 
-- durable pre-submit intent persistence;
+- durable pre-submit intent persistence (implemented in slice 2; follow-up remains for richer status transitions/reconciliation of intent rows);
 - JSONL storage locking and corruption telemetry;
 - category readiness provenance keying;
 - missing-fee/adverse-selection readiness blockers;
@@ -82,9 +82,11 @@ python -m compileall -q src tests
 
 ## Follow-up sequence for the same PR
 
-### Slice 2: durable live intent and idempotency
+### Slice 2: durable live intent and idempotency — implemented in commit TBD
 
-Persist a pending order intent before external submit. If persistence fails, block before submit.
+Persist a pending order intent before external order submission. If persistence fails, block before submit. Duplicate `client_order_id` with the same fingerprint blocks as `pre_submit_intent_duplicate`; the same ID with a different fingerprint blocks as `pre_submit_intent_conflict`. The cycle runner defaults the JSONL path to `artifacts/live/pre_submit_intents.jsonl`, overrideable by `AI_SCREENER_PRE_SUBMIT_INTENT_PATH`.
+
+Remaining follow-up for a later slice: add richer submitted/terminal status transitions and JSONL locking/corruption telemetry.
 
 ### Slice 3: storage/artifact integrity
 

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import math
+import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -90,6 +93,8 @@ class PolymarketSubmitterConfig:
     transport_requester: HttpRequester | None = None
     client_factory: ClientFactory | None = None
     enable_target_adapter_runtime: bool = False
+    require_pre_submit_intent_store: bool = False
+    pre_submit_intent_path: str = ""
     submit_max_attempts: int = 3
     reconcile_max_attempts: int = 3
     submit_backoff_seconds: float = 0.1
@@ -264,6 +269,92 @@ def _resolve_order_nonce(signature_type: int, client_order_id: str) -> int:
     if normalized_signature_type in {1, 2}:
         return 0
     return _derive_nonce(client_order_id)
+
+
+def _intent_fingerprint(record: dict[str, Any]) -> str:
+    canonical = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _persist_pre_submit_intent(
+    config: PolymarketSubmitterConfig,
+    *,
+    adapter_kind: str,
+    market_id: str,
+    token_id: str,
+    side: str,
+    notional: float,
+    limit_price: float | None,
+    size: float | None,
+    client_order_id: str,
+) -> None:
+    if not config.require_pre_submit_intent_store:
+        return
+
+    raw_path = str(config.pre_submit_intent_path or "").strip()
+    if not raw_path:
+        raise SubmitterRequestError("pre_submit_intent_store_missing", retriable=False)
+
+    intent = {
+        "adapter_kind": str(adapter_kind),
+        "client_order_id": client_order_id,
+        "limit_price": limit_price,
+        "market_id": market_id,
+        "notional": notional,
+        "side": side,
+        "size": size,
+        "token_id": token_id,
+    }
+    fingerprint = _intent_fingerprint(intent)
+    record = {
+        "type": "pre_submit_intent",
+        "version": 1,
+        "status": "pending",
+        "fingerprint": fingerprint,
+        "intent": intent,
+    }
+
+    path = Path(raw_path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+", encoding="utf-8") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            handle.seek(0)
+            for line in handle:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    existing = json.loads(stripped)
+                except json.JSONDecodeError as exc:
+                    raise SubmitterRequestError("pre_submit_intent_store_corrupt", retriable=False) from exc
+                if not isinstance(existing, dict) or existing.get("type") != "pre_submit_intent":
+                    continue
+                existing_intent = existing.get("intent")
+                if not isinstance(existing_intent, dict):
+                    continue
+                if str(existing_intent.get("client_order_id", "")).strip() != client_order_id:
+                    continue
+                if existing.get("fingerprint") == fingerprint:
+                    raise SubmitterRequestError("pre_submit_intent_duplicate", retriable=False)
+                raise SubmitterRequestError("pre_submit_intent_conflict", retriable=False)
+
+            handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            directory_fd = os.open(str(path.parent), os.O_RDONLY)
+        except OSError:
+            directory_fd = None
+        if directory_fd is not None:
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+    except SubmitterRequestError:
+        raise
+    except OSError as exc:
+        raise SubmitterRequestError("pre_submit_intent_store_unavailable", retriable=False) from exc
 
 
 def _side_to_clob(side: str) -> str:
@@ -562,6 +653,7 @@ def _build_order_submission(
     order_type: Any,
     submit_policy: RetryPolicy,
     transport_requester: HttpRequester,
+    adapter_kind: str,
 ) -> tuple[Any, Any, str]:
     market_id = _normalize_market_id(payload.get("market_id"))
     token_id, side, notional, client_order_id, limit_price = _normalize_submit_payload(payload)
@@ -593,6 +685,17 @@ def _build_order_submission(
         policy=submit_policy,
     )
     _assert_order_size_meets_minimum(book, size=size)
+    _persist_pre_submit_intent(
+        config,
+        adapter_kind=adapter_kind,
+        market_id=market_id,
+        token_id=token_id,
+        side=side,
+        notional=notional,
+        limit_price=price,
+        size=size,
+        client_order_id=client_order_id,
+    )
 
     order_args = order_args_factory(
         token_id=token_id,
@@ -623,6 +726,7 @@ def build_polymarket_submitter(config: PolymarketSubmitterConfig) -> Submitter:
             order_type=order_type,
             submit_policy=submit_policy,
             transport_requester=transport_requester,
+            adapter_kind="legacy",
         )
         try:
             return submit_order_via_legacy_rest(
@@ -657,6 +761,7 @@ def build_target_polymarket_submitter(config: PolymarketSubmitterConfig) -> Subm
             order_type=order_type,
             submit_policy=submit_policy,
             transport_requester=transport_requester,
+            adapter_kind="target",
         )
         response = _request_with_retry(
             lambda: client.post_order(order, orderType=resolved_order_type, post_only=False),

@@ -336,6 +336,7 @@ class CycleRunnerConfig:
     reconcile_max_attempts: int = 3
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
+    pre_submit_intent_path: str = ""
     execution_min_adjusted_score: float = 0.82
     polymarket_api_key: str = ""
     polymarket_private_key: str = ""
@@ -659,6 +660,10 @@ def load_config_from_env() -> CycleRunnerConfig:
         reconcile_max_attempts=_int_env("AI_SCREENER_RECONCILE_MAX_ATTEMPTS", 3),
         submit_backoff_seconds=_float_env("AI_SCREENER_SUBMIT_BACKOFF_SECONDS", 0.1),
         reconcile_backoff_seconds=_float_env("AI_SCREENER_RECONCILE_BACKOFF_SECONDS", 0.1),
+        pre_submit_intent_path=str(
+            os.getenv("AI_SCREENER_PRE_SUBMIT_INTENT_PATH")
+            or (artifacts_dir / "live" / "pre_submit_intents.jsonl")
+        ),
         execution_min_adjusted_score=_float_env("AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE", 0.82),
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
         polymarket_private_key=str(os.getenv("POLYMARKET_PRIVATE_KEY", "") or ""),
@@ -4198,6 +4203,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
             reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
             fallback_taker_fee_bps=max(0.0, float(config.feedback_fee_bps)),
+            pre_submit_intent_path=config.pre_submit_intent_path,
         )
         execution_results: list[ExecutionResult] = []
         execution_result_sides: list[str] = []
@@ -6031,6 +6037,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
         reconcile_max_attempts=base.reconcile_max_attempts,
         submit_backoff_seconds=base.submit_backoff_seconds,
         reconcile_backoff_seconds=base.reconcile_backoff_seconds,
+        pre_submit_intent_path=base.pre_submit_intent_path,
         execution_min_adjusted_score=base.execution_min_adjusted_score,
         polymarket_api_key=base.polymarket_api_key,
         polymarket_private_key=base.polymarket_private_key,

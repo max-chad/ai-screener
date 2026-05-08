@@ -8,7 +8,7 @@ from typing import Any, Callable, Literal
 from src.live.order_manager import OrderManager
 from src.live.polymarket_adapter_factory import PolymarketAdapterKind, build_polymarket_adapter
 from src.live.polymarket_legacy_adapter import build_legacy_polymarket_adapter
-from src.live.polymarket_submitter import PolymarketSubmitterConfig, SubmitterRequestError
+from src.live.polymarket_submitter import PolymarketSubmitterConfig, SubmitterRequestError, _persist_pre_submit_intent
 from src.live.runtime_control_plane import RuntimeControlPlane, RuntimeOrderIntent
 
 ExecutionMode = Literal["paper", "live_canary"]
@@ -33,6 +33,11 @@ _PRE_SUBMIT_BLOCK_KINDS = {
     "resting_order_mode_unsupported",
     "target_adapter_runtime_not_ready",
     "legacy_adapter_retired",
+    "pre_submit_intent_store_missing",
+    "pre_submit_intent_store_unavailable",
+    "pre_submit_intent_store_corrupt",
+    "pre_submit_intent_duplicate",
+    "pre_submit_intent_conflict",
 }
 
 
@@ -61,6 +66,7 @@ class PolymarketExecutionConfig:
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
     fallback_taker_fee_bps: float = 4.0
+    pre_submit_intent_path: str = "artifacts/live/pre_submit_intents.jsonl"
 
 
 @dataclass(slots=True)
@@ -161,6 +167,8 @@ def _build_submitter_config(config: PolymarketExecutionConfig) -> PolymarketSubm
         resting_order_lifecycle_ready=config.resting_order_lifecycle_ready,
         enable_target_adapter_runtime=config.enable_target_adapter_runtime,
         fallback_taker_fee_bps=max(0.0, float(config.fallback_taker_fee_bps)),
+        require_pre_submit_intent_store=not config.dry_run,
+        pre_submit_intent_path=config.pre_submit_intent_path,
     )
 
 
@@ -290,6 +298,7 @@ def execute_live_order(
 
     active_submitter = submitter
     active_reconciler = reconciler
+    injected_submitter = active_submitter is not None
     if active_submitter is None and active_reconciler is None:
         adapter = build_polymarket_adapter(submitter_config, adapter_kind=config.adapter_kind)
         unsupported_reasons = _adapter_unsupported_reasons(
@@ -320,6 +329,22 @@ def execute_live_order(
         payload["limit_price"] = request.limit_price
     if request.taker_base_fee is not None and math.isfinite(request.taker_base_fee) and request.taker_base_fee >= 0.0:
         payload["taker_base_fee"] = request.taker_base_fee
+    if injected_submitter:
+        try:
+            _persist_pre_submit_intent(
+                submitter_config,
+                adapter_kind=config.adapter_kind,
+                market_id=request.market_id,
+                token_id=token_id,
+                side=side,
+                notional=request.notional,
+                limit_price=request.limit_price,
+                size=None,
+                client_order_id=request.client_order_id,
+            )
+        except SubmitterRequestError as exc:
+            return ExecutionResult(submitted=False, status="blocked", reasons=(exc.kind,))
+
     try:
         response = active_submitter(payload)
     except Exception as exc:
