@@ -372,6 +372,15 @@ def execute_live_order(
     if request.taker_base_fee is not None and math.isfinite(request.taker_base_fee) and request.taker_base_fee >= 0.0:
         payload["taker_base_fee"] = request.taker_base_fee
     if injected_submitter:
+        if request.limit_price is None:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("limit_price_required",))
+        if (
+            isinstance(request.limit_price, bool)
+            or not math.isfinite(request.limit_price)
+            or request.limit_price <= 0.0
+            or request.limit_price >= 1.0
+        ):
+            return ExecutionResult(submitted=False, status="blocked", reasons=("limit_price_invalid",))
         try:
             _persist_pre_submit_intent(
                 submitter_config,

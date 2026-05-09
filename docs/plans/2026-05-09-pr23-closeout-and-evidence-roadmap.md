@@ -1,0 +1,161 @@
+# PR #23 closeout and evidence roadmap
+
+Source: uploaded DOCX review `Да_ PR _23 доступен_ я его сверил.docx`, extracted and synthesized on 2026-05-09.
+
+Target PR: https://github.com/max-chad/ai-screener/pull/23
+Current reviewed head: `0a27a112011e3b8a229fea926e6851515e3b4e1d`
+
+## Verdict
+
+PR #23 is directionally correct and materially improves fail-closed safety boundaries, but it should remain draft until a short closeout pass makes the evidence chain boring and self-consistent.
+
+The immediate objective is not live/canary. It is to close review gaps in the existing draft PR, keep observe-only data collection running, and defer larger evidence/readiness completeness work to a follow-up PR after #23 is merge-ready.
+
+## Current observe-only posture
+
+Keep the autonomous wide observe job running in paper/dry-run/force-block/kill-switch mode.
+
+Required invariants for every operational snapshot:
+
+- `execution_mode == paper`
+- `executor_dry_run == true`
+- `live_allowed == 0`
+- `live_submit_attempts_in_cycle == 0`
+- `executions_submitted == 0`
+
+Wide observe data is evidence triage only. It is not profit proof and not canary authorization while sample-quality/profitability calibration remain blocked or insufficient.
+
+## PR #23 closeout plan
+
+### Slice A: injected submitter pre-submit intent invariants
+
+Problem: the executor-injected submitter path can persist a pending pre-submit intent before the submitter rejects an incomplete payload such as missing `limit_price`. That pollutes the durable ledger even though no external order was submitted.
+
+Implementation:
+
+- Validate minimum payload invariants before `_persist_pre_submit_intent()` on the injected submitter path.
+- Block before intent persistence when `limit_price is None`.
+- Block before intent persistence when `limit_price` is non-finite or outside `(0, 1)`.
+- Preserve existing normalized token, side, notional, and `client_order_id` behavior.
+
+Tests:
+
+- missing `limit_price` does not create or append to the intent file;
+- invalid `limit_price` does not create or append to the intent file;
+- submitter is not called on these pre-submit blockers;
+- returned reasons remain explicit (`limit_price_required`, `invalid_limit_price`, or equivalent existing blocker names).
+
+Exit gate:
+
+- targeted executor/submitter tests pass.
+
+### Slice B: functional observe process-group cleanup regression
+
+Problem: current script-level tests mostly prove that `setsid` and process-group kill strings exist. They do not prove that wrapper termination kills child/grandchild processes, and cleanup can miss grandchildren if the direct child exits first.
+
+Implementation:
+
+- Add a functional test around `deploy/scripts/observe-only-cycle.sh` using a fake Python/run-cycle command that spawns a long-lived grandchild.
+- Terminate the wrapper and assert no child/grandchild process remains.
+- If the test exposes a gap, persist the child process group id and kill that process group even when the direct child already exited.
+
+Exit gate:
+
+- deploy observe tests pass without orphaned processes.
+
+### Slice C: docs/evidence synchronization
+
+Problem: PR body, plan, and latest PR comment currently disagree about implemented slices, commit SHAs, and validation counts. For a safety PR, this is an evidence-chain issue, not cosmetic cleanup.
+
+Implementation:
+
+- Update PR body with current head SHA and latest validation evidence.
+- Update `docs/plans/2026-05-08-forensic-safety-hardening.md` so completed slices are not listed as remaining.
+- Replace placeholder `this commit` markers with real commit SHAs where possible.
+- Keep true remaining work explicit: runtime control-plane recovery from durable intents, universal strict artifact row-count readers, full economic missing-data blockers across replay/EV/scorecards, numeric helper sweep, and client-level parser strictness where not yet covered.
+
+Exit gate:
+
+- docs diff is internally consistent and references actual SHAs/checks.
+
+### Slice D: closeout validation and PR update
+
+Run:
+
+```bash
+./scripts/lint.sh
+./scripts/test.sh
+./scripts/build.sh
+git diff --check
+python -m compileall -q src tests
+```
+
+Also run targeted tests for touched live/deploy paths and a safe observe-artifact sanity check proving zero live submits.
+
+Update PR #23 with exact SHA, validation output, and remaining follow-up list. If GitHub checks remain absent, state that explicitly as `no remote checks configured/reported`; do not imply CI green.
+
+## Post-merge follow-up roadmap
+
+Do not keep expanding PR #23 indefinitely. After #23 is merge-ready/merged, open a separate PR for evidence/readiness completeness.
+
+### Workstream 1: missing economics everywhere
+
+Close missing fee/adverse-selection/capacity evidence across all relevant layers, not only structural fill stress reasons:
+
+- shadow execution replay;
+- expected value diagnostics;
+- profitability scorecards;
+- monetization/readiness summaries;
+- Phase 3 governance bridge.
+
+Required behavior: missing cost/capacity/adverse-selection evidence must block readiness rather than becoming clean zero/default/infinite capacity.
+
+### Workstream 2: strict artifact readers beyond Phase 3
+
+Extend strict source/generated artifact row-count and malformed-row enforcement to replay artifacts, cycle rollups, report artifacts, and summary loaders.
+
+Required behavior: declared/loaded/skipped counter mismatches and malformed evidence rows fail closed instead of silently producing optimistic evidence.
+
+### Workstream 3: durable intent recovery into runtime control plane
+
+Add recovery from `pre_submit_intents.jsonl` into runtime control plane state after restart/reconnect.
+
+Required behavior: submitted-but-not-control-plane-recorded intents surface as recovery counters/blockers and cannot be invisible to live/canary control.
+
+### Workstream 4: accumulated wide observe analysis
+
+After 12-24 hours of observe-only cycles, aggregate data and classify why `cross_venue_ev_available_count == 0`:
+
+- non-exact equivalence;
+- stale/future/missing quotes;
+- Hyperliquid probability unavailable due to missing spot/vol/time;
+- Polymarket book quality / one-sided books;
+- true no-edge.
+
+Deliverable: `docs/reports/YYYY-MM-DD-wide-observe-analysis.md` with blocker counts, data-quality bottlenecks, and next fixes. No profitability claims unless strict replay evidence supports them.
+
+## Premortem
+
+Frame: six months from now this plan failed.
+
+Most likely failure: #23 was merged with stale PR body/plan text, and a future operator/agent treated outdated remaining-work or validation claims as current truth.
+
+Most dangerous failure: missing economic inputs were closed in one path but still defaulted to zero/clean evidence in another path, letting EV/replay/scorecards overstate readiness.
+
+Hidden assumption: closing structural fill stress reasons is equivalent to closing economic readiness across the whole evidence pipeline. It is not.
+
+Plan revisions from premortem:
+
+- make docs/evidence sync a PR #23 closeout blocker;
+- keep injected-intent ledger pollution as a code blocker before merge;
+- split full economic-readiness closure into its own post-merge PR;
+- treat wide observe data as triage until strict replay/readiness gates prove otherwise.
+
+## Immediate execution order
+
+1. Slice A.
+2. Slice B.
+3. Targeted validation for A+B.
+4. Slice C.
+5. Slice D.
+6. Decide whether PR #23 can move from draft to ready.

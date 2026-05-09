@@ -353,16 +353,18 @@ cleanup_run_children() {
   if [[ -n "${heartbeat_pid:-}" ]]; then
     stop_heartbeat_loop "$heartbeat_pid"
   fi
+  if [[ -n "${child_pgid:-}" ]]; then
+    kill_observe_process_group "$child_pgid"
+  elif [[ -n "${child_pid:-}" ]]; then
+    kill_observe_process_group "$child_pid"
+  fi
   if [[ -n "${child_pid:-}" ]]; then
-    if kill -0 "$child_pid" 2>/dev/null; then
-      kill_observe_process_group "$child_pid"
-      local wait_status=0
-      set +e
-      wait "$child_pid"
-      wait_status=$?
-      set -e
-      return "$wait_status"
-    fi
+    local wait_status=0
+    set +e
+    wait "$child_pid"
+    wait_status=$?
+    set -e
+    return "$wait_status"
   fi
 }
 
@@ -423,6 +425,7 @@ case "$MODE" in
       --book-probe-chunk-sleep-seconds "$AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS" \
       --execution-mode paper >"$cycle_stdout" &
     child_pid=$!
+    child_pgid="$child_pid"
     heartbeat_loop "$cycle_stdout" "$child_pid" &
     heartbeat_pid=$!
     trap cleanup_run_children INT TERM

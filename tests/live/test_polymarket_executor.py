@@ -654,6 +654,68 @@ def test_executor_reconciles_submitted_order_status() -> None:
 
 
 
+def test_executor_does_not_persist_intent_or_call_injected_submitter_when_limit_price_missing(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    submit_calls = {"n": 0}
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        _request(limit_price=None, client_order_id="cid-missing-limit"),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(intent_path),
+        ),
+        submitter=_submit,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("limit_price_required",)
+    assert submit_calls["n"] == 0
+    assert not intent_path.exists()
+
+
+def test_executor_does_not_persist_intent_or_call_injected_submitter_when_limit_price_invalid(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    submit_calls = {"n": 0}
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        _request(limit_price=1.2, client_order_id="cid-invalid-limit"),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(intent_path),
+        ),
+        submitter=_submit,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("limit_price_invalid",)
+    assert submit_calls["n"] == 0
+    assert not intent_path.exists()
+
+
 def test_executor_appends_intent_lifecycle_rows_for_submit_and_reconcile(tmp_path) -> None:
     intent_path = tmp_path / "pre_submit_intents.jsonl"
 
