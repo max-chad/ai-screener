@@ -71,7 +71,7 @@ class PolymarketExecutionConfig:
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
     fallback_taker_fee_bps: float = 4.0
-    pre_submit_intent_path: str = "artifacts/live/pre_submit_intents.jsonl"
+    pre_submit_intent_path: str = "runtime/pre_submit_intents.jsonl"
 
 
 @dataclass(slots=True)

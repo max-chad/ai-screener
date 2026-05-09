@@ -355,6 +355,60 @@ def test_runtime_control_plane_recovery_surfaces_pending_and_malformed_ledger_bl
     )
 
 
+
+def test_runtime_control_plane_recovery_reads_ledger_under_shared_lock(monkeypatch, tmp_path) -> None:
+    from contextlib import contextmanager
+    import src.live.runtime_control_plane as runtime_control_plane_module
+
+    observed_modes: list[str] = []
+
+    @contextmanager
+    def _recording_lock(handle, mode: str):
+        observed_modes.append(mode)
+        yield
+
+    monkeypatch.setattr(runtime_control_plane_module, "advisory_file_lock", _recording_lock)
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    intent_path.write_text(
+        json.dumps(
+            {
+                "type": "pre_submit_intent",
+                "version": 1,
+                "status": "pending",
+                "fingerprint": "fp-terminal",
+                "intent": {
+                    "adapter_kind": "target",
+                    "client_order_id": "cid-terminal",
+                    "limit_price": 0.42,
+                    "market_id": "m-safe",
+                    "notional": 3.5,
+                    "side": "buy",
+                    "size": None,
+                    "token_id": "tok-1",
+                },
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "pre_submit_intent_status",
+                "version": 1,
+                "client_order_id": "cid-terminal",
+                "status": "filled",
+                "order_id": "ord-terminal",
+                "terminal": True,
+            }
+        )
+        + "\n"
+    )
+    control_plane = RuntimeControlPlane()
+
+    summary = control_plane.recover_pre_submit_intents(intent_path, observed_at=123.0)
+
+    assert observed_modes == ["shared"]
+    assert summary.terminal_intent_count == 1
+    assert summary.blockers == ()
+
 def test_runtime_control_plane_record_and_reconcile_keep_manager_and_state_machine_consistent() -> None:
     control_plane = RuntimeControlPlane()
 

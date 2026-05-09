@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -208,6 +209,105 @@ def _run_cycle_artifact_cli(
         check=check,
     )
 
+
+def _write_completion_marker(artifacts_dir: Path, cycle_id: int, *, artifact_name: str | None = None) -> None:
+    artifact_name = artifact_name or f"cycle-{cycle_id}.json"
+    artifact_bytes = (artifacts_dir / artifact_name).read_bytes()
+    _write_artifact(
+        artifacts_dir / f"cycle-{cycle_id}.complete.json",
+        {
+            "schema_version": 1,
+            "marker_schema": "cycle_completion_marker_v1",
+            "cycle_id": cycle_id,
+            "cycle_complete": True,
+            "cycle_artifact_path": artifact_name,
+            "cycle_artifact_sha256": hashlib.sha256(artifact_bytes).hexdigest(),
+            "cycle_artifact_bytes": len(artifact_bytes),
+        },
+    )
+
+
+def test_rollup_skips_incomplete_cycle_artifacts_with_completion_markers(tmp_path: Path) -> None:
+    complete_payload = _complete_artifact(
+        1,
+        cycle_complete=True,
+        cycle_completion_marker_path="cycle-1.complete.json",
+        cycle_completion_marker_schema="cycle_completion_marker_v1",
+    )
+    _write_artifact(tmp_path / "cycle-1.json", complete_payload)
+    _write_completion_marker(tmp_path, 1)
+    _write_artifact(tmp_path / "cycle-2.json", _complete_artifact(2, cycle_complete=False))
+    _write_artifact(
+        tmp_path / "cycle-3.json",
+        _complete_artifact(
+            3,
+            cycle_complete=True,
+            cycle_completion_marker_path="cycle-3.complete.json",
+            cycle_completion_marker_schema="cycle_completion_marker_v1",
+        ),
+    )
+
+    artifacts = load_cycle_artifacts(tmp_path)
+    rollup = rollup_cycle_artifacts(tmp_path)
+
+    assert [artifact.cycle_id for artifact in artifacts] == [1]
+    assert rollup.cycle_ids == (1,)
+    assert rollup.incomplete_cycle_artifact_skipped_count == 2
+    assert "incomplete_cycle_artifact:cycle-2.json" in rollup.skipped_artifact_files
+    assert "incomplete_cycle_artifact:cycle-3.json" in rollup.skipped_artifact_files
+    assert "cycle-1.complete.json" not in rollup.skipped_artifact_files
+
+
+def test_rollup_rejects_completion_marker_with_stale_hash_or_escaped_path(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-10.json",
+        _complete_artifact(
+            10,
+            cycle_complete=True,
+            cycle_completion_marker_path="cycle-10.complete.json",
+            cycle_completion_marker_schema="cycle_completion_marker_v1",
+        ),
+    )
+    _write_completion_marker(tmp_path, 10)
+    # Simulate corruption or an interrupted rewrite after the marker was created.
+    _write_artifact(
+        tmp_path / "cycle-10.json",
+        _complete_artifact(
+            10,
+            promoted=1,
+            cycle_complete=True,
+            cycle_completion_marker_path="cycle-10.complete.json",
+            cycle_completion_marker_schema="cycle_completion_marker_v1",
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-11.json",
+        _complete_artifact(
+            11,
+            cycle_complete=True,
+            cycle_completion_marker_path="../cycle-11.complete.json",
+            cycle_completion_marker_schema="cycle_completion_marker_v1",
+        ),
+    )
+    _write_artifact(
+        tmp_path.parent / "cycle-11.complete.json",
+        {
+            "schema_version": 1,
+            "marker_schema": "cycle_completion_marker_v1",
+            "cycle_id": 11,
+            "cycle_complete": True,
+            "cycle_artifact_path": "cycle-11.json",
+            "cycle_artifact_sha256": "not-trusted",
+            "cycle_artifact_bytes": 1,
+        },
+    )
+
+    rollup = rollup_cycle_artifacts(tmp_path)
+
+    assert rollup.cycle_ids == ()
+    assert rollup.incomplete_cycle_artifact_skipped_count == 2
+    assert "incomplete_cycle_artifact:cycle-10.json" in rollup.skipped_artifact_files
+    assert "incomplete_cycle_artifact:cycle-11.json" in rollup.skipped_artifact_files
 
 def test_load_canary_evidence_manifests_returns_validated_latest_manifests(tmp_path: Path) -> None:
     valid_old = {

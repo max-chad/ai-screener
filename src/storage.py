@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import tempfile
@@ -11,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.models import Opportunity
+from src.system.file_lock import advisory_file_lock
 
 if TYPE_CHECKING:
     from src.validation.shadow_pnl import ShadowTradeObservation
@@ -286,26 +286,19 @@ class JsonlStorage:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a+", encoding="utf-8") as handle:
-            locked = False
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-                locked = True
+            with advisory_file_lock(handle, "exclusive"):
                 handle.seek(0, os.SEEK_END)
                 for row in rows:
                     handle.write(json.dumps(row, ensure_ascii=False) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
-            finally:
-                if locked:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         self._fsync_directory(path.parent)
 
     def _iter_jsonl(self, path: Path) -> Iterator[dict[str, object]]:
         if not path.exists():
             return
         with path.open("r", encoding="utf-8") as handle:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_SH)
+            with advisory_file_lock(handle, "shared"):
                 for line_number, raw in enumerate(handle, start=1):
                     line = raw.strip()
                     if not line:
@@ -317,8 +310,6 @@ class JsonlStorage:
                     if not isinstance(parsed, dict):
                         raise JsonlStorageError(f"jsonl_non_object_line:{path.name}:{line_number}")
                     yield parsed
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def _read_jsonl(self, path: Path) -> list[dict[str, object]]:
         return list(self._iter_jsonl(path))
@@ -539,8 +530,7 @@ class JsonlStorage:
         lock_path = self._shadow_trade_observations_path.with_name(f".{self._shadow_trade_observations_path.name}.lock")
         try:
             with lock_path.open("a+", encoding="utf-8") as lock_handle:
-                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
-                try:
+                with advisory_file_lock(lock_handle, "exclusive"):
                     existing = [
                         shadow_trade_observation_from_dict(row) for row in self._read_jsonl(self._shadow_trade_observations_path)
                     ]
@@ -566,8 +556,6 @@ class JsonlStorage:
                         os.fsync(handle.fileno())
                     temp_path.replace(self._shadow_trade_observations_path)
                     self._fsync_directory(self._shadow_trade_observations_path.parent)
-                finally:
-                    fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
         except Exception:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)

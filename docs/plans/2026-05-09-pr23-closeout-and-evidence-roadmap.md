@@ -286,4 +286,10 @@ Plan revisions from premortem:
 10. Slice I — completed in PR #23: small observe-only sample analyzed in `docs/reports/2026-05-09-wide-observe-analysis.md`.
 11. Slice J — completed in PR #23: residual replay/report economics paths now fail closed on missing explicit cost evidence.
 12. Slice K — completed in PR #23: final review-point audit corrections for persisted replay missing-cost evidence and shadow-distribution EV economics completeness.
-13. Final PR evidence sync: push docs, update PR body/comment, verify branch status/checks.
+13. Final PR evidence sync: completed for the previous closeout batch.
+14. Security/scalability review response — completed in PR #23: runtime-state separation, shared/exclusive ledger locks, cycle completion markers, and reproducible audit-gate scripts. Details: `docs/reports/2026-05-09-pr23-security-scalability-review-response.md`.
+15. Final PR evidence sync: push docs/code, update PR body/comment, verify branch status/checks.
+
+## Security/scalability review follow-up boundary
+
+Artifact scale reduction remains intentionally deferred from PR #23 except for additive completion-marker metadata. Compression, payload splitting, or storage-format migration should be a separate PR because it changes reader/writer operational contracts and could obscure the safety review for runtime-state and ledger recovery.

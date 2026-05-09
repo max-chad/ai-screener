@@ -292,6 +292,7 @@ def _build_artifact_lineage_summary(artifacts_dir: Path, *, cycle_id: int, since
 class CycleRunnerConfig:
     storage_dir: Path
     artifacts_dir: Path
+    runtime_state_dir: Path = Path("runtime")
     market_limit: int = 50
     discovery_limit: int | None = None
     book_probe_limit: int | None = None
@@ -587,6 +588,7 @@ def _strict_positive_float_env(name: str, default: float) -> float:
 def load_config_from_env() -> CycleRunnerConfig:
     storage_dir = Path(os.getenv("AI_SCREENER_STORAGE_DIR", "/var/lib/ai-screener"))
     artifacts_dir = Path(os.getenv("AI_SCREENER_ARTIFACTS_DIR", str(storage_dir / "artifacts")))
+    runtime_state_dir = Path(os.getenv("AI_SCREENER_RUNTIME_STATE_DIR", str(storage_dir / "runtime")))
     cycle_id_raw = os.getenv("AI_SCREENER_CYCLE_ID")
     cycle_id = int(cycle_id_raw) if cycle_id_raw and cycle_id_raw.isdigit() else None
 
@@ -611,6 +613,7 @@ def load_config_from_env() -> CycleRunnerConfig:
     return CycleRunnerConfig(
         storage_dir=storage_dir,
         artifacts_dir=artifacts_dir,
+        runtime_state_dir=runtime_state_dir,
         market_limit=_int_env("AI_SCREENER_MARKET_LIMIT", 50),
         discovery_limit=_optional_positive_int_env("AI_SCREENER_DISCOVERY_LIMIT"),
         book_probe_limit=_optional_positive_int_env("AI_SCREENER_BOOK_PROBE_LIMIT"),
@@ -662,7 +665,7 @@ def load_config_from_env() -> CycleRunnerConfig:
         reconcile_backoff_seconds=_float_env("AI_SCREENER_RECONCILE_BACKOFF_SECONDS", 0.1),
         pre_submit_intent_path=str(
             os.getenv("AI_SCREENER_PRE_SUBMIT_INTENT_PATH")
-            or (artifacts_dir / "live" / "pre_submit_intents.jsonl")
+            or (runtime_state_dir / "pre_submit_intents.jsonl")
         ),
         execution_min_adjusted_score=_float_env("AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE", 0.82),
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
@@ -6014,7 +6017,28 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         )
 
         artifact_path = config.artifacts_dir / f"cycle-{record.cycle_id}.json"
-        _write_json_artifact_atomic(artifact_path, summary)
+        completion_marker_path = config.artifacts_dir / f"cycle-{record.cycle_id}.complete.json"
+        summary.update(
+            {
+                "cycle_complete": True,
+                "cycle_completion_marker_path": completion_marker_path.name,
+                "cycle_completion_marker_schema": "cycle_completion_marker_v1",
+            }
+        )
+        cycle_write_result = _write_json_artifact_atomic(artifact_path, summary)
+        _write_json_artifact_atomic(
+            completion_marker_path,
+            {
+                "schema_version": 1,
+                "marker_schema": "cycle_completion_marker_v1",
+                "cycle_id": record.cycle_id,
+                "cycle_complete": True,
+                "cycle_artifact_path": artifact_path.name,
+                "cycle_artifact_sha256": cycle_write_result["artifact_sha256"],
+                "cycle_artifact_bytes": cycle_write_result["artifact_bytes"],
+                "created_at": _utc_now().isoformat(),
+            },
+        )
         return summary
 
 
@@ -6064,6 +6088,7 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
     return CycleRunnerConfig(
         storage_dir=args.storage_dir or base.storage_dir,
         artifacts_dir=args.artifacts_dir or base.artifacts_dir,
+        runtime_state_dir=base.runtime_state_dir,
         market_limit=args.market_limit if args.market_limit is not None else base.market_limit,
         discovery_limit=discovery_limit if discovery_limit is not None else base.discovery_limit,
         book_probe_limit=book_probe_limit if book_probe_limit is not None else base.book_probe_limit,

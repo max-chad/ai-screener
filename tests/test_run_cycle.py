@@ -226,6 +226,33 @@ def test_observe_cycle_lock_cleans_up_when_payload_write_fails(tmp_path, monkeyp
     assert not (tmp_path / ".observe-cycle.lock").exists()
 
 
+
+def test_load_config_defaults_pre_submit_intents_to_runtime_state_dir(monkeypatch, tmp_path) -> None:
+    storage_dir = tmp_path / "storage"
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(storage_dir))
+    monkeypatch.delenv("AI_SCREENER_ARTIFACTS_DIR", raising=False)
+    monkeypatch.delenv("AI_SCREENER_RUNTIME_STATE_DIR", raising=False)
+    monkeypatch.delenv("AI_SCREENER_PRE_SUBMIT_INTENT_PATH", raising=False)
+
+    config = load_config_from_env()
+
+    assert config.artifacts_dir == storage_dir / "artifacts"
+    assert config.runtime_state_dir == storage_dir / "runtime"
+    assert config.pre_submit_intent_path == str(storage_dir / "runtime" / "pre_submit_intents.jsonl")
+
+
+def test_load_config_pre_submit_path_honors_runtime_state_dir_override(monkeypatch, tmp_path) -> None:
+    storage_dir = tmp_path / "storage"
+    runtime_dir = tmp_path / "runtime-state"
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(storage_dir))
+    monkeypatch.setenv("AI_SCREENER_RUNTIME_STATE_DIR", str(runtime_dir))
+    monkeypatch.delenv("AI_SCREENER_PRE_SUBMIT_INTENT_PATH", raising=False)
+
+    config = load_config_from_env()
+
+    assert config.runtime_state_dir == runtime_dir
+    assert config.pre_submit_intent_path == str(runtime_dir / "pre_submit_intents.jsonl")
+
 def test_load_config_rejects_invalid_safety_boolean_env(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
     monkeypatch.setenv("AI_SCREENER_KILL_SWITCH", "definitely-not-a-bool")

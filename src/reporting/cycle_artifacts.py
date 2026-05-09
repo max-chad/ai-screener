@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -21,6 +22,7 @@ from src.validation.expected_value import (
 
 
 _CYCLE_FILE_RE = re.compile(r"^cycle-(\d+)\.json$")
+_CYCLE_COMPLETION_MARKER_RE = re.compile(r"^cycle-(\d+)\.complete\.json$")
 _CANARY_EVIDENCE_FILE_RE = re.compile(r"^canary-evidence-(\d+)\.json$")
 _CANARY_EVIDENCE_REQUIRED_FIELDS = (
     "schema_version",
@@ -143,6 +145,7 @@ class CycleArtifactRollup:
     invalid_fields_by_cycle: Mapping[int, tuple[str, ...]]
     duplicate_cycle_ids: tuple[int, ...]
     skipped_artifact_files: tuple[str, ...]
+    incomplete_cycle_artifact_skipped_count: int
     scanned_hypotheses: int
     promoted: int
     monitored: int
@@ -205,6 +208,7 @@ class CycleArtifactRollup:
             },
             "duplicate_cycle_ids": list(self.duplicate_cycle_ids),
             "skipped_artifact_files": list(self.skipped_artifact_files),
+            "incomplete_cycle_artifact_skipped_count": self.incomplete_cycle_artifact_skipped_count,
             "scanned_hypotheses": self.scanned_hypotheses,
             "promoted": self.promoted,
             "monitored": self.monitored,
@@ -268,6 +272,7 @@ class CycleArtifactRollup:
 class _CycleArtifactLoadResult:
     artifacts: tuple[CycleArtifact, ...]
     skipped_artifact_files: tuple[str, ...]
+    incomplete_cycle_artifact_skipped_count: int = 0
 
 
 def load_cycle_artifacts(artifacts_dir: str | Path, *, latest_n: int | None = None) -> tuple[CycleArtifact, ...]:
@@ -316,6 +321,9 @@ def build_cycle_artifact_rollup(
     normalized = tuple(_normalize_artifact(cycle, index) for index, cycle in enumerate(cycles))
     artifacts, duplicate_cycle_ids = _dedupe_artifacts(normalized)
     skipped_files = tuple(sorted(str(name) for name in skipped_artifact_files))
+    incomplete_cycle_artifact_skipped_count = sum(
+        1 for name in skipped_files if str(name).startswith("incomplete_cycle_artifact:")
+    )
 
     missing_fields_by_cycle: dict[int, tuple[str, ...]] = {}
     invalid_fields_by_cycle: dict[int, tuple[str, ...]] = {}
@@ -401,6 +409,7 @@ def build_cycle_artifact_rollup(
         invalid_fields_by_cycle=invalid_fields_by_cycle,
         duplicate_cycle_ids=duplicate_cycle_ids,
         skipped_artifact_files=skipped_files,
+        incomplete_cycle_artifact_skipped_count=incomplete_cycle_artifact_skipped_count,
         scanned_hypotheses=totals["scanned_hypotheses"],
         promoted=totals["promoted"],
         monitored=totals["monitored"],
@@ -462,7 +471,10 @@ def build_cycle_artifact_rollup(
 
 def rollup_cycle_artifacts(artifacts_dir: str | Path, *, latest_n: int | None = None) -> CycleArtifactRollup:
     loaded = _load_cycle_artifacts_with_skips(artifacts_dir, latest_n=latest_n)
-    return build_cycle_artifact_rollup(loaded.artifacts, skipped_artifact_files=loaded.skipped_artifact_files)
+    return build_cycle_artifact_rollup(
+        loaded.artifacts,
+        skipped_artifact_files=loaded.skipped_artifact_files,
+    )
 
 
 def _load_cycle_artifacts_with_skips(artifacts_dir: str | Path, *, latest_n: int | None = None) -> _CycleArtifactLoadResult:
@@ -473,6 +485,8 @@ def _load_cycle_artifacts_with_skips(artifacts_dir: str | Path, *, latest_n: int
     artifacts: list[CycleArtifact] = []
     skipped_files: list[str] = []
     for artifact_path in path.glob("cycle-*.json"):
+        if _CYCLE_COMPLETION_MARKER_RE.match(artifact_path.name):
+            continue
         filename_cycle_id = _filename_cycle_id(artifact_path)
         if filename_cycle_id is None:
             skipped_files.append(artifact_path.name)
@@ -487,6 +501,9 @@ def _load_cycle_artifacts_with_skips(artifacts_dir: str | Path, *, latest_n: int
         if payload_cycle_id is not None and payload_cycle_id != filename_cycle_id:
             skipped_files.append(artifact_path.name)
             continue
+        if _cycle_artifact_incomplete(artifact_path, filename_cycle_id, payload):
+            skipped_files.append(f"incomplete_cycle_artifact:{artifact_path.name}")
+            continue
 
         artifacts.append(CycleArtifact(cycle_id=filename_cycle_id, path=artifact_path, payload=payload))
 
@@ -496,6 +513,40 @@ def _load_cycle_artifacts_with_skips(artifacts_dir: str | Path, *, latest_n: int
         selected_cycle_ids = set(sorted(selected_cycle_ids)[-latest_n:])
         artifacts = [artifact for artifact in artifacts if artifact.cycle_id in selected_cycle_ids]
     return _CycleArtifactLoadResult(artifacts=tuple(artifacts), skipped_artifact_files=tuple(sorted(skipped_files)))
+
+
+def _cycle_artifact_incomplete(artifact_path: Path, cycle_id: int, payload: Mapping[str, Any]) -> bool:
+    if payload.get("cycle_complete") is False:
+        return True
+    marker_name = payload.get("cycle_completion_marker_path")
+    if isinstance(marker_name, str) and marker_name.strip():
+        marker_name = marker_name.strip()
+        expected_marker_name = f"cycle-{cycle_id}.complete.json"
+        if marker_name != expected_marker_name:
+            return True
+        marker_path = artifact_path.parent / marker_name
+        marker_payload = _load_json_object(marker_path)
+        if marker_payload is None:
+            return True
+        if marker_payload.get("schema_version") != 1:
+            return True
+        if marker_payload.get("marker_schema") != "cycle_completion_marker_v1":
+            return True
+        if marker_payload.get("cycle_complete") is not True:
+            return True
+        if _coerce_optional_int(marker_payload.get("cycle_id")) != cycle_id:
+            return True
+        if marker_payload.get("cycle_artifact_path") != artifact_path.name:
+            return True
+        try:
+            artifact_bytes = artifact_path.read_bytes()
+        except OSError:
+            return True
+        if marker_payload.get("cycle_artifact_sha256") != hashlib.sha256(artifact_bytes).hexdigest():
+            return True
+        if _coerce_optional_int(marker_payload.get("cycle_artifact_bytes")) != len(artifact_bytes):
+            return True
+    return False
 
 
 def _load_json_object(path: Path) -> dict[str, Any] | None:

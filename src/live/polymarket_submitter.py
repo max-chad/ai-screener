@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import math
@@ -20,6 +19,7 @@ from src.clients.polymarket_constraints import (
     extract_minimum_tick_size,
     is_marketable_limit_order,
 )
+from src.system.file_lock import FileLockUnavailable, advisory_file_lock
 from src.live.polymarket_legacy_transport import (
     LegacyPolymarketTransportConfig,
     LegacyPolymarketTransportError,
@@ -378,32 +378,32 @@ def _append_pre_submit_intent_record(
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a+", encoding="utf-8") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            handle.seek(0)
-            for line in handle:
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    existing = json.loads(stripped)
-                except json.JSONDecodeError as exc:
-                    raise SubmitterRequestError("pre_submit_intent_store_corrupt", retriable=False) from exc
-                if not enforce_unique_intent:
-                    continue
-                if not isinstance(existing, dict) or existing.get("type") != "pre_submit_intent":
-                    continue
-                existing_intent = existing.get("intent")
-                if not isinstance(existing_intent, dict):
-                    continue
-                if str(existing_intent.get("client_order_id", "")).strip() != client_order_id:
-                    continue
-                if existing.get("fingerprint") == fingerprint:
-                    raise SubmitterRequestError("pre_submit_intent_duplicate", retriable=False)
-                raise SubmitterRequestError("pre_submit_intent_conflict", retriable=False)
+            with advisory_file_lock(handle, "exclusive"):
+                handle.seek(0)
+                for line in handle:
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        existing = json.loads(stripped)
+                    except json.JSONDecodeError as exc:
+                        raise SubmitterRequestError("pre_submit_intent_store_corrupt", retriable=False) from exc
+                    if not enforce_unique_intent:
+                        continue
+                    if not isinstance(existing, dict) or existing.get("type") != "pre_submit_intent":
+                        continue
+                    existing_intent = existing.get("intent")
+                    if not isinstance(existing_intent, dict):
+                        continue
+                    if str(existing_intent.get("client_order_id", "")).strip() != client_order_id:
+                        continue
+                    if existing.get("fingerprint") == fingerprint:
+                        raise SubmitterRequestError("pre_submit_intent_duplicate", retriable=False)
+                    raise SubmitterRequestError("pre_submit_intent_conflict", retriable=False)
 
-            handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+                handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
         try:
             directory_fd = os.open(str(path.parent), os.O_RDONLY)
         except OSError:
@@ -415,7 +415,7 @@ def _append_pre_submit_intent_record(
                 os.close(directory_fd)
     except SubmitterRequestError:
         raise
-    except OSError as exc:
+    except (OSError, FileLockUnavailable) as exc:
         raise SubmitterRequestError("pre_submit_intent_store_unavailable", retriable=False) from exc
 
 

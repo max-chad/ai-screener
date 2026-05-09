@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 
 import pytest
 
@@ -332,21 +333,22 @@ def test_jsonl_storage_fails_closed_on_non_object_jsonl_line(tmp_path) -> None:
 
 def test_jsonl_storage_append_uses_exclusive_lock_and_fsync(tmp_path, monkeypatch) -> None:
     storage = JsonlStorage(root_dir=tmp_path)
-    flock_calls: list[int] = []
+    lock_modes: list[str] = []
     fsync_targets: list[int] = []
 
-    def fake_flock(_fd: int, op: int) -> None:
-        flock_calls.append(op)
+    @contextmanager
+    def fake_lock(_handle, mode: str):
+        lock_modes.append(mode)
+        yield
 
     def fake_fsync(fd: int) -> None:
         fsync_targets.append(fd)
 
-    monkeypatch.setattr(storage_module.fcntl, "flock", fake_flock)
+    monkeypatch.setattr(storage_module, "advisory_file_lock", fake_lock)
     monkeypatch.setattr(storage_module.os, "fsync", fake_fsync)
 
     storage.save_opportunity(Opportunity(opportunity_id="o1", market_id="m1", score=0.42))
 
-    assert storage_module.fcntl.LOCK_EX in flock_calls
-    assert storage_module.fcntl.LOCK_UN in flock_calls
+    assert lock_modes == ["exclusive"]
     assert len(fsync_targets) >= 2  # data file and containing directory
     assert os.path.exists(tmp_path / "opportunities.jsonl")

@@ -10,6 +10,7 @@ from typing import Mapping
 from src.live.heartbeat_watchdog import HeartbeatWatchdog
 from src.live.order_manager import ManagedOrder, OrderManager
 from src.live.order_state_machine import OrderStateMachine, OrderStateSnapshot
+from src.system.file_lock import FileLockUnavailable, advisory_file_lock
 
 
 @dataclass(slots=True, frozen=True)
@@ -103,10 +104,12 @@ class RuntimeControlPlane:
         malformed_row_count = 0
 
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            with path.open("r", encoding="utf-8") as handle:
+                with advisory_file_lock(handle, "shared"):
+                    lines = handle.read().splitlines()
         except FileNotFoundError:
             return RuntimeIntentRecoverySummary()
-        except OSError:
+        except (OSError, FileLockUnavailable):
             if "pre_submit_intent_recovery_store_unavailable" not in self._recovery_blockers:
                 self._recovery_blockers.append("pre_submit_intent_recovery_store_unavailable")
             return RuntimeIntentRecoverySummary(

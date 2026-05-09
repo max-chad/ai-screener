@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+from contextlib import contextmanager
 import json
 import sys
 from types import ModuleType, SimpleNamespace
@@ -304,14 +305,14 @@ def test_signed_submitter_persists_pre_submit_intent_before_http_order(monkeypat
     _install_fake_py_clob_client(monkeypatch)
     intent_path = tmp_path / "pre_submit_intents.jsonl"
     calls: list[str] = []
-    locks: list[int] = []
-    real_flock = polymarket_submitter.fcntl.flock
+    lock_modes: list[str] = []
 
-    def _flock(fd: int, operation: int) -> None:
-        locks.append(operation)
-        real_flock(fd, operation)
+    @contextmanager
+    def _recording_lock(handle, mode: str):
+        lock_modes.append(mode)
+        yield
 
-    monkeypatch.setattr(polymarket_submitter.fcntl, "flock", _flock)
+    monkeypatch.setattr(polymarket_submitter, "advisory_file_lock", _recording_lock)
 
     def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
         if method == "GET" and url.endswith("/markets/m-safe"):
@@ -344,7 +345,7 @@ def test_signed_submitter_persists_pre_submit_intent_before_http_order(monkeypat
 
     assert response == {"order_id": "ord-transport"}
     assert calls == ["post"]
-    assert locks == [polymarket_submitter.fcntl.LOCK_EX]
+    assert lock_modes == ["exclusive"]
 
 
 def test_signed_submitter_blocks_without_required_pre_submit_intent_store(monkeypatch) -> None:
