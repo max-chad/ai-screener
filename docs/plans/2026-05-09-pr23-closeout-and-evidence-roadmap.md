@@ -3,7 +3,7 @@
 Source: uploaded DOCX review `Да_ PR _23 доступен_ я его сверил.docx`, extracted and synthesized on 2026-05-09.
 
 Target PR: https://github.com/max-chad/ai-screener/pull/23
-Current reviewed head: `c3419f8168c3d041bac3f93a7ceaddfdea168c17`
+Current reviewed code head: `514018a43c6e5d2dcf4057befbe5a048c4d50e2d`
 
 ## Verdict
 
@@ -146,6 +146,23 @@ Exit gate:
 - venue/parser/client/ingest targeted tests pass;
 - full lint/test/build/diff/compile gates pass.
 
+### Slice G: EV economics completeness fail-closed sweep
+
+Problem: probability EV rows could be marked available when price/probability/side were valid but fee, spread, adverse-selection, or capacity evidence was missing; those missing inputs could effectively become clean zero-cost/unbounded-capacity evidence in downstream scorecards.
+
+Implementation:
+
+- Add explicit EV economic input completeness fields: `economics_evidence_complete`, `economic_input_blockers`, `capacity_notional`, and `capacity_source`.
+- Treat missing/fallback fee model, missing spread cost, missing adverse-selection cost, and missing/nonpositive capacity as EV unavailable blockers.
+- Preserve explicit zero adverse-selection evidence (`adverse_selection_bps=0`) as complete evidence, distinct from missing evidence.
+- Make Phase 3 EV governance skip rows with incomplete economics as `missing_economic_input_evidence`.
+- Surface that blocker in reviewer rows, blocker groups, evidence checklist, gap counts, and gap matrix.
+
+Exit gate:
+
+- expected-value, Phase 3 EV governance, candidate evidence, monetization/reporting, cross-venue EV, and profitability targeted tests pass;
+- full lint/test/build/diff/compile gates pass.
+
 ## Remaining in-PR closeout roadmap
 
 We will keep finishing the DOCX-derived safety/readiness gaps in this PR, in pairs, while staying observe-only. Do not enable live/canary.
@@ -213,4 +230,5 @@ Plan revisions from premortem:
 6. Slice E — completed in PR #23.
 7. Slice F — completed in PR #23.
 8. Slice H — completed in PR #23: venue, client, and discovery numeric parser boundaries hardened.
-9. Continue remaining in-PR closeout pairs: missing economics fail-closed sweep and wide observe analysis.
+9. Slice G — completed in PR #23: expected-value economics completeness now fails closed into Phase 3 governance/reviewer evidence.
+10. Continue remaining in-PR closeout: wide observe analysis and any residual replay/report economics paths surfaced by observe evidence.
