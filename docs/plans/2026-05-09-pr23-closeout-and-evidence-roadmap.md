@@ -3,7 +3,7 @@
 Source: uploaded DOCX review `Да_ PR _23 доступен_ я его сверил.docx`, extracted and synthesized on 2026-05-09.
 
 Target PR: https://github.com/max-chad/ai-screener/pull/23
-Current reviewed head: `0a27a112011e3b8a229fea926e6851515e3b4e1d`
+Current reviewed head: `0e5ee6b9b99658e3e79fcb2e8fa5e4d671849659`
 
 ## Verdict
 
