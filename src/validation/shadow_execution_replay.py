@@ -309,18 +309,22 @@ def _row_from_fill(
     markout_status_by_horizon: Mapping[str, str] | None = None,
     entry_cost_bps: float | None = None,
     resolved_outcome_fields: Mapping[str, object] | None = None,
+    extra_block_reasons: Sequence[str] = (),
 ) -> ShadowExecutionReplayRow:
-    fill_qualified = _fill_qualified(fill, min_fill_ratio=fill_qualified_min_ratio)
-    markout_eligible = _markout_eligible(
+    block_reasons = tuple(str(reason) for reason in extra_block_reasons if str(reason))
+    fill_qualified = False if block_reasons else _fill_qualified(fill, min_fill_ratio=fill_qualified_min_ratio)
+    markout_eligible = False if block_reasons else _markout_eligible(
         fill,
         fill_qualified=fill_qualified,
         min_fill_ratio=markout_min_fill_ratio,
         max_quote_age_seconds=max_quote_age_seconds,
     )
-    observed_markouts = dict(observed_markout_bps_by_horizon or {})
+    observed_markouts = {} if block_reasons else dict(observed_markout_bps_by_horizon or {})
     outcome_fields = dict(resolved_outcome_fields or {})
     cost_bps = fill.spread_slippage_bps + fill.fee_bps if entry_cost_bps is None else entry_cost_bps
     net_markouts = _net_markouts_after_entry_cost(observed_markouts, entry_cost_bps=cost_bps)
+    status = "blocked" if block_reasons else fill.status
+    reasons = tuple(dict.fromkeys((*fill.reasons, *block_reasons)))
     return ShadowExecutionReplayRow(
         execution_replay_version=EXECUTION_REPLAY_VERSION,
         advisory_only=True,
@@ -346,8 +350,8 @@ def _row_from_fill(
         fee_notional=fill.fee_notional,
         spread_slippage_bps=fill.spread_slippage_bps,
         quote_age_seconds=fill.quote_age_seconds,
-        status=fill.status,
-        reasons=fill.reasons,
+        status=status,
+        reasons=reasons,
         fill_qualified=fill_qualified,
         markout_eligible=markout_eligible,
         observed_markout_bps_by_horizon=observed_markouts,
@@ -374,6 +378,8 @@ def replay_shadow_trade_input(
 ) -> ShadowExecutionReplayRow:
     as_of = row.entry_ts if as_of_timestamp is None else as_of_timestamp
     trade_side = _text(row.trade_side).lower()
+    fee_bps = _optional_finite_float(row.fees_bps)
+    extra_block_reasons = () if fee_bps is not None else ("missing_fee_bps",)
     fill = simulate_orderbook_fill(
         action=trade_side,
         requested_notional=_input_requested_notional(row),
@@ -383,7 +389,7 @@ def replay_shadow_trade_input(
         quote_timestamp=row.book_ts,
         as_of_timestamp=as_of,
         max_quote_age_seconds=max_quote_age_seconds,
-        fee_bps=_finite_float(row.fees_bps),
+        fee_bps=fee_bps or 0.0,
     )
     return _row_from_fill(
         fill=fill,
@@ -400,6 +406,7 @@ def replay_shadow_trade_input(
         fill_qualified_min_ratio=fill_qualified_min_ratio,
         markout_min_fill_ratio=markout_min_fill_ratio,
         max_quote_age_seconds=max_quote_age_seconds,
+        extra_block_reasons=extra_block_reasons,
     )
 
 
@@ -413,6 +420,16 @@ def replay_shadow_trade_observation(
 ) -> ShadowExecutionReplayRow:
     as_of = row.entry_ts if as_of_timestamp is None else as_of_timestamp
     trade_side = _text(row.trade_side).lower()
+    fee_bps = _optional_finite_float(row.fees_bps)
+    spread_slippage_bps = _optional_finite_float(row.spread_slippage_bps)
+    extra_block_reasons = tuple(
+        reason
+        for reason, value in (
+            ("missing_fee_bps", fee_bps),
+            ("missing_spread_slippage_bps", spread_slippage_bps),
+        )
+        if value is None
+    )
     fill = simulate_orderbook_fill(
         action=trade_side,
         requested_notional=max(0.0, _finite_float(row.requested_notional)),
@@ -422,7 +439,7 @@ def replay_shadow_trade_observation(
         quote_timestamp=row.book_ts,
         as_of_timestamp=as_of,
         max_quote_age_seconds=max_quote_age_seconds,
-        fee_bps=_finite_float(row.fees_bps),
+        fee_bps=fee_bps or 0.0,
     )
     return _row_from_fill(
         fill=fill,
@@ -441,8 +458,9 @@ def replay_shadow_trade_observation(
         max_quote_age_seconds=max_quote_age_seconds,
         observed_markout_bps_by_horizon=_observed_markouts_by_horizon(row),
         markout_status_by_horizon=_markout_statuses_by_horizon(row),
-        entry_cost_bps=_finite_float(row.spread_slippage_bps) + _finite_float(row.fees_bps),
+        entry_cost_bps=(spread_slippage_bps + fee_bps) if spread_slippage_bps is not None and fee_bps is not None else None,
         resolved_outcome_fields=_resolved_outcome_fields(row),
+        extra_block_reasons=extra_block_reasons,
     )
 
 

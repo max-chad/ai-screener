@@ -108,6 +108,37 @@ def test_replay_blocks_future_quote_age() -> None:
     assert replay.markout_eligible is False
 
 
+def test_replay_input_blocks_missing_fee_evidence_instead_of_using_zero_cost() -> None:
+    replay = replay_shadow_trade_input(
+        _input(ask_book_levels="[[0.43, 20.0]]", fees_bps=None)  # type: ignore[arg-type]
+    )
+
+    assert replay.status == "blocked"
+    assert "missing_fee_bps" in replay.reasons
+    assert replay.fill_qualified is False
+    assert replay.markout_eligible is False
+
+
+def test_replay_observation_blocks_missing_cost_evidence_before_cost_adjusted_markout() -> None:
+    replay = replay_shadow_trade_observation(
+        _observation(
+            ask_book_levels="[[0.43, 20.0]]",
+            fees_bps=None,  # type: ignore[arg-type]
+            spread_slippage_bps=None,  # type: ignore[arg-type]
+            markout_5m_bps=18.0,
+            markout_status_by_horizon={"5m": "observed"},
+        )
+    )
+    payload = shadow_execution_replay_row_to_dict(replay)
+
+    assert replay.status == "blocked"
+    assert "missing_fee_bps" in replay.reasons
+    assert "missing_spread_slippage_bps" in replay.reasons
+    assert replay.fill_qualified is False
+    assert replay.markout_eligible is False
+    assert payload["net_markout_after_entry_cost_bps_by_horizon"] == {}
+
+
 def test_replay_rows_carry_advisory_flags_and_legacy_marker() -> None:
     replay = replay_shadow_trade_observation(_observation())
     payload = shadow_execution_replay_row_to_dict(replay)

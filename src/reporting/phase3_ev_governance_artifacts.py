@@ -517,7 +517,7 @@ def build_phase3_ev_governance_artifacts(
             if ev_diagnostics.get("probability_ev_available") is not True:
                 _record_family_skip(family, "probability_ev_unavailable")
                 continue
-            if ev_diagnostics.get("economics_evidence_complete") is False:
+            if ev_diagnostics.get("economics_evidence_complete") is not True:
                 _record_family_skip(family, "missing_economic_input_evidence")
                 continue
 

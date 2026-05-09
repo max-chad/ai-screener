@@ -260,6 +260,23 @@ def test_phase3_ev_governance_fails_closed_when_ev_diagnostics_are_invalid_or_in
     assert payload["phase3_ev_rows_skipped_by_reason"].get("ev_diagnostics_not_advisory_only") == 1
 
 
+def test_phase3_ev_governance_requires_explicit_true_economics_completeness() -> None:
+    candidate = _candidate_row("alpha", 25.0)
+    candidate["expected_value_diagnostics"].pop("economics_evidence_complete")  # type: ignore[index,union-attr]
+
+    payload = build_phase3_ev_governance_artifacts(
+        [_cycle(10, [candidate])],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_sample_count"] == 0
+    assert "missing_economic_input_evidence" in row["ev_governance_blockers"]
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert "missing_economic_input_evidence" in review_row["blocker_groups"]["ev"]
+    assert review_row["evidence_checklist"]["economic_inputs_complete"] is False
+
+
 def test_phase3_ev_governance_blocks_rows_with_missing_economic_inputs() -> None:
     payload = build_phase3_ev_governance_artifacts(
         [

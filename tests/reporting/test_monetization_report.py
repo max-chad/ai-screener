@@ -168,6 +168,7 @@ def _ev_candidate_row(
             "compare_only": True,
             "not_for_runtime_policy": True,
             "probability_ev_available": True,
+            "economics_evidence_complete": True,
             "net_ev_bps": net_ev_bps,
             "positive_after_cost": net_ev_bps > 0,
             "forecast_brier_score": 0.35,
@@ -3667,6 +3668,7 @@ def test_monetization_report_candidate_subsegment_drilldown_is_distribution_only
             "expected_value_diagnostics": {
                 "price": 0.44,
                 "spread_cost_probability_bps": 18.0,
+                "economics_evidence_complete": True,
                 "positive_after_cost": True,
                 "status": "available",
             },
@@ -3826,6 +3828,7 @@ def test_monetization_report_focused_subsegment_ranking_is_investigation_only() 
                 "expected_value_diagnostics": {
                     "price": 0.43,
                     "spread_cost_probability_bps": 12.0,
+                    "economics_evidence_complete": True,
                     "positive_after_cost": True,
                 },
             }
@@ -3856,6 +3859,7 @@ def test_monetization_report_focused_subsegment_ranking_is_investigation_only() 
                 "expected_value_diagnostics": {
                     "price": 0.51,
                     "spread_cost_probability_bps": 18.0,
+                    "economics_evidence_complete": True,
                     "positive_after_cost": True,
                 },
             }
@@ -3954,6 +3958,7 @@ def test_monetization_report_adds_advisory_fill_capacity_diagnostics_for_focused
             "expected_value_diagnostics": {
                 "price": 0.43,
                 "spread_cost_probability_bps": 12.0,
+                "economics_evidence_complete": True,
                 "positive_after_cost": True,
             },
             "advisory_only": True,
@@ -4048,6 +4053,7 @@ def test_monetization_report_focused_subsegment_gaps_explain_missing_primary_foc
                         "expected_value_diagnostics": {
                             "price": 0.51,
                             "spread_cost_probability_bps": 18.0,
+                            "economics_evidence_complete": True,
                             "positive_after_cost": True,
                         },
                     }
@@ -4107,9 +4113,73 @@ def test_monetization_report_uses_persisted_shadow_distribution_for_primary_focu
                 "expected_value_diagnostics": {
                     "price": 0.51,
                     "spread_cost_probability_bps": 18.0,
+                    "economics_evidence_complete": True,
                     "positive_after_cost": True,
                 },
             }
+        ],
+    )
+    artifact["monetization_candidate_distribution_version"] = 1
+    artifact["monetization_candidate_distribution_advisory_only"] = True
+    artifact["monetization_candidate_distribution_not_for_runtime_policy"] = True
+    artifact["monetization_candidate_distribution_granularity"] = "shadow_observation_distribution_only"
+    artifact["monetization_candidate_distribution_rows"] = [
+        {
+            "candidate_key": "mom-buy",
+            "family": "momentum_exhaustion_reversal",
+            "segment_id": "family:momentum_exhaustion_reversal",
+            "trade_side": "buy",
+            "source_type": "shadow_trade_observation",
+            "decision": "shadow_observation",
+            "reference_price": 0.43,
+            "expected_value_input_diagnostics": {"price_available": True, "probability_available": True},
+            "expected_value_diagnostics": {
+                "price": 0.43,
+                "spread_cost_probability_bps": 12.0,
+                "total_probability_cost_bps": 18.0,
+                "break_even_probability": 0.4318,
+                "probability_margin_bps": 1882.0,
+                "economics_evidence_complete": True,
+                "positive_after_cost": True,
+                "status": "shadow_observation_distribution",
+            },
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        }
+    ]
+
+    payload = build_monetization_operator_report([artifact]).to_dict()
+
+    assert payload["focused_subsegment_gaps"] == []
+    assert payload["focused_subsegment_rankings"][0]["subsegment_id"] == (
+        "family:momentum_exhaustion_reversal|side:buy|source:shadow_trade_observation|"
+        "price:mid_30_70|spread:0_25bps"
+    )
+    assert payload["focused_subsegment_rankings"][0]["parent_priority_tier"] == "P1"
+    assert payload["focused_subsegment_rankings"][0]["candidate_count"] == 1
+    assert payload["focused_subsegment_rankings"][0]["probability_available_count"] == 1
+    assert payload["focused_subsegment_rankings"][0]["positive_ev_count"] == 1
+    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_available_count"] == 1
+    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_mean_total_probability_cost_bps"] == 18.0
+    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_mean_probability_margin_bps"] == 1882.0
+    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_mean_break_even_probability"] == 0.4318
+    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_not_for_runtime_policy"] is True
+    assert payload["focused_subsegment_rankings"][0]["advisory_only"] is True
+    assert payload["focused_subsegment_rankings"][0]["not_for_runtime_policy"] is True
+
+
+def test_monetization_report_focused_positive_ev_requires_complete_economics_evidence() -> None:
+    artifact = _artifact(
+        43,
+        [
+            _segment(
+                "family:momentum_exhaustion_reversal",
+                "noisy_monitor",
+                sample_count=220,
+                evidence_count=107,
+                markout_mean_by_horizon={"30m": 73.0, "2h": 44.0},
+                markout_count_by_horizon={"30m": 107, "2h": 107},
+            )
         ],
     )
     artifact["monetization_candidate_distribution_version"] = 1
@@ -4141,23 +4211,15 @@ def test_monetization_report_uses_persisted_shadow_distribution_for_primary_focu
     ]
 
     payload = build_monetization_operator_report([artifact]).to_dict()
+    focused = payload["focused_subsegment_rankings"][0]
 
-    assert payload["focused_subsegment_gaps"] == []
-    assert payload["focused_subsegment_rankings"][0]["subsegment_id"] == (
-        "family:momentum_exhaustion_reversal|side:buy|source:shadow_trade_observation|"
-        "price:mid_30_70|spread:0_25bps"
-    )
-    assert payload["focused_subsegment_rankings"][0]["parent_priority_tier"] == "P1"
-    assert payload["focused_subsegment_rankings"][0]["candidate_count"] == 1
-    assert payload["focused_subsegment_rankings"][0]["probability_available_count"] == 1
-    assert payload["focused_subsegment_rankings"][0]["positive_ev_count"] == 1
-    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_available_count"] == 1
-    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_mean_total_probability_cost_bps"] == 18.0
-    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_mean_probability_margin_bps"] == 1882.0
-    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_mean_break_even_probability"] == 0.4318
-    assert payload["focused_subsegment_rankings"][0]["after_cost_ev_not_for_runtime_policy"] is True
-    assert payload["focused_subsegment_rankings"][0]["advisory_only"] is True
-    assert payload["focused_subsegment_rankings"][0]["not_for_runtime_policy"] is True
+    assert focused["candidate_count"] == 1
+    assert focused["probability_available_count"] == 1
+    assert focused["economics_evidence_complete_count"] == 0
+    assert focused["missing_economics_evidence_count"] == 1
+    assert focused["positive_ev_count"] == 0
+    assert focused["after_cost_ev_available_count"] == 0
+    assert focused["after_cost_ev_mean_total_probability_cost_bps"] is None
 
 
 
@@ -4677,6 +4739,7 @@ def test_monetization_report_dedupes_cumulative_shadow_distribution_by_cycle_and
             "expected_value_diagnostics": {
                 "price": 0.43,
                 "spread_cost_probability_bps": 12.0,
+                "economics_evidence_complete": True,
                 "positive_after_cost": True,
                 "status": "shadow_observation_distribution",
             },
@@ -4783,6 +4846,7 @@ def test_monetization_report_focused_subsegment_ranking_uses_focus_segments_befo
                         "expected_value_diagnostics": {
                             "price": 0.43,
                             "spread_cost_probability_bps": 12.0,
+                            "economics_evidence_complete": True,
                             "positive_after_cost": True,
                         },
                     },
