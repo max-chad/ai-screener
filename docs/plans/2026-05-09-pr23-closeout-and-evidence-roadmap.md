@@ -3,7 +3,7 @@
 Source: uploaded DOCX review `Да_ PR _23 доступен_ я его сверил.docx`, extracted and synthesized on 2026-05-09.
 
 Target PR: https://github.com/max-chad/ai-screener/pull/23
-Current reviewed head: `8a8aaa2995cb5020851584a3fc66cbc2969fbd9d`
+Current reviewed head: `c3419f8168c3d041bac3f93a7ceaddfdea168c17`
 
 ## Verdict
 
@@ -129,6 +129,23 @@ Exit gate:
 - replay loader strict-mode test rejects declared/actual mismatches;
 - replay rollup/report tests prove mismatch counters propagate and block closeout.
 
+### Slice H: numeric parser and discovery-ranking boundary hardening
+
+Problem: venue/client/discovery parser boundaries could accept booleans or non-finite values as optimistic numeric evidence: `True -> 1.0`, `inf` could dominate discovery ranking, and malformed outcome prices could become clean zero evidence.
+
+Implementation:
+
+- Reject non-finite/nonpositive Hyperliquid outcome `targetPrice` before normalized evidence construction.
+- Drop non-finite Polymarket adapter target prices instead of carrying them into normalized outcome rows.
+- Add strict finite/non-bool parsing for Polymarket market metadata, token outcome prices, and batch quote maps.
+- Keep single quote endpoint non-finite values visible to the ingest layer so existing invalid-quote telemetry remains `invalid_quote_number` rather than being flattened to `schema_miss`.
+- Treat non-finite/bool Gamma volumes as untrusted/zero in cheap and batch discovery rank keys so malformed volume cannot dominate probing.
+
+Exit gate:
+
+- venue/parser/client/ingest targeted tests pass;
+- full lint/test/build/diff/compile gates pass.
+
 ## Remaining in-PR closeout roadmap
 
 We will keep finishing the DOCX-derived safety/readiness gaps in this PR, in pairs, while staying observe-only. Do not enable live/canary.
@@ -193,6 +210,7 @@ Plan revisions from premortem:
 3. Targeted validation for A+B — completed.
 4. Slice C — completed in PR #23.
 5. Slice D — completed for the previous closeout batch.
-6. Slice E — completed in PR #23 branch; validate with F.
-7. Slice F — completed in PR #23 branch; validate with E.
-8. Continue remaining in-PR closeout pairs: missing economics, numeric helper sweep, client parser strictness, and wide observe analysis.
+6. Slice E — completed in PR #23.
+7. Slice F — completed in PR #23.
+8. Slice H — completed in PR #23: venue, client, and discovery numeric parser boundaries hardened.
+9. Continue remaining in-PR closeout pairs: missing economics fail-closed sweep and wide observe analysis.
