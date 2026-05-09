@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from src.reporting.phase3_governance_artifacts import build_phase3_governance_artifacts
 
 
@@ -406,3 +408,39 @@ def test_phase3_governance_missing_family_replay_row_is_insufficient_evidence() 
     assert "alpha" in payload["phase3_insufficient_evidence_families"]
     assert row_by_family["alpha"]["governance_label"] == "insufficient_evidence"
     assert "missing_replay_family_rollup" in row_by_family["alpha"]["governance_gate_failures"]
+
+
+def test_phase3_governance_strict_mode_rejects_mismatched_source_row_counts() -> None:
+    with pytest.raises(ValueError, match="artifact_row_count_mismatch:family_profitability_scorecards:declared=2:actual=1"):
+        build_phase3_governance_artifacts(
+            _profitability_payload(
+                [_profitability_row("alpha")],
+                family_profitability_scorecards_row_count=2,
+            ),
+            _replay_payload([_replay_row("alpha")]),
+            strict_schema=True,
+        )
+
+
+def test_phase3_governance_strict_mode_rejects_malformed_rows_before_dropping_them() -> None:
+    with pytest.raises(ValueError, match="artifact_schema_violation:family_rollups:row=2:non_object"):
+        build_phase3_governance_artifacts(
+            _profitability_payload([_profitability_row("alpha")]),
+            _replay_payload([_replay_row("alpha"), "not-a-row"]),
+            strict_schema=True,
+        )
+
+
+def test_phase3_governance_reports_generated_row_counts() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload([_profitability_row("alpha"), _profitability_row("beta")]),
+        _replay_payload([_replay_row("alpha"), _replay_row("beta")]),
+        strict_schema=True,
+    )
+
+    assert payload["phase3_family_governance_row_count"] == 2
+    assert payload["phase3_category_readiness_row_count"] == 1
+    assert payload["phase3_generated_artifact_row_counts"] == {
+        "phase3_category_readiness_rows": 1,
+        "phase3_family_governance_rows": 2,
+    }

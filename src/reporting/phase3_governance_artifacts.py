@@ -84,20 +84,89 @@ def _coerce_rows(value: object) -> tuple[Mapping[str, object], ...]:
     return ()
 
 
+def _coerce_named_rows(value: object, *, artifact_name: str, strict_schema: bool = False) -> tuple[Mapping[str, object], ...]:
+    if not strict_schema:
+        return _coerce_rows(value)
+    if value is None:
+        return ()
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise ValueError(f"artifact_schema_violation:{artifact_name}:not_sequence")
+    rows: list[Mapping[str, object]] = []
+    for index, item in enumerate(value, start=1):
+        row = _as_mapping(item)
+        if not row:
+            raise ValueError(f"artifact_schema_violation:{artifact_name}:row={index}:non_object")
+        rows.append(row)
+    return tuple(rows)
+
+
+def _declared_count(payload: Mapping[str, object], key: str) -> int | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"artifact_row_count_invalid:{key}")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    raise ValueError(f"artifact_row_count_invalid:{key}")
+
+
+def _enforce_declared_count(
+    payload: Mapping[str, object],
+    *,
+    row_key: str,
+    count_key: str,
+    actual: int,
+) -> None:
+    declared = _declared_count(payload, count_key)
+    if declared is None:
+        return
+    if declared != actual:
+        raise ValueError(f"artifact_row_count_mismatch:{row_key}:declared={declared}:actual={actual}")
+
+
 def _source_payload(value: object) -> Mapping[str, object]:
     return _as_mapping(value)
 
 
-def _profitability_rows(payload: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+def _profitability_rows(payload: Mapping[str, object], *, strict_schema: bool = False) -> dict[str, Mapping[str, object]]:
     rows: dict[str, Mapping[str, object]] = {}
-    for row in _coerce_rows(payload.get("family_profitability_scorecards")):
+    source_rows = _coerce_named_rows(
+        payload.get("family_profitability_scorecards"),
+        artifact_name="family_profitability_scorecards",
+        strict_schema=strict_schema,
+    )
+    if strict_schema:
+        _enforce_declared_count(
+            payload,
+            row_key="family_profitability_scorecards",
+            count_key="family_profitability_scorecards_row_count",
+            actual=len(source_rows),
+        )
+    for row in source_rows:
         rows[_normalize_family(row.get("family"))] = row
     return rows
 
 
-def _replay_rows(payload: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+def _replay_rows(payload: Mapping[str, object], *, strict_schema: bool = False) -> dict[str, Mapping[str, object]]:
     rows: dict[str, Mapping[str, object]] = {}
-    for row in _coerce_rows(payload.get("family_rollups")):
+    source_rows = _coerce_named_rows(
+        payload.get("family_rollups"),
+        artifact_name="family_rollups",
+        strict_schema=strict_schema,
+    )
+    if strict_schema:
+        _enforce_declared_count(
+            payload,
+            row_key="family_rollups",
+            count_key="family_rollups_row_count",
+            actual=len(source_rows),
+        )
+    for row in source_rows:
         rows[_normalize_family(row.get("family"))] = row
     return rows
 
@@ -127,9 +196,25 @@ def _category_source_key(value: object) -> str:
     return _string(value, "missing")
 
 
-def _category_readiness_rows(payload: Mapping[str, object]) -> dict[tuple[str, str], dict[str, object]]:
+def _category_readiness_rows(
+    payload: Mapping[str, object],
+    *,
+    strict_schema: bool = False,
+) -> dict[tuple[str, str], dict[str, object]]:
     readiness: dict[tuple[str, str], dict[str, object]] = {}
-    for row in _coerce_rows(payload.get("category_rollups")):
+    source_rows = _coerce_named_rows(
+        payload.get("category_rollups"),
+        artifact_name="category_rollups",
+        strict_schema=strict_schema,
+    )
+    if strict_schema:
+        _enforce_declared_count(
+            payload,
+            row_key="category_rollups",
+            count_key="category_rollups_row_count",
+            actual=len(source_rows),
+        )
+    for row in source_rows:
         category = _category_key(row.get("market_category"))
         source = _category_source_key(row.get("market_category_source"))
         replay_fill_qualified_count = _int_field(row, "replay_fill_qualified_count")
@@ -167,9 +252,25 @@ def _category_readiness_rows(payload: Mapping[str, object]) -> dict[tuple[str, s
     return readiness
 
 
-def _strategy_taxonomy_rows(payload: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+def _strategy_taxonomy_rows(
+    payload: Mapping[str, object],
+    *,
+    strict_schema: bool = False,
+) -> dict[str, Mapping[str, object]]:
     rows: dict[str, Mapping[str, object]] = {}
-    for row in _coerce_rows(payload.get("strategy_taxonomy_rows")):
+    source_rows = _coerce_named_rows(
+        payload.get("strategy_taxonomy_rows"),
+        artifact_name="strategy_taxonomy_rows",
+        strict_schema=strict_schema,
+    )
+    if strict_schema:
+        _enforce_declared_count(
+            payload,
+            row_key="strategy_taxonomy_rows",
+            count_key="strategy_taxonomy_rows_row_count",
+            actual=len(source_rows),
+        )
+    for row in source_rows:
         rows[_normalize_family(row.get("family"))] = row
     return rows
 
@@ -496,19 +597,23 @@ def _sort_rows(rows: Sequence[dict[str, object]]) -> list[dict[str, object]]:
 def build_phase3_governance_artifacts(
     profitability_artifacts: object,
     replay_oos_artifacts: object | None,
+    *,
+    strict_schema: bool = False,
 ) -> dict[str, object]:
     """Build an advisory-only Phase 3 family governance bridge.
 
     This function intentionally returns review/watch/kill buckets only. It must not be
-    interpreted as a runtime allowlist or readiness signal.
+    interpreted as a runtime allowlist or readiness signal. In strict schema mode,
+    source artifact row arrays must be sequences of object rows and any declared
+    ``*_row_count`` counters must match the loaded rows before governance rows are built.
     """
 
     profitability_payload = _source_payload(profitability_artifacts)
     replay_payload = _source_payload(replay_oos_artifacts) if replay_oos_artifacts is not None else None
-    profitability_by_family = _profitability_rows(profitability_payload)
-    replay_by_family = _replay_rows(replay_payload or {})
-    category_readiness_by_category = _category_readiness_rows(profitability_payload)
-    strategy_taxonomy_by_family = _strategy_taxonomy_rows(profitability_payload)
+    profitability_by_family = _profitability_rows(profitability_payload, strict_schema=strict_schema)
+    replay_by_family = _replay_rows(replay_payload or {}, strict_schema=strict_schema)
+    category_readiness_by_category = _category_readiness_rows(profitability_payload, strict_schema=strict_schema)
+    strategy_taxonomy_by_family = _strategy_taxonomy_rows(profitability_payload, strict_schema=strict_schema)
     families = sorted(set(profitability_by_family) | set(replay_by_family))
 
     rows = _sort_rows(
@@ -534,6 +639,12 @@ def build_phase3_governance_artifacts(
         "phase3_governance_gate_version": GATE_VERSION,
         "phase3_governance_advisory_only": True,
         "phase3_governance_not_for_runtime_policy": True,
+        "phase3_category_readiness_row_count": len(category_readiness_by_category),
+        "phase3_family_governance_row_count": len(rows),
+        "phase3_generated_artifact_row_counts": {
+            "phase3_category_readiness_rows": len(category_readiness_by_category),
+            "phase3_family_governance_rows": len(rows),
+        },
         "phase3_category_readiness_rows": [category_readiness_by_category[key] for key in sorted(category_readiness_by_category)],
         "phase3_family_governance_rows": rows,
         "phase3_advisory_allowlist_review_families": bucket("advisory_allowlist_review"),

@@ -309,6 +309,34 @@ stop_heartbeat_loop() {
   fi
 }
 
+wait_for_process_group_exit() {
+  local pgid="$1"
+  local attempts="${2:-20}"
+  local delay="${3:-0.1}"
+  local i=0
+  while [[ "$i" -lt "$attempts" ]]; do
+    if ! kill -0 -- "-$pgid" 2>/dev/null; then
+      return 0
+    fi
+    sleep "$delay"
+    i=$((i + 1))
+  done
+  return 1
+}
+
+kill_observe_process_group() {
+  local pgid="$1"
+  if [[ -z "$pgid" ]]; then
+    return 0
+  fi
+  if kill -0 -- "-$pgid" 2>/dev/null; then
+    kill -- "-$pgid" 2>/dev/null || true
+    if ! wait_for_process_group_exit "$pgid" 20 0.1; then
+      kill -KILL -- "-$pgid" 2>/dev/null || true
+    fi
+  fi
+}
+
 wait_for_cycle() {
   local child_pid="$1"
   local heartbeat_pid="$2"
@@ -327,7 +355,7 @@ cleanup_run_children() {
   fi
   if [[ -n "${child_pid:-}" ]]; then
     if kill -0 "$child_pid" 2>/dev/null; then
-      kill "$child_pid" 2>/dev/null || true
+      kill_observe_process_group "$child_pid"
       local wait_status=0
       set +e
       wait "$child_pid"
@@ -385,7 +413,7 @@ case "$MODE" in
     mkdir -p "$AI_SCREENER_STORAGE_DIR" "$AI_SCREENER_ARTIFACTS_DIR"
     preflight >&2
     cycle_stdout="$(mktemp "${AI_SCREENER_STORAGE_DIR}/observe-cycle-stdout.XXXXXX.json")"
-    env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
+    setsid env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
       --storage-dir "$AI_SCREENER_STORAGE_DIR" \
       --artifacts-dir "$AI_SCREENER_ARTIFACTS_DIR" \
       --market-limit "$AI_SCREENER_MARKET_LIMIT" \

@@ -349,6 +349,15 @@ def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> Non
     assert "Persistent=true" in timer
 
 
+def test_observe_only_run_cleans_entire_child_process_group_on_stop() -> None:
+    script = (ROOT / "deploy" / "scripts" / "observe-only-cycle.sh").read_text()
+
+    assert "setsid env PYTHONPATH" in script
+    assert "kill_observe_process_group" in script
+    assert "kill -- \"-$pgid\"" in script
+    assert "wait_for_process_group_exit" in script
+
+
 def test_observe_only_script_summarizes_cycle_stdout_without_candidate_dump(
     tmp_path: Path,
 ) -> None:

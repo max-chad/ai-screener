@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from src.live.order_manager import OrderManager
@@ -649,6 +651,105 @@ def test_executor_reconciles_submitted_order_status() -> None:
     assert result.status == "submitted"
     assert result.order_id == "ord-123"
     assert result.reconciliation_status == "open"
+
+
+
+def test_executor_appends_intent_lifecycle_rows_for_submit_and_reconcile(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-intent"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        assert order_id == "ord-intent"
+        return {"status": "matched"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(intent_path),
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+    )
+
+    rows = [json.loads(line) for line in intent_path.read_text().splitlines()]
+
+    assert result.submitted is True
+    assert result.reconciliation_status == "matched"
+    assert [row["type"] for row in rows] == [
+        "pre_submit_intent",
+        "pre_submit_intent_status",
+        "pre_submit_intent_status",
+    ]
+    assert rows[0]["status"] == "pending"
+    assert rows[1] == {
+        "client_order_id": "cid-1",
+        "order_id": "ord-intent",
+        "status": "submitted",
+        "terminal": False,
+        "type": "pre_submit_intent_status",
+        "version": 1,
+    }
+    assert rows[2] == {
+        "client_order_id": "cid-1",
+        "order_id": "ord-intent",
+        "reconciliation_status": "matched",
+        "status": "reconciled_terminal",
+        "terminal": True,
+        "type": "pre_submit_intent_status",
+        "version": 1,
+    }
+
+
+
+def test_executor_appends_reconcile_error_intent_lifecycle_row(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-intent-error"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(intent_path),
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+    )
+
+    rows = [json.loads(line) for line in intent_path.read_text().splitlines()]
+
+    assert result.submitted is True
+    assert result.reconciliation_status is None
+    assert rows[-1] == {
+        "client_order_id": "cid-1",
+        "order_id": "ord-intent-error",
+        "reason": "reconcile_error",
+        "status": "reconcile_error",
+        "terminal": False,
+        "type": "pre_submit_intent_status",
+        "version": 1,
+    }
 
 
 

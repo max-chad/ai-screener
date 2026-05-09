@@ -314,6 +314,66 @@ def _persist_pre_submit_intent(
         "intent": intent,
     }
 
+    _append_pre_submit_intent_record(
+        config,
+        record,
+        client_order_id=client_order_id,
+        fingerprint=fingerprint,
+        enforce_unique_intent=True,
+    )
+
+
+def _append_pre_submit_intent_status(
+    config: PolymarketSubmitterConfig,
+    *,
+    client_order_id: str,
+    status: str,
+    order_id: str | None = None,
+    reconciliation_status: str | None = None,
+    terminal: bool = False,
+    reason: str | None = None,
+) -> None:
+    if not config.require_pre_submit_intent_store:
+        return
+
+    normalized_client_order_id = str(client_order_id or "").strip()
+    if not normalized_client_order_id:
+        raise SubmitterRequestError("pre_submit_intent_status_invalid", retriable=False)
+    record: dict[str, Any] = {
+        "type": "pre_submit_intent_status",
+        "version": 1,
+        "client_order_id": normalized_client_order_id,
+        "status": str(status),
+        "terminal": bool(terminal),
+    }
+    if order_id:
+        record["order_id"] = str(order_id)
+    if reconciliation_status:
+        record["reconciliation_status"] = str(reconciliation_status)
+    if reason:
+        record["reason"] = str(reason)
+
+    _append_pre_submit_intent_record(
+        config,
+        record,
+        client_order_id=normalized_client_order_id,
+        fingerprint=None,
+        enforce_unique_intent=False,
+    )
+
+
+def _append_pre_submit_intent_record(
+    config: PolymarketSubmitterConfig,
+    record: dict[str, Any],
+    *,
+    client_order_id: str,
+    fingerprint: str | None,
+    enforce_unique_intent: bool,
+) -> None:
+    raw_path = str(config.pre_submit_intent_path or "").strip()
+    if not raw_path:
+        raise SubmitterRequestError("pre_submit_intent_store_missing", retriable=False)
+
     path = Path(raw_path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -328,6 +388,8 @@ def _persist_pre_submit_intent(
                     existing = json.loads(stripped)
                 except json.JSONDecodeError as exc:
                     raise SubmitterRequestError("pre_submit_intent_store_corrupt", retriable=False) from exc
+                if not enforce_unique_intent:
+                    continue
                 if not isinstance(existing, dict) or existing.get("type") != "pre_submit_intent":
                     continue
                 existing_intent = existing.get("intent")

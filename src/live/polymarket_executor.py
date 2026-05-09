@@ -8,7 +8,12 @@ from typing import Any, Callable, Literal
 from src.live.order_manager import OrderManager
 from src.live.polymarket_adapter_factory import PolymarketAdapterKind, build_polymarket_adapter
 from src.live.polymarket_legacy_adapter import build_legacy_polymarket_adapter
-from src.live.polymarket_submitter import PolymarketSubmitterConfig, SubmitterRequestError, _persist_pre_submit_intent
+from src.live.polymarket_submitter import (
+    PolymarketSubmitterConfig,
+    SubmitterRequestError,
+    _append_pre_submit_intent_status,
+    _persist_pre_submit_intent,
+)
 from src.live.runtime_control_plane import RuntimeControlPlane, RuntimeOrderIntent
 
 ExecutionMode = Literal["paper", "live_canary"]
@@ -179,6 +184,43 @@ def _adapter_unsupported_reasons(adapter_kind: PolymarketAdapterKind, *, submit:
     if not reconcile:
         reasons.append(f"{adapter_kind}_adapter_reconcile_unsupported")
     return tuple(reasons)
+
+
+def _is_terminal_reconcile_status(status: str) -> bool:
+    return status.strip().lower().replace("-", "_").replace(" ", "_") in {
+        "filled",
+        "matched",
+        "canceled",
+        "cancelled",
+        "rejected",
+        "failed",
+        "expired",
+    }
+
+
+def _append_intent_status_best_effort(
+    submitter_config: PolymarketSubmitterConfig,
+    *,
+    client_order_id: str,
+    status: str,
+    order_id: str | None = None,
+    reconciliation_status: str | None = None,
+    terminal: bool = False,
+    reason: str | None = None,
+) -> tuple[str, ...]:
+    try:
+        _append_pre_submit_intent_status(
+            submitter_config,
+            client_order_id=client_order_id,
+            status=status,
+            order_id=order_id,
+            reconciliation_status=reconciliation_status,
+            terminal=terminal,
+            reason=reason,
+        )
+    except SubmitterRequestError as exc:
+        return (f"pre_submit_intent_status_{exc.kind}",)
+    return ()
 
 
 def execute_live_order(
@@ -370,6 +412,29 @@ def execute_live_order(
         )
         return ExecutionResult(submitted=False, status="error", reasons=("order_id_missing",))
 
+    intent_status_reasons = _append_intent_status_best_effort(
+        submitter_config,
+        client_order_id=request.client_order_id,
+        status="submitted",
+        order_id=order_id,
+        terminal=False,
+    )
+    if intent_status_reasons:
+        _guard_register(
+            guard_state,
+            outcome="reconcile_error",
+            limit=config.error_burst_limit,
+            now_ts=ts,
+            cooldown_seconds=config.error_cooldown_seconds,
+        )
+        return ExecutionResult(
+            submitted=True,
+            status="submitted",
+            reasons=intent_status_reasons,
+            order_id=order_id,
+            reconciliation_status=None,
+        )
+
     if runtime_control_plane is not None and runtime_intent is not None:
         try:
             runtime_control_plane.record_submitted(
@@ -419,10 +484,19 @@ def execute_live_order(
             now_ts=ts,
             cooldown_seconds=config.error_cooldown_seconds,
         )
+        reasons = _error_reason("reconcile", exc, "reconcile_error")
+        intent_status_reasons = _append_intent_status_best_effort(
+            submitter_config,
+            client_order_id=request.client_order_id,
+            status="reconcile_error",
+            order_id=order_id,
+            terminal=False,
+            reason=reasons[0] if reasons else "reconcile_error",
+        )
         return ExecutionResult(
             submitted=True,
             status="submitted",
-            reasons=_error_reason("reconcile", exc, "reconcile_error"),
+            reasons=reasons + intent_status_reasons,
             order_id=order_id,
             reconciliation_status=None,
         )
@@ -439,13 +513,23 @@ def execute_live_order(
             now_ts=ts,
             cooldown_seconds=config.error_cooldown_seconds,
         )
+        intent_status_reasons = _append_intent_status_best_effort(
+            submitter_config,
+            client_order_id=request.client_order_id,
+            status="reconcile_error",
+            order_id=order_id,
+            terminal=False,
+            reason="reconcile_status_missing",
+        )
         return ExecutionResult(
             submitted=True,
             status="submitted",
-            reasons=("reconcile_status_missing",),
+            reasons=("reconcile_status_missing",) + intent_status_reasons,
             order_id=order_id,
             reconciliation_status=None,
         )
+
+    reconcile_terminal = _is_terminal_reconcile_status(reconciliation_status)
 
     if runtime_control_plane is not None and isinstance(reconcile_payload, dict):
         try:
@@ -458,10 +542,19 @@ def execute_live_order(
                 now_ts=ts,
                 cooldown_seconds=config.error_cooldown_seconds,
             )
+            intent_status_reasons = _append_intent_status_best_effort(
+                submitter_config,
+                client_order_id=request.client_order_id,
+                status="reconcile_error",
+                order_id=order_id,
+                reconciliation_status=reconciliation_status,
+                terminal=False,
+                reason="runtime_control_plane_reconcile_error",
+            )
             return ExecutionResult(
                 submitted=True,
                 status="submitted",
-                reasons=("runtime_control_plane_reconcile_error",),
+                reasons=("runtime_control_plane_reconcile_error",) + intent_status_reasons,
                 order_id=order_id,
                 reconciliation_status=reconciliation_status,
             )
@@ -472,6 +565,31 @@ def execute_live_order(
         and (runtime_control_plane is None or order_manager is not runtime_control_plane.order_manager)
     ):
         order_manager.apply_reconcile(order_id, reconcile_payload)
+
+    terminal_status = "reconciled_terminal" if reconcile_terminal else "reconciled_active"
+    intent_status_reasons = _append_intent_status_best_effort(
+        submitter_config,
+        client_order_id=request.client_order_id,
+        status=terminal_status,
+        order_id=order_id,
+        reconciliation_status=reconciliation_status,
+        terminal=reconcile_terminal,
+    )
+    if intent_status_reasons:
+        _guard_register(
+            guard_state,
+            outcome="reconcile_error",
+            limit=config.error_burst_limit,
+            now_ts=ts,
+            cooldown_seconds=config.error_cooldown_seconds,
+        )
+        return ExecutionResult(
+            submitted=True,
+            status="submitted",
+            reasons=intent_status_reasons,
+            order_id=order_id,
+            reconciliation_status=reconciliation_status,
+        )
 
     _guard_register(
         guard_state,

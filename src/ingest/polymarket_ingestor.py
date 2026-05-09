@@ -310,6 +310,12 @@ def _market_token_mapping_block_reason(market: dict[str, Any]) -> str | None:
     tokens = _raw_token_ids(market)
     if len(set(tokens)) != len(tokens):
         return "duplicate_clob_token_ids"
+    outcomes = market.get("outcomes", [])
+    if isinstance(outcomes, list) and outcomes and tokens and len(outcomes) != len(tokens):
+        return "token_outcome_count_mismatch"
+    outcome_prices = market.get("outcome_prices", [])
+    if isinstance(outcome_prices, list) and outcome_prices and tokens and len(outcome_prices) != len(tokens):
+        return "token_outcome_count_mismatch"
     return None
 
 
