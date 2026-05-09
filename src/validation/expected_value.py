@@ -18,6 +18,11 @@ _PROBABILITY_FIELDS = (
 )
 _SIDE_FIELDS = ("trade_side", "side", "action")
 _ADVERSE_SELECTION_BPS_FIELDS = ("adverse_selection_bps", "adverse_selection_allowance_bps")
+_CAPACITY_NOTIONAL_FIELDS = (
+    "capacity_notional",
+    "structural_pair_depth_capacity_notional",
+    "executable_notional",
+)
 _STRUCTURAL_EDGE_FIELD = "structural_pair_executable_edge_bps"
 _ADVISORY_EV_GOVERNANCE_PASSTHROUGH_FIELDS = (
     "forecast_quality_label",
@@ -79,7 +84,6 @@ def build_expected_value_diagnostic(
     if probability is None:
         unavailable_reasons.append("invalid_probability" if probability_invalid else "missing_probability")
 
-    probability_ev_available = not unavailable_reasons
     fee_bps, fee_source = _fee_bps(
         candidate,
         price=price,
@@ -87,6 +91,18 @@ def build_expected_value_diagnostic(
     )
     spread_cost_bps, spread_cost_source = _spread_cost_bps(candidate)
     adverse_selection_bps, adverse_selection_source = _adverse_selection_bps(candidate)
+    capacity_notional, capacity_source = _capacity_notional(candidate)
+    economic_input_blockers = _economic_input_blockers(
+        fee_source=fee_source,
+        spread_cost_source=spread_cost_source,
+        adverse_selection_source=adverse_selection_source,
+        capacity_source=capacity_source,
+        capacity_notional=capacity_notional,
+    )
+    economics_evidence_complete = not economic_input_blockers
+    if economic_input_blockers:
+        unavailable_reasons.extend(economic_input_blockers)
+    probability_ev_available = not unavailable_reasons
     fee_cost_bps = _absolute_probability_cost_bps(price, fee_bps)
     spread_cost_probability_bps = _absolute_probability_cost_bps(price, spread_cost_bps)
     adverse_selection_cost_bps = _absolute_probability_cost_bps(price, adverse_selection_bps)
@@ -143,6 +159,10 @@ def build_expected_value_diagnostic(
         "adverse_selection_bps": adverse_selection_bps,
         "adverse_selection_source": adverse_selection_source,
         "adverse_selection_cost_bps": adverse_selection_cost_bps,
+        "capacity_notional": _round_probability(capacity_notional),
+        "capacity_source": capacity_source,
+        "economics_evidence_complete": economics_evidence_complete,
+        "economic_input_blockers": tuple(economic_input_blockers),
         "total_probability_cost_bps": total_probability_cost_bps,
         "break_even_probability": break_even_probability,
         "probability_margin_bps": probability_margin_bps,
@@ -592,10 +612,41 @@ def _adverse_selection_bps(candidate: Mapping[str, Any]) -> tuple[float, str]:
         if field not in candidate:
             continue
         value = _finite_float(candidate.get(field))
-        if value is None or value <= 0.0:
+        if value is None or value < 0.0:
             return 0.0, field
         return _round_bps(value), field
     return 0.0, "missing"
+
+
+def _capacity_notional(candidate: Mapping[str, Any]) -> tuple[float | None, str]:
+    for field in _CAPACITY_NOTIONAL_FIELDS:
+        if field not in candidate:
+            continue
+        value = _finite_float(candidate.get(field))
+        if value is None or value <= 0.0:
+            return None, field
+        return round(value, 8), field
+    return None, "missing"
+
+
+def _economic_input_blockers(
+    *,
+    fee_source: str,
+    spread_cost_source: str,
+    adverse_selection_source: str,
+    capacity_source: str,
+    capacity_notional: float | None,
+) -> list[str]:
+    blockers: list[str] = []
+    if fee_source in {"missing", "fallback_fee_bps"}:
+        blockers.append("missing_fee_model")
+    if spread_cost_source == "missing":
+        blockers.append("missing_spread_cost")
+    if adverse_selection_source == "missing":
+        blockers.append("missing_adverse_selection_cost")
+    if capacity_source == "missing" or capacity_notional is None or capacity_notional <= 0.0:
+        blockers.append("missing_capacity")
+    return blockers
 
 
 def _absolute_probability_cost_bps(price: float | None, cost_bps: float | None) -> float | None:

@@ -1228,6 +1228,8 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
             "model_probability": "0.52",
             "taker_base_fee": "8",
             "spread_bps": "4",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
             "source_type": "markets",
         },
     )
@@ -1352,9 +1354,7 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
     non_probability_row = rows["h-nonprob"]
     input_diagnostics = non_probability_row["expected_value_input_diagnostics"]
     assert non_probability_row["expected_value_diagnostics"]["probability_ev_available"] is False
-    assert non_probability_row["expected_value_diagnostics"]["unavailable_reasons"] == [
-        "missing_probability",
-    ]
+    assert "missing_probability" in non_probability_row["expected_value_diagnostics"]["unavailable_reasons"]
     assert input_diagnostics["probability_fields_present"] == []
     assert input_diagnostics["probability_fields_missing"] == [
         "model_probability",
@@ -1381,7 +1381,10 @@ def test_build_candidate_evidence_applies_advisory_forecast_probability_compare_
             "token_id": "tok-advisory",
             "trade_side": "buy",
             "reference_price": "0.42",
+            "taker_base_fee": "8",
             "spread_bps": "2",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
             "source_type": "markets",
         },
     )
@@ -1467,9 +1470,12 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
             "token_id": "tok-forecast",
             "trade_side": "buy",
             "reference_price": "0.45",
+            "taker_base_fee": "8",
             "signal_strength": "0.80",
             "liquidity_score": "0.70",
             "spread_bps": "2",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
         },
     )
     samples = tuple(
