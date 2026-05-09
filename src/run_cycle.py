@@ -1291,29 +1291,62 @@ def _shadow_outcome_ev_diagnostics(row: ShadowTradeObservation, *, entry_cost_bp
     }
 
 
+def _optional_shadow_float(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
+
+
 def _shadow_distribution_expected_value_diagnostics(
     row: ShadowTradeObservation,
     *,
     trade_side: str,
     reference_price: float | None,
     probability: float | None,
-    spread_cost_probability_bps: float,
+    spread_cost_probability_bps: float | None,
+    capacity_notional: float | None,
 ) -> dict[str, Any]:
     probability_available = probability is not None
-    fee_bps = max(0.0, _safe_float(getattr(row, "fees_bps", 0.0), 0.0))
-    if fee_bps <= 0.0 and row.executable_notional > 0.0 and row.fee_notional > 0.0:
+    fee_bps = _optional_shadow_float(getattr(row, "fees_bps", None))
+    if (fee_bps is None or fee_bps <= 0.0) and row.executable_notional > 0.0 and row.fee_notional > 0.0:
         fee_bps = (row.fee_notional / row.executable_notional) * 10_000.0
+    adverse_selection_bps = _optional_shadow_float(getattr(row, "adverse_selection_bps", None))
+
+    economic_input_blockers: list[str] = []
+    if fee_bps is None or fee_bps < 0.0:
+        economic_input_blockers.append("missing_fee_bps")
+    if spread_cost_probability_bps is None or spread_cost_probability_bps < 0.0:
+        economic_input_blockers.append("missing_spread_slippage_bps")
+    if adverse_selection_bps is None or adverse_selection_bps < 0.0:
+        economic_input_blockers.append("missing_adverse_selection_evidence")
+    if capacity_notional is None or capacity_notional <= 0.0:
+        economic_input_blockers.append("missing_capacity_notional")
+    economics_evidence_complete = not economic_input_blockers
+
     fee_cost_bps = (
-        round(max(0.0, reference_price) * fee_bps, 6) if reference_price is not None else None
+        round(max(0.0, reference_price) * max(0.0, fee_bps), 6)
+        if reference_price is not None and fee_bps is not None
+        else None
     )
     execution_cost_bps = (
-        round(fee_cost_bps + spread_cost_probability_bps, 6) if fee_cost_bps is not None else None
+        round(fee_cost_bps + spread_cost_probability_bps, 6)
+        if fee_cost_bps is not None and spread_cost_probability_bps is not None
+        else None
     )
-    adverse_selection_bps = 0.0
-    adverse_selection_cost_bps = 0.0 if reference_price is not None else None
+    adverse_selection_cost_bps = (
+        round(max(0.0, reference_price) * max(0.0, adverse_selection_bps), 6)
+        if reference_price is not None and adverse_selection_bps is not None
+        else None
+    )
     total_probability_cost_bps = (
         round(execution_cost_bps + adverse_selection_cost_bps, 6)
-        if execution_cost_bps is not None and adverse_selection_cost_bps is not None
+        if execution_cost_bps is not None and adverse_selection_cost_bps is not None and economics_evidence_complete
         else None
     )
 
@@ -1325,35 +1358,55 @@ def _shadow_distribution_expected_value_diagnostics(
     if probability_available and reference_price is not None and probability is not None and trade_side in {"buy", "sell"}:
         gross_edge = probability - reference_price if trade_side == "buy" else reference_price - probability
         gross_edge_bps = round(gross_edge * 10_000.0, 6)
-        total_cost_probability = (total_probability_cost_bps or 0.0) / 10_000.0
-        break_even_probability = round(
-            reference_price + total_cost_probability
-            if trade_side == "buy"
-            else reference_price - total_cost_probability,
-            8,
-        )
-        probability_margin = (
-            probability - break_even_probability if trade_side == "buy" else break_even_probability - probability
-        )
-        probability_margin_bps = round(probability_margin * 10_000.0, 6)
-        net_ev_bps = probability_margin_bps
-        positive_after_cost = net_ev_bps > 0.0
+        if economics_evidence_complete and total_probability_cost_bps is not None:
+            total_cost_probability = total_probability_cost_bps / 10_000.0
+            break_even_probability = round(
+                reference_price + total_cost_probability
+                if trade_side == "buy"
+                else reference_price - total_cost_probability,
+                8,
+            )
+            probability_margin = (
+                probability - break_even_probability if trade_side == "buy" else break_even_probability - probability
+            )
+            probability_margin_bps = round(probability_margin * 10_000.0, 6)
+            net_ev_bps = probability_margin_bps
+            positive_after_cost = net_ev_bps > 0.0
+
+    unavailable_reasons: list[str] = []
+    if not probability_available:
+        unavailable_reasons.append("missing_probability")
+    if economic_input_blockers:
+        unavailable_reasons.append("missing_economic_input_evidence")
+    status = (
+        "shadow_observation_distribution"
+        if probability_available and economics_evidence_complete
+        else "missing_probability"
+        if not probability_available
+        else "missing_economic_input_evidence"
+    )
 
     return {
         "version": 1,
         "advisory_only": True,
         "compare_only": True,
         "not_for_runtime_policy": True,
-        "status": "shadow_observation_distribution" if probability_available else "missing_probability",
+        "status": status,
         "price": reference_price,
         "probability": round(probability, 8) if probability_available and probability is not None else None,
-        "fee_bps": round(fee_bps, 6),
+        "probability_ev_available": probability_available and economics_evidence_complete,
+        "economics_evidence_complete": economics_evidence_complete,
+        "economic_input_blockers": economic_input_blockers,
+        "unavailable_reasons": unavailable_reasons,
+        "fee_bps": round(fee_bps, 6) if fee_bps is not None else None,
         "fee_cost_bps": fee_cost_bps,
-        "spread_cost_probability_bps": round(spread_cost_probability_bps, 6),
+        "spread_cost_probability_bps": round(spread_cost_probability_bps, 6) if spread_cost_probability_bps is not None else None,
         "execution_cost_bps": execution_cost_bps,
-        "adverse_selection_bps": adverse_selection_bps,
-        "adverse_selection_source": "missing",
+        "adverse_selection_bps": round(adverse_selection_bps, 6) if adverse_selection_bps is not None else None,
+        "adverse_selection_source": "explicit" if adverse_selection_bps is not None else "missing",
         "adverse_selection_cost_bps": adverse_selection_cost_bps,
+        "capacity_notional": round(capacity_notional, 6) if capacity_notional is not None else None,
+        "capacity_source": "shadow_observation_depth" if capacity_notional is not None and capacity_notional > 0.0 else "missing",
         "total_probability_cost_bps": total_probability_cost_bps,
         "break_even_probability": break_even_probability,
         "probability_margin_bps": probability_margin_bps,
@@ -1380,7 +1433,8 @@ def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dic
     probability, probability_source = _shadow_distribution_probability(row)
     probability_available = probability is not None
     source_type = _shadow_distribution_source_type(row)
-    spread_cost_bps = max(0.0, _safe_float(row.spread_slippage_bps, 0.0))
+    raw_spread_cost_bps = _optional_shadow_float(getattr(row, "spread_slippage_bps", None))
+    spread_cost_bps = max(0.0, raw_spread_cost_bps) if raw_spread_cost_bps is not None else None
     requested_notional = max(0.0, _safe_float(row.requested_notional, 0.0))
     executable_notional = max(0.0, _safe_float(row.executable_notional, 0.0))
     capacity_notional = max(0.0, _safe_float(row.capacity_notional, 0.0))
@@ -1396,6 +1450,7 @@ def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dic
         reference_price=reference_price,
         probability=probability,
         spread_cost_probability_bps=spread_cost_bps,
+        capacity_notional=capacity_notional if capacity_notional > 0.0 else None,
     )
     return {
         "candidate_key": candidate_key,
@@ -1428,7 +1483,7 @@ def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dic
             "probability_source": probability_source,
         },
         "expected_value_diagnostics": expected_value_diagnostics,
-        "shadow_outcome_ev_diagnostics": _shadow_outcome_ev_diagnostics(row, entry_cost_bps=spread_cost_bps),
+        "shadow_outcome_ev_diagnostics": _shadow_outcome_ev_diagnostics(row, entry_cost_bps=spread_cost_bps or 0.0),
         "markout_mean_bps_by_horizon": _shadow_distribution_markout_values(row),
         "markout_status_by_horizon": _shadow_distribution_markout_statuses(row),
         "promotion_block_reasons": list(row.blocked_reasons),

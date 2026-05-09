@@ -16,7 +16,7 @@ from src.validation.shadow_execution_replay import (
     shadow_execution_replay_row_to_dict,
     summarize_shadow_execution_replay,
 )
-from src.validation.shadow_pnl import ShadowTradeInput, ShadowTradeObservation
+from src.validation.shadow_pnl import ShadowTradeInput, ShadowTradeObservation, shadow_trade_observation_from_dict
 
 
 def _input(**overrides: object) -> ShadowTradeInput:
@@ -135,6 +135,39 @@ def test_replay_observation_blocks_missing_cost_evidence_before_cost_adjusted_ma
     assert "missing_fee_bps" in replay.reasons
     assert "missing_spread_slippage_bps" in replay.reasons
     assert replay.fill_qualified is False
+    assert replay.markout_eligible is False
+    assert payload["net_markout_after_entry_cost_bps_by_horizon"] == {}
+
+
+def test_replay_observation_from_persisted_dict_preserves_missing_cost_evidence() -> None:
+    raw = {
+        "cycle_id": 42,
+        "candidate_key": "persisted-missing-costs",
+        "market_id": "market-legacy",
+        "token_id": "token-legacy",
+        "family": "spread_dislocation_mean_reversion",
+        "trade_side": "buy",
+        "observation_status": "observed",
+        "entry_price": 0.43,
+        "simulated_fill_price": 0.43,
+        "requested_notional": 5.0,
+        "executable_notional": 5.0,
+        "fee_notional": 0.0,
+        "executable_edge_bps": 100.0,
+        "net_entry_edge_bps": 100.0,
+        "entry_ts": 120.0,
+        "book_ts": "100",
+        "ask_book_levels": "[[0.43, 20.0]]",
+        "markout_5m_bps": 18.0,
+        "markout_status_by_horizon": {"5m": "observed"},
+    }
+
+    replay = replay_shadow_trade_observation(shadow_trade_observation_from_dict(raw))
+    payload = shadow_execution_replay_row_to_dict(replay)
+
+    assert replay.status == "blocked"
+    assert "missing_fee_bps" in replay.reasons
+    assert "missing_spread_slippage_bps" in replay.reasons
     assert replay.markout_eligible is False
     assert payload["net_markout_after_entry_cost_bps_by_horizon"] == {}
 
