@@ -31,10 +31,19 @@ def build_cross_venue_ev_artifact(
     blocked_reasons = Counter(row["blocked_reason"] for row in artifact_rows if row["blocked_reason"] is not None)
     ev_available_count = sum(1 for row in artifact_rows if row["ev_available"])
     positive_after_cost_count = sum(1 for row in artifact_rows if row["positive_after_cost"] is True)
+    source_blocked_reason_counts = _coerce_count_mapping(source.get("blocked_reason_counts"))
+    coverage_reason_counts = _coverage_reason_counts(
+        source_blocked_reason_counts=source_blocked_reason_counts,
+        ev_blocked_reason_counts=blocked_reasons,
+    )
 
     return {
         "schema": "cross_venue_ev_v1",
         "source_schema": source.get("schema"),
+        "source_pair_count": _safe_int(source.get("pair_count")),
+        "source_exact_pair_count": _safe_int(source.get("exact_pair_count")),
+        "source_opportunity_count": _safe_int(source.get("opportunity_count")),
+        "source_blocked_reason_counts": source_blocked_reason_counts,
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "generates_signals": False,
@@ -49,8 +58,61 @@ def build_cross_venue_ev_artifact(
         "positive_after_cost_count": positive_after_cost_count,
         "blocked_count": sum(blocked_reasons.values()),
         "blocked_reason_counts": dict(sorted(blocked_reasons.items())),
+        "coverage_reason_counts": coverage_reason_counts,
         "rows": artifact_rows,
     }
+
+
+def _safe_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _coerce_count_mapping(value: Any) -> dict[str, int]:
+    if not isinstance(value, Mapping):
+        return {}
+    counts: dict[str, int] = {}
+    for raw_key, raw_count in value.items():
+        key = str(raw_key or "").strip()
+        count = _safe_int(raw_count)
+        if key and count > 0:
+            counts[key] = counts.get(key, 0) + count
+    return dict(sorted(counts.items()))
+
+
+def _coverage_reason_counts(
+    *,
+    source_blocked_reason_counts: Mapping[str, int],
+    ev_blocked_reason_counts: Mapping[str, int],
+) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for reason, count in source_blocked_reason_counts.items():
+        counts[_coverage_reason_for_blocker(reason)] += count
+    for reason, count in ev_blocked_reason_counts.items():
+        counts[_coverage_reason_for_blocker(reason)] += count
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _coverage_reason_for_blocker(reason: str) -> str:
+    if reason == "non_exact_equivalence":
+        return "no_exact_equivalence"
+    if reason in {"stale_quote", "future_quote"}:
+        return "stale_quote"
+    if reason == "missing_two_sided_book":
+        return "one_sided_book"
+    if reason in {"insufficient_capacity", "missing_capacity"}:
+        return "insufficient_notional"
+    if reason == "missing_fee_model":
+        return "missing_fee"
+    if reason == "non_positive_after_cost_edge":
+        return "negative_after_cost_edge"
+    if reason.startswith("source_") or reason.startswith("row_"):
+        return "guardrail_blocked"
+    return str(reason or "unknown")
 
 
 def _source_guardrail_block_reason(source: Mapping[str, Any]) -> str | None:

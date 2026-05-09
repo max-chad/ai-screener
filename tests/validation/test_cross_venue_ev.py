@@ -94,6 +94,48 @@ def test_cross_venue_ev_blocks_non_exact_or_non_paper_rows_without_fabricating_e
     assert artifact["rows"][2]["blocked_reason"] == "missing_fee_model"
 
 
+def test_cross_venue_ev_preserves_source_coverage_and_reason_taxonomy() -> None:
+    artifact = build_cross_venue_ev_artifact(
+        {
+            "schema": "cross_venue_outcome_arbitrage_v1",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "requires_exact_equivalence": True,
+            "pair_count": 7,
+            "exact_pair_count": 3,
+            "opportunity_count": 0,
+            "blocked_reason_counts": {
+                "non_exact_equivalence": 4,
+                "stale_quote": 2,
+                "insufficient_capacity": 1,
+            },
+            "rows": [
+                _opportunity_row(after_cost_edge=-0.001, fee_cost=0.001),
+                _opportunity_row(fee_cost=None),
+            ],
+        },
+        min_after_cost_edge_bps=0.0,
+    )
+
+    assert artifact["source_pair_count"] == 7
+    assert artifact["source_exact_pair_count"] == 3
+    assert artifact["source_opportunity_count"] == 0
+    assert artifact["source_blocked_reason_counts"] == {
+        "insufficient_capacity": 1,
+        "non_exact_equivalence": 4,
+        "stale_quote": 2,
+    }
+    assert artifact["coverage_reason_counts"] == {
+        "insufficient_notional": 1,
+        "missing_fee": 1,
+        "negative_after_cost_edge": 1,
+        "no_exact_equivalence": 4,
+        "stale_quote": 2,
+    }
+
+
 def test_cross_venue_ev_requires_advisory_arbitrage_guardrails() -> None:
     artifact = build_cross_venue_ev_artifact(
         {

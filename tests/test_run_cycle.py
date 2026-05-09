@@ -529,6 +529,7 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
     )
 
     assert degraded["observe_sample_quality_status"] == "observe_sample_quality_blocked_or_insufficient"
+    assert degraded["observe_sample_quality_cross_venue_coverage_reason_counts"] == {"no_hyperliquid_rows": 1}
     assert degraded["observe_sample_quality_blocker_counts"] == {
         "cross_venue_ev_missing": 1,
         "hyperliquid_degraded_or_missing": 1,
@@ -552,9 +553,20 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
         scan_volume_summary={"discovery_usable_bundle_total": 5, "discovery_book_probe_attempts": 5},
         shadow_execution_replay_summary={"shadow_execution_replay_artifact_row_count": 1},
         hyperliquid_observe_summary={"hyperliquid_observe_row_count": 2, "hyperliquid_observe_degraded": False},
-        cross_venue_ev_summary={"cross_venue_ev_row_count": 10, "cross_venue_ev_available_count": 0},
+        cross_venue_ev_summary={
+            "cross_venue_ev_row_count": 10,
+            "cross_venue_ev_available_count": 0,
+            "coverage_reason_counts": {
+                "missing_fee": 3,
+                "negative_after_cost_edge": 7,
+            },
+        },
     )
     assert zero_ev_available["observe_sample_quality_status"] == "observe_sample_quality_ready_for_analysis"
+    assert zero_ev_available["observe_sample_quality_cross_venue_coverage_reason_counts"] == {
+        "missing_fee": 3,
+        "negative_after_cost_edge": 7,
+    }
     assert zero_ev_available["observe_profitability_calibration_status"] == "calibration_sample_blocked_or_insufficient"
     assert zero_ev_available["observe_profitability_calibration_blocker_counts"] == {
         "insufficient_cross_venue_ev_rows": 1,

@@ -1031,6 +1031,13 @@ def _build_observe_sample_quality_scorecard(
     )
     cross_venue_ev_rows = _safe_count(cross_venue_ev_summary.get("cross_venue_ev_row_count", 0))
     cross_venue_ev_available = _safe_count(cross_venue_ev_summary.get("cross_venue_ev_available_count", 0))
+    cross_venue_coverage_reason_counts = _build_cross_venue_coverage_reason_counts(
+        hyperliquid_rows=hyperliquid_rows,
+        hyperliquid_degraded=hyperliquid_degraded,
+        cross_venue_ev_rows=cross_venue_ev_rows,
+        cross_venue_ev_available=cross_venue_ev_available,
+        cross_venue_ev_summary=cross_venue_ev_summary,
+    )
     quote_book_freshness_row_issue_counts = _coerce_count_mapping(
         scan_volume_summary.get("quote_book_freshness_row_issue_counts", {})
     )
@@ -1097,6 +1104,7 @@ def _build_observe_sample_quality_scorecard(
         "observe_sample_quality_hyperliquid_degraded": hyperliquid_degraded,
         "observe_sample_quality_cross_venue_ev_rows": cross_venue_ev_rows,
         "observe_sample_quality_cross_venue_ev_available": cross_venue_ev_available,
+        "observe_sample_quality_cross_venue_coverage_reason_counts": cross_venue_coverage_reason_counts,
         "observe_sample_quality_shadow_replay_rows": shadow_replay_rows,
         "observe_sample_quality_quote_book_freshness_row_count": _safe_count(
             scan_volume_summary.get("quote_book_freshness_row_count", 0)
@@ -1130,7 +1138,37 @@ def _build_observe_sample_quality_scorecard(
         "observe_profitability_calibration_min_shadow_replay_rows": min_calibration_shadow_replay_rows,
         "observe_profitability_calibration_min_cross_venue_ev_rows": min_calibration_cross_venue_ev_rows,
         "observe_profitability_calibration_cross_venue_ev_available": cross_venue_ev_available,
+        "observe_profitability_calibration_cross_venue_coverage_reason_counts": cross_venue_coverage_reason_counts,
     }
+
+
+def _build_cross_venue_coverage_reason_counts(
+    *,
+    hyperliquid_rows: int,
+    hyperliquid_degraded: bool,
+    cross_venue_ev_rows: int,
+    cross_venue_ev_available: int,
+    cross_venue_ev_summary: Mapping[str, Any],
+) -> dict[str, int]:
+    explicit_counts = _coerce_count_mapping(cross_venue_ev_summary.get("coverage_reason_counts", {}))
+    if explicit_counts:
+        return explicit_counts
+    if hyperliquid_rows <= 0 or hyperliquid_degraded:
+        return {"no_hyperliquid_rows": 1}
+    if cross_venue_ev_rows <= 0:
+        source_pairs = _safe_count(cross_venue_ev_summary.get("source_pair_count", 0))
+        source_exact_pairs = _safe_count(cross_venue_ev_summary.get("source_exact_pair_count", 0))
+        if source_pairs <= 0:
+            return {"no_cross_venue_pairs": 1}
+        if source_exact_pairs <= 0:
+            return {"no_exact_equivalence": 1}
+        return {"no_cross_venue_ev_rows": 1}
+    if cross_venue_ev_available <= 0:
+        blocked_counts = _coerce_count_mapping(cross_venue_ev_summary.get("blocked_reason_counts", {}))
+        if blocked_counts:
+            return {key: blocked_counts[key] for key in sorted(blocked_counts)}
+        return {"no_positive_after_cost_edge": 1}
+    return {}
 
 
 def _normalized_blockers(values: Iterable[str]) -> tuple[str, ...]:
@@ -4036,6 +4074,8 @@ def _build_cross_venue_ev_summary(
     artifact_name = f"cross-venue-ev-cycle-{cycle_id}.json"
     artifact_payload = build_cross_venue_ev_artifact(cross_venue_arbitrage_artifact, min_after_cost_edge_bps=0.0)
     _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    source_blocked_reason_counts = dict(artifact_payload.get("source_blocked_reason_counts", {}))
+    coverage_reason_counts = dict(artifact_payload.get("coverage_reason_counts", {}))
     return {
         "cross_venue_ev_artifact_path": artifact_name,
         "cross_venue_ev_advisory_only": True,
@@ -4049,6 +4089,17 @@ def _build_cross_venue_ev_summary(
         "cross_venue_ev_positive_after_cost_count": int(artifact_payload.get("positive_after_cost_count", 0)),
         "cross_venue_ev_blocked_count": int(artifact_payload.get("blocked_count", 0)),
         "cross_venue_ev_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+        "cross_venue_ev_source_pair_count": int(artifact_payload.get("source_pair_count", 0)),
+        "cross_venue_ev_source_exact_pair_count": int(artifact_payload.get("source_exact_pair_count", 0)),
+        "cross_venue_ev_source_opportunity_count": int(artifact_payload.get("source_opportunity_count", 0)),
+        "cross_venue_ev_source_blocked_reason_counts": source_blocked_reason_counts,
+        "cross_venue_ev_coverage_reason_counts": coverage_reason_counts,
+        # Unprefixed aliases keep downstream scorecard helpers source-artifact-agnostic.
+        "source_pair_count": int(artifact_payload.get("source_pair_count", 0)),
+        "source_exact_pair_count": int(artifact_payload.get("source_exact_pair_count", 0)),
+        "source_opportunity_count": int(artifact_payload.get("source_opportunity_count", 0)),
+        "source_blocked_reason_counts": source_blocked_reason_counts,
+        "coverage_reason_counts": coverage_reason_counts,
     }
 
 
