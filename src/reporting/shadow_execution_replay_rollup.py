@@ -134,6 +134,58 @@ def _resolution_profitability_label(sample_count: int, total_pnl: float | None) 
     return "flat_resolution_watch"
 
 
+def _text_or_unknown(value: object) -> str:
+    text = str(value or "").strip()
+    return text or "unknown"
+
+
+def _row_category(row: Mapping[str, object]) -> str:
+    return _text_or_unknown(row.get("category") or row.get("market_category"))
+
+
+def _row_source(row: Mapping[str, object]) -> str:
+    return _text_or_unknown(row.get("source") or row.get("source_event_type"))
+
+
+def _row_survival_label(row: Mapping[str, object]) -> str:
+    if str(row.get("source_observation_status", "")).strip().lower() != "observed":
+        return "blocked_missing_evidence"
+    net_resolution_pnl = _strict_optional_float(row.get("net_resolution_pnl"))
+    if str(row.get("resolution_status", "")).strip().lower() == "resolved" and net_resolution_pnl is not None:
+        return "closeout_positive" if net_resolution_pnl > 0.0 else "blocked_negative_after_cost"
+    eligible_markouts = _eligible_net_markout_mapping(row)
+    if eligible_markouts:
+        return "markout_positive" if max(eligible_markouts.values()) > 0.0 else "blocked_negative_after_cost"
+    if bool(row.get("fill_qualified")) or _safe_float(row.get("fill_ratio")) > 0.0:
+        return "book_walk_fill_qualified"
+    if _safe_float(row.get("executable_notional")) > 0.0:
+        return "quote_checked"
+    return "raw_only"
+
+
+def _survival_label_rollups(
+    rows: Sequence[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    grouped: dict[tuple[str, str, str], Counter[str]] = {}
+    for row in rows:
+        key = (_text_or_unknown(row.get("family")), _row_category(row), _row_source(row))
+        grouped.setdefault(key, Counter())[_row_survival_label(row)] += 1
+    rollups: list[dict[str, object]] = []
+    for (family, category, source), counter in sorted(grouped.items()):
+        rollups.append(
+            {
+                "family": family,
+                "category": category,
+                "source": source,
+                "row_count": sum(counter.values()),
+                "label_counts": dict(sorted(counter.items())),
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return tuple(rollups)
+
+
 def _normal_lower_confidence_bound_optional(values: Sequence[float]) -> float | None:
     finite = [float(value) for value in values if math.isfinite(value)]
     if len(finite) < 2:
@@ -521,6 +573,8 @@ class ShadowExecutionReplayRollup:
     resolution_profitability_label_counts: Mapping[str, int]
     segment_scorecard_label_counts: Mapping[str, int]
     family_suppression_label_counts: Mapping[str, int]
+    survival_label_counts: Mapping[str, int]
+    survival_label_rollups: tuple[dict[str, object], ...]
     phase2_closeout_label: str
     phase2_closeout_blockers: tuple[str, ...]
 
@@ -560,6 +614,10 @@ class ShadowExecutionReplayRollup:
             "family_suppression_label_counts": dict(self.family_suppression_label_counts),
             "family_suppression_advisory_only": True,
             "family_suppression_not_for_runtime_policy": True,
+            "survival_label_counts": dict(self.survival_label_counts),
+            "survival_label_rollups": [dict(row) for row in self.survival_label_rollups],
+            "survival_label_advisory_only": True,
+            "survival_label_not_for_runtime_policy": True,
             "phase2_closeout_label": self.phase2_closeout_label,
             "phase2_closeout_blockers": list(self.phase2_closeout_blockers),
             "phase2_closeout_advisory_only": True,
@@ -598,11 +656,15 @@ def build_shadow_execution_replay_rollup(
     summary_artifact_skipped_row_count = int(summary.get("shadow_execution_replay_artifact_skipped_row_count", 0))
 
     family_row_map: dict[str, list[tuple[int, Mapping[str, object]]]] = {}
+    all_rows: list[Mapping[str, object]] = []
     for artifact in artifacts:
         for row in artifact.rows:
             family = str(row.get("family") or "").strip() or "unknown"
             family_row_map.setdefault(family, []).append((artifact.cycle_id, row))
+            all_rows.append(row)
 
+    survival_label_counter = Counter(_row_survival_label(row) for row in all_rows)
+    survival_rollups = _survival_label_rollups(all_rows)
     label_counter: Counter[str] = Counter()
     paper_gate_counter: Counter[str] = Counter()
     resolution_profitability_counter: Counter[str] = Counter()
@@ -797,6 +859,8 @@ def build_shadow_execution_replay_rollup(
         family_suppression_label_counts=dict(
             sorted((str(label), count) for label, count in family_suppression_counter.items())
         ),
+        survival_label_counts=dict(sorted((str(label), count) for label, count in survival_label_counter.items())),
+        survival_label_rollups=survival_rollups,
         phase2_closeout_label=phase2_closeout_label,
         phase2_closeout_blockers=phase2_closeout_blockers,
     )
@@ -832,8 +896,40 @@ def format_shadow_execution_replay_rollup_markdown(rollup: ShadowExecutionReplay
         f"- family_count: `{payload['family_count']}`",
         f"- paper_candidate_watch_family_count: `{payload['paper_candidate_watch_family_count']}`",
         "",
-        "## Family rollups",
+        "## Survival labels",
     ]
+
+    survival_label_counts = payload.get("survival_label_counts", {})
+    if isinstance(survival_label_counts, Mapping) and survival_label_counts:
+        for label, count in sorted(survival_label_counts.items()):
+            lines.append(f"- {label}: `{count}`")
+    else:
+        lines.append("- none")
+
+    lines.extend(["", "### Survival rollups"])
+    survival_rollups = payload.get("survival_label_rollups", [])
+    if isinstance(survival_rollups, Sequence) and survival_rollups:
+        for row in survival_rollups:
+            if not isinstance(row, Mapping):
+                continue
+            label_counts = row.get("label_counts", {})
+            if isinstance(label_counts, Mapping):
+                labels = ",".join(f"{label}:{count}" for label, count in sorted(label_counts.items())) or "none"
+            else:
+                labels = "none"
+            lines.append(
+                "- "
+                f"{row.get('family', 'unknown')} / {row.get('category', 'unknown')} / {row.get('source', 'unknown')}"
+                f" labels={labels}"
+                f" rows={row.get('row_count', 0)}"
+            )
+    else:
+        lines.append("- none")
+
+    lines.extend([
+        "",
+        "## Family rollups",
+    ])
 
     for family_row in payload["family_rollups"]:
         lines.append(

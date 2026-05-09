@@ -2441,6 +2441,10 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_resolution_profitability_label_counts": {},
         "execution_replay_oos_segment_scorecard_label_counts": {},
         "execution_replay_oos_family_suppression_label_counts": {},
+        "execution_replay_oos_survival_label_counts": {},
+        "execution_replay_oos_survival_label_rollups": [],
+        "execution_replay_oos_survival_label_advisory_only": True,
+        "execution_replay_oos_survival_label_not_for_runtime_policy": True,
         "execution_replay_oos_phase2_closeout_label": "phase2_closeout_blocked",
         "execution_replay_oos_phase2_closeout_blockers": ["missing_execution_replay_artifacts"],
         "execution_replay_oos_phase2_closeout_advisory_only": True,
@@ -2612,6 +2616,17 @@ def _build_execution_replay_oos_summary_from_payload(
         "execution_replay_oos_family_suppression_label_counts": dict(
             payload.get("family_suppression_label_counts", {})
         ),
+        "execution_replay_oos_survival_label_counts": dict(payload.get("survival_label_counts", {})),
+        "execution_replay_oos_survival_label_rollups": tuple(
+            dict(row)
+            for row in payload.get("survival_label_rollups", [])
+            if isinstance(row, Mapping)
+        ),
+        "execution_replay_oos_survival_label_advisory_only": payload.get("survival_label_advisory_only") is True,
+        "execution_replay_oos_survival_label_not_for_runtime_policy": payload.get(
+            "survival_label_not_for_runtime_policy"
+        )
+        is True,
         "execution_replay_oos_phase2_closeout_label": str(payload.get("phase2_closeout_label", "")),
         "execution_replay_oos_phase2_closeout_blockers": list(
             _string_list(payload.get("phase2_closeout_blockers"))

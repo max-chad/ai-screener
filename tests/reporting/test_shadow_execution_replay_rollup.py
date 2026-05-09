@@ -124,6 +124,94 @@ def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def test_rollup_emits_survival_labels_by_family_category_and_source(tmp_path: Path) -> None:
+    positive_payload = _resolved_payload(20, family="forecast", net_pnl=1.5, markout_bps=8.0)
+    positive_payload["rows"][0]["market_category"] = "politics"
+    positive_payload["rows"][0]["source"] = "polymarket_shadow"
+    negative_payload = _resolved_payload(21, family="forecast", net_pnl=-0.25, markout_bps=-3.0)
+    negative_payload["rows"][0]["market_category"] = "politics"
+    negative_payload["rows"][0]["source"] = "polymarket_shadow"
+    fill_payload = _artifact(
+        22,
+        [_replay_row(cycle_id=22, family="cross_venue", fill_ratio=1.0, requested_notional=10.0)],
+    )
+    fill_payload["rows"][0]["market_category"] = "crypto"
+    fill_payload["rows"][0]["source"] = "hyperliquid_parity"
+    missing_payload = _artifact(
+        23,
+        [
+            _replay_row(
+                cycle_id=23,
+                family="cross_venue",
+                fill_ratio=0.0,
+                requested_notional=10.0,
+                markout_eligible=False,
+            )
+        ],
+    )
+    missing_payload["rows"][0]["source_observation_status"] = "pending"
+    missing_payload["rows"][0]["market_category"] = "crypto"
+    missing_payload["rows"][0]["source"] = "hyperliquid_parity"
+
+    for cycle_id, payload in {
+        20: positive_payload,
+        21: negative_payload,
+        22: fill_payload,
+        23: missing_payload,
+    }.items():
+        _write(tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json", payload)
+
+    payload = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+
+    assert payload["survival_label_counts"] == {
+        "blocked_missing_evidence": 1,
+        "blocked_negative_after_cost": 1,
+        "book_walk_fill_qualified": 1,
+        "closeout_positive": 1,
+    }
+    assert payload["survival_label_advisory_only"] is True
+    assert payload["survival_label_not_for_runtime_policy"] is True
+    assert payload["survival_label_rollups"] == [
+        {
+            "family": "cross_venue",
+            "category": "crypto",
+            "source": "hyperliquid_parity",
+            "row_count": 2,
+            "label_counts": {
+                "blocked_missing_evidence": 1,
+                "book_walk_fill_qualified": 1,
+            },
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        },
+        {
+            "family": "forecast",
+            "category": "politics",
+            "source": "polymarket_shadow",
+            "row_count": 2,
+            "label_counts": {
+                "blocked_negative_after_cost": 1,
+                "closeout_positive": 1,
+            },
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        },
+    ]
+
+
+def test_shadow_execution_replay_rollup_markdown_renders_survival_labels(tmp_path: Path) -> None:
+    payload = _resolved_payload(24, family="forecast", net_pnl=1.0, markout_bps=5.0)
+    payload["rows"][0]["market_category"] = "politics"
+    payload["rows"][0]["source"] = "polymarket_shadow"
+    _write(tmp_path / "shadow-execution-replay-cycle-24.json", payload)
+
+    result = _run_cli(tmp_path, "--format", "markdown")
+
+    assert "## Survival labels" in result.stdout
+    assert "- closeout_positive: `1`" in result.stdout
+    assert "forecast / politics / polymarket_shadow labels=closeout_positive:1 rows=1" in result.stdout
+
+
 def test_rollup_classifies_stable_family_quality(tmp_path: Path) -> None:
     _write(
         tmp_path / "shadow-execution-replay-cycle-10.json",

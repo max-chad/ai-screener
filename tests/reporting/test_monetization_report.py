@@ -953,6 +953,23 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_resolution_profitability_label_counts"] == {"positive_resolution_watch": 1}
     assert payload["execution_replay_oos_segment_scorecard_label_counts"] == {"blocked_or_insufficient_segment_evidence": 1}
     assert payload["execution_replay_oos_family_suppression_label_counts"] == {"monitor_only_pending_clean_replay": 1}
+    assert payload["execution_replay_oos_survival_label_counts"] == {
+        "blocked_negative_after_cost": 1,
+        "closeout_positive": 1,
+    }
+    assert payload["execution_replay_oos_survival_label_rollups"] == [
+        {
+            "family": "family:cli",
+            "category": "unknown",
+            "source": "observation",
+            "row_count": 2,
+            "label_counts": {"blocked_negative_after_cost": 1, "closeout_positive": 1},
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        }
+    ]
+    assert payload["execution_replay_oos_survival_label_advisory_only"] is True
+    assert payload["execution_replay_oos_survival_label_not_for_runtime_policy"] is True
     assert payload["execution_replay_oos_phase2_closeout_label"] == "phase2_closeout_blocked"
     assert payload["execution_replay_oos_phase2_closeout_blockers"] == ["no_candidate_phase3_governance_family"]
     assert payload["execution_replay_oos_phase2_closeout_advisory_only"] is True
