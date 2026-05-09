@@ -60,6 +60,18 @@ _NUMERIC_TOTAL_FIELDS = (
     "shadow_counterfactual_recovered_promotions",
 )
 _OPTIONAL_NUMERIC_TOTAL_FIELDS = (
+    "hyperliquid_observe_row_count",
+    "observe_sample_quality_hyperliquid_rows",
+    "observe_sample_quality_cross_venue_ev_rows",
+    "observe_sample_quality_cross_venue_ev_available",
+    "cross_venue_ev_row_count",
+    "cross_venue_ev_available_count",
+    "cross_venue_ev_unavailable_count",
+    "cross_venue_ev_positive_after_cost_count",
+    "cross_venue_ev_blocked_count",
+    "cross_venue_ev_source_pair_count",
+    "cross_venue_ev_source_exact_pair_count",
+    "cross_venue_ev_source_opportunity_count",
     "ev_counterfactual_current_promotes",
     "ev_counterfactual_ev_positive_candidates",
     "ev_counterfactual_overlap_count",
@@ -85,6 +97,12 @@ _COUNT_MAP_FIELDS = (
     "shadow_counterfactual_still_blocked_reason_counts",
 )
 _OPTIONAL_COUNT_MAP_FIELDS = (
+    "cross_venue_ev_blocked_reason_counts",
+    "cross_venue_ev_source_blocked_reason_counts",
+    "cross_venue_ev_coverage_reason_counts",
+    "observe_sample_quality_cross_venue_coverage_reason_counts",
+    "observe_sample_quality_blocker_counts",
+    "observe_profitability_calibration_blocker_counts",
     "ev_counterfactual_family_counts",
     "phase4_ev_blocker_counts",
     "phase4_ev_positive_family_counts",
@@ -165,6 +183,18 @@ class CycleArtifactRollup:
     shadow_counterfactual_current_promotes: int
     shadow_counterfactual_no_global_gate_promotes: int
     shadow_counterfactual_recovered_promotions: int
+    hyperliquid_observe_row_count: int
+    observe_sample_quality_hyperliquid_rows: int
+    observe_sample_quality_cross_venue_ev_rows: int
+    observe_sample_quality_cross_venue_ev_available: int
+    cross_venue_ev_row_count: int
+    cross_venue_ev_available_count: int
+    cross_venue_ev_unavailable_count: int
+    cross_venue_ev_positive_after_cost_count: int
+    cross_venue_ev_blocked_count: int
+    cross_venue_ev_source_pair_count: int
+    cross_venue_ev_source_exact_pair_count: int
+    cross_venue_ev_source_opportunity_count: int
     ev_counterfactual_current_promotes: int
     ev_counterfactual_ev_positive_candidates: int
     ev_counterfactual_overlap_count: int
@@ -185,6 +215,12 @@ class CycleArtifactRollup:
     runtime_shadow_promotion_block_reason_counts: Mapping[str, int]
     shadow_counterfactual_recovered_family_counts: Mapping[str, int]
     shadow_counterfactual_still_blocked_reason_counts: Mapping[str, int]
+    cross_venue_ev_blocked_reason_counts: Mapping[str, int]
+    cross_venue_ev_source_blocked_reason_counts: Mapping[str, int]
+    cross_venue_ev_coverage_reason_counts: Mapping[str, int]
+    observe_sample_quality_cross_venue_coverage_reason_counts: Mapping[str, int]
+    observe_sample_quality_blocker_counts: Mapping[str, int]
+    observe_profitability_calibration_blocker_counts: Mapping[str, int]
     ev_counterfactual_family_counts: Mapping[str, int]
     phase4_ev_blocker_counts: Mapping[str, int]
     phase4_ev_positive_family_counts: Mapping[str, int]
@@ -228,6 +264,20 @@ class CycleArtifactRollup:
             "shadow_counterfactual_current_promotes": self.shadow_counterfactual_current_promotes,
             "shadow_counterfactual_no_global_gate_promotes": self.shadow_counterfactual_no_global_gate_promotes,
             "shadow_counterfactual_recovered_promotions": self.shadow_counterfactual_recovered_promotions,
+            "hyperliquid_observe_row_count": self.hyperliquid_observe_row_count,
+            "observe_sample_quality_hyperliquid_rows": self.observe_sample_quality_hyperliquid_rows,
+            "observe_sample_quality_cross_venue_ev_rows": self.observe_sample_quality_cross_venue_ev_rows,
+            "observe_sample_quality_cross_venue_ev_available": (
+                self.observe_sample_quality_cross_venue_ev_available
+            ),
+            "cross_venue_ev_row_count": self.cross_venue_ev_row_count,
+            "cross_venue_ev_available_count": self.cross_venue_ev_available_count,
+            "cross_venue_ev_unavailable_count": self.cross_venue_ev_unavailable_count,
+            "cross_venue_ev_positive_after_cost_count": self.cross_venue_ev_positive_after_cost_count,
+            "cross_venue_ev_blocked_count": self.cross_venue_ev_blocked_count,
+            "cross_venue_ev_source_pair_count": self.cross_venue_ev_source_pair_count,
+            "cross_venue_ev_source_exact_pair_count": self.cross_venue_ev_source_exact_pair_count,
+            "cross_venue_ev_source_opportunity_count": self.cross_venue_ev_source_opportunity_count,
             "ev_counterfactual_current_promotes": self.ev_counterfactual_current_promotes,
             "ev_counterfactual_ev_positive_candidates": self.ev_counterfactual_ev_positive_candidates,
             "ev_counterfactual_overlap_count": self.ev_counterfactual_overlap_count,
@@ -255,6 +305,18 @@ class CycleArtifactRollup:
             ),
             "shadow_counterfactual_still_blocked_reason_counts": dict(
                 self.shadow_counterfactual_still_blocked_reason_counts
+            ),
+            "cross_venue_ev_blocked_reason_counts": dict(self.cross_venue_ev_blocked_reason_counts),
+            "cross_venue_ev_source_blocked_reason_counts": dict(
+                self.cross_venue_ev_source_blocked_reason_counts
+            ),
+            "cross_venue_ev_coverage_reason_counts": dict(self.cross_venue_ev_coverage_reason_counts),
+            "observe_sample_quality_cross_venue_coverage_reason_counts": dict(
+                self.observe_sample_quality_cross_venue_coverage_reason_counts
+            ),
+            "observe_sample_quality_blocker_counts": dict(self.observe_sample_quality_blocker_counts),
+            "observe_profitability_calibration_blocker_counts": dict(
+                self.observe_profitability_calibration_blocker_counts
             ),
             "ev_counterfactual_family_counts": dict(self.ev_counterfactual_family_counts),
             "phase4_ev_blocker_counts": dict(self.phase4_ev_blocker_counts),
@@ -429,6 +491,20 @@ def build_cycle_artifact_rollup(
         shadow_counterfactual_current_promotes=totals["shadow_counterfactual_current_promotes"],
         shadow_counterfactual_no_global_gate_promotes=totals["shadow_counterfactual_no_global_gate_promotes"],
         shadow_counterfactual_recovered_promotions=totals["shadow_counterfactual_recovered_promotions"],
+        hyperliquid_observe_row_count=totals["hyperliquid_observe_row_count"],
+        observe_sample_quality_hyperliquid_rows=totals["observe_sample_quality_hyperliquid_rows"],
+        observe_sample_quality_cross_venue_ev_rows=totals["observe_sample_quality_cross_venue_ev_rows"],
+        observe_sample_quality_cross_venue_ev_available=totals[
+            "observe_sample_quality_cross_venue_ev_available"
+        ],
+        cross_venue_ev_row_count=totals["cross_venue_ev_row_count"],
+        cross_venue_ev_available_count=totals["cross_venue_ev_available_count"],
+        cross_venue_ev_unavailable_count=totals["cross_venue_ev_unavailable_count"],
+        cross_venue_ev_positive_after_cost_count=totals["cross_venue_ev_positive_after_cost_count"],
+        cross_venue_ev_blocked_count=totals["cross_venue_ev_blocked_count"],
+        cross_venue_ev_source_pair_count=totals["cross_venue_ev_source_pair_count"],
+        cross_venue_ev_source_exact_pair_count=totals["cross_venue_ev_source_exact_pair_count"],
+        cross_venue_ev_source_opportunity_count=totals["cross_venue_ev_source_opportunity_count"],
         ev_counterfactual_current_promotes=totals["ev_counterfactual_current_promotes"],
         ev_counterfactual_ev_positive_candidates=totals["ev_counterfactual_ev_positive_candidates"],
         ev_counterfactual_overlap_count=totals["ev_counterfactual_overlap_count"],
@@ -456,6 +532,18 @@ def build_cycle_artifact_rollup(
         ],
         shadow_counterfactual_still_blocked_reason_counts=merged_maps[
             "shadow_counterfactual_still_blocked_reason_counts"
+        ],
+        cross_venue_ev_blocked_reason_counts=merged_maps["cross_venue_ev_blocked_reason_counts"],
+        cross_venue_ev_source_blocked_reason_counts=merged_maps[
+            "cross_venue_ev_source_blocked_reason_counts"
+        ],
+        cross_venue_ev_coverage_reason_counts=merged_maps["cross_venue_ev_coverage_reason_counts"],
+        observe_sample_quality_cross_venue_coverage_reason_counts=merged_maps[
+            "observe_sample_quality_cross_venue_coverage_reason_counts"
+        ],
+        observe_sample_quality_blocker_counts=merged_maps["observe_sample_quality_blocker_counts"],
+        observe_profitability_calibration_blocker_counts=merged_maps[
+            "observe_profitability_calibration_blocker_counts"
         ],
         ev_counterfactual_family_counts=merged_maps["ev_counterfactual_family_counts"],
         phase4_ev_blocker_counts=merged_maps["phase4_ev_blocker_counts"],

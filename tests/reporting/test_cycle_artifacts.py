@@ -579,6 +579,92 @@ def test_rollup_totals_and_count_maps_are_merged_deterministically(tmp_path: Pat
     }
 
 
+def test_rollup_aggregates_alpha_factory_coverage_diagnostics_across_cycles(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            hyperliquid_observe_row_count=0,
+            observe_sample_quality_hyperliquid_rows=0,
+            cross_venue_ev_row_count=0,
+            cross_venue_ev_available_count=0,
+            cross_venue_ev_unavailable_count=0,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_blocked_count=0,
+            cross_venue_ev_source_pair_count=0,
+            cross_venue_ev_source_exact_pair_count=0,
+            cross_venue_ev_source_opportunity_count=0,
+            observe_sample_quality_cross_venue_ev_rows=0,
+            observe_sample_quality_cross_venue_ev_available=0,
+            cross_venue_ev_blocked_reason_counts={},
+            cross_venue_ev_source_blocked_reason_counts={"no_cross_venue_pairs": 1},
+            cross_venue_ev_coverage_reason_counts={"no_hyperliquid_rows": 1},
+            observe_sample_quality_cross_venue_coverage_reason_counts={"no_hyperliquid_rows": 1},
+            observe_sample_quality_blocker_counts={"hyperliquid_degraded_or_missing": 1},
+            observe_profitability_calibration_blocker_counts={"insufficient_cross_venue_ev_rows": 1},
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(
+            2,
+            hyperliquid_observe_row_count=50,
+            observe_sample_quality_hyperliquid_rows=50,
+            cross_venue_ev_row_count=7,
+            cross_venue_ev_available_count=2,
+            cross_venue_ev_unavailable_count=5,
+            cross_venue_ev_positive_after_cost_count=2,
+            cross_venue_ev_blocked_count=5,
+            cross_venue_ev_source_pair_count=11,
+            cross_venue_ev_source_exact_pair_count=7,
+            cross_venue_ev_source_opportunity_count=4,
+            observe_sample_quality_cross_venue_ev_rows=7,
+            observe_sample_quality_cross_venue_ev_available=2,
+            cross_venue_ev_blocked_reason_counts={"missing_fee": 3, "negative_after_cost_edge": 2},
+            cross_venue_ev_source_blocked_reason_counts={"stale_quote": 4},
+            cross_venue_ev_coverage_reason_counts={"missing_fee": 3, "negative_after_cost_edge": 2},
+            observe_sample_quality_cross_venue_coverage_reason_counts={"missing_fee": 3, "negative_after_cost_edge": 2},
+            observe_sample_quality_blocker_counts={},
+            observe_profitability_calibration_blocker_counts={"insufficient_cross_venue_ev_rows": 1},
+        ),
+    )
+
+    payload = rollup_cycle_artifacts(tmp_path).to_dict()
+
+    assert payload["hyperliquid_observe_row_count"] == 50
+    assert payload["observe_sample_quality_hyperliquid_rows"] == 50
+    assert payload["cross_venue_ev_row_count"] == 7
+    assert payload["cross_venue_ev_available_count"] == 2
+    assert payload["cross_venue_ev_unavailable_count"] == 5
+    assert payload["cross_venue_ev_positive_after_cost_count"] == 2
+    assert payload["cross_venue_ev_blocked_count"] == 5
+    assert payload["cross_venue_ev_source_pair_count"] == 11
+    assert payload["cross_venue_ev_source_exact_pair_count"] == 7
+    assert payload["cross_venue_ev_source_opportunity_count"] == 4
+    assert payload["observe_sample_quality_cross_venue_ev_rows"] == 7
+    assert payload["observe_sample_quality_cross_venue_ev_available"] == 2
+    assert payload["cross_venue_ev_blocked_reason_counts"] == {
+        "missing_fee": 3,
+        "negative_after_cost_edge": 2,
+    }
+    assert payload["cross_venue_ev_source_blocked_reason_counts"] == {
+        "no_cross_venue_pairs": 1,
+        "stale_quote": 4,
+    }
+    assert payload["cross_venue_ev_coverage_reason_counts"] == {
+        "missing_fee": 3,
+        "negative_after_cost_edge": 2,
+        "no_hyperliquid_rows": 1,
+    }
+    assert payload["observe_sample_quality_cross_venue_coverage_reason_counts"] == {
+        "missing_fee": 3,
+        "negative_after_cost_edge": 2,
+        "no_hyperliquid_rows": 1,
+    }
+    assert payload["observe_sample_quality_blocker_counts"] == {"hyperliquid_degraded_or_missing": 1}
+    assert payload["observe_profitability_calibration_blocker_counts"] == {"insufficient_cross_venue_ev_rows": 2}
+
+
 def test_rollup_aggregates_endpoint_error_and_schema_miss_counts_without_requiring_old_artifacts(
     tmp_path: Path,
 ) -> None:
