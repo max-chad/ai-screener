@@ -579,6 +579,73 @@ def test_rollup_totals_and_count_maps_are_merged_deterministically(tmp_path: Pat
     }
 
 
+def test_rollup_emits_profitability_gate_dashboard_for_coverage_funnel(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            hyperliquid_observe_row_count=0,
+            cross_venue_ev_row_count=0,
+            cross_venue_ev_available_count=0,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_source_pair_count=0,
+            cross_venue_ev_source_exact_pair_count=0,
+            cross_venue_ev_source_opportunity_count=0,
+            cross_venue_ev_coverage_reason_counts={"no_hyperliquid_rows": 1},
+            observe_profitability_calibration_blocker_counts={"insufficient_cross_venue_ev_rows": 1},
+        ),
+    )
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(
+            2,
+            hyperliquid_observe_row_count=50,
+            cross_venue_ev_row_count=7,
+            cross_venue_ev_available_count=2,
+            cross_venue_ev_unavailable_count=5,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_blocked_count=5,
+            cross_venue_ev_source_pair_count=11,
+            cross_venue_ev_source_exact_pair_count=7,
+            cross_venue_ev_source_opportunity_count=4,
+            cross_venue_ev_blocked_reason_counts={"missing_fee": 3, "negative_after_cost_edge": 2},
+            cross_venue_ev_coverage_reason_counts={"missing_fee": 3, "negative_after_cost_edge": 2},
+        ),
+    )
+
+    dashboard = rollup_cycle_artifacts(tmp_path).to_dict()["profitability_gate_dashboard"]
+
+    assert dashboard["version"] == 1
+    assert dashboard["advisory_only"] is True
+    assert dashboard["not_for_runtime_policy"] is True
+    assert dashboard["live_execution_authorized"] is False
+    assert dashboard["canary_authorized"] is False
+    assert dashboard["status"] == "blocked_no_positive_after_cost_evidence"
+    assert dashboard["next_action"] == "collect_or_repair_positive_after_cost_evidence_before_canary_discussion"
+    assert dashboard["funnel"] == {
+        "cycles": 2,
+        "hyperliquid_rows": 50,
+        "source_pairs": 11,
+        "source_exact_pairs": 7,
+        "source_opportunities": 4,
+        "cross_venue_ev_rows": 7,
+        "cross_venue_ev_available": 2,
+        "cross_venue_ev_positive_after_cost": 0,
+    }
+    assert dashboard["funnel_rates"] == {
+        "exact_pair_rate": 7 / 11,
+        "ev_available_rate": 2 / 7,
+        "positive_after_cost_rate": 0.0,
+    }
+    assert dashboard["top_blockers"] == {
+        "missing_fee": 6,
+        "negative_after_cost_edge": 4,
+        "insufficient_cross_venue_ev_rows": 1,
+        "no_hyperliquid_rows": 1,
+    }
+    assert dashboard["gate_blockers"] == ["no_positive_after_cost_evidence"]
+
+
 def test_rollup_aggregates_alpha_factory_coverage_diagnostics_across_cycles(tmp_path: Path) -> None:
     _write_artifact(
         tmp_path / "cycle-1.json",

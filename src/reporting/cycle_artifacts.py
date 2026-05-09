@@ -327,7 +327,98 @@ class CycleArtifactRollup:
             "quiet_cycle_driver_counts": dict(self.quiet_cycle_driver_counts),
             "candidate_degradation_drilldown": dict(self.candidate_degradation_drilldown),
             "phase4_ev_artifact_rollup_summary": dict(self.phase4_ev_artifact_rollup_summary),
+            "profitability_gate_dashboard": _build_profitability_gate_dashboard(self),
         }
+
+
+def _rate(numerator: int, denominator: int) -> float:
+    if denominator <= 0:
+        return 0.0
+    return numerator / denominator
+
+
+def _build_profitability_gate_dashboard(rollup: CycleArtifactRollup) -> dict[str, object]:
+    blocker_counts: Counter[str] = Counter()
+    for reason_counts in (
+        rollup.cross_venue_ev_blocked_reason_counts,
+        rollup.cross_venue_ev_source_blocked_reason_counts,
+        rollup.cross_venue_ev_coverage_reason_counts,
+        rollup.observe_sample_quality_cross_venue_coverage_reason_counts,
+        rollup.observe_sample_quality_blocker_counts,
+        rollup.observe_profitability_calibration_blocker_counts,
+    ):
+        blocker_counts.update({str(reason): int(count) for reason, count in reason_counts.items() if int(count) > 0})
+
+    gate_blockers: list[str] = []
+    if not rollup.evidence_complete:
+        gate_blockers.append("cycle_rollup_evidence_incomplete")
+    if rollup.hyperliquid_observe_row_count <= 0 and rollup.observe_sample_quality_hyperliquid_rows <= 0:
+        gate_blockers.append("no_hyperliquid_rows")
+    if rollup.cross_venue_ev_source_pair_count <= 0:
+        gate_blockers.append("no_source_pairs")
+    if rollup.cross_venue_ev_source_exact_pair_count <= 0:
+        gate_blockers.append("no_exact_equivalence")
+    if rollup.cross_venue_ev_row_count <= 0:
+        gate_blockers.append("no_cross_venue_ev_rows")
+    if rollup.cross_venue_ev_available_count <= 0:
+        gate_blockers.append("no_ev_available_evidence")
+    if rollup.cross_venue_ev_positive_after_cost_count <= 0:
+        gate_blockers.append("no_positive_after_cost_evidence")
+
+    if "cycle_rollup_evidence_incomplete" in gate_blockers:
+        status = "blocked_cycle_rollup_evidence_incomplete"
+        next_action = "repair_cycle_artifact_evidence_before_profitability_interpretation"
+    elif "no_hyperliquid_rows" in gate_blockers:
+        status = "blocked_no_hyperliquid_rows"
+        next_action = "repair_hyperliquid_observe_coverage_before_ev_interpretation"
+    elif "no_exact_equivalence" in gate_blockers:
+        status = "blocked_no_exact_equivalence"
+        next_action = "repair_exact_equivalence_matching_before_ev_interpretation"
+    elif "no_cross_venue_ev_rows" in gate_blockers:
+        status = "blocked_no_cross_venue_ev_rows"
+        next_action = "repair_cross_venue_ev_generation_before_profitability_interpretation"
+    elif "no_ev_available_evidence" in gate_blockers:
+        status = "blocked_no_ev_available_evidence"
+        next_action = "repair_economics_or_coverage_blockers_before_positive_ev_review"
+    elif "no_positive_after_cost_evidence" in gate_blockers:
+        status = "blocked_no_positive_after_cost_evidence"
+        next_action = "collect_or_repair_positive_after_cost_evidence_before_canary_discussion"
+    else:
+        status = "advisory_positive_after_cost_evidence_present"
+        next_action = "continue_oos_repeatability_and_survival_gates_before_canary_discussion"
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_execution_authorized": False,
+        "canary_authorized": False,
+        "status": status,
+        "next_action": next_action,
+        "gate_blockers": gate_blockers,
+        "funnel": {
+            "cycles": rollup.cycle_count,
+            "hyperliquid_rows": max(rollup.hyperliquid_observe_row_count, rollup.observe_sample_quality_hyperliquid_rows),
+            "source_pairs": rollup.cross_venue_ev_source_pair_count,
+            "source_exact_pairs": rollup.cross_venue_ev_source_exact_pair_count,
+            "source_opportunities": rollup.cross_venue_ev_source_opportunity_count,
+            "cross_venue_ev_rows": rollup.cross_venue_ev_row_count,
+            "cross_venue_ev_available": rollup.cross_venue_ev_available_count,
+            "cross_venue_ev_positive_after_cost": rollup.cross_venue_ev_positive_after_cost_count,
+        },
+        "funnel_rates": {
+            "exact_pair_rate": _rate(
+                rollup.cross_venue_ev_source_exact_pair_count,
+                rollup.cross_venue_ev_source_pair_count,
+            ),
+            "ev_available_rate": _rate(rollup.cross_venue_ev_available_count, rollup.cross_venue_ev_row_count),
+            "positive_after_cost_rate": _rate(
+                rollup.cross_venue_ev_positive_after_cost_count,
+                rollup.cross_venue_ev_available_count,
+            ),
+        },
+        "top_blockers": _sorted_positive_counts(blocker_counts),
+    }
 
 
 @dataclass(slots=True, frozen=True)
