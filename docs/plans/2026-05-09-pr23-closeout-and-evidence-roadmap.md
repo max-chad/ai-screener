@@ -3,7 +3,7 @@
 Source: uploaded DOCX review `Да_ PR _23 доступен_ я его сверил.docx`, extracted and synthesized on 2026-05-09.
 
 Target PR: https://github.com/max-chad/ai-screener/pull/23
-Current reviewed code head: `7d835692279f6d184cefde1d0a0d9851570d2077`
+Current reviewed code head: `211e73e4dd417df3d639b5e3ed4457406da87dc9`
 
 ## Verdict
 
@@ -195,6 +195,22 @@ Exit gate:
 - replay, rollup, Phase 3 governance, monetization report targeted tests pass;
 - full lint/test/build/diff/compile gates pass.
 
+### Slice K: final review point economics/evidence corrections
+
+Problem: a post-closeout audit found two remaining contradictions to the final review point: persisted legacy shadow observations could still normalize omitted fee/spread evidence to zero before replay, and shadow-observation candidate-distribution EV diagnostics still computed positive EV while adverse-selection economics were missing.
+
+Implementation:
+
+- Persisted shadow observation dict readers preserve missing `fees_bps` and `spread_slippage_bps` as missing evidence rather than defaulting to `0.0`.
+- Replay now blocks persisted rows with omitted fee/spread fields before fill/markout eligibility.
+- Shadow-observation candidate distribution diagnostics now require explicit fee, spread/slippage, adverse-selection, and capacity evidence before `probability_ev_available`, `total_probability_cost_bps`, `break_even_probability`, `probability_margin_bps`, `net_ev_bps`, or `positive_after_cost` are populated.
+- Missing economics emits `economics_evidence_complete=false`, `missing_economic_input_evidence`, and field-level `economic_input_blockers` instead of optimistic zero-cost evidence.
+
+Exit gate:
+
+- regression tests for persisted replay rows and shadow-distribution EV diagnostics pass;
+- full lint/test/build/diff/compile gates pass.
+
 ## Remaining in-PR closeout roadmap
 
 We will keep finishing the DOCX-derived safety/readiness gaps in this PR, in pairs, while staying observe-only. Do not enable live/canary.
@@ -205,6 +221,8 @@ Close missing fee/adverse-selection/capacity evidence across all relevant layers
 
 Completed in PR #23:
 
+- persisted shadow observation replay preserves omitted fee/spread fields as missing evidence and blocks fill/markout eligibility;
+- shadow-observation candidate-distribution EV diagnostics require explicit fee, spread/slippage, adverse-selection, and capacity evidence before positive/after-cost EV is populated;
 - shadow execution replay missing fee/slippage blockers;
 - expected value diagnostics explicit economics completeness;
 - profitability scorecards already consume explicit cost evidence and remain blocked by incomplete scorecards;
@@ -267,4 +285,5 @@ Plan revisions from premortem:
 9. Slice G — completed in PR #23: expected-value economics completeness now fails closed into Phase 3 governance/reviewer evidence.
 10. Slice I — completed in PR #23: small observe-only sample analyzed in `docs/reports/2026-05-09-wide-observe-analysis.md`.
 11. Slice J — completed in PR #23: residual replay/report economics paths now fail closed on missing explicit cost evidence.
-12. Final PR evidence sync: push docs, update PR body/comment, verify branch status/checks.
+12. Slice K — completed in PR #23: final review-point audit corrections for persisted replay missing-cost evidence and shadow-distribution EV economics completeness.
+13. Final PR evidence sync: push docs, update PR body/comment, verify branch status/checks.

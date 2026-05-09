@@ -3,7 +3,7 @@
 Base audited snapshot: `603660314ea46620f0f5a6ae6726c5da145ce9b9`.
 
 Active PR: https://github.com/max-chad/ai-screener/pull/23
-Current head after DOCX review closeout batch: `0e5ee6b9b99658e3e79fcb2e8fa5e4d671849659`.
+Current reviewed code head after final-review corrections: `211e73e4dd417df3d639b5e3ed4457406da87dc9`.
 
 ## Goal
 
@@ -62,6 +62,17 @@ Create one long-lived draft PR for forensic/safety hardening and land safe P0/P1
 - cleanup stores the child process-group id and kills that group even if direct child liveness changes;
 - DOCX-derived closeout/post-merge roadmap saved as `docs/plans/2026-05-09-pr23-closeout-and-evidence-roadmap.md`.
 
+### Final DOCX-derived closeout batches — through `211e73e`
+
+- runtime control-plane recovery from durable `pre_submit_intents.jsonl` added and surfaced as recovery counters/blockers;
+- strict replay artifact source/generated row-count evidence and malformed-row handling propagated into report closeout blockers;
+- venue/client/discovery parser boundaries hardened for bool, NaN/Inf, nonpositive prices, malformed quote maps, and untrusted Gamma volumes;
+- expected-value diagnostics require explicit fee, spread/slippage, adverse-selection, and capacity evidence before EV is available;
+- Phase 3 governance, monetization summaries, and reviewer evidence require explicit `economics_evidence_complete is True`;
+- persisted shadow observation replay preserves omitted fee/spread fields as missing evidence and blocks fill/markout eligibility;
+- shadow-observation candidate-distribution EV diagnostics no longer turn missing adverse-selection/capacity/cost evidence into clean zero-cost positive EV;
+- one small observe-only sample was analyzed in `docs/reports/2026-05-09-wide-observe-analysis.md` without live/canary or profitability claims.
+
 ## Non-goals and safety boundaries
 
 This PR does not enable live trading, submit orders, cancel orders, use credentials, or weaken gates.
@@ -70,14 +81,12 @@ Advisory/reporting evidence remains advisory/non-runtime. Observe-only data coll
 
 ## Remaining work after PR #23
 
-These are intentionally not treated as merge blockers for this draft once the closeout gates pass, unless review finds a direct safety regression:
+These are intentionally not treated as merge blockers for this draft once the final closeout gates pass, unless review finds a direct safety regression:
 
-1. Runtime control-plane recovery from `pre_submit_intents.jsonl` after restart/reconnect.
-2. Universal strict artifact readers and row-count enforcement beyond Phase 3 governance: replay artifacts, cycle rollups, report artifacts, and summary loaders.
-3. Full missing fee/adverse-selection/capacity blockers across replay, EV diagnostics, profitability scorecards, monetization/readiness summaries, and Phase 3 governance.
-4. Broader numeric-helper sweep for bool/NaN/Inf/out-of-range coercion outside the paths already hardened.
-5. Client-level Polymarket parser strictness where primary ingest shielding is not enough.
-6. Wide observe data analysis after 12-24 hours of cycles, especially `cross_venue_ev_available_count == 0` classification.
+1. Accumulate a wider 12-24h observe-only analysis beyond the checked-in small sample.
+2. Continue broader numeric-helper hardening outside the parser/economics paths already covered.
+3. Continue universal strict artifact-reader expansion for future/new report families beyond the replay/Phase 3/monetization evidence paths closed here.
+4. Move from observe-only evidence triage toward canary only in a separate PR with explicit authorization, strict readiness evidence, and tiny-capital safety caps.
 
 ## Premortem
 
@@ -91,9 +100,9 @@ These are intentionally not treated as merge blockers for this draft once the cl
 
 **Plan changes from premortem:**
 
-- Keep PR #23 as a draft until closeout validation and docs/evidence sync are complete.
+- Keep PR #23 as a draft until final closeout validation and docs/evidence sync are complete.
 - Verify every changed live/trading path with tests that assert blockers, not just no exceptions.
-- Keep larger economic/readiness completeness work in follow-up PRs instead of endlessly expanding #23.
+- Keep advisory evidence clearly separated from runtime authorization.
 - Inspect diff manually for accidental runtime authorization, credential use, or advisory-to-runtime leakage.
 
 ## Validation commands
@@ -109,13 +118,8 @@ python -m compileall -q src tests
 
 ## Latest targeted validation
 
-On head `0e5ee6b`:
+On head `211e73e`:
 
-- RED confirmed for missing/invalid `limit_price` injected-submit path before implementation: new tests failed because the executor still called the injected submitter and produced a submitted result.
-- After implementation: the two new injected-submit tests passed.
-- Observe process-group functional cleanup test passed.
-- Targeted live/deploy suite passed: `98 passed`.
-- `git diff --check` passed.
-- `python -m compileall -q src tests` passed.
-
-Full repo gates are the next closeout step before converting PR #23 from draft/merge consideration.
+- Persisted replay missing-cost regression and shadow-distribution EV economics regression passed.
+- Relevant replay/run-cycle/reporting suite passed: `256 passed`.
+- Full repo gates are the next closeout step before converting PR #23 from draft/merge consideration.
