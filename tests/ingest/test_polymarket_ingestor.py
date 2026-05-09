@@ -6,6 +6,8 @@ from src.ingest.polymarket_ingestor import (
     MarketDiscoveryReport,
     PolymarketIngestor,
     _assess_quote_book_timestamp_health,
+    _batch_quote_rank_key,
+    _cheap_probe_rank_key,
     _coerce_timestamp_seconds,
     _derive_book_prices,
 )
@@ -71,6 +73,22 @@ class _BundleCollectingIngestor(PolymarketIngestor):
             "token_id": token_id,
             "token_data": {token_id: {"book": {"bids": []}}},
         }
+
+
+def test_discovery_rank_keys_treat_nonfinite_and_bool_volume_as_untrusted() -> None:
+    assert _cheap_probe_rank_key({"id": "good", "volume": "100"}) < _cheap_probe_rank_key(
+        {"id": "bad-inf", "volume": "inf"}
+    )
+    assert _cheap_probe_rank_key({"id": "good", "volume": "100"}) < _cheap_probe_rank_key(
+        {"id": "bad-bool", "volume": True}
+    )
+    assert _batch_quote_rank_key(
+        {"id": "good", "volume": "100", "clob_token_ids": ["tok-good"]},
+        {"tok-good": {"midpoint": 0.51, "spread": 0.02}},
+    ) < _batch_quote_rank_key(
+        {"id": "bad-inf", "volume": "inf", "clob_token_ids": ["tok-bad"]},
+        {"tok-bad": {"midpoint": 0.51, "spread": 0.02}},
+    )
 
 
 def test_quote_book_timestamp_health_handles_ns_mixed_keys_and_receive_boundary() -> None:

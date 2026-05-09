@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import socket
 import time
 from dataclasses import dataclass
@@ -74,12 +75,22 @@ def _clob_price_side(side: str) -> str:
     return normalized
 
 
+def _finite_float_or_none(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None or value == "":
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
 def _first_numeric(payload: Any, *keys: str) -> float:
     if not isinstance(payload, dict):
         return 0.0
     for key in keys:
         value = payload.get(key)
-        if value is None or value == "":
+        if isinstance(value, bool) or value is None or value == "":
             continue
         try:
             return float(value)
@@ -116,24 +127,17 @@ def _quote_batch_payload_to_map(payload: Any) -> dict[str, float]:
             rows.append((token_id, item.get("price", item.get("mid", item.get("mid_price", item.get("spread"))))))
     quotes: dict[str, float] = {}
     for token_id, raw in rows:
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if value == value:
+        value = _finite_float_or_none(raw)
+        if value is not None:
             quotes[token_id] = value
     return quotes
 
 
 def _first_numeric_field(payload: dict[str, Any], *keys: str) -> float:
     for key in keys:
-        value = payload.get(key)
-        if value is None or value == "":
-            continue
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            continue
+        parsed = _finite_float_or_none(payload.get(key))
+        if parsed is not None:
+            return parsed
     return 0.0
 
 
@@ -143,12 +147,9 @@ def _token_outcome_map(outcomes: list[str], outcome_prices: list[str], clob_toke
         token = _clean_text(token_id)
         if not token:
             continue
-        price = 0.0
+        price = None
         if idx < len(outcome_prices):
-            try:
-                price = float(outcome_prices[idx])
-            except (TypeError, ValueError):
-                price = 0.0
+            price = _finite_float_or_none(outcome_prices[idx])
         mapping[token] = {
             "outcome": outcomes[idx] if idx < len(outcomes) else "",
             "outcome_index": idx,
@@ -347,7 +348,7 @@ class PolymarketClient:
             "outcome_prices": outcome_prices,
             "clob_token_ids": clob_token_ids,
             "token_outcome_map": _token_outcome_map(outcomes, outcome_prices, clob_token_ids),
-            "volume": float(market.get("volume", 0.0) or 0.0),
+            "volume": _finite_float_or_none(market.get("volume")) or 0.0,
         }
 
     def _extract_items(self, payload: Json, preferred_keys: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -560,7 +561,7 @@ class PolymarketClient:
 
     def get_spread(self, token_id: str) -> float:
         payload = self._request_json(f"{self.clob_base}/spread?{urlencode({'token_id': token_id})}")
-        return float((payload or {}).get("spread", 0.0))
+        return _first_numeric(payload, "spread")
 
     def get_trades(self, condition_id: str, limit: int = 50) -> list[dict[str, Any]]:
         url = f"{self.data_base}/trades?{urlencode({'market': condition_id, 'limit': limit})}"

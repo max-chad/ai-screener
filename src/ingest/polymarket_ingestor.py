@@ -433,10 +433,13 @@ def _source_candidate_budget(target: int) -> int:
 
 
 def _safe_float(raw: Any, default: float = 0.0) -> float:
+    if isinstance(raw, bool):
+        return default
     try:
-        return float(raw)
+        value = float(raw)
     except (TypeError, ValueError):
         return default
+    return value if math.isfinite(value) else default
 
 
 def _safe_ratio(numerator: int, denominator: int) -> float:
