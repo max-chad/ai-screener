@@ -163,6 +163,22 @@ Exit gate:
 - expected-value, Phase 3 EV governance, candidate evidence, monetization/reporting, cross-venue EV, and profitability targeted tests pass;
 - full lint/test/build/diff/compile gates pass.
 
+### Slice I: wide observe analysis sample
+
+Problem: the closeout plan needed a concrete observe-only artifact readout for why `cross_venue_ev_available_count == 0`, without making profitability or readiness claims.
+
+Implementation:
+
+- Ran one explicit small observe-only sample from the PR branch with `market_limit=50`, `discovery_limit=500`, `book_probe_limit=50`.
+- Verified wrapper preflight safety: paper mode, live disabled, dry-run, force-block, kill-switch.
+- Wrote `docs/reports/2026-05-09-wide-observe-analysis.md`.
+- Classified this sample's zero cross-venue EV as data-coverage blocked: Polymarket usable bundles were present, but `hyperliquid_rows == 0`, so no cross-venue/equivalence rows were produced.
+
+Exit gate:
+
+- report is checked into PR #23;
+- no live submit attempts or executions occurred.
+
 ## Remaining in-PR closeout roadmap
 
 We will keep finishing the DOCX-derived safety/readiness gaps in this PR, in pairs, while staying observe-only. Do not enable live/canary.
@@ -231,4 +247,5 @@ Plan revisions from premortem:
 7. Slice F — completed in PR #23.
 8. Slice H — completed in PR #23: venue, client, and discovery numeric parser boundaries hardened.
 9. Slice G — completed in PR #23: expected-value economics completeness now fails closed into Phase 3 governance/reviewer evidence.
-10. Continue remaining in-PR closeout: wide observe analysis and any residual replay/report economics paths surfaced by observe evidence.
+10. Slice I — completed in PR #23: small observe-only sample analyzed in `docs/reports/2026-05-09-wide-observe-analysis.md`.
+11. Continue remaining in-PR closeout: residual replay/report economics paths surfaced by review, then final PR evidence sync.
