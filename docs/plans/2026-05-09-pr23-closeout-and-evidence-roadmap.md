@@ -3,7 +3,7 @@
 Source: uploaded DOCX review `Да_ PR _23 доступен_ я его сверил.docx`, extracted and synthesized on 2026-05-09.
 
 Target PR: https://github.com/max-chad/ai-screener/pull/23
-Current reviewed code head: `514018a43c6e5d2dcf4057befbe5a048c4d50e2d`
+Current reviewed code head: `7d835692279f6d184cefde1d0a0d9851570d2077`
 
 ## Verdict
 
@@ -179,19 +179,37 @@ Exit gate:
 - report is checked into PR #23;
 - no live submit attempts or executions occurred.
 
+### Slice J: residual replay/report economics fail-closed sweep
+
+Problem: after Slice G, residual paths could still treat missing cost evidence as usable report evidence: shadow execution replay accepted missing fees/slippage as zero-cost, Phase 3 accepted diagnostics where `economics_evidence_complete` was absent, and focused monetization summaries counted positive EV even when economic completeness was not explicit.
+
+Implementation:
+
+- Shadow execution replay now blocks rows with missing fee evidence and clears fill/markout eligibility.
+- Legacy observation replay now blocks missing `fee_bps`/`spread_slippage_bps` before producing cost-adjusted markout evidence.
+- Phase 3 EV governance requires `economics_evidence_complete is True` rather than only rejecting explicit `False`.
+- Focused monetization/report summaries count positive/after-cost EV only with complete economics evidence and expose `economics_evidence_complete_count` / `missing_economics_evidence_count`.
+
+Exit gate:
+
+- replay, rollup, Phase 3 governance, monetization report targeted tests pass;
+- full lint/test/build/diff/compile gates pass.
+
 ## Remaining in-PR closeout roadmap
 
 We will keep finishing the DOCX-derived safety/readiness gaps in this PR, in pairs, while staying observe-only. Do not enable live/canary.
 
 ### Workstream 1: missing economics everywhere
 
-Close missing fee/adverse-selection/capacity evidence across all relevant layers, not only structural fill stress reasons:
+Close missing fee/adverse-selection/capacity evidence across all relevant layers, not only structural fill stress reasons.
 
-- shadow execution replay;
-- expected value diagnostics;
-- profitability scorecards;
-- monetization/readiness summaries;
-- Phase 3 governance bridge.
+Completed in PR #23:
+
+- shadow execution replay missing fee/slippage blockers;
+- expected value diagnostics explicit economics completeness;
+- profitability scorecards already consume explicit cost evidence and remain blocked by incomplete scorecards;
+- monetization/readiness summaries now separate complete vs missing economics evidence;
+- Phase 3 governance bridge requires explicit complete economics.
 
 Required behavior: missing cost/capacity/adverse-selection evidence must block readiness rather than becoming clean zero/default/infinite capacity.
 
@@ -233,7 +251,7 @@ Plan revisions from premortem:
 
 - make docs/evidence sync a PR #23 closeout blocker;
 - keep injected-intent ledger pollution as a code blocker before merge;
-- split full economic-readiness closure into its own post-merge PR;
+- keep strict missing-economics behavior in this PR rather than deferring it;
 - treat wide observe data as triage until strict replay/readiness gates prove otherwise.
 
 ## Immediate execution order
@@ -248,4 +266,5 @@ Plan revisions from premortem:
 8. Slice H — completed in PR #23: venue, client, and discovery numeric parser boundaries hardened.
 9. Slice G — completed in PR #23: expected-value economics completeness now fails closed into Phase 3 governance/reviewer evidence.
 10. Slice I — completed in PR #23: small observe-only sample analyzed in `docs/reports/2026-05-09-wide-observe-analysis.md`.
-11. Continue remaining in-PR closeout: residual replay/report economics paths surfaced by review, then final PR evidence sync.
+11. Slice J — completed in PR #23: residual replay/report economics paths now fail closed on missing explicit cost evidence.
+12. Final PR evidence sync: push docs, update PR body/comment, verify branch status/checks.
