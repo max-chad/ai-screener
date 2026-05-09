@@ -4203,6 +4203,102 @@ def test_run_single_cycle_reports_runtime_control_plane_readiness_blockers_witho
     assert summary["live_submit_notional_attempted"] == 0.0
 
 
+def test_run_single_cycle_reports_pre_submit_intent_recovery_counters_and_blockers(tmp_path, monkeypatch) -> None:
+    captured_runtime_control_planes = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_runtime_control_planes.append(runtime_control_plane)
+        return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_recovered_intents_require_reconcile",))
+
+    intent_path = tmp_path / "storage" / "pre_submit_intents.jsonl"
+    intent_path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "type": "pre_submit_intent",
+            "version": 1,
+            "status": "pending",
+            "fingerprint": "fp-1",
+            "intent": {
+                "adapter_kind": "target",
+                "client_order_id": "cid-recovered",
+                "limit_price": 0.42,
+                "market_id": "m-safe",
+                "notional": 3.5,
+                "side": "buy",
+                "size": None,
+                "token_id": "tok-1",
+            },
+        },
+        {
+            "type": "pre_submit_intent_status",
+            "version": 1,
+            "client_order_id": "cid-recovered",
+            "status": "submitted",
+            "order_id": "ord-recovered",
+            "terminal": False,
+        },
+    ]
+    intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=46,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+        enable_target_adapter_runtime=True,
+        pre_submit_intent_path=str(intent_path),
+    )
+
+    summary = run_single_cycle(config)
+
+    assert captured_runtime_control_planes and captured_runtime_control_planes[0] is not None
+    assert summary["pre_submit_intent_recovery"] == {
+        "recovered_intent_count": 1,
+        "recovered_submitted_order_count": 1,
+        "pending_unresolved_intent_count": 0,
+        "terminal_intent_count": 0,
+        "malformed_row_count": 0,
+        "blockers": ["runtime_recovered_intents_require_reconcile"],
+    }
+    assert "runtime_recovered_intents_require_reconcile" in summary["runtime_control_plane_readiness_blockers"]
+    assert summary["runtime_control_plane_readiness_blocker_counts"]["runtime_recovered_intents_require_reconcile"] == 1
+    assert "runtime_recovered_intents_require_reconcile" in summary["monetization_live_readiness_blockers"]
+
+
 def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]

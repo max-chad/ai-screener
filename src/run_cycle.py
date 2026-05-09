@@ -4298,6 +4298,27 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             if runtime_control_plane_required
             else None
         )
+        pre_submit_intent_recovery_summary = {
+            "recovered_intent_count": 0,
+            "recovered_submitted_order_count": 0,
+            "pending_unresolved_intent_count": 0,
+            "terminal_intent_count": 0,
+            "malformed_row_count": 0,
+            "blockers": [],
+        }
+        if runtime_control_plane_required and runtime_control_plane is not None:
+            recovery_summary = runtime_control_plane.recover_pre_submit_intents(
+                config.pre_submit_intent_path,
+                observed_at=live_safety_reference_time.timestamp(),
+            )
+            pre_submit_intent_recovery_summary = {
+                "recovered_intent_count": recovery_summary.recovered_intent_count,
+                "recovered_submitted_order_count": recovery_summary.recovered_submitted_order_count,
+                "pending_unresolved_intent_count": recovery_summary.pending_unresolved_intent_count,
+                "terminal_intent_count": recovery_summary.terminal_intent_count,
+                "malformed_row_count": recovery_summary.malformed_row_count,
+                "blockers": list(recovery_summary.blockers),
+            }
         if runtime_control_plane_required and runtime_control_plane is None:
             runtime_control_plane_readiness_blockers = ("runtime_control_plane_missing",)
         elif runtime_control_plane_required and runtime_control_plane is not None:
@@ -5872,6 +5893,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 reason: runtime_control_plane_readiness_blockers.count(reason)
                 for reason in sorted(set(runtime_control_plane_readiness_blockers))
             },
+            "pre_submit_intent_recovery": pre_submit_intent_recovery_summary,
             "executor_max_live_submits_per_cycle": max_live_submits_per_cycle,
             "executor_max_live_notional_per_cycle": max_live_notional_per_cycle,
             "live_submit_attempts_in_cycle": live_submit_attempts_in_cycle,

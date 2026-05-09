@@ -19,6 +19,13 @@ def _pid_is_alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
+    stat_path = Path(f"/proc/{pid}/stat")
+    try:
+        stat_parts = stat_path.read_text(encoding="utf-8").split()
+    except OSError:
+        return True
+    if len(stat_parts) >= 3 and stat_parts[2] == "Z":
+        return False
     return True
 
 

@@ -326,6 +326,21 @@ def test_load_shadow_execution_replay_artifacts_skips_invalid_payloads_and_rows(
     assert artifacts[1].skipped_row_count == 6
 
 
+def test_load_shadow_execution_replay_artifacts_strict_mode_rejects_row_count_mismatch(tmp_path: Path) -> None:
+    payload = build_shadow_execution_replay_artifact(16, _make_shadow_rows(cycle_id=16))
+    payload["row_count"] = int(payload["row_count"]) + 1
+    (tmp_path / "shadow-execution-replay-cycle-16.json").write_text(
+        json.dumps(payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="shadow_execution_replay_artifact_row_count_mismatch:shadow-execution-replay-cycle-16.json:declared=4:actual=3",
+    ):
+        load_shadow_execution_replay_artifacts(tmp_path, strict_schema=True)
+
+
 def test_load_shadow_execution_replay_artifacts_honors_latest_n(tmp_path: Path) -> None:
     for cycle_id in (20, 21, 22):
         payload = build_shadow_execution_replay_artifact(cycle_id, _make_shadow_rows(cycle_id=cycle_id))

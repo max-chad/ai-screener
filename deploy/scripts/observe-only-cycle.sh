@@ -368,6 +368,12 @@ cleanup_run_children() {
   fi
 }
 
+handle_run_signal() {
+  local signal_status="${1:-143}"
+  cleanup_run_children || true
+  exit "$signal_status"
+}
+
 summarize_cycle_output() {
   local output_path="$1"
   [[ -f "$output_path" ]] || fail "cycle output not found: $output_path"
@@ -428,7 +434,8 @@ case "$MODE" in
     child_pgid="$child_pid"
     heartbeat_loop "$cycle_stdout" "$child_pid" &
     heartbeat_pid=$!
-    trap cleanup_run_children INT TERM
+    trap 'handle_run_signal 130' INT
+    trap 'handle_run_signal 143' TERM
     if wait_for_cycle "$child_pid" "$heartbeat_pid"; then
       trap - INT TERM
       summarize_cycle_output "$cycle_stdout"

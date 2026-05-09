@@ -923,6 +923,7 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_artifact_loaded_row_count"] == 2
     assert payload["execution_replay_oos_artifact_declared_row_count"] == 2
     assert payload["execution_replay_oos_artifact_skipped_row_count"] == 0
+    assert payload["execution_replay_oos_artifact_row_counter_mismatch"] is False
     assert payload["execution_replay_oos_evidence_complete"] is True
     assert payload["execution_replay_oos_family_label_counts"] == {"stable_positive": 1}
     assert payload["execution_replay_oos_paper_evidence_gate_counts"] == {"blocked_or_insufficient": 1}

@@ -601,6 +601,7 @@ def load_shadow_execution_replay_artifacts(
     artifacts_dir: str | Path,
     *,
     latest_n: int | None = None,
+    strict_schema: bool = False,
 ) -> tuple[ShadowExecutionReplayArtifact, ...]:
     if latest_n is not None and latest_n <= 0:
         return ()
@@ -630,6 +631,17 @@ def load_shadow_execution_replay_artifacts(
 
         rows, skipped_row_count = _load_shadow_execution_replay_rows(payload, filename_cycle_id)
         declared_row_count = _coerce_optional_int(payload.get("row_count"), default=0)
+        if strict_schema:
+            if declared_row_count is None or declared_row_count < 0:
+                raise ValueError(
+                    f"shadow_execution_replay_artifact_row_count_invalid:{artifact_path.name}"
+                )
+            actual_row_count = len(rows) + skipped_row_count
+            if declared_row_count != actual_row_count:
+                raise ValueError(
+                    "shadow_execution_replay_artifact_row_count_mismatch:"
+                    f"{artifact_path.name}:declared={declared_row_count}:actual={actual_row_count}"
+                )
         artifacts.append(
             ShadowExecutionReplayArtifact(
                 cycle_id=filename_cycle_id,

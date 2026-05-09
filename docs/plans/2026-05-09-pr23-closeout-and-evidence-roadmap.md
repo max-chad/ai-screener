@@ -3,7 +3,7 @@
 Source: uploaded DOCX review `Да_ PR _23 доступен_ я его сверил.docx`, extracted and synthesized on 2026-05-09.
 
 Target PR: https://github.com/max-chad/ai-screener/pull/23
-Current reviewed head: `0e5ee6b9b99658e3e79fcb2e8fa5e4d671849659`
+Current reviewed head: `9db5b2a5dcffa04a3922044143e4c3130575b10a`
 
 ## Verdict
 
@@ -94,9 +94,44 @@ Also run targeted tests for touched live/deploy paths and a safe observe-artifac
 
 Update PR #23 with exact SHA, validation output, and remaining follow-up list. If GitHub checks remain absent, state that explicitly as `no remote checks configured/reported`; do not imply CI green.
 
-## Post-merge follow-up roadmap
+### Slice E: durable pre-submit intent recovery into runtime control plane
 
-Do not keep expanding PR #23 indefinitely. After #23 is merge-ready/merged, open a separate PR for evidence/readiness completeness.
+Problem: after restart/reconnect, `pre_submit_intents.jsonl` can contain submitted-but-not-control-plane-recorded intents. If runtime control state starts empty, live/canary controls may lose visibility into unsettled orders.
+
+Implementation:
+
+- Add `RuntimeControlPlane.recover_pre_submit_intents(...)`.
+- Replay durable `pre_submit_intent` plus latest `pre_submit_intent_status` rows.
+- Recover submitted/non-terminal rows into active order state.
+- Surface blockers for malformed rows, pending unresolved intents, and recovered orders that require reconciliation.
+- Clear the recovered-order reconciliation blocker only after those recovered orders are terminally reconciled.
+- Include `pre_submit_intent_recovery` counters in cycle artifacts.
+
+Exit gate:
+
+- runtime-control-plane unit tests pass;
+- run-cycle artifact test proves recovery counters and readiness blockers are emitted.
+
+### Slice F: strict replay artifact counters beyond Phase 3
+
+Problem: Phase 3 governance already has strict source/generated row-count checks, but shadow execution replay readers/rollups/report summaries still need explicit source-counter visibility and strict-reader entrypoints so malformed source evidence cannot become optimistic report evidence.
+
+Implementation:
+
+- Add strict-schema row-count enforcement to shadow execution replay artifact loading.
+- Keep default advisory rollups backward-compatible but expose `shadow_execution_replay_artifact_row_counter_mismatch`.
+- Propagate the mismatch flag into monetization report as `execution_replay_oos_artifact_row_counter_mismatch`.
+- Preserve fail-closed behavior: mismatches keep `evidence_complete=false` and add `artifact_row_counter_mismatch` to closeout blockers.
+- Add CLI `--strict-schema` for replay rollups.
+
+Exit gate:
+
+- replay loader strict-mode test rejects declared/actual mismatches;
+- replay rollup/report tests prove mismatch counters propagate and block closeout.
+
+## Remaining in-PR closeout roadmap
+
+We will keep finishing the DOCX-derived safety/readiness gaps in this PR, in pairs, while staying observe-only. Do not enable live/canary.
 
 ### Workstream 1: missing economics everywhere
 
@@ -153,9 +188,11 @@ Plan revisions from premortem:
 
 ## Immediate execution order
 
-1. Slice A.
-2. Slice B.
-3. Targeted validation for A+B.
-4. Slice C.
-5. Slice D.
-6. Decide whether PR #23 can move from draft to ready.
+1. Slice A — completed in PR #23.
+2. Slice B — completed in PR #23.
+3. Targeted validation for A+B — completed.
+4. Slice C — completed in PR #23.
+5. Slice D — completed for the previous closeout batch.
+6. Slice E — completed in PR #23 branch; validate with F.
+7. Slice F — completed in PR #23 branch; validate with E.
+8. Continue remaining in-PR closeout pairs: missing economics, numeric helper sweep, client parser strictness, and wide observe analysis.

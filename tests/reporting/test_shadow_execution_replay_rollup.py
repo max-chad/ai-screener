@@ -527,6 +527,7 @@ def test_rollup_phase2_closeout_blocks_malformed_row_counters(tmp_path: Path) ->
     assert payload["shadow_execution_replay_artifact_declared_row_count"] == 102
     assert payload["shadow_execution_replay_artifact_loaded_row_count"] == 4
     assert payload["shadow_execution_replay_artifact_skipped_row_count"] == 0
+    assert payload["shadow_execution_replay_artifact_row_counter_mismatch"] is True
     assert payload["evidence_complete"] is False
     assert payload["phase2_closeout_label"] == "phase2_closeout_blocked"
     assert payload["phase2_closeout_blockers"] == ["artifact_row_counter_mismatch"]

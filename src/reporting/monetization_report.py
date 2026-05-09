@@ -2419,6 +2419,7 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_artifact_declared_row_count": 0,
         "execution_replay_oos_artifact_loaded_row_count": 0,
         "execution_replay_oos_artifact_skipped_row_count": 0,
+        "execution_replay_oos_artifact_row_counter_mismatch": False,
         "execution_replay_oos_top_family_rollups": [],
         "execution_replay_oos_paper_evidence_gate_counts": {},
         "execution_replay_oos_paper_candidate_watch_family_count": 0,
@@ -2558,6 +2559,9 @@ def _build_execution_replay_oos_summary_from_payload(
         ),
         "execution_replay_oos_artifact_skipped_row_count": _safe_int(
             payload.get("shadow_execution_replay_artifact_skipped_row_count")
+        ),
+        "execution_replay_oos_artifact_row_counter_mismatch": bool(
+            payload.get("shadow_execution_replay_artifact_row_counter_mismatch")
         ),
         "execution_replay_oos_top_family_rollups": tuple(compact_families),
         "execution_replay_oos_paper_evidence_gate_counts": dict(
