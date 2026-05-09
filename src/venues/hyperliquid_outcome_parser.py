@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import math
 
 _REQUIRED_DESCRIPTION_FIELDS = ("class", "underlying", "expiry", "targetPrice", "period")
 
@@ -58,6 +59,8 @@ def parse_hyperliquid_outcome_description(description: str) -> HyperliquidOutcom
         raise ValueError(
             f"invalid Hyperliquid outcome targetPrice: {fields['targetPrice']}"
         ) from exc
+    if not math.isfinite(target_price) or target_price <= 0.0:
+        raise ValueError(f"invalid Hyperliquid outcome targetPrice: {fields['targetPrice']}")
 
     return HyperliquidOutcomeSpec(
         contract_class=fields["class"],

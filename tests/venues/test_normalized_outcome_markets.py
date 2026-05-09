@@ -129,6 +129,25 @@ def test_polymarket_adapter_blocks_missing_or_one_sided_evidence_without_fake_qu
     assert row.rules_text == ""
 
 
+def test_polymarket_adapter_drops_nonfinite_target_price() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-nonfinite-target",
+            "condition_id": "cond-nonfinite-target",
+            "event_id": "event-nonfinite-target",
+            "target_price": "inf",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-yes"],
+            "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {"tok-yes": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}}},
+    }
+
+    [row] = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert row.contract_key.target_price is None
+
+
 def test_normalized_order_book_blocks_crossed_book_without_executable_mid() -> None:
     book = NormalizedOrderBook.from_levels(
         venue="polymarket",
