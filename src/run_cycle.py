@@ -417,8 +417,11 @@ _BATCH_LIVE_INELIGIBLE_FAMILIES = (
 _AUTO_CALIBRATION_TIMESTAMP_FLOOR = 1_000_000_000
 _SHADOW_MARKOUT_FIELDS_BY_HORIZON = (
     ("5m", "markout_5m_bps"),
+    ("15m", "markout_15m_bps"),
     ("30m", "markout_30m_bps"),
+    ("1h", "markout_1h_bps"),
     ("2h", "markout_2h_bps"),
+    ("4h", "markout_4h_bps"),
     ("24h", "markout_24h_bps"),
 )
 _MONETIZATION_CANDIDATE_DISTRIBUTION_MAX_ROWS = 5_000

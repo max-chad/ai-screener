@@ -7092,12 +7092,18 @@ def test_run_single_cycle_upserts_prior_shadow_markouts_from_later_scan_prices(t
     assert enriched.markout_5m_bps == pytest.approx(1000.0)
     assert dict(enriched.markout_status_by_horizon) == {
         "5m": "observed",
+        "15m": "pending",
         "30m": "pending",
+        "1h": "pending",
         "2h": "pending",
+        "4h": "pending",
         "24h": "pending",
     }
+    assert enriched.markout_15m_bps is None
     assert enriched.markout_30m_bps is None
+    assert enriched.markout_1h_bps is None
     assert enriched.markout_2h_bps is None
+    assert enriched.markout_4h_bps is None
     assert enriched.markout_24h_bps is None
     assert second_summary["shadow_pnl_observation_count"] == 1
     assert second_summary["shadow_pnl_trade_candidate_count"] == 1
@@ -7108,8 +7114,11 @@ def test_run_single_cycle_upserts_prior_shadow_markouts_from_later_scan_prices(t
     assert second_summary["shadow_markout_enriched_prior_observed_by_horizon"] == {"5m": 1}
     assert second_summary["shadow_markout_enriched_prior_status_counts_by_horizon"] == {
         "5m": {"observed": 1},
+        "15m": {"pending": 1},
         "30m": {"pending": 1},
+        "1h": {"pending": 1},
         "2h": {"pending": 1},
+        "4h": {"pending": 1},
         "24h": {"pending": 1},
     }
 

@@ -317,8 +317,24 @@ def test_pending_missing_outcomes_and_unobserved_markouts_are_not_zero_filled() 
     assert scorecard.resolved_or_markout_sample_count == 3
     assert scorecard.net_pnl_mean == 2.0
     assert scorecard.net_pnl_median == 2.0
-    assert scorecard.markout_mean_bps_by_horizon == {"5m": 75.0, "30m": 0.0, "2h": 0.0, "24h": 0.0}
-    assert scorecard.markout_observed_count_by_horizon == {"5m": 2, "30m": 0, "2h": 0, "24h": 0}
+    assert scorecard.markout_mean_bps_by_horizon == {
+        "5m": 75.0,
+        "15m": 0.0,
+        "30m": 0.0,
+        "1h": 0.0,
+        "2h": 0.0,
+        "4h": 0.0,
+        "24h": 0.0,
+    }
+    assert scorecard.markout_observed_count_by_horizon == {
+        "5m": 2,
+        "15m": 0,
+        "30m": 0,
+        "1h": 0,
+        "2h": 0,
+        "4h": 0,
+        "24h": 0,
+    }
 
 
 def test_one_resolved_pnl_plus_many_markouts_cannot_clear_canary_lcb_gate() -> None:

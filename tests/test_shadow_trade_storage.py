@@ -128,7 +128,18 @@ def test_jsonl_storage_roundtrips_shadow_markout_and_outcome_fields(tmp_path: Pa
             **shadow_trade_observation_to_dict(observation),
             "entry_ts": 12345.0,
             "markout_5m_bps": 125.0,
-            "markout_status_by_horizon": {"5m": "observed", "30m": "pending", "2h": "pending", "24h": "pending"},
+            "markout_15m_bps": 90.0,
+            "markout_1h_bps": 55.0,
+            "markout_4h_bps": -12.5,
+            "markout_status_by_horizon": {
+                "5m": "observed",
+                "15m": "observed",
+                "30m": "pending",
+                "1h": "observed",
+                "2h": "pending",
+                "4h": "observed",
+                "24h": "pending",
+            },
             "resolution_status": "resolved",
             "resolution_price": 1.0,
             "resolved_win_loss": "win",
@@ -144,7 +155,13 @@ def test_jsonl_storage_roundtrips_shadow_markout_and_outcome_fields(tmp_path: Pa
 
     assert restored.entry_ts == 12345.0
     assert restored.markout_5m_bps == 125.0
+    assert restored.markout_15m_bps == 90.0
+    assert restored.markout_1h_bps == 55.0
+    assert restored.markout_4h_bps == -12.5
     assert dict(restored.markout_status_by_horizon)["5m"] == "observed"
+    assert dict(restored.markout_status_by_horizon)["15m"] == "observed"
+    assert dict(restored.markout_status_by_horizon)["1h"] == "observed"
+    assert dict(restored.markout_status_by_horizon)["4h"] == "observed"
     assert restored.resolution_status == "resolved"
     assert restored.resolution_price == 1.0
     assert restored.resolved_win_loss == "win"
