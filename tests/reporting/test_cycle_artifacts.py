@@ -579,6 +579,79 @@ def test_rollup_totals_and_count_maps_are_merged_deterministically(tmp_path: Pat
     }
 
 
+def test_profitability_gate_dashboard_exposes_roadmap_thresholds_and_stage_gates(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            hyperliquid_observe_row_count=499,
+            cross_venue_ev_row_count=19,
+            cross_venue_ev_available_count=19,
+            cross_venue_ev_positive_after_cost_count=3,
+            cross_venue_ev_source_pair_count=101,
+            cross_venue_ev_source_exact_pair_count=99,
+            cross_venue_ev_source_opportunity_count=20,
+            cross_venue_ev_coverage_reason_counts={"missing_capacity": 2},
+        ),
+    )
+
+    dashboard = rollup_cycle_artifacts(tmp_path).to_dict()["profitability_gate_dashboard"]
+
+    assert dashboard["stage"] == "stage_0_observe_research"
+    assert dashboard["readiness_label"] == "not_ready_for_canary"
+    assert dashboard["minimum_coverage_gate"] == {
+        "hyperliquid_rows_nonzero": True,
+        "exact_equivalence_nonzero": True,
+        "cross_venue_opportunities_nonzero": True,
+        "cross_venue_ev_rows_nonzero": True,
+        "positive_after_cost_nonzero": True,
+    }
+    assert dashboard["production_quality_targets"] == {
+        "hyperliquid_rows_gte_500": False,
+        "exact_equivalence_candidates_gte_100": False,
+        "ev_complete_opportunities_gte_20": False,
+        "independent_days_gte_3": False,
+    }
+    assert dashboard["gate_blockers"] == [
+        "production_hyperliquid_rows_below_target",
+        "production_exact_equivalence_below_target",
+        "production_ev_complete_below_target",
+        "production_independent_days_below_target",
+    ]
+    assert dashboard["status"] == "blocked_production_quality_targets"
+    assert dashboard["next_action"] == "collect_statistically_useful_observe_window_before_oos_or_canary_discussion"
+
+
+def test_cycle_artifact_cli_renders_profitability_gate_dashboard_markdown(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            hyperliquid_observe_row_count=0,
+            cross_venue_ev_row_count=0,
+            cross_venue_ev_available_count=0,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_source_pair_count=0,
+            cross_venue_ev_source_exact_pair_count=0,
+            cross_venue_ev_source_opportunity_count=0,
+            cross_venue_ev_coverage_reason_counts={"no_hyperliquid_rows": 2},
+        ),
+    )
+
+    result = _run_cycle_artifact_cli(repo_root, tmp_path, "--format", "markdown")
+
+    assert "## Profitability Gate Dashboard" in result.stdout
+    assert "Status: blocked_no_hyperliquid_rows" in result.stdout
+    assert "Stage: stage_0_observe_research" in result.stdout
+    assert "Live execution authorized: false" in result.stdout
+    assert "Canary authorized: false" in result.stdout
+    assert "- hyperliquid_rows: 0" in result.stdout
+    assert "- no_hyperliquid_rows: 2" in result.stdout
+    assert "Next action: repair_hyperliquid_observe_coverage_before_ev_interpretation" in result.stdout
+    assert result.stderr == ""
+
+
 def test_rollup_emits_profitability_gate_dashboard_for_coverage_funnel(tmp_path: Path) -> None:
     _write_artifact(
         tmp_path / "cycle-1.json",

@@ -338,6 +338,21 @@ def _rate(numerator: int, denominator: int) -> float:
 
 
 def _build_profitability_gate_dashboard(rollup: CycleArtifactRollup) -> dict[str, object]:
+    hyperliquid_rows = max(rollup.hyperliquid_observe_row_count, rollup.observe_sample_quality_hyperliquid_rows)
+    minimum_coverage_gate = {
+        "hyperliquid_rows_nonzero": hyperliquid_rows > 0,
+        "exact_equivalence_nonzero": rollup.cross_venue_ev_source_exact_pair_count > 0,
+        "cross_venue_opportunities_nonzero": rollup.cross_venue_ev_source_opportunity_count > 0,
+        "cross_venue_ev_rows_nonzero": rollup.cross_venue_ev_row_count > 0,
+        "positive_after_cost_nonzero": rollup.cross_venue_ev_positive_after_cost_count > 0,
+    }
+    production_quality_targets = {
+        "hyperliquid_rows_gte_500": hyperliquid_rows >= 500,
+        "exact_equivalence_candidates_gte_100": rollup.cross_venue_ev_source_exact_pair_count >= 100,
+        "ev_complete_opportunities_gte_20": rollup.cross_venue_ev_available_count >= 20,
+        "independent_days_gte_3": False,
+    }
+
     blocker_counts: Counter[str] = Counter()
     for reason_counts in (
         rollup.cross_venue_ev_blocked_reason_counts,
@@ -352,18 +367,30 @@ def _build_profitability_gate_dashboard(rollup: CycleArtifactRollup) -> dict[str
     gate_blockers: list[str] = []
     if not rollup.evidence_complete:
         gate_blockers.append("cycle_rollup_evidence_incomplete")
-    if rollup.hyperliquid_observe_row_count <= 0 and rollup.observe_sample_quality_hyperliquid_rows <= 0:
+    if not minimum_coverage_gate["hyperliquid_rows_nonzero"]:
         gate_blockers.append("no_hyperliquid_rows")
     if rollup.cross_venue_ev_source_pair_count <= 0:
         gate_blockers.append("no_source_pairs")
-    if rollup.cross_venue_ev_source_exact_pair_count <= 0:
+    if not minimum_coverage_gate["exact_equivalence_nonzero"]:
         gate_blockers.append("no_exact_equivalence")
-    if rollup.cross_venue_ev_row_count <= 0:
+    if not minimum_coverage_gate["cross_venue_opportunities_nonzero"]:
+        gate_blockers.append("no_cross_venue_opportunities")
+    if not minimum_coverage_gate["cross_venue_ev_rows_nonzero"]:
         gate_blockers.append("no_cross_venue_ev_rows")
     if rollup.cross_venue_ev_available_count <= 0:
         gate_blockers.append("no_ev_available_evidence")
-    if rollup.cross_venue_ev_positive_after_cost_count <= 0:
+    if not minimum_coverage_gate["positive_after_cost_nonzero"]:
         gate_blockers.append("no_positive_after_cost_evidence")
+
+    if not gate_blockers and not all(production_quality_targets.values()):
+        if not production_quality_targets["hyperliquid_rows_gte_500"]:
+            gate_blockers.append("production_hyperliquid_rows_below_target")
+        if not production_quality_targets["exact_equivalence_candidates_gte_100"]:
+            gate_blockers.append("production_exact_equivalence_below_target")
+        if not production_quality_targets["ev_complete_opportunities_gte_20"]:
+            gate_blockers.append("production_ev_complete_below_target")
+        if not production_quality_targets["independent_days_gte_3"]:
+            gate_blockers.append("production_independent_days_below_target")
 
     if "cycle_rollup_evidence_incomplete" in gate_blockers:
         status = "blocked_cycle_rollup_evidence_incomplete"
@@ -383,12 +410,17 @@ def _build_profitability_gate_dashboard(rollup: CycleArtifactRollup) -> dict[str
     elif "no_positive_after_cost_evidence" in gate_blockers:
         status = "blocked_no_positive_after_cost_evidence"
         next_action = "collect_or_repair_positive_after_cost_evidence_before_canary_discussion"
+    elif any(blocker.startswith("production_") for blocker in gate_blockers):
+        status = "blocked_production_quality_targets"
+        next_action = "collect_statistically_useful_observe_window_before_oos_or_canary_discussion"
     else:
         status = "advisory_positive_after_cost_evidence_present"
         next_action = "continue_oos_repeatability_and_survival_gates_before_canary_discussion"
 
     return {
         "version": 1,
+        "stage": "stage_0_observe_research",
+        "readiness_label": "not_ready_for_canary",
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "live_execution_authorized": False,
@@ -396,9 +428,11 @@ def _build_profitability_gate_dashboard(rollup: CycleArtifactRollup) -> dict[str
         "status": status,
         "next_action": next_action,
         "gate_blockers": gate_blockers,
+        "minimum_coverage_gate": minimum_coverage_gate,
+        "production_quality_targets": production_quality_targets,
         "funnel": {
             "cycles": rollup.cycle_count,
-            "hyperliquid_rows": max(rollup.hyperliquid_observe_row_count, rollup.observe_sample_quality_hyperliquid_rows),
+            "hyperliquid_rows": hyperliquid_rows,
             "source_pairs": rollup.cross_venue_ev_source_pair_count,
             "source_exact_pairs": rollup.cross_venue_ev_source_exact_pair_count,
             "source_opportunities": rollup.cross_venue_ev_source_opportunity_count,
@@ -1827,6 +1861,44 @@ def _sorted_positive_counts(counter: Counter[str]) -> dict[str, int]:
     return {key: counter[key] for key in sorted(counter) if counter[key] > 0}
 
 
+def _format_bool(value: object) -> str:
+    return "true" if value is True else "false" if value is False else str(value)
+
+
+def _render_profitability_gate_dashboard_markdown(payload: Mapping[str, object]) -> str:
+    dashboard = _mapping(payload.get("profitability_gate_dashboard"))
+    funnel = _mapping(dashboard.get("funnel"))
+    top_blockers = _mapping(dashboard.get("top_blockers"))
+    gate_blockers = dashboard.get("gate_blockers", [])
+    if not isinstance(gate_blockers, Sequence) or isinstance(gate_blockers, (str, bytes, bytearray)):
+        gate_blockers = []
+
+    lines = [
+        "## Profitability Gate Dashboard",
+        f"Status: {dashboard.get('status', 'missing')}",
+        f"Stage: {dashboard.get('stage', 'missing')}",
+        f"Readiness label: {dashboard.get('readiness_label', 'missing')}",
+        f"Live execution authorized: {_format_bool(dashboard.get('live_execution_authorized'))}",
+        f"Canary authorized: {_format_bool(dashboard.get('canary_authorized'))}",
+        f"Next action: {dashboard.get('next_action', 'missing')}",
+        "",
+        "### Funnel",
+    ]
+    for key in sorted(funnel):
+        lines.append(f"- {key}: {funnel[key]}")
+    lines.extend(["", "### Gate blockers"])
+    for blocker in gate_blockers:
+        lines.append(f"- {blocker}")
+    if not gate_blockers:
+        lines.append("- none")
+    lines.extend(["", "### Top blockers"])
+    for key in sorted(top_blockers):
+        lines.append(f"- {key}: {top_blockers[key]}")
+    if not top_blockers:
+        lines.append("- none")
+    return "\n".join(lines) + "\n"
+
+
 def _classify_quiet_cycle(
     payload: Mapping[str, Any],
     *,
@@ -1875,6 +1947,13 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--latest-n", type=int, default=None, dest="latest_n")
     parser.add_argument("--indent", type=int, default=2, help="JSON indentation level for stdout output.")
     parser.add_argument(
+        "--format",
+        choices=("json", "markdown"),
+        default="json",
+        dest="output_format",
+        help="Output format for stdout.",
+    )
+    parser.add_argument(
         "--strict-evidence",
         action="store_true",
         help="Return a non-zero exit code when selected artifact evidence is incomplete.",
@@ -1885,7 +1964,11 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     rollup = rollup_cycle_artifacts(args.artifacts_dir, latest_n=args.latest_n)
-    print(json.dumps(rollup.to_dict(), indent=args.indent, sort_keys=True))
+    payload = rollup.to_dict()
+    if args.output_format == "markdown":
+        print(_render_profitability_gate_dashboard_markdown(payload), end="")
+    else:
+        print(json.dumps(payload, indent=args.indent, sort_keys=True))
     if args.strict_evidence and not rollup.evidence_complete:
         print("incomplete cycle artifact evidence", file=sys.stderr)
         return 2
