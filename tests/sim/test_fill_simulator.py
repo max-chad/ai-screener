@@ -480,6 +480,38 @@ def test_simulate_structural_pair_fill_uses_taker_fee_and_delay_terms() -> None:
     assert simulation.leg_fills[0].delay_penalty_bps == pytest.approx(2.0)
 
 
+def test_simulate_structural_pair_fill_marks_missing_economic_inputs_as_stress_blockers() -> None:
+    simulation = simulate_structural_pair_fill(
+        pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",
+        trade_template="sell_rich_buy_cheap",
+        leg_plan=(
+            {"market_id": "m-rich", "action": "sell", "role": "primary"},
+            {"market_id": "m-cheap", "action": "buy", "role": "hedge"},
+        ),
+        target_notional=20.0,
+        features_by_market={
+            "m-rich": MarketFeature(
+                market_id="m-rich",
+                reference_price=0.6,
+                spread_bps=0.0,
+                liquidity_score=1.0,
+                volume=50000.0,
+            ),
+            "m-cheap": MarketFeature(
+                market_id="m-cheap",
+                reference_price=0.5,
+                spread_bps=0.0,
+                liquidity_score=1.0,
+                volume=50000.0,
+            ),
+        },
+    )
+
+    assert "missing_fee_source" in simulation.stress_driver_reasons
+    assert "missing_adverse_selection_delay_source" in simulation.stress_driver_reasons
+    assert "missing_capacity_source" in simulation.stress_driver_reasons
+
+
 def test_simulate_structural_pair_fill_reports_clipped_basket_when_one_leg_is_shallow() -> None:
     simulation = simulate_structural_pair_fill(
         pair_id="structural_pair:sell_rich_buy_cheap:m-cheap:m-rich",

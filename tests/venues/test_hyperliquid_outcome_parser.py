@@ -32,6 +32,14 @@ def test_parse_hyperliquid_description_rejects_ambiguous_duplicate_keys() -> Non
         )
 
 
+def test_parse_hyperliquid_description_rejects_nonfinite_or_nonpositive_target_price() -> None:
+    for raw_target in ("nan", "inf", "-inf", "0", "-1"):
+        with pytest.raises(ValueError, match="invalid Hyperliquid outcome targetPrice"):
+            parse_hyperliquid_outcome_description(
+                f"class:priceBinary|underlying:BTC|expiry:20260310-1100|targetPrice:{raw_target}|period:1d"
+            )
+
+
 def test_outcome_contract_key_encodes_hyperliquid_side_asset_identity() -> None:
     key = OutcomeContractKey.for_hyperliquid_outcome(
         outcome_id=123,
@@ -83,5 +91,5 @@ def test_normalized_order_book_computes_executable_mid_spread_and_depth() -> Non
     assert book.best_ask == pytest.approx(0.503)
     assert book.mid_executable == pytest.approx(0.50)
     assert book.spread_bps == pytest.approx(120.0)
-    assert book.depth_notional_1pct == pytest.approx(100.0)
+    assert book.depth_notional_1pct == pytest.approx(49.7)
     assert book.signal_block_reason is None

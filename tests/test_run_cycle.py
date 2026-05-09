@@ -226,6 +226,41 @@ def test_observe_cycle_lock_cleans_up_when_payload_write_fails(tmp_path, monkeyp
     assert not (tmp_path / ".observe-cycle.lock").exists()
 
 
+
+def test_load_config_defaults_pre_submit_intents_to_runtime_state_dir(monkeypatch, tmp_path) -> None:
+    storage_dir = tmp_path / "storage"
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(storage_dir))
+    monkeypatch.delenv("AI_SCREENER_ARTIFACTS_DIR", raising=False)
+    monkeypatch.delenv("AI_SCREENER_RUNTIME_STATE_DIR", raising=False)
+    monkeypatch.delenv("AI_SCREENER_PRE_SUBMIT_INTENT_PATH", raising=False)
+
+    config = load_config_from_env()
+
+    assert config.artifacts_dir == storage_dir / "artifacts"
+    assert config.runtime_state_dir == storage_dir / "runtime"
+    assert config.pre_submit_intent_path == str(storage_dir / "runtime" / "pre_submit_intents.jsonl")
+
+
+def test_load_config_pre_submit_path_honors_runtime_state_dir_override(monkeypatch, tmp_path) -> None:
+    storage_dir = tmp_path / "storage"
+    runtime_dir = tmp_path / "runtime-state"
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(storage_dir))
+    monkeypatch.setenv("AI_SCREENER_RUNTIME_STATE_DIR", str(runtime_dir))
+    monkeypatch.delenv("AI_SCREENER_PRE_SUBMIT_INTENT_PATH", raising=False)
+
+    config = load_config_from_env()
+
+    assert config.runtime_state_dir == runtime_dir
+    assert config.pre_submit_intent_path == str(runtime_dir / "pre_submit_intents.jsonl")
+
+def test_load_config_rejects_invalid_safety_boolean_env(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_KILL_SWITCH", "definitely-not-a-bool")
+
+    with pytest.raises(ValueError, match="boolean env value"):
+        load_config_from_env()
+
+
 def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() -> None:
     assert _candidate_evidence_strings({"zeta", "alpha", "alpha"}) == ["alpha", "zeta"]
 
@@ -643,11 +678,16 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
     assert rows[0]["source_type"] == "shadow_trade_observation"
     assert rows[0]["reference_price"] == 0.43
     assert rows[0]["expected_value_input_diagnostics"]["probability_available"] is True
-    assert rows[0]["expected_value_diagnostics"]["positive_after_cost"] is True
+    assert rows[0]["expected_value_diagnostics"]["positive_after_cost"] is None
+    assert rows[0]["expected_value_diagnostics"]["probability_ev_available"] is False
+    assert rows[0]["expected_value_diagnostics"]["economics_evidence_complete"] is False
+    assert rows[0]["expected_value_diagnostics"]["economic_input_blockers"] == [
+        "missing_adverse_selection_evidence",
+    ]
     assert rows[0]["expected_value_diagnostics"]["spread_cost_probability_bps"] == 12.0
-    assert rows[0]["expected_value_diagnostics"]["total_probability_cost_bps"] == 12.0
-    assert rows[0]["expected_value_diagnostics"]["break_even_probability"] == 0.4312
-    assert rows[0]["expected_value_diagnostics"]["probability_margin_bps"] == 1888.0
+    assert rows[0]["expected_value_diagnostics"]["total_probability_cost_bps"] is None
+    assert rows[0]["expected_value_diagnostics"]["break_even_probability"] is None
+    assert rows[0]["expected_value_diagnostics"]["probability_margin_bps"] is None
     assert rows[0]["expected_value_diagnostics"]["not_for_runtime_policy"] is True
     assert rows[0]["requested_notional"] == 5.0
     assert rows[0]["executable_notional"] == 5.0
@@ -1220,6 +1260,8 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
             "model_probability": "0.52",
             "taker_base_fee": "8",
             "spread_bps": "4",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
             "source_type": "markets",
         },
     )
@@ -1344,9 +1386,7 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
     non_probability_row = rows["h-nonprob"]
     input_diagnostics = non_probability_row["expected_value_input_diagnostics"]
     assert non_probability_row["expected_value_diagnostics"]["probability_ev_available"] is False
-    assert non_probability_row["expected_value_diagnostics"]["unavailable_reasons"] == [
-        "missing_probability",
-    ]
+    assert "missing_probability" in non_probability_row["expected_value_diagnostics"]["unavailable_reasons"]
     assert input_diagnostics["probability_fields_present"] == []
     assert input_diagnostics["probability_fields_missing"] == [
         "model_probability",
@@ -1373,7 +1413,10 @@ def test_build_candidate_evidence_applies_advisory_forecast_probability_compare_
             "token_id": "tok-advisory",
             "trade_side": "buy",
             "reference_price": "0.42",
+            "taker_base_fee": "8",
             "spread_bps": "2",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
             "source_type": "markets",
         },
     )
@@ -1459,9 +1502,12 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
             "token_id": "tok-forecast",
             "trade_side": "buy",
             "reference_price": "0.45",
+            "taker_base_fee": "8",
             "signal_strength": "0.80",
             "liquidity_score": "0.70",
             "spread_bps": "2",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
         },
     )
     samples = tuple(
@@ -4193,6 +4239,102 @@ def test_run_single_cycle_reports_runtime_control_plane_readiness_blockers_witho
     assert summary["execution_reason_counts"].get("runtime_heartbeat_unknown", 0) == 1
     assert summary["live_submit_attempts_in_cycle"] == 0
     assert summary["live_submit_notional_attempted"] == 0.0
+
+
+def test_run_single_cycle_reports_pre_submit_intent_recovery_counters_and_blockers(tmp_path, monkeypatch) -> None:
+    captured_runtime_control_planes = []
+
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        return [{"id": "h1", "family": "oracle_lag_update_lag", "market_id": "m-safe", "rule": []}]
+
+    def _fake_hypotheses(scan_rows: list[dict], feedback_summary=None) -> tuple[Hypothesis, ...]:
+        return (
+            Hypothesis(
+                hypothesis_id="h1",
+                title="t",
+                rationale="r",
+                confidence=0.9,
+                metadata={
+                    "market_id": "m-safe",
+                    "token_id": "tok-1",
+                    "order_notional": "2",
+                    "trade_side": "buy",
+                    "family": "oracle_lag_update_lag",
+                    "reference_price": "0.5",
+                    "signal_strength": "0.8",
+                    "market_snapshot_ts": "2026-04-23T11:59:00Z",
+                    "rules_snapshot_ts": "2026-04-23T11:59:00Z",
+                },
+            ),
+        )
+
+    def _fake_execute(request, *, config, guard_state, force_block, runtime_control_plane=None):
+        captured_runtime_control_planes.append(runtime_control_plane)
+        return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_recovered_intents_require_reconcile",))
+
+    intent_path = tmp_path / "storage" / "pre_submit_intents.jsonl"
+    intent_path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "type": "pre_submit_intent",
+            "version": 1,
+            "status": "pending",
+            "fingerprint": "fp-1",
+            "intent": {
+                "adapter_kind": "target",
+                "client_order_id": "cid-recovered",
+                "limit_price": 0.42,
+                "market_id": "m-safe",
+                "notional": 3.5,
+                "side": "buy",
+                "size": None,
+                "token_id": "tok-1",
+            },
+        },
+        {
+            "type": "pre_submit_intent_status",
+            "version": 1,
+            "client_order_id": "cid-recovered",
+            "status": "submitted",
+            "order_id": "ord-recovered",
+            "terminal": False,
+        },
+    ]
+    intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    monkeypatch.setattr("src.run_cycle._build_hypotheses", _fake_hypotheses)
+    monkeypatch.setattr("src.run_cycle.execute_live_order", _fake_execute)
+    monkeypatch.setattr("src.run_cycle._utc_now", lambda: dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc))
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=46,
+        enable_live=True,
+        kill_switch=False,
+        allowed_markets=("m-safe",),
+        execution_mode="live_canary",
+        executor_dry_run=False,
+        resting_order_lifecycle_ready=True,
+        enable_target_adapter_runtime=True,
+        pre_submit_intent_path=str(intent_path),
+    )
+
+    summary = run_single_cycle(config)
+
+    assert captured_runtime_control_planes and captured_runtime_control_planes[0] is not None
+    assert summary["pre_submit_intent_recovery"] == {
+        "recovered_intent_count": 1,
+        "recovered_submitted_order_count": 1,
+        "pending_unresolved_intent_count": 0,
+        "terminal_intent_count": 0,
+        "malformed_row_count": 0,
+        "blockers": ["runtime_recovered_intents_require_reconcile"],
+    }
+    assert "runtime_recovered_intents_require_reconcile" in summary["runtime_control_plane_readiness_blockers"]
+    assert summary["runtime_control_plane_readiness_blocker_counts"]["runtime_recovered_intents_require_reconcile"] == 1
+    assert "runtime_recovered_intents_require_reconcile" in summary["monetization_live_readiness_blockers"]
 
 
 def test_run_single_cycle_force_block_reflects_summary(tmp_path, monkeypatch) -> None:
@@ -7272,7 +7414,7 @@ def test_run_single_cycle_writes_hyperliquid_observe_summary_and_artifact_when_e
                 "best_ask": 0.503,
                 "mid_executable": 0.5,
                 "spread_bps": pytest.approx(120.0),
-                "depth_notional_1pct": 100.0,
+                "depth_notional_1pct": pytest.approx(49.7),
                 "snapshot_ts_ms": 1773133100000,
                 "is_two_sided": True,
                 "signal_block_reason": None,

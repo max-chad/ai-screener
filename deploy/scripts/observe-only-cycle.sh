@@ -309,6 +309,34 @@ stop_heartbeat_loop() {
   fi
 }
 
+wait_for_process_group_exit() {
+  local pgid="$1"
+  local attempts="${2:-20}"
+  local delay="${3:-0.1}"
+  local i=0
+  while [[ "$i" -lt "$attempts" ]]; do
+    if ! kill -0 -- "-$pgid" 2>/dev/null; then
+      return 0
+    fi
+    sleep "$delay"
+    i=$((i + 1))
+  done
+  return 1
+}
+
+kill_observe_process_group() {
+  local pgid="$1"
+  if [[ -z "$pgid" ]]; then
+    return 0
+  fi
+  if kill -0 -- "-$pgid" 2>/dev/null; then
+    kill -- "-$pgid" 2>/dev/null || true
+    if ! wait_for_process_group_exit "$pgid" 20 0.1; then
+      kill -KILL -- "-$pgid" 2>/dev/null || true
+    fi
+  fi
+}
+
 wait_for_cycle() {
   local child_pid="$1"
   local heartbeat_pid="$2"
@@ -325,17 +353,25 @@ cleanup_run_children() {
   if [[ -n "${heartbeat_pid:-}" ]]; then
     stop_heartbeat_loop "$heartbeat_pid"
   fi
-  if [[ -n "${child_pid:-}" ]]; then
-    if kill -0 "$child_pid" 2>/dev/null; then
-      kill "$child_pid" 2>/dev/null || true
-      local wait_status=0
-      set +e
-      wait "$child_pid"
-      wait_status=$?
-      set -e
-      return "$wait_status"
-    fi
+  if [[ -n "${child_pgid:-}" ]]; then
+    kill_observe_process_group "$child_pgid"
+  elif [[ -n "${child_pid:-}" ]]; then
+    kill_observe_process_group "$child_pid"
   fi
+  if [[ -n "${child_pid:-}" ]]; then
+    local wait_status=0
+    set +e
+    wait "$child_pid"
+    wait_status=$?
+    set -e
+    return "$wait_status"
+  fi
+}
+
+handle_run_signal() {
+  local signal_status="${1:-143}"
+  cleanup_run_children || true
+  exit "$signal_status"
 }
 
 summarize_cycle_output() {
@@ -385,7 +421,7 @@ case "$MODE" in
     mkdir -p "$AI_SCREENER_STORAGE_DIR" "$AI_SCREENER_ARTIFACTS_DIR"
     preflight >&2
     cycle_stdout="$(mktemp "${AI_SCREENER_STORAGE_DIR}/observe-cycle-stdout.XXXXXX.json")"
-    env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
+    setsid env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
       --storage-dir "$AI_SCREENER_STORAGE_DIR" \
       --artifacts-dir "$AI_SCREENER_ARTIFACTS_DIR" \
       --market-limit "$AI_SCREENER_MARKET_LIMIT" \
@@ -395,9 +431,11 @@ case "$MODE" in
       --book-probe-chunk-sleep-seconds "$AI_SCREENER_BOOK_PROBE_CHUNK_SLEEP_SECONDS" \
       --execution-mode paper >"$cycle_stdout" &
     child_pid=$!
+    child_pgid="$child_pid"
     heartbeat_loop "$cycle_stdout" "$child_pid" &
     heartbeat_pid=$!
-    trap cleanup_run_children INT TERM
+    trap 'handle_run_signal 130' INT
+    trap 'handle_run_signal 143' TERM
     if wait_for_cycle "$child_pid" "$heartbeat_pid"; then
       trap - INT TERM
       summarize_cycle_output "$cycle_stdout"

@@ -112,3 +112,31 @@ def test_cross_venue_ev_requires_advisory_arbitrage_guardrails() -> None:
     assert artifact["blocked_reason_counts"] == {"source_not_advisory_only": 1}
     assert artifact["rows"][0]["blocked_reason"] == "source_not_advisory_only"
     assert artifact["rows"][0]["not_for_runtime_policy"] is True
+
+
+
+def test_cross_venue_ev_rejects_boolean_numeric_fields() -> None:
+    artifact = build_cross_venue_ev_artifact(
+        {
+            "schema": "cross_venue_outcome_arbitrage_v1",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "requires_exact_equivalence": True,
+            "rows": [
+                _opportunity_row(
+                    fee_cost=True,
+                    after_cost_edge=True,
+                    capacity_notional=True,
+                )
+            ],
+        },
+        min_after_cost_edge_bps=0.0,
+    )
+
+    assert artifact["ev_available_count"] == 0
+    assert artifact["positive_after_cost_count"] == 0
+    assert artifact["blocked_reason_counts"] == {"missing_fee_model": 1}
+    assert artifact["rows"][0]["blocked_reason"] == "missing_fee_model"
+    assert artifact["rows"][0]["fee_model_available"] is False

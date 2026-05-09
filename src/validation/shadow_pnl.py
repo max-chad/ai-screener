@@ -679,7 +679,7 @@ def shadow_trade_observation_from_dict(row: Mapping[str, object]) -> ShadowTrade
         requested_notional=_non_negative_float(row.get("requested_notional", 0.0)),
         executable_notional=_non_negative_float(row.get("executable_notional", 0.0)),
         fee_notional=_non_negative_float(row.get("fee_notional", 0.0)),
-        spread_slippage_bps=_finite_float(row.get("spread_slippage_bps", 0.0)),
+        spread_slippage_bps=_optional_finite_float(row.get("spread_slippage_bps")),  # type: ignore[arg-type]
         executable_edge_bps=_finite_float(row.get("executable_edge_bps", 0.0)),
         net_entry_edge_bps=_finite_float(row.get("net_entry_edge_bps", 0.0)),
         blocked_reasons=_tuple_texts(row.get("blocked_reasons", ())),
@@ -720,7 +720,7 @@ def shadow_trade_observation_from_dict(row: Mapping[str, object]) -> ShadowTrade
         forecast_accepted=bool(row.get("forecast_accepted", False)),
         ev=_finite_float(row.get("ev", 0.0)),
         edge_bps=_finite_float(row.get("edge_bps", 0.0)),
-        fees_bps=_finite_float(row.get("fees_bps", 0.0)),
+        fees_bps=_optional_finite_float(row.get("fees_bps")),  # type: ignore[arg-type]
         slippage_bps=_finite_float(row.get("slippage_bps", 0.0)),
         capacity_notional=_non_negative_float(row.get("capacity_notional", 0.0)),
         entry_ts=_non_negative_float(row.get("entry_ts", 0.0)),

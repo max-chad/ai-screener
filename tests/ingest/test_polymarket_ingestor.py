@@ -6,6 +6,8 @@ from src.ingest.polymarket_ingestor import (
     MarketDiscoveryReport,
     PolymarketIngestor,
     _assess_quote_book_timestamp_health,
+    _batch_quote_rank_key,
+    _cheap_probe_rank_key,
     _coerce_timestamp_seconds,
     _derive_book_prices,
 )
@@ -71,6 +73,22 @@ class _BundleCollectingIngestor(PolymarketIngestor):
             "token_id": token_id,
             "token_data": {token_id: {"book": {"bids": []}}},
         }
+
+
+def test_discovery_rank_keys_treat_nonfinite_and_bool_volume_as_untrusted() -> None:
+    assert _cheap_probe_rank_key({"id": "good", "volume": "100"}) < _cheap_probe_rank_key(
+        {"id": "bad-inf", "volume": "inf"}
+    )
+    assert _cheap_probe_rank_key({"id": "good", "volume": "100"}) < _cheap_probe_rank_key(
+        {"id": "bad-bool", "volume": True}
+    )
+    assert _batch_quote_rank_key(
+        {"id": "good", "volume": "100", "clob_token_ids": ["tok-good"]},
+        {"tok-good": {"midpoint": 0.51, "spread": 0.02}},
+    ) < _batch_quote_rank_key(
+        {"id": "bad-inf", "volume": "inf", "clob_token_ids": ["tok-bad"]},
+        {"tok-bad": {"midpoint": 0.51, "spread": 0.02}},
+    )
 
 
 def test_quote_book_timestamp_health_handles_ns_mixed_keys_and_receive_boundary() -> None:
@@ -373,6 +391,57 @@ def test_full_ingest_drops_ambiguous_duplicate_token_mapping_before_clob_quotes(
     assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-good"]
     assert report.discovery_drop_reason_counts == {"duplicate_clob_token_ids": 1}
     assert all("tok-dup" not in url for url in calls)
+
+
+def test_full_ingest_drops_ambiguous_token_outcome_mismatch_before_clob_quotes() -> None:
+    calls: list[str] = []
+
+    def requester(url: str, _timeout: float):
+        calls.append(url)
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-token-outcome-mismatch",
+                    "conditionId": "c-token-outcome-mismatch",
+                    "outcomes": '["Yes", "No"]',
+                    "outcomePrices": '["0.60", "0.40"]',
+                    "clobTokenIds": '["tok-bad"]',
+                    "volume": "20",
+                },
+                {
+                    "id": "m-good",
+                    "conditionId": "c-good",
+                    "outcomes": '["Yes", "No"]',
+                    "outcomePrices": '["0.55", "0.45"]',
+                    "clobTokenIds": '["tok-yes", "tok-no"]',
+                    "volume": "10",
+                },
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-good"):
+            return {"condition_id": "c-good", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-token-outcome-mismatch"):
+            raise AssertionError("token/outcome mismatch market should not reach CLOB market-info probing")
+        if url.startswith("https://clob.polymarket.com/book"):
+            if "tok-bad" in url:
+                raise AssertionError("token/outcome mismatch market should not reach CLOB book probing")
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}]}
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            return {"mid": "0.42"}
+        if url.startswith("https://clob.polymarket.com/price"):
+            return {"price": "0.44"}
+        if url.startswith("https://clob.polymarket.com/spread"):
+            return {"spread": "0.04"}
+        return {}
+
+    report = PolymarketIngestor(client=PolymarketClient(requester=requester)).ingest_with_report(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-good"]
+    assert report.discovery_drop_reason_counts == {"token_outcome_count_mismatch": 1}
+    assert all("c-token-outcome-mismatch" not in url for url in calls)
 
 
 def test_discovery_override_ingest_drops_duplicate_token_mapping_before_clob_quotes() -> None:

@@ -16,7 +16,7 @@ from src.validation.shadow_execution_replay import (
     shadow_execution_replay_row_to_dict,
     summarize_shadow_execution_replay,
 )
-from src.validation.shadow_pnl import ShadowTradeInput, ShadowTradeObservation
+from src.validation.shadow_pnl import ShadowTradeInput, ShadowTradeObservation, shadow_trade_observation_from_dict
 
 
 def _input(**overrides: object) -> ShadowTradeInput:
@@ -106,6 +106,70 @@ def test_replay_blocks_future_quote_age() -> None:
     assert replay.quote_age_seconds == pytest.approx(-100.0)
     assert replay.fill_qualified is False
     assert replay.markout_eligible is False
+
+
+def test_replay_input_blocks_missing_fee_evidence_instead_of_using_zero_cost() -> None:
+    replay = replay_shadow_trade_input(
+        _input(ask_book_levels="[[0.43, 20.0]]", fees_bps=None)  # type: ignore[arg-type]
+    )
+
+    assert replay.status == "blocked"
+    assert "missing_fee_bps" in replay.reasons
+    assert replay.fill_qualified is False
+    assert replay.markout_eligible is False
+
+
+def test_replay_observation_blocks_missing_cost_evidence_before_cost_adjusted_markout() -> None:
+    replay = replay_shadow_trade_observation(
+        _observation(
+            ask_book_levels="[[0.43, 20.0]]",
+            fees_bps=None,  # type: ignore[arg-type]
+            spread_slippage_bps=None,  # type: ignore[arg-type]
+            markout_5m_bps=18.0,
+            markout_status_by_horizon={"5m": "observed"},
+        )
+    )
+    payload = shadow_execution_replay_row_to_dict(replay)
+
+    assert replay.status == "blocked"
+    assert "missing_fee_bps" in replay.reasons
+    assert "missing_spread_slippage_bps" in replay.reasons
+    assert replay.fill_qualified is False
+    assert replay.markout_eligible is False
+    assert payload["net_markout_after_entry_cost_bps_by_horizon"] == {}
+
+
+def test_replay_observation_from_persisted_dict_preserves_missing_cost_evidence() -> None:
+    raw = {
+        "cycle_id": 42,
+        "candidate_key": "persisted-missing-costs",
+        "market_id": "market-legacy",
+        "token_id": "token-legacy",
+        "family": "spread_dislocation_mean_reversion",
+        "trade_side": "buy",
+        "observation_status": "observed",
+        "entry_price": 0.43,
+        "simulated_fill_price": 0.43,
+        "requested_notional": 5.0,
+        "executable_notional": 5.0,
+        "fee_notional": 0.0,
+        "executable_edge_bps": 100.0,
+        "net_entry_edge_bps": 100.0,
+        "entry_ts": 120.0,
+        "book_ts": "100",
+        "ask_book_levels": "[[0.43, 20.0]]",
+        "markout_5m_bps": 18.0,
+        "markout_status_by_horizon": {"5m": "observed"},
+    }
+
+    replay = replay_shadow_trade_observation(shadow_trade_observation_from_dict(raw))
+    payload = shadow_execution_replay_row_to_dict(replay)
+
+    assert replay.status == "blocked"
+    assert "missing_fee_bps" in replay.reasons
+    assert "missing_spread_slippage_bps" in replay.reasons
+    assert replay.markout_eligible is False
+    assert payload["net_markout_after_entry_cost_bps_by_horizon"] == {}
 
 
 def test_replay_rows_carry_advisory_flags_and_legacy_marker() -> None:
@@ -324,6 +388,21 @@ def test_load_shadow_execution_replay_artifacts_skips_invalid_payloads_and_rows(
     assert artifacts[1].row_count == 1
     assert artifacts[1].declared_row_count == 7
     assert artifacts[1].skipped_row_count == 6
+
+
+def test_load_shadow_execution_replay_artifacts_strict_mode_rejects_row_count_mismatch(tmp_path: Path) -> None:
+    payload = build_shadow_execution_replay_artifact(16, _make_shadow_rows(cycle_id=16))
+    payload["row_count"] = int(payload["row_count"]) + 1
+    (tmp_path / "shadow-execution-replay-cycle-16.json").write_text(
+        json.dumps(payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="shadow_execution_replay_artifact_row_count_mismatch:shadow-execution-replay-cycle-16.json:declared=4:actual=3",
+    ):
+        load_shadow_execution_replay_artifacts(tmp_path, strict_schema=True)
 
 
 def test_load_shadow_execution_replay_artifacts_honors_latest_n(tmp_path: Path) -> None:

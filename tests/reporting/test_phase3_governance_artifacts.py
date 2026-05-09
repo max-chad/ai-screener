@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from src.reporting.phase3_governance_artifacts import build_phase3_governance_artifacts
 
 
@@ -8,6 +10,7 @@ def _profitability_row(
     label: str = "candidate_live_canary",
     *,
     market_category: str = "politics",
+    market_category_source: str = "polymarket_tags",
     gate_failures: list[str] | None = None,
     live_readiness_blockers: list[str] | None = None,
     advisory_only: bool = True,
@@ -16,6 +19,7 @@ def _profitability_row(
     return {
         "family": family,
         "market_category": market_category,
+        "market_category_source": market_category_source,
         "profitability_label": label,
         "gate_failures": list(gate_failures or []),
         "live_readiness_blockers": list(live_readiness_blockers or []),
@@ -119,6 +123,7 @@ def test_phase3_governance_allows_advisory_review_only_when_profitability_and_re
     [row] = payload["phase3_family_governance_rows"]
     assert row["family"] == "alpha"
     assert row["market_category"] == "politics"
+    assert row["market_category_source"] == "polymarket_tags"
     assert row["category_repeatability_met"] is True
     assert row["category_repeatability_blockers"] == []
     assert row["governance_label"] == "advisory_allowlist_review"
@@ -126,6 +131,25 @@ def test_phase3_governance_allows_advisory_review_only_when_profitability_and_re
     assert row["governance_gate_failures"] == []
     assert row["advisory_only"] is True
     assert row["not_for_runtime_policy"] is True
+
+
+def test_phase3_governance_blocks_category_readiness_from_different_source() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [_profitability_row("alpha", market_category="politics", market_category_source="polymarket_tags")],
+            category_rollups=[_category_rollup("politics", source="manual_backfill")],
+        ),
+        _replay_payload([_replay_row("alpha")]),
+    )
+
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    assert payload["phase3_advisory_watch_families"] == ["alpha"]
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["market_category"] == "politics"
+    assert row["market_category_source"] == "polymarket_tags"
+    assert row["category_repeatability_met"] is False
+    assert row["category_repeatability_blockers"] == ["category_source_mismatch"]
+    assert "category_source_mismatch" in row["governance_gate_failures"]
 
 
 def test_phase3_governance_blocks_sparse_positive_category_from_allowlist_review() -> None:
@@ -384,3 +408,39 @@ def test_phase3_governance_missing_family_replay_row_is_insufficient_evidence() 
     assert "alpha" in payload["phase3_insufficient_evidence_families"]
     assert row_by_family["alpha"]["governance_label"] == "insufficient_evidence"
     assert "missing_replay_family_rollup" in row_by_family["alpha"]["governance_gate_failures"]
+
+
+def test_phase3_governance_strict_mode_rejects_mismatched_source_row_counts() -> None:
+    with pytest.raises(ValueError, match="artifact_row_count_mismatch:family_profitability_scorecards:declared=2:actual=1"):
+        build_phase3_governance_artifacts(
+            _profitability_payload(
+                [_profitability_row("alpha")],
+                family_profitability_scorecards_row_count=2,
+            ),
+            _replay_payload([_replay_row("alpha")]),
+            strict_schema=True,
+        )
+
+
+def test_phase3_governance_strict_mode_rejects_malformed_rows_before_dropping_them() -> None:
+    with pytest.raises(ValueError, match="artifact_schema_violation:family_rollups:row=2:non_object"):
+        build_phase3_governance_artifacts(
+            _profitability_payload([_profitability_row("alpha")]),
+            _replay_payload([_replay_row("alpha"), "not-a-row"]),
+            strict_schema=True,
+        )
+
+
+def test_phase3_governance_reports_generated_row_counts() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload([_profitability_row("alpha"), _profitability_row("beta")]),
+        _replay_payload([_replay_row("alpha"), _replay_row("beta")]),
+        strict_schema=True,
+    )
+
+    assert payload["phase3_family_governance_row_count"] == 2
+    assert payload["phase3_category_readiness_row_count"] == 1
+    assert payload["phase3_generated_artifact_row_counts"] == {
+        "phase3_category_readiness_rows": 1,
+        "phase3_family_governance_rows": 2,
+    }

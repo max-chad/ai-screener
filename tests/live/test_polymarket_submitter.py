@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import builtins
+from contextlib import contextmanager
+import json
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -297,6 +299,117 @@ def test_signed_submitter_posts_http_order_with_idempotency_header(monkeypatch) 
     assert post_headers["POLY_SIGNATURE"]
     assert '"order"' in str(calls[1][3])
     assert '"owner":"api-k"' in str(calls[1][3])
+
+
+def test_signed_submitter_persists_pre_submit_intent_before_http_order(monkeypatch, tmp_path) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    calls: list[str] = []
+    lock_modes: list[str] = []
+
+    @contextmanager
+    def _recording_lock(handle, mode: str):
+        lock_modes.append(mode)
+        yield
+
+    monkeypatch.setattr(polymarket_submitter, "advisory_file_lock", _recording_lock)
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            assert intent_path.exists()
+            rows = [json.loads(line) for line in intent_path.read_text().splitlines()]
+            assert rows[0]["type"] == "pre_submit_intent"
+            assert rows[0]["status"] == "pending"
+            assert rows[0]["intent"]["client_order_id"] == "cid-1"
+            assert rows[0]["intent"]["token_id"] == "tok-1"
+            calls.append("post")
+            return {"order_id": "ord-transport"}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            require_pre_submit_intent_store=True,
+            pre_submit_intent_path=str(intent_path),
+        )
+    )
+
+    response = submitter(_payload())
+
+    assert response == {"order_id": "ord-transport"}
+    assert calls == ["post"]
+    assert lock_modes == ["exclusive"]
+
+
+def test_signed_submitter_blocks_without_required_pre_submit_intent_store(monkeypatch) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    calls: list[str] = []
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        calls.append(method)
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            require_pre_submit_intent_store=True,
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload())
+
+    assert excinfo.value.kind == "pre_submit_intent_store_missing"
+    assert calls == ["GET"]
+
+
+def test_signed_submitter_blocks_duplicate_pre_submit_intent_before_post(monkeypatch, tmp_path) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    post_count = 0
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        nonlocal post_count
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            post_count += 1
+            return {"order_id": f"ord-{post_count}"}
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            require_pre_submit_intent_store=True,
+            pre_submit_intent_path=str(intent_path),
+        )
+    )
+
+    assert submitter(_payload()) == {"order_id": "ord-1"}
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload())
+
+    assert excinfo.value.kind == "pre_submit_intent_duplicate"
+    assert post_count == 1
 
 
 def test_build_polymarket_submitter_delegates_rest_submit_through_legacy_transport(monkeypatch) -> None:

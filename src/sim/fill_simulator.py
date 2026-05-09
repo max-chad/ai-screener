@@ -359,6 +359,21 @@ def _feature_delay_seconds(feature: MarketFeature) -> float:
     return max(0.0, _safe_float(getattr(feature, "seconds_delay", 0.0), 0.0))
 
 
+def _has_capacity_source(feature: MarketFeature, action: str) -> bool:
+    if action == "buy" and _safe_float(getattr(feature, "ask_depth_notional", 0.0), 0.0) > 0.0:
+        return True
+    if action == "sell" and _safe_float(getattr(feature, "bid_depth_notional", 0.0), 0.0) > 0.0:
+        return True
+    if _book_levels_for_action(feature, action):
+        return True
+    return _safe_float(getattr(feature, "book_depth_notional", 0.0), 0.0) > 0.0
+
+
+def _has_adverse_selection_source(feature: MarketFeature) -> bool:
+    raw_delay = getattr(feature, "seconds_delay", None)
+    return _finite_float_or_none(raw_delay) is not None
+
+
 def _round_fill_price_for_tick(price: float, tick_size: float, action: str) -> float:
     if tick_size <= 0.0:
         return price
@@ -955,6 +970,27 @@ def _stress_leg_market_ids(
     return tuple(sorted({*resize_driver_market_ids, *capacity_bottleneck_market_ids}))
 
 
+def _economic_input_blockers(
+    *,
+    leg_fills: tuple[SimulatedLegFill, ...],
+    features_by_market: Mapping[str, MarketFeature],
+) -> tuple[str, ...]:
+    blockers: list[str] = []
+    if any(leg.fee_source in {"missing", "missing_fallback", "fallback_fee_bps"} for leg in leg_fills):
+        blockers.append("missing_fee_source")
+    if any(
+        (feature := features_by_market.get(leg.market_id)) is None or not _has_adverse_selection_source(feature)
+        for leg in leg_fills
+    ):
+        blockers.append("missing_adverse_selection_delay_source")
+    if any(
+        (feature := features_by_market.get(leg.market_id)) is None or not _has_capacity_source(feature, leg.action)
+        for leg in leg_fills
+    ):
+        blockers.append("missing_capacity_source")
+    return tuple(blockers)
+
+
 def _stress_driver_reasons(
     *,
     partial_fill_status: str,
@@ -962,8 +998,9 @@ def _stress_driver_reasons(
     depth_asymmetry_ratio: float,
     depth_utilization: float,
     unwind_penalty_bps: float = 0.0,
+    economic_input_blockers: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
-    reasons: list[str] = []
+    reasons: list[str] = list(economic_input_blockers)
     if partial_fill_status == "blocked":
         reasons.append("capacity_blocked")
     elif partial_fill_status == "clipped":
@@ -1088,12 +1125,17 @@ def simulate_structural_pair_fill(
         resize_driver_market_ids=resize_driver_market_ids,
         capacity_bottleneck_market_ids=capacity_bottleneck_market_ids,
     )
+    economic_input_blockers = _economic_input_blockers(
+        leg_fills=frozen_leg_fills,
+        features_by_market=features_by_market,
+    )
     stress_driver_reasons = _stress_driver_reasons(
         partial_fill_status=partial_fill_status,
         resize_driver=resize_driver,
         depth_asymmetry_ratio=depth_asymmetry_ratio,
         depth_utilization=depth_utilization,
         unwind_penalty_bps=sum(leg.unwind_penalty_bps for leg in frozen_leg_fills),
+        economic_input_blockers=economic_input_blockers,
     )
     effective_spread_bps = round(sum(leg.effective_spread_bps for leg in frozen_leg_fills), 3)
     fee_burden_bps = round(sum(leg.fee_bps for leg in frozen_leg_fills), 3)

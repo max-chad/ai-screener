@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 from collections import deque
 from collections.abc import Iterator
@@ -9,12 +10,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.models import Opportunity
+from src.system.file_lock import advisory_file_lock
 
 if TYPE_CHECKING:
     from src.validation.shadow_pnl import ShadowTradeObservation
 
 
 _INVALID_IDENTITY_TEXTS = frozenset({"nan", "none", "null", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"})
+
+
+class JsonlStorageError(RuntimeError):
+    """Fail-closed JSONL storage integrity error."""
 
 
 @dataclass(slots=True, frozen=True)
@@ -265,23 +271,44 @@ class JsonlStorage:
     def _shadow_trade_observations_path(self) -> Path:
         return Path(self.root_dir) / self.shadow_trade_observations_file
 
+    def _fsync_directory(self, path: Path) -> None:
+        try:
+            directory_fd = os.open(str(path), os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+
     def _append_jsonl(self, path: Path, rows: list[dict[str, object]]) -> None:
         if not rows:
             return
-        with path.open("a", encoding="utf-8") as handle:
-            for row in rows:
-                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+", encoding="utf-8") as handle:
+            with advisory_file_lock(handle, "exclusive"):
+                handle.seek(0, os.SEEK_END)
+                for row in rows:
+                    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+        self._fsync_directory(path.parent)
 
     def _iter_jsonl(self, path: Path) -> Iterator[dict[str, object]]:
         if not path.exists():
             return
         with path.open("r", encoding="utf-8") as handle:
-            for raw in handle:
-                line = raw.strip()
-                if not line:
-                    continue
-                parsed = json.loads(line)
-                if isinstance(parsed, dict):
+            with advisory_file_lock(handle, "shared"):
+                for line_number, raw in enumerate(handle, start=1):
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise JsonlStorageError(f"jsonl_malformed_line:{path.name}:{line_number}") from exc
+                    if not isinstance(parsed, dict):
+                        raise JsonlStorageError(f"jsonl_non_object_line:{path.name}:{line_number}")
                     yield parsed
 
     def _read_jsonl(self, path: Path) -> list[dict[str, object]]:
@@ -499,28 +526,36 @@ class JsonlStorage:
 
         if not entries:
             return
-        existing = [shadow_trade_observation_from_dict(row) for row in self._read_jsonl(self._shadow_trade_observations_path)]
-        by_key = {_shadow_observation_identity(row): row for row in existing}
-        for entry in entries:
-            key = _shadow_observation_identity(entry)
-            current = by_key.get(key)
-            if current is None or _shadow_observation_sort_version(entry) >= _shadow_observation_sort_version(current):
-                by_key[key] = entry
-        rows = [shadow_trade_observation_to_dict(entry) for entry in by_key.values()]
         temp_path: Path | None = None
+        lock_path = self._shadow_trade_observations_path.with_name(f".{self._shadow_trade_observations_path.name}.lock")
         try:
-            with tempfile.NamedTemporaryFile(
-                "w",
-                encoding="utf-8",
-                dir=self._shadow_trade_observations_path.parent,
-                prefix=f".{self._shadow_trade_observations_path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as handle:
-                temp_path = Path(handle.name)
-                for row in rows:
-                    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-            temp_path.replace(self._shadow_trade_observations_path)
+            with lock_path.open("a+", encoding="utf-8") as lock_handle:
+                with advisory_file_lock(lock_handle, "exclusive"):
+                    existing = [
+                        shadow_trade_observation_from_dict(row) for row in self._read_jsonl(self._shadow_trade_observations_path)
+                    ]
+                    by_key = {_shadow_observation_identity(row): row for row in existing}
+                    for entry in entries:
+                        key = _shadow_observation_identity(entry)
+                        current = by_key.get(key)
+                        if current is None or _shadow_observation_sort_version(entry) >= _shadow_observation_sort_version(current):
+                            by_key[key] = entry
+                    rows = [shadow_trade_observation_to_dict(entry) for entry in by_key.values()]
+                    with tempfile.NamedTemporaryFile(
+                        "w",
+                        encoding="utf-8",
+                        dir=self._shadow_trade_observations_path.parent,
+                        prefix=f".{self._shadow_trade_observations_path.name}.",
+                        suffix=".tmp",
+                        delete=False,
+                    ) as handle:
+                        temp_path = Path(handle.name)
+                        for row in rows:
+                            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    temp_path.replace(self._shadow_trade_observations_path)
+                    self._fsync_directory(self._shadow_trade_observations_path.parent)
         except Exception:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)

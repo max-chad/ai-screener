@@ -43,6 +43,7 @@ _BLOCKER_GROUP_BY_PREFIX = {
 }
 _BLOCKER_GROUP_BY_EXACT = {
     "missing_valid_ev_evidence": "ev",
+    "missing_economic_input_evidence": "ev",
     "insufficient_total_ev_samples": "ev",
     "insufficient_holdout_ev_samples": "ev",
     "non_positive_mean_net_ev_bps": "ev",
@@ -72,6 +73,7 @@ _BLOCKER_GROUP_REPORT_PRIORITY = {
 }
 _EVIDENCE_CHECKLIST_KEYS = (
     "net_ev_after_costs_positive",
+    "economic_inputs_complete",
     "aggregate_lcb_positive",
     "holdout_ev_positive",
     "holdout_lcb_positive",
@@ -321,6 +323,7 @@ def _reviewer_decision_row(row: Mapping[str, object]) -> dict[str, object]:
         "evidence_checklist": {
             "net_ev_after_costs_positive": _safe_float(row.get("mean_net_ev_bps")) is not None
             and _safe_float(row.get("mean_net_ev_bps")) > 0,
+            "economic_inputs_complete": "missing_economic_input_evidence" not in blocker_groups["ev"],
             "aggregate_lcb_positive": _safe_float(row.get("lower_confidence_bound_net_ev_bps")) is not None
             and _safe_float(row.get("lower_confidence_bound_net_ev_bps")) > 0,
             "holdout_ev_positive": _safe_float(row.get("holdout_mean_net_ev_bps")) is not None
@@ -513,6 +516,9 @@ def build_phase3_ev_governance_artifacts(
                 continue
             if ev_diagnostics.get("probability_ev_available") is not True:
                 _record_family_skip(family, "probability_ev_unavailable")
+                continue
+            if ev_diagnostics.get("economics_evidence_complete") is not True:
+                _record_family_skip(family, "missing_economic_input_evidence")
                 continue
 
             net_ev_bps = _safe_float(ev_diagnostics.get("net_ev_bps"))
@@ -791,6 +797,8 @@ def build_phase3_ev_governance_artifacts(
             blockers.append("ev_diagnostics_not_advisory_only")
         if "ev_diagnostics_not_for_runtime_policy" in family_skipped_reasons:
             blockers.append("ev_diagnostics_not_for_runtime_policy")
+        if "missing_economic_input_evidence" in family_skipped_reasons:
+            blockers.append("missing_economic_input_evidence")
         if ev_sample_count == 0:
             blockers.append("missing_valid_ev_evidence")
         if ev_sample_count < min_total_samples:
@@ -1011,6 +1019,8 @@ def build_phase3_ev_governance_artifacts(
                 "ev_diagnostics_not_for_runtime_policy",
             }:
                 missing.add("advisory_only_not_runtime_policy")
+            if "missing_economic_input_evidence" in family_skipped_reasons:
+                missing.add("economic_inputs_complete")
             missing_evidence = tuple(key for key in _EVIDENCE_CHECKLIST_KEYS if key in missing)
         for key in missing_evidence:
             reviewer_evidence_gap_counts[key] += 1

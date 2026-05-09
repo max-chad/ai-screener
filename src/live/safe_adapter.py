@@ -32,6 +32,7 @@ class LiveSafetyConfig:
     max_order_notional: float = 100.0
     require_freshness: bool = False
     max_data_age_seconds: float | None = None
+    max_future_data_age_seconds: float = 5.0
     freshness_reference_time: dt.datetime | None = None
     require_unique_order: bool = False
     seen_order_keys: tuple[str, ...] = ()
@@ -99,6 +100,9 @@ def evaluate_live_order(request: LiveOrderRequest, config: LiveSafetyConfig) -> 
         max_data_age_seconds = config.max_data_age_seconds
         if max_data_age_seconds is None or not math.isfinite(max_data_age_seconds) or max_data_age_seconds <= 0:
             reasons.append("invalid_max_data_age_seconds_config")
+        max_future_data_age_seconds = config.max_future_data_age_seconds
+        if not math.isfinite(max_future_data_age_seconds) or max_future_data_age_seconds < 0.0:
+            reasons.append("invalid_max_future_data_age_seconds_config")
 
         freshness_timestamp = str(request.freshness_timestamp or "").strip()
         if not freshness_timestamp:
@@ -109,7 +113,10 @@ def evaluate_live_order(request: LiveOrderRequest, config: LiveSafetyConfig) -> 
                 reasons.append("freshness_timestamp_invalid")
             elif max_data_age_seconds is not None and math.isfinite(max_data_age_seconds) and max_data_age_seconds > 0:
                 reference_time = _normalize_reference_time(config.freshness_reference_time)
-                if (reference_time - parsed_timestamp).total_seconds() > max_data_age_seconds:
+                age_seconds = (reference_time - parsed_timestamp).total_seconds()
+                if age_seconds < -max_future_data_age_seconds:
+                    reasons.append("freshness_timestamp_from_future")
+                elif age_seconds > max_data_age_seconds:
                     reasons.append("stale_data")
 
     if config.require_unique_order:

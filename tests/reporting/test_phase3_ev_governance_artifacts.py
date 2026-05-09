@@ -12,6 +12,7 @@ def _expected_value_diagnostic(
     compare_only: bool = True,
     not_for_runtime_policy: bool = True,
     probability_ev_available: bool = True,
+    economics_evidence_complete: object | None = True,
     forecast_quality_label: object | None = None,
     forecast_brier_score: object | None = 0.35,
     forecast_baseline_brier_score: object | None = 0.45,
@@ -43,6 +44,7 @@ def _expected_value_diagnostic(
         "compare_only": compare_only,
         "not_for_runtime_policy": not_for_runtime_policy,
         "probability_ev_available": probability_ev_available,
+        "economics_evidence_complete": economics_evidence_complete,
         "net_ev_bps": value,
         "positive_after_cost": isinstance(value, (int, float)) and value > 0,
         "forecast_brier_score": forecast_brier_score,
@@ -83,6 +85,7 @@ def _candidate_row(
     compare_only: bool = True,
     not_for_runtime_policy: bool = True,
     probability_ev_available: bool = True,
+    economics_evidence_complete: object | None = True,
     forecast_quality_label: object | None = None,
     forecast_brier_score: object | None = 0.35,
     forecast_baseline_brier_score: object | None = 0.45,
@@ -117,6 +120,7 @@ def _candidate_row(
             compare_only=compare_only,
             not_for_runtime_policy=not_for_runtime_policy,
             probability_ev_available=probability_ev_available,
+            economics_evidence_complete=economics_evidence_complete,
             forecast_quality_label=forecast_quality_label,
             forecast_brier_score=forecast_brier_score,
             forecast_baseline_brier_score=forecast_baseline_brier_score,
@@ -208,6 +212,7 @@ def test_phase3_ev_governance_builds_candidate_label_with_allowlist_and_positive
     assert review_row["reviewer_next_action"] == "review_candidate_ev_evidence_before_any_policy_change"
     assert review_row["evidence_checklist"] == {
         "net_ev_after_costs_positive": True,
+        "economic_inputs_complete": True,
         "aggregate_lcb_positive": True,
         "holdout_ev_positive": True,
         "holdout_lcb_positive": True,
@@ -253,6 +258,46 @@ def test_phase3_ev_governance_fails_closed_when_ev_diagnostics_are_invalid_or_in
     assert payload["phase3_ev_insufficient_ev_evidence_families"] == ("alpha",)
     assert payload["phase3_ev_rows_skipped_by_reason"].get("missing_or_invalid_net_ev_bps") == 1
     assert payload["phase3_ev_rows_skipped_by_reason"].get("ev_diagnostics_not_advisory_only") == 1
+
+
+def test_phase3_ev_governance_requires_explicit_true_economics_completeness() -> None:
+    candidate = _candidate_row("alpha", 25.0)
+    candidate["expected_value_diagnostics"].pop("economics_evidence_complete")  # type: ignore[index,union-attr]
+
+    payload = build_phase3_ev_governance_artifacts(
+        [_cycle(10, [candidate])],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_sample_count"] == 0
+    assert "missing_economic_input_evidence" in row["ev_governance_blockers"]
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert "missing_economic_input_evidence" in review_row["blocker_groups"]["ev"]
+    assert review_row["evidence_checklist"]["economic_inputs_complete"] is False
+
+
+def test_phase3_ev_governance_blocks_rows_with_missing_economic_inputs() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(
+                10,
+                [_candidate_row("alpha", 15.0, economics_evidence_complete=False)],
+            )
+        ],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    assert payload["phase3_ev_rows_examined"] == 1
+    assert payload["phase3_ev_rows_valid"] == 0
+    assert payload["phase3_ev_rows_skipped_by_reason"]["missing_economic_input_evidence"] == 1
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert "missing_economic_input_evidence" in row["ev_governance_blockers"]
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert "missing_economic_input_evidence" in review_row["blocker_groups"]["ev"]
+    assert review_row["evidence_checklist"]["economic_inputs_complete"] is False
+    assert payload["phase3_ev_reviewer_evidence_gap_counts"]["economic_inputs_complete"] == 1
 
 
 def test_phase3_ev_governance_marks_harmful_forecast_or_negative_holdout_as_negative_or_decaying() -> None:
@@ -1233,6 +1278,7 @@ def test_phase3_ev_reviewer_queue_emits_fail_closed_evidence_gap_matrix() -> Non
     }
     assert payload["phase3_ev_reviewer_evidence_gap_counts"] == {
         "net_ev_after_costs_positive": 0,
+        "economic_inputs_complete": 0,
         "aggregate_lcb_positive": 0,
         "holdout_ev_positive": 0,
         "holdout_lcb_positive": 2,
@@ -1298,6 +1344,7 @@ def test_phase3_ev_reviewer_evidence_gap_matrix_fails_closed_for_skipped_only_fa
     assert payload["phase3_ev_rows_skipped_by_reason"] == {"ev_diagnostics_not_advisory_only": 1}
     assert payload["phase3_ev_reviewer_evidence_gap_counts"] == {
         "net_ev_after_costs_positive": 1,
+        "economic_inputs_complete": 1,
         "aggregate_lcb_positive": 1,
         "holdout_ev_positive": 1,
         "holdout_lcb_positive": 1,
@@ -1314,6 +1361,7 @@ def test_phase3_ev_reviewer_evidence_gap_matrix_fails_closed_for_skipped_only_fa
             "reviewer_status": "blocked_safety_flags",
             "missing_evidence": (
                 "net_ev_after_costs_positive",
+                "economic_inputs_complete",
                 "aggregate_lcb_positive",
                 "holdout_ev_positive",
                 "holdout_lcb_positive",

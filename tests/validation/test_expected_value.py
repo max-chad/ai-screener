@@ -11,6 +11,8 @@ def test_buy_side_probability_ev_subtracts_fee_and_half_spread() -> None:
             "model_probability": "0.55",
             "taker_base_fee": "20",
             "spread_bps": "10",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
         },
         fallback_fee_bps=4.0,
     )
@@ -50,6 +52,8 @@ def test_sell_side_probability_ev_uses_price_minus_probability() -> None:
             "predicted_probability": "0.55",
             "taker_base_fee": "10",
             "spread_bps": "20",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
         },
         fallback_fee_bps=0.0,
     )
@@ -81,6 +85,7 @@ def test_adverse_selection_allowance_raises_break_even_and_reduces_net_ev() -> N
             "taker_base_fee": "0",
             "spread_bps": "10",
             "adverse_selection_bps": "20",
+            "capacity_notional": "100",
         },
         fallback_fee_bps=0.0,
     )
@@ -97,6 +102,37 @@ def test_adverse_selection_allowance_raises_break_even_and_reduces_net_ev() -> N
     assert diagnostic["net_ev_bps"] == 37.5
     assert diagnostic["positive_after_cost"] is True
     assert diagnostic["not_for_runtime_policy"] is True
+
+
+def test_missing_economic_inputs_block_probability_ev_instead_of_becoming_zero_cost() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "buy",
+            "reference_price": "0.40",
+            "model_probability": "0.55",
+        },
+        fallback_fee_bps=4.0,
+    )
+
+    assert diagnostic["probability_ev_available"] is False
+    assert diagnostic["status"] == "unavailable"
+    assert diagnostic["economics_evidence_complete"] is False
+    assert diagnostic["economic_input_blockers"] == (
+        "missing_fee_model",
+        "missing_spread_cost",
+        "missing_adverse_selection_cost",
+        "missing_capacity",
+    )
+    assert diagnostic["unavailable_reasons"] == [
+        "missing_fee_model",
+        "missing_spread_cost",
+        "missing_adverse_selection_cost",
+        "missing_capacity",
+    ]
+    assert diagnostic["net_ev_bps"] is None
+    assert diagnostic["positive_after_cost"] is None
 
 
 def test_missing_probability_is_unavailable_without_using_confidence_or_signal_strength() -> None:
@@ -116,11 +152,31 @@ def test_missing_probability_is_unavailable_without_using_confidence_or_signal_s
 
     assert diagnostic["probability_ev_available"] is False
     assert diagnostic["status"] == "unavailable"
-    assert diagnostic["unavailable_reasons"] == ["missing_probability"]
+    assert "missing_probability" in diagnostic["unavailable_reasons"]
     assert diagnostic["probability"] is None
     assert diagnostic["probability_source"] == "missing"
     assert diagnostic["net_ev_bps"] is None
     assert diagnostic["positive_after_cost"] is None
+
+
+def test_boolean_probability_is_invalid_not_numeric_certainty() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "buy",
+            "reference_price": "0.40",
+            "model_probability": True,
+            "taker_base_fee": "0",
+        },
+        fallback_fee_bps=4.0,
+    )
+
+    assert diagnostic["probability_ev_available"] is False
+    assert diagnostic["status"] == "unavailable"
+    assert "invalid_probability" in diagnostic["unavailable_reasons"]
+    assert diagnostic["probability"] is None
+    assert diagnostic["net_ev_bps"] is None
 
 
 def test_structural_edge_is_labeled_separately_from_probability_ev() -> None:
@@ -137,7 +193,7 @@ def test_structural_edge_is_labeled_separately_from_probability_ev() -> None:
     )
 
     assert diagnostic["probability_ev_available"] is False
-    assert diagnostic["unavailable_reasons"] == ["missing_probability"]
+    assert "missing_probability" in diagnostic["unavailable_reasons"]
     assert diagnostic["structural_edge_available"] is True
     assert diagnostic["structural_executable_edge_bps"] == 23.5
     assert diagnostic["structural_edge_source"] == "structural_pair_executable_edge_bps"
@@ -153,6 +209,10 @@ def test_expected_value_diagnostic_preserves_advisory_phase3_ev_governance_evide
             "reference_price": "0.40",
             "model_probability": "0.55",
             "forecast_brier_score": 0.32,
+            "taker_base_fee": "10",
+            "spread_bps": "10",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
             "forecast_baseline_brier_score": 0.41,
             "forecast_log_loss": 0.62,
             "forecast_baseline_log_loss": 0.75,

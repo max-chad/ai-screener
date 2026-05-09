@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from src.live.heartbeat_watchdog import HeartbeatWatchdog, HeartbeatWatchdogConfig
@@ -260,6 +262,152 @@ def test_runtime_control_plane_reconnect_sync_clears_after_incremental_open_snap
     assert cleared.allowed is True
     assert cleared.reasons == ()
 
+
+def test_runtime_control_plane_recovers_submitted_intents_from_durable_ledger(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    rows = [
+        {
+            "type": "pre_submit_intent",
+            "version": 1,
+            "status": "pending",
+            "fingerprint": "fp-1",
+            "intent": {
+                "adapter_kind": "target",
+                "client_order_id": "cid-recovered",
+                "limit_price": 0.42,
+                "market_id": "m-safe",
+                "notional": 3.5,
+                "side": "buy",
+                "size": None,
+                "token_id": "tok-1",
+            },
+        },
+        {
+            "type": "pre_submit_intent_status",
+            "version": 1,
+            "client_order_id": "cid-recovered",
+            "status": "submitted",
+            "order_id": "ord-recovered",
+            "terminal": False,
+        },
+    ]
+    intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    control_plane = RuntimeControlPlane()
+
+    summary = control_plane.recover_pre_submit_intents(intent_path, observed_at=123.0)
+    decision = control_plane.evaluate_submit(_intent(client_order_id="cid-new", notional=1.0), now_ts=124.0)
+
+    assert summary.recovered_intent_count == 1
+    assert summary.recovered_submitted_order_count == 1
+    assert summary.pending_unresolved_intent_count == 0
+    assert summary.terminal_intent_count == 0
+    assert summary.blockers == ("runtime_recovered_intents_require_reconcile",)
+    assert control_plane.order_manager.get("ord-recovered") is not None
+    assert control_plane.order_state_machine.get("ord-recovered").state == "submitted"
+    assert control_plane.readiness_blockers(now_ts=124.0) == (
+        "runtime_heartbeat_missing",
+        "runtime_recovered_intents_require_reconcile",
+    )
+    assert decision.allowed is False
+    assert decision.reasons == ("equivalent_open_order_active",)
+
+
+def test_runtime_control_plane_recovery_surfaces_pending_and_malformed_ledger_blockers(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    intent_path.write_text(
+        json.dumps(
+            {
+                "type": "pre_submit_intent",
+                "version": 1,
+                "status": "pending",
+                "fingerprint": "fp-pending",
+                "intent": {
+                    "adapter_kind": "target",
+                    "client_order_id": "cid-pending",
+                    "limit_price": 0.44,
+                    "market_id": "m-safe",
+                    "notional": 2.0,
+                    "side": "buy",
+                    "size": None,
+                    "token_id": "tok-pending",
+                },
+            }
+        )
+        + "\n"
+        + "{not-json\n"
+    )
+    control_plane = RuntimeControlPlane()
+
+    summary = control_plane.recover_pre_submit_intents(intent_path, observed_at=123.0)
+
+    assert summary.recovered_intent_count == 1
+    assert summary.recovered_submitted_order_count == 0
+    assert summary.pending_unresolved_intent_count == 1
+    assert summary.malformed_row_count == 1
+    assert summary.blockers == (
+        "pre_submit_intent_recovery_malformed_rows",
+        "pre_submit_intent_pending_recovery_unresolved",
+    )
+    assert control_plane.readiness_blockers(now_ts=124.0) == (
+        "runtime_heartbeat_missing",
+        "pre_submit_intent_recovery_malformed_rows",
+        "pre_submit_intent_pending_recovery_unresolved",
+    )
+
+
+
+def test_runtime_control_plane_recovery_reads_ledger_under_shared_lock(monkeypatch, tmp_path) -> None:
+    from contextlib import contextmanager
+    import src.live.runtime_control_plane as runtime_control_plane_module
+
+    observed_modes: list[str] = []
+
+    @contextmanager
+    def _recording_lock(handle, mode: str):
+        observed_modes.append(mode)
+        yield
+
+    monkeypatch.setattr(runtime_control_plane_module, "advisory_file_lock", _recording_lock)
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    intent_path.write_text(
+        json.dumps(
+            {
+                "type": "pre_submit_intent",
+                "version": 1,
+                "status": "pending",
+                "fingerprint": "fp-terminal",
+                "intent": {
+                    "adapter_kind": "target",
+                    "client_order_id": "cid-terminal",
+                    "limit_price": 0.42,
+                    "market_id": "m-safe",
+                    "notional": 3.5,
+                    "side": "buy",
+                    "size": None,
+                    "token_id": "tok-1",
+                },
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "pre_submit_intent_status",
+                "version": 1,
+                "client_order_id": "cid-terminal",
+                "status": "filled",
+                "order_id": "ord-terminal",
+                "terminal": True,
+            }
+        )
+        + "\n"
+    )
+    control_plane = RuntimeControlPlane()
+
+    summary = control_plane.recover_pre_submit_intents(intent_path, observed_at=123.0)
+
+    assert observed_modes == ["shared"]
+    assert summary.terminal_intent_count == 1
+    assert summary.blockers == ()
 
 def test_runtime_control_plane_record_and_reconcile_keep_manager_and_state_machine_consistent() -> None:
     control_plane = RuntimeControlPlane()

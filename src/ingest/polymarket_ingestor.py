@@ -310,6 +310,12 @@ def _market_token_mapping_block_reason(market: dict[str, Any]) -> str | None:
     tokens = _raw_token_ids(market)
     if len(set(tokens)) != len(tokens):
         return "duplicate_clob_token_ids"
+    outcomes = market.get("outcomes", [])
+    if isinstance(outcomes, list) and outcomes and tokens and len(outcomes) != len(tokens):
+        return "token_outcome_count_mismatch"
+    outcome_prices = market.get("outcome_prices", [])
+    if isinstance(outcome_prices, list) and outcome_prices and tokens and len(outcome_prices) != len(tokens):
+        return "token_outcome_count_mismatch"
     return None
 
 
@@ -427,10 +433,13 @@ def _source_candidate_budget(target: int) -> int:
 
 
 def _safe_float(raw: Any, default: float = 0.0) -> float:
+    if isinstance(raw, bool):
+        return default
     try:
-        return float(raw)
+        value = float(raw)
     except (TypeError, ValueError):
         return default
+    return value if math.isfinite(value) else default
 
 
 def _safe_ratio(numerator: int, denominator: int) -> float:

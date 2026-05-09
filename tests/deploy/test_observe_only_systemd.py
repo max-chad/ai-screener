@@ -12,6 +12,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _pid_is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    stat_path = Path(f"/proc/{pid}/stat")
+    try:
+        stat_parts = stat_path.read_text(encoding="utf-8").split()
+    except OSError:
+        return True
+    if len(stat_parts) >= 3 and stat_parts[2] == "Z":
+        return False
+    return True
+
+
 def _write_fake_python_for_run_cycle(tmp_path: Path) -> Path:
     fake_python = tmp_path / "fake-python"
     fake_cycle_payload = json.dumps(
@@ -347,6 +364,63 @@ def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> Non
     assert "Unit=ai-screener-observe.service" in timer
     assert "OnUnitActiveSec=30min" in timer
     assert "Persistent=true" in timer
+
+
+def test_observe_only_run_cleans_entire_child_process_group_on_stop(tmp_path: Path) -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    fake_python = tmp_path / "fake-python-with-grandchild"
+    grandchild_pid_path = tmp_path / "grandchild.pid"
+    fake_python.write_text(
+        "\n".join(
+            [
+                "#!/usr/bin/env bash",
+                "set -euo pipefail",
+                'if [[ "${1:-}" == "-m" && "${2:-}" == "src.run_cycle" ]]; then',
+                f"  (trap '' TERM; sleep 60) & echo $! > {shlex.quote(str(grandchild_pid_path))}",
+                "  wait",
+                "fi",
+                f"exec {shlex.quote(sys.executable)} \"$@\"",
+                "",
+            ]
+        )
+    )
+    fake_python.chmod(0o755)
+    env = os.environ.copy()
+    env.update(
+        {
+            "AI_SCREENER_PYTHON_BIN": str(fake_python),
+            "AI_SCREENER_OBSERVE_STORAGE_DIR": str(tmp_path / "storage"),
+            "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS": "1",
+        }
+    )
+
+    proc = subprocess.Popen(
+        [str(script), "--run"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        for _ in range(50):
+            if grandchild_pid_path.exists():
+                break
+            subprocess.run([sys.executable, "-c", "import time; time.sleep(0.05)"], check=True)
+        assert grandchild_pid_path.exists()
+        grandchild_pid = int(grandchild_pid_path.read_text().strip())
+        assert _pid_is_alive(grandchild_pid)
+
+        proc.terminate()
+        stdout, stderr = proc.communicate(timeout=10)
+
+        assert proc.returncode is not None
+        assert not _pid_is_alive(grandchild_pid), stderr + stdout
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=5)
 
 
 def test_observe_only_script_summarizes_cycle_stdout_without_candidate_dump(

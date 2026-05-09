@@ -170,6 +170,68 @@ def test_parse_market_preserves_tradability_metadata_and_raw_token_mapping() -> 
     }
 
 
+def test_client_rejects_bool_quote_payloads_without_promoting_them_to_one_zero() -> None:
+    responses = {
+        "midpoint": {"mid_price": True},
+        "price": {"price": False},
+        "spread": {"spread": True},
+    }
+
+    def requester(url: str, _timeout: float):
+        for key, payload in responses.items():
+            if key in url:
+                return payload
+        return {}
+
+    client = PolymarketClient(requester=requester)
+
+    assert client.get_midpoint("tok-mid") == 0.0
+    assert client.get_price("tok-price") == 0.0
+    assert client.get_spread("tok-spread") == 0.0
+
+
+def test_batch_quote_maps_drop_bool_and_nonfinite_values(monkeypatch) -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    def fake_http_post_json(self, *_args, **_kwargs):
+        return {
+            "tok-good": {"mid_price": "0.52"},
+            "tok-bool": {"mid_price": True},
+            "tok-inf": {"mid_price": "inf"},
+            "tok-nan": {"mid_price": "nan"},
+        }
+
+    monkeypatch.setattr("src.clients.polymarket_client.PolymarketClient._http_post_json", fake_http_post_json)
+
+    assert client.get_midpoints(["tok-good", "tok-bool", "tok-inf", "tok-nan"]) == {"tok-good": 0.52}
+
+
+def test_parse_market_numeric_metadata_fails_closed_on_invalid_bool_and_nonfinite_values() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "bad-numerics",
+            "liquidity": "inf",
+            "volume24hr": True,
+            "openInterest": "nan",
+            "volume": "not-a-number",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.55", "inf"]',
+            "clobTokenIds": '["tok-yes", "tok-no"]',
+        }
+    )
+
+    assert parsed["liquidity"] == 0.0
+    assert parsed["volume_24hr"] == 0.0
+    assert parsed["open_interest"] == 0.0
+    assert parsed["volume"] == 0.0
+    assert parsed["token_outcome_map"] == {
+        "tok-yes": {"outcome": "Yes", "outcome_index": 0, "outcome_price": 0.55},
+        "tok-no": {"outcome": "No", "outcome_index": 1, "outcome_price": None},
+    }
+
+
 def test_client_endpoints_and_retry() -> None:
     calls = {"n": 0}
 

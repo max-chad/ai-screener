@@ -136,6 +136,8 @@ def _row_block_reason(row: Mapping[str, Any], *, min_after_cost_edge_bps: float)
 
 
 def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)
     except (TypeError, ValueError):

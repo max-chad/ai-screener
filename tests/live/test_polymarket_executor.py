@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from src.live.order_manager import OrderManager
@@ -19,13 +21,18 @@ from src.live.polymarket_submitter import (
 from src.live.runtime_control_plane import RuntimeControlPlane, RuntimeOrderIntent
 
 
-def _request(*, limit_price: float | None = 0.5) -> ExecutionRequest:
+@pytest.fixture(autouse=True)
+def _isolate_default_pre_submit_intent_store(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+
+
+def _request(*, limit_price: float | None = 0.5, client_order_id: str = "cid-1") -> ExecutionRequest:
     return ExecutionRequest(
         market_id="m-safe",
         token_id="token-1",
         side="buy",
         notional=2.0,
-        client_order_id="cid-1",
+        client_order_id=client_order_id,
         limit_price=limit_price,
     )
 
@@ -647,6 +654,167 @@ def test_executor_reconciles_submitted_order_status() -> None:
 
 
 
+def test_executor_does_not_persist_intent_or_call_injected_submitter_when_limit_price_missing(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    submit_calls = {"n": 0}
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        _request(limit_price=None, client_order_id="cid-missing-limit"),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(intent_path),
+        ),
+        submitter=_submit,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("limit_price_required",)
+    assert submit_calls["n"] == 0
+    assert not intent_path.exists()
+
+
+def test_executor_does_not_persist_intent_or_call_injected_submitter_when_limit_price_invalid(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    submit_calls = {"n": 0}
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        submit_calls["n"] += 1
+        return {"order_id": "ord-unexpected"}
+
+    result = execute_live_order(
+        _request(limit_price=1.2, client_order_id="cid-invalid-limit"),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(intent_path),
+        ),
+        submitter=_submit,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("limit_price_invalid",)
+    assert submit_calls["n"] == 0
+    assert not intent_path.exists()
+
+
+def test_executor_appends_intent_lifecycle_rows_for_submit_and_reconcile(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-intent"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        assert order_id == "ord-intent"
+        return {"status": "matched"}
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(intent_path),
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+    )
+
+    rows = [json.loads(line) for line in intent_path.read_text().splitlines()]
+
+    assert result.submitted is True
+    assert result.reconciliation_status == "matched"
+    assert [row["type"] for row in rows] == [
+        "pre_submit_intent",
+        "pre_submit_intent_status",
+        "pre_submit_intent_status",
+    ]
+    assert rows[0]["status"] == "pending"
+    assert rows[1] == {
+        "client_order_id": "cid-1",
+        "order_id": "ord-intent",
+        "status": "submitted",
+        "terminal": False,
+        "type": "pre_submit_intent_status",
+        "version": 1,
+    }
+    assert rows[2] == {
+        "client_order_id": "cid-1",
+        "order_id": "ord-intent",
+        "reconciliation_status": "matched",
+        "status": "reconciled_terminal",
+        "terminal": True,
+        "type": "pre_submit_intent_status",
+        "version": 1,
+    }
+
+
+
+def test_executor_appends_reconcile_error_intent_lifecycle_row(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+
+    def _submit(payload: dict[str, object]) -> dict[str, object]:
+        return {"order_id": "ord-intent-error"}
+
+    def _reconcile(order_id: str) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    result = execute_live_order(
+        _request(),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(intent_path),
+        ),
+        submitter=_submit,
+        reconciler=_reconcile,
+    )
+
+    rows = [json.loads(line) for line in intent_path.read_text().splitlines()]
+
+    assert result.submitted is True
+    assert result.reconciliation_status is None
+    assert rows[-1] == {
+        "client_order_id": "cid-1",
+        "order_id": "ord-intent-error",
+        "reason": "reconcile_error",
+        "status": "reconcile_error",
+        "terminal": False,
+        "type": "pre_submit_intent_status",
+        "version": 1,
+    }
+
+
+
 def test_executor_records_submit_and_reconcile_transitions_in_order_manager() -> None:
     manager = OrderManager()
 
@@ -1049,9 +1217,9 @@ def test_executor_trips_burst_kill_switch_after_repeated_errors() -> None:
         error_burst_limit=2,
     )
 
-    first = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
-    second = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
-    third = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard)
+    first = execute_live_order(_request(client_order_id="cid-burst-1"), config=config, submitter=_always_fail, guard_state=guard)
+    second = execute_live_order(_request(client_order_id="cid-burst-2"), config=config, submitter=_always_fail, guard_state=guard)
+    third = execute_live_order(_request(client_order_id="cid-burst-3"), config=config, submitter=_always_fail, guard_state=guard)
 
     assert first.status == "error"
     assert second.status == "error"
@@ -1178,9 +1346,9 @@ def test_executor_auto_cooldown_untrips_after_window() -> None:
     def _always_fail(payload: dict[str, object]) -> dict[str, object]:
         raise RuntimeError("submit boom")
 
-    first = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard, now_ts=1000.0)
-    second = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard, now_ts=1001.0)
-    blocked = execute_live_order(_request(), config=config, submitter=_always_fail, guard_state=guard, now_ts=1020.0)
+    first = execute_live_order(_request(client_order_id="cid-cooldown-1"), config=config, submitter=_always_fail, guard_state=guard, now_ts=1000.0)
+    second = execute_live_order(_request(client_order_id="cid-cooldown-2"), config=config, submitter=_always_fail, guard_state=guard, now_ts=1001.0)
+    blocked = execute_live_order(_request(client_order_id="cid-cooldown-3"), config=config, submitter=_always_fail, guard_state=guard, now_ts=1020.0)
 
     def _ok_submit(payload: dict[str, object]) -> dict[str, object]:
         return {"order_id": "ord-ok"}
@@ -1189,7 +1357,7 @@ def test_executor_auto_cooldown_untrips_after_window() -> None:
         return {"status": "open"}
 
     recovered = execute_live_order(
-        _request(),
+        _request(client_order_id="cid-cooldown-recovered"),
         config=config,
         submitter=_ok_submit,
         reconciler=_ok_reconcile,
@@ -1233,7 +1401,7 @@ def test_executor_tracks_submit_and_reconcile_streaks_separately() -> None:
     def _submit_fails(payload: dict[str, object]) -> dict[str, object]:
         raise RuntimeError("submit down")
 
-    first = execute_live_order(_request(), config=config, submitter=_submit_fails, guard_state=guard)
+    first = execute_live_order(_request(client_order_id="cid-streak-submit"), config=config, submitter=_submit_fails, guard_state=guard)
     assert first.status == "error"
     assert guard.error_streak == 1
     assert guard.submit_error_streak == 1
@@ -1246,7 +1414,7 @@ def test_executor_tracks_submit_and_reconcile_streaks_separately() -> None:
         raise RuntimeError("reconcile down")
 
     second = execute_live_order(
-        _request(),
+        _request(client_order_id="cid-streak-reconcile"),
         config=config,
         submitter=_submit_ok,
         reconciler=_reconcile_fails,
@@ -1262,7 +1430,7 @@ def test_executor_tracks_submit_and_reconcile_streaks_separately() -> None:
         return {"status": "open"}
 
     third = execute_live_order(
-        _request(),
+        _request(client_order_id="cid-streak-ok"),
         config=config,
         submitter=_submit_ok,
         reconciler=_reconcile_ok,

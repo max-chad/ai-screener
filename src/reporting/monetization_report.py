@@ -1349,6 +1349,8 @@ def _build_subsegment_drilldowns(
                 "probability_available_count": 0,
                 "missing_probability_count": 0,
                 "positive_ev_count": 0,
+                "economics_evidence_complete_count": 0,
+                "missing_economics_evidence_count": 0,
                 "after_cost_ev_available_count": 0,
                 "_after_cost_total_probability_cost_sum_bps": 0.0,
                 "_after_cost_probability_margin_sum_bps": 0.0,
@@ -1412,7 +1414,12 @@ def _build_subsegment_drilldowns(
                 condition_ids.add(condition_id)
         else:
             bucket["condition_id_missing_count"] = _safe_int(bucket["condition_id_missing_count"]) + 1
-        if _safe_bool(ev_diagnostics.get("positive_after_cost")):
+        economics_evidence_complete = ev_diagnostics.get("economics_evidence_complete") is True
+        if economics_evidence_complete:
+            bucket["economics_evidence_complete_count"] = _safe_int(bucket.get("economics_evidence_complete_count")) + 1
+        else:
+            bucket["missing_economics_evidence_count"] = _safe_int(bucket.get("missing_economics_evidence_count")) + 1
+        if economics_evidence_complete and _safe_bool(ev_diagnostics.get("positive_after_cost")):
             bucket["positive_ev_count"] = _safe_int(bucket.get("positive_ev_count")) + 1
         total_probability_cost = _safe_float(ev_diagnostics.get("total_probability_cost_bps"))
         probability_margin = _safe_float(ev_diagnostics.get("probability_margin_bps"))
@@ -1421,6 +1428,7 @@ def _build_subsegment_drilldowns(
             total_probability_cost is not None
             and probability_margin is not None
             and break_even_probability is not None
+            and economics_evidence_complete
         ):
             bucket["after_cost_ev_available_count"] = _safe_int(bucket.get("after_cost_ev_available_count")) + 1
             bucket["_after_cost_total_probability_cost_sum_bps"] = (
@@ -2419,6 +2427,7 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_artifact_declared_row_count": 0,
         "execution_replay_oos_artifact_loaded_row_count": 0,
         "execution_replay_oos_artifact_skipped_row_count": 0,
+        "execution_replay_oos_artifact_row_counter_mismatch": False,
         "execution_replay_oos_top_family_rollups": [],
         "execution_replay_oos_paper_evidence_gate_counts": {},
         "execution_replay_oos_paper_candidate_watch_family_count": 0,
@@ -2558,6 +2567,9 @@ def _build_execution_replay_oos_summary_from_payload(
         ),
         "execution_replay_oos_artifact_skipped_row_count": _safe_int(
             payload.get("shadow_execution_replay_artifact_skipped_row_count")
+        ),
+        "execution_replay_oos_artifact_row_counter_mismatch": bool(
+            payload.get("shadow_execution_replay_artifact_row_counter_mismatch")
         ),
         "execution_replay_oos_top_family_rollups": tuple(compact_families),
         "execution_replay_oos_paper_evidence_gate_counts": dict(

@@ -129,6 +129,25 @@ def test_polymarket_adapter_blocks_missing_or_one_sided_evidence_without_fake_qu
     assert row.rules_text == ""
 
 
+def test_polymarket_adapter_drops_nonfinite_target_price() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-nonfinite-target",
+            "condition_id": "cond-nonfinite-target",
+            "event_id": "event-nonfinite-target",
+            "target_price": "inf",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-yes"],
+            "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {"tok-yes": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}}},
+    }
+
+    [row] = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert row.contract_key.target_price is None
+
+
 def test_normalized_order_book_blocks_crossed_book_without_executable_mid() -> None:
     book = NormalizedOrderBook.from_levels(
         venue="polymarket",
@@ -143,6 +162,50 @@ def test_normalized_order_book_blocks_crossed_book_without_executable_mid() -> N
     assert book.mid_executable is None
     assert book.spread_bps is None
     assert book.depth_notional_1pct == 0.0
+
+
+def test_normalized_order_book_rejects_bool_nonfinite_and_out_of_unit_prices() -> None:
+    bool_book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id="bool-book",
+        bids=[{"px": True, "sz": "10"}],
+        asks=[{"px": "0.51", "sz": "10"}],
+        snapshot_ts_ms=123,
+    )
+    nan_book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id="nan-book",
+        bids=[{"px": "0.49", "sz": "10"}],
+        asks=[{"px": "nan", "sz": "10"}],
+        snapshot_ts_ms=123,
+    )
+    out_of_unit_book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id="bad-price",
+        bids=[{"px": "0.49", "sz": "10"}],
+        asks=[{"px": "1.5", "sz": "10"}],
+        snapshot_ts_ms=123,
+    )
+
+    assert bool_book.is_two_sided is False
+    assert bool_book.signal_block_reason == "one_sided_or_empty_book"
+    assert nan_book.is_two_sided is False
+    assert nan_book.signal_block_reason == "one_sided_or_empty_book"
+    assert out_of_unit_book.is_two_sided is False
+    assert out_of_unit_book.signal_block_reason == "one_sided_or_empty_book"
+
+
+def test_normalized_order_book_depth_uses_notional_not_raw_size() -> None:
+    book = NormalizedOrderBook.from_levels(
+        venue="hyperliquid",
+        asset_id="low-price",
+        bids=[{"px": "0.0100", "sz": "1000"}],
+        asks=[{"px": "0.0101", "sz": "1000"}],
+        snapshot_ts_ms=123,
+    )
+
+    assert book.is_two_sided is True
+    assert book.depth_notional_1pct == pytest.approx(10.0)
 
 
 def test_polymarket_adapter_blocks_crossed_book_without_executable_evidence() -> None:

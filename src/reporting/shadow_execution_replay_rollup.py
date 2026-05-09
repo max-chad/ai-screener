@@ -509,6 +509,7 @@ class ShadowExecutionReplayRollup:
     summary_artifact_declared_row_count: int
     summary_artifact_loaded_row_count: int
     summary_artifact_skipped_row_count: int
+    row_counter_mismatch: bool
     family_rollups: tuple[dict[str, object], ...]
     label_counts: Mapping[str, int]
     insufficient_family_count: int
@@ -536,6 +537,7 @@ class ShadowExecutionReplayRollup:
             "shadow_execution_replay_artifact_declared_row_count": self.summary_artifact_declared_row_count,
             "shadow_execution_replay_artifact_loaded_row_count": self.summary_artifact_loaded_row_count,
             "shadow_execution_replay_artifact_skipped_row_count": self.summary_artifact_skipped_row_count,
+            "shadow_execution_replay_artifact_row_counter_mismatch": self.row_counter_mismatch,
             "family_label_counts": dict(self.label_counts),
             "insufficient_family_count": self.insufficient_family_count,
             "family_rollups": [dict(row) for row in self.family_rollups],
@@ -572,8 +574,13 @@ def load_shadow_execution_replay_artifacts(
     artifacts_dir: str | Path,
     *,
     latest_n: int | None = None,
+    strict_schema: bool = False,
 ) -> tuple[tuple[ShadowExecutionReplayArtifact, ...], dict[str, object]]:
-    artifacts = _load_shadow_execution_replay_artifacts(artifacts_dir, latest_n=latest_n)
+    artifacts = _load_shadow_execution_replay_artifacts(
+        artifacts_dir,
+        latest_n=latest_n,
+        strict_schema=strict_schema,
+    )
     summary = summarize_shadow_execution_replay_artifacts(artifacts)
     return artifacts, summary
 
@@ -772,6 +779,7 @@ def build_shadow_execution_replay_rollup(
         summary_artifact_declared_row_count=summary_artifact_declared_row_count,
         summary_artifact_loaded_row_count=summary_artifact_loaded_row_count,
         summary_artifact_skipped_row_count=summary_artifact_skipped_row_count,
+        row_counter_mismatch=row_counter_mismatch,
         family_rollups=tuple(sorted_family_rollups),
         label_counts=dict(sorted((str(label), count) for label, count in label_counter.items())),
         insufficient_family_count=insufficient_family_count,
@@ -798,8 +806,13 @@ def rollup_shadow_execution_replay_artifacts(
     artifacts_dir: str | Path,
     *,
     latest_n: int | None = None,
+    strict_schema: bool = False,
 ) -> ShadowExecutionReplayRollup:
-    artifacts, _ = load_shadow_execution_replay_artifacts(artifacts_dir, latest_n=latest_n)
+    artifacts, _ = load_shadow_execution_replay_artifacts(
+        artifacts_dir,
+        latest_n=latest_n,
+        strict_schema=strict_schema,
+    )
     return build_shadow_execution_replay_rollup(artifacts)
 
 
@@ -847,12 +860,17 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--latest-n", type=int, default=None, dest="latest_n")
     parser.add_argument("--indent", type=int, default=2, dest="indent")
     parser.add_argument("--format", choices=("json", "markdown"), default="json", dest="output_format")
+    parser.add_argument("--strict-schema", action="store_true", dest="strict_schema")
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
-    rollup = rollup_shadow_execution_replay_artifacts(args.artifacts_dir, latest_n=args.latest_n)
+    rollup = rollup_shadow_execution_replay_artifacts(
+        args.artifacts_dir,
+        latest_n=args.latest_n,
+        strict_schema=args.strict_schema,
+    )
     if args.output_format == "markdown":
         print(format_shadow_execution_replay_rollup_markdown(rollup), end="")
     else:

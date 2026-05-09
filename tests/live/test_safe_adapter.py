@@ -110,6 +110,30 @@ def test_live_adapter_blocks_invalid_or_stale_freshness_timestamps() -> None:
     assert stale_decision.reasons == ("stale_data",)
 
 
+def test_live_adapter_blocks_future_freshness_timestamp() -> None:
+    decision = evaluate_live_order(
+        LiveOrderRequest(
+            market_id="m-safe",
+            side="buy",
+            notional=1.0,
+            freshness_timestamp="2026-04-23T12:10:00Z",
+        ),
+        LiveSafetyConfig(
+            enabled=True,
+            kill_switch=False,
+            allowed_markets=("m-safe",),
+            max_order_notional=100.0,
+            require_freshness=True,
+            max_data_age_seconds=300.0,
+            max_future_data_age_seconds=5.0,
+            freshness_reference_time=dt.datetime(2026, 4, 23, 12, 0, tzinfo=dt.timezone.utc),
+        ),
+    )
+
+    assert decision.allowed is False
+    assert decision.reasons == ("freshness_timestamp_from_future",)
+
+
 @pytest.mark.parametrize(
     "family",
     (

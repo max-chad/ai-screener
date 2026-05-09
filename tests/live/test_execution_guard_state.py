@@ -41,3 +41,27 @@ def test_guard_control_force_block_trips_state() -> None:
 
     updated = apply_guard_control(state, ExecutionGuardControl(force_block=True, manual_reset=False))
     assert updated.tripped is True
+
+
+
+def test_guard_state_corrupt_file_fails_closed(tmp_path) -> None:
+    state_path = tmp_path / "execution_guard.json"
+    state_path.write_text("{not-json", encoding="utf-8")
+
+    loaded = load_guard_state(state_path)
+
+    assert loaded.tripped is True
+    assert loaded.error_streak >= 1
+
+
+def test_guard_state_rejects_string_bool_and_fails_closed(tmp_path) -> None:
+    state_path = tmp_path / "execution_guard.json"
+    state_path.write_text(
+        '{"error_streak": 0, "submit_error_streak": 0, "reconcile_error_streak": 0, "tripped": "false"}',
+        encoding="utf-8",
+    )
+
+    loaded = load_guard_state(state_path)
+
+    assert loaded.tripped is True
+    assert loaded.error_streak >= 1

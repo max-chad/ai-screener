@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 import math
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Mapping
 
 from src.live.heartbeat_watchdog import HeartbeatWatchdog
 from src.live.order_manager import ManagedOrder, OrderManager
 from src.live.order_state_machine import OrderStateMachine, OrderStateSnapshot
+from src.system.file_lock import FileLockUnavailable, advisory_file_lock
 
 
 @dataclass(slots=True, frozen=True)
@@ -24,6 +27,16 @@ class RuntimeOrderIntent:
 class RuntimeControlDecision:
     allowed: bool
     reasons: tuple[str, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class RuntimeIntentRecoverySummary:
+    recovered_intent_count: int = 0
+    recovered_submitted_order_count: int = 0
+    pending_unresolved_intent_count: int = 0
+    terminal_intent_count: int = 0
+    malformed_row_count: int = 0
+    blockers: tuple[str, ...] = ()
 
 
 @dataclass(slots=True, frozen=True)
@@ -73,6 +86,116 @@ class RuntimeControlPlane:
         self._reconnect_pending_order_ids: set[str] = set()
         self._cancel_replace_pending_order_ids: set[str] = set()
         self._cancel_all_pending = False
+        self._recovered_unreconciled_order_ids: set[str] = set()
+        self._recovery_blockers: list[str] = []
+
+    def recover_pre_submit_intents(
+        self,
+        ledger_path: str | Path,
+        *,
+        observed_at: float | None = None,
+    ) -> RuntimeIntentRecoverySummary:
+        raw_ledger_path = str(ledger_path or "").strip()
+        if not raw_ledger_path:
+            return RuntimeIntentRecoverySummary()
+        path = Path(raw_ledger_path)
+        intents_by_client_id: dict[str, Mapping[str, object]] = {}
+        latest_status_by_client_id: dict[str, Mapping[str, object]] = {}
+        malformed_row_count = 0
+
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                with advisory_file_lock(handle, "shared"):
+                    lines = handle.read().splitlines()
+        except FileNotFoundError:
+            return RuntimeIntentRecoverySummary()
+        except (OSError, FileLockUnavailable):
+            if "pre_submit_intent_recovery_store_unavailable" not in self._recovery_blockers:
+                self._recovery_blockers.append("pre_submit_intent_recovery_store_unavailable")
+            return RuntimeIntentRecoverySummary(
+                blockers=("pre_submit_intent_recovery_store_unavailable",)
+            )
+
+        for raw_line in lines:
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            try:
+                row = json.loads(stripped)
+            except json.JSONDecodeError:
+                malformed_row_count += 1
+                continue
+            if not isinstance(row, dict):
+                malformed_row_count += 1
+                continue
+            row_type = row.get("type")
+            if row_type == "pre_submit_intent":
+                intent = row.get("intent")
+                if not isinstance(intent, dict):
+                    malformed_row_count += 1
+                    continue
+                client_order_id = str(intent.get("client_order_id", "")).strip()
+                if not client_order_id:
+                    malformed_row_count += 1
+                    continue
+                intents_by_client_id[client_order_id] = intent
+            elif row_type == "pre_submit_intent_status":
+                client_order_id = str(row.get("client_order_id", "")).strip()
+                if not client_order_id:
+                    malformed_row_count += 1
+                    continue
+                latest_status_by_client_id[client_order_id] = row
+
+        recovered_submitted_order_count = 0
+        pending_unresolved_intent_count = 0
+        terminal_intent_count = 0
+        for client_order_id, intent_payload in intents_by_client_id.items():
+            status_payload = latest_status_by_client_id.get(client_order_id)
+            if status_payload is None:
+                pending_unresolved_intent_count += 1
+                continue
+            if bool(status_payload.get("terminal")):
+                terminal_intent_count += 1
+                continue
+            status = _normalize_status(status_payload.get("status"))
+            order_id = str(status_payload.get("order_id", "")).strip()
+            if status != "submitted" or not order_id:
+                pending_unresolved_intent_count += 1
+                continue
+            intent = _runtime_intent_from_payload(intent_payload)
+            if intent is None:
+                malformed_row_count += 1
+                continue
+            notional = _positive_notional(intent.notional)
+            adapter_kind = str(intent_payload.get("adapter_kind") or "recovered").strip() or "recovered"
+            self.record_submitted(
+                order_id,
+                intent=intent,
+                notional=notional,
+                adapter_kind=adapter_kind,
+                observed_at=observed_at,
+            )
+            self._recovered_unreconciled_order_ids.add(order_id)
+            recovered_submitted_order_count += 1
+
+        blockers: list[str] = []
+        if malformed_row_count > 0:
+            blockers.append("pre_submit_intent_recovery_malformed_rows")
+        if pending_unresolved_intent_count > 0:
+            blockers.append("pre_submit_intent_pending_recovery_unresolved")
+        if recovered_submitted_order_count > 0:
+            blockers.append("runtime_recovered_intents_require_reconcile")
+        for blocker in blockers:
+            if blocker not in self._recovery_blockers:
+                self._recovery_blockers.append(blocker)
+        return RuntimeIntentRecoverySummary(
+            recovered_intent_count=len(intents_by_client_id),
+            recovered_submitted_order_count=recovered_submitted_order_count,
+            pending_unresolved_intent_count=pending_unresolved_intent_count,
+            terminal_intent_count=terminal_intent_count,
+            malformed_row_count=malformed_row_count,
+            blockers=tuple(blockers),
+        )
 
     def can_submit(self, intent: RuntimeOrderIntent, *, now_ts: float | None = None) -> RuntimeControlDecision:
         return self.evaluate_submit(intent, now_ts=now_ts)
@@ -157,6 +280,13 @@ class RuntimeControlPlane:
             normalized_order_id = str(order_id or "").strip()
             self._cancel_replace_pending_order_ids.discard(normalized_order_id)
             self._reconnect_pending_order_ids.discard(normalized_order_id)
+            self._recovered_unreconciled_order_ids.discard(normalized_order_id)
+            if not self._recovered_unreconciled_order_ids:
+                self._recovery_blockers = [
+                    blocker
+                    for blocker in self._recovery_blockers
+                    if blocker != "runtime_recovered_intents_require_reconcile"
+                ]
             if not self.order_manager.active_order_ids():
                 self._cancel_all_pending = False
         return RuntimeOrderRecord(order=order, state=state)
@@ -228,6 +358,7 @@ class RuntimeControlPlane:
             reasons.append("runtime_reconnect_sync_required")
         if self._cancel_all_pending:
             reasons.append("cancel_all_pending")
+        reasons.extend(self._recovery_blockers)
         return tuple(reasons)
 
     def _heartbeat_is_stale(self, *, now_ts: float | None) -> bool:
@@ -317,9 +448,39 @@ def _limit_prices_match(left: float | None, right: float | None, *, tolerance: f
     return abs(float(left) - float(right)) <= tolerance
 
 
+def _runtime_intent_from_payload(payload: Mapping[str, object]) -> RuntimeOrderIntent | None:
+    market_id = str(payload.get("market_id", "")).strip()
+    token_id = str(payload.get("token_id", "")).strip()
+    side = str(payload.get("side", "")).strip().lower()
+    client_order_id = str(payload.get("client_order_id", "")).strip()
+    if not market_id or not token_id or side not in {"buy", "sell"} or not client_order_id:
+        return None
+    limit_price_raw = payload.get("limit_price")
+    limit_price: float | None
+    if limit_price_raw is None:
+        limit_price = None
+    else:
+        try:
+            limit_price = float(limit_price_raw)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(limit_price):
+            return None
+    notional = _positive_notional(payload.get("notional"))
+    return RuntimeOrderIntent(
+        market_id=market_id,
+        token_id=token_id,
+        side=side,
+        limit_price=limit_price,
+        client_order_id=client_order_id,
+        notional=notional,
+    )
+
+
 __all__ = [
     "RUNTIME_CONTROL_PLANE_CAPABILITIES",
     "RuntimeControlDecision",
+    "RuntimeIntentRecoverySummary",
     "RuntimeControlPlane",
     "RuntimeControlPlaneCapabilities",
     "RuntimeOrderIntent",
