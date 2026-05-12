@@ -249,6 +249,36 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                 },
             },
         ],
+        "forecast_repair_queue": [
+            {
+                "segment": "f1@1",
+                "repair_label": "overfit_sparse_slice",
+                "priority_score": 0.15,
+                "rejection_reasons": ["non_positive_brier_improvement"],
+                "metric_summary": {
+                    "accepted": False,
+                    "baseline_net_pnl_bps": 0.0,
+                    "brier_improvement": -0.125679,
+                    "hybrid_net_pnl_bps": -4.0,
+                    "log_loss_improvement": -0.25,
+                    "rows": 25,
+                },
+            },
+            {
+                "segment": "f2@1",
+                "repair_label": "overfit_sparse_slice",
+                "priority_score": 0.134,
+                "rejection_reasons": ["non_positive_net_pnl_delta"],
+                "metric_summary": {
+                    "accepted": False,
+                    "baseline_net_pnl_bps": 0.0,
+                    "brier_improvement": 0.01,
+                    "hybrid_net_pnl_bps": -2.5,
+                    "log_loss_improvement": 0.02,
+                    "rows": 17,
+                },
+            },
+        ],
         "availability_blocker": "no_accepted_forecast_scorecard_segments",
     }
     assert report["safety_summary"]["executions_submitted"] == 0

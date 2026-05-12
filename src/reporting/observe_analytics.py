@@ -425,6 +425,72 @@ def _scorecard_metric_summary(row: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def _scorecard_metric_value(metrics: dict[str, Any], key: str) -> float | None:
+    return _finite_float(metrics.get(key))
+
+
+def _scorecard_metric_delta(metrics: dict[str, Any], baseline_key: str, hybrid_key: str) -> float | None:
+    baseline = _scorecard_metric_value(metrics, baseline_key)
+    hybrid = _scorecard_metric_value(metrics, hybrid_key)
+    if baseline is None or hybrid is None:
+        return None
+    return round(baseline - hybrid, 6)
+
+
+def _forecast_repair_label(reasons: list[str], metrics: dict[str, Any]) -> str:
+    rows = int(_scorecard_metric_value(metrics, "rows") or 0)
+    brier_delta = _scorecard_metric_delta(metrics, "mean_baseline_brier", "mean_hybrid_brier")
+    log_loss_delta = _scorecard_metric_delta(metrics, "mean_baseline_log_loss", "mean_hybrid_log_loss")
+    hybrid_net_pnl = _scorecard_metric_value(metrics, "mean_hybrid_net_pnl_bps")
+    dominant_share = _scorecard_metric_value(metrics, "dominant_market_share")
+
+    if rows > 0 and rows < 30:
+        return "overfit_sparse_slice"
+    if dominant_share is not None and dominant_share >= 0.25:
+        return "support_concentration_watch"
+    if hybrid_net_pnl is not None and hybrid_net_pnl < 0.0 and "non_positive_net_pnl_delta" in reasons:
+        return "net_pnl_negative"
+    if (brier_delta is not None and brier_delta < 0.0) or (log_loss_delta is not None and log_loss_delta < 0.0):
+        return "baseline_dominates"
+    if reasons:
+        return "scorecard_gate_rejected"
+    return "unknown_repair_needed"
+
+
+def _forecast_repair_priority(metrics: dict[str, Any], reasons: list[str]) -> float:
+    rows = _scorecard_metric_value(metrics, "rows") or 0.0
+    brier_delta = _scorecard_metric_delta(metrics, "mean_baseline_brier", "mean_hybrid_brier") or 0.0
+    log_loss_delta = _scorecard_metric_delta(metrics, "mean_baseline_log_loss", "mean_hybrid_log_loss") or 0.0
+    hybrid_net_pnl = _scorecard_metric_value(metrics, "mean_hybrid_net_pnl_bps")
+    pnl_harm = abs(hybrid_net_pnl) / 10.0 if hybrid_net_pnl is not None and hybrid_net_pnl < 0.0 else 0.0
+    metric_harm = max(0.0, -brier_delta * 100.0) + max(0.0, -log_loss_delta * 10.0) + pnl_harm
+    reason_weight = len(reasons) * 0.1
+    support_weight = min(rows, 500.0) / 500.0
+    return round(metric_harm + reason_weight + support_weight, 6)
+
+
+def _forecast_repair_queue(
+    rejected_segments: list[Any],
+    reasons_by_segment: dict[str, list[str]],
+    scorecard_metrics: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    queue: list[dict[str, Any]] = []
+    for raw_segment in rejected_segments:
+        segment = str(raw_segment)
+        reasons = reasons_by_segment.get(segment, ["rejected_unknown_reason"])
+        metrics = scorecard_metrics.get(segment, {})
+        item = {
+            "segment": segment,
+            "repair_label": _forecast_repair_label(reasons, metrics),
+            "priority_score": _forecast_repair_priority(metrics, reasons),
+            "rejection_reasons": reasons,
+            "metric_summary": metrics,
+        }
+        queue.append(item)
+    queue.sort(key=lambda row: (-float(row["priority_score"]), str(row["segment"])))
+    return queue[:10]
+
+
 def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
     accepted_segments = list(latest_cycle.get("forecast_scorecard_accepted_segments") or ())
     rejected_segments = list(latest_cycle.get("forecast_scorecard_rejected_segments") or ())
@@ -472,6 +538,7 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
         }
         for segment in rejected_segments[:10]
     ]
+    forecast_repair_queue = _forecast_repair_queue(rejected_segments, reasons_by_segment, scorecard_metrics)
     availability_blocker = None
     if probability_available_count <= 0:
         if not accepted_segments and rejected_segments:
@@ -494,6 +561,7 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
         "dataset_input_summary": dataset_input_summary,
         "coverage_warning_codes": coverage_warning_codes,
         "top_rejected_segments": top_rejected_segments,
+        "forecast_repair_queue": forecast_repair_queue,
         "availability_blocker": availability_blocker,
     }
 

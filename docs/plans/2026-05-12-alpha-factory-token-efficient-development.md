@@ -207,6 +207,17 @@ Do not rely on the model remembering a multi-step shell sequence from chat.
 - [ ] Confirm no live/canary/runtime policy changes.
 - [ ] Update PR body with concise roadmap alignment and verification.
 
+## Cost-control model stack
+
+A companion plan for using OpenRouter free models as read-only triage/review capacity lives at `docs/plans/2026-05-12-openrouter-free-model-dev-stack.md`.
+
+Default split:
+
+- deterministic scripts first for repeated observe/report work;
+- OpenRouter free models only for secret-scrubbed, read-only triage of compact summaries/diffs;
+- Hermes/OpenClaw remains the verifier and PR publisher;
+- paid Codex models are reserved for hard implementation, high-stakes review, or cases where free-model triage is insufficient.
+
 ## Operating mode recommendation
 
 Default mode for the next few sessions:
