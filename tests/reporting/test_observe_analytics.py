@@ -101,6 +101,19 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                 "monetization_positive_watch_segments": [],
                 "monetization_noisy_monitor_segments": ["family:orderbook_imbalance_reversion"],
                 "monetization_live_readiness_blockers": ["kill_switch_enabled"],
+                "advisory_forecast_probability_available_count": 0,
+                "forecast_scorecard_accepted_segments": [],
+                "forecast_scorecard_rejected_segments": ["f1@1", "f2@1"],
+                "forecast_scorecard_alpha_positive_segments": ["f1@1"],
+                "forecast_scorecard_harmful_segments": ["f2@1"],
+                "forecast_scorecard_rejection_reason_counts": {
+                    "non_positive_brier_improvement": 1,
+                    "non_positive_net_pnl_delta": 1,
+                },
+                "forecast_scorecard_rejection_reasons_by_segment": {
+                    "f1@1": ["non_positive_brier_improvement"],
+                    "f2@1": ["non_positive_net_pnl_delta"],
+                },
             }
         ),
         encoding="utf-8",
@@ -123,6 +136,30 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
     assert report["shadow_summary"]["markout_summary"]["30m"]["mean_bps"] == -10.0
     assert report["shadow_summary"]["family_rollups"][0]["family"] == "orderbook_imbalance_reversion"
     assert report["latest_cycle"]["cycle_id"] == 2
+    assert report["forecast_scorecard_summary"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "accepted_segment_count": 0,
+        "rejected_segment_count": 2,
+        "alpha_positive_segment_count": 1,
+        "harmful_segment_count": 1,
+        "probability_available_count": 0,
+        "rejection_reason_counts": {
+            "non_positive_brier_improvement": 1,
+            "non_positive_net_pnl_delta": 1,
+        },
+        "top_rejected_segments": [
+            {
+                "segment": "f1@1",
+                "rejection_reasons": ["non_positive_brier_improvement"],
+            },
+            {
+                "segment": "f2@1",
+                "rejection_reasons": ["non_positive_net_pnl_delta"],
+            },
+        ],
+        "availability_blocker": "no_accepted_forecast_scorecard_segments",
+    }
     assert report["safety_summary"]["executions_submitted"] == 0
     assert report["safety_summary"]["live_readiness_blockers"] == ["kill_switch_enabled"]
 

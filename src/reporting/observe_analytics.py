@@ -382,6 +382,58 @@ def _latest_cycle_artifact(artifacts_dir: Path) -> dict[str, Any]:
     return {"artifact_path": str(latest_path), **payload}
 
 
+def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
+    accepted_segments = list(latest_cycle.get("forecast_scorecard_accepted_segments") or ())
+    rejected_segments = list(latest_cycle.get("forecast_scorecard_rejected_segments") or ())
+    alpha_positive_segments = list(latest_cycle.get("forecast_scorecard_alpha_positive_segments") or ())
+    harmful_segments = list(latest_cycle.get("forecast_scorecard_harmful_segments") or ())
+    probability_available_count = int(_finite_float(latest_cycle.get("advisory_forecast_probability_available_count")) or 0)
+
+    raw_reason_counts = latest_cycle.get("forecast_scorecard_rejection_reason_counts") or {}
+    reason_counts = Counter({str(reason): int(count) for reason, count in raw_reason_counts.items() if isinstance(count, int)}) if isinstance(raw_reason_counts, dict) else Counter()
+    raw_by_segment = latest_cycle.get("forecast_scorecard_rejection_reasons_by_segment") or {}
+    reasons_by_segment: dict[str, list[str]] = {}
+    if isinstance(raw_by_segment, dict):
+        for segment, reasons in raw_by_segment.items():
+            segment_key = str(segment)
+            if isinstance(reasons, str):
+                reason_list = [reason.strip() for reason in reasons.split(",") if reason.strip()]
+            elif isinstance(reasons, Iterable):
+                reason_list = [str(reason) for reason in reasons if str(reason)]
+            else:
+                reason_list = []
+            if reason_list:
+                reasons_by_segment[segment_key] = reason_list
+                if not reason_counts:
+                    reason_counts.update(reason_list)
+
+    top_rejected_segments = [
+        {"segment": segment, "rejection_reasons": reasons_by_segment.get(str(segment), ["rejected_unknown_reason"])}
+        for segment in rejected_segments[:10]
+    ]
+    availability_blocker = None
+    if probability_available_count <= 0:
+        if not accepted_segments and rejected_segments:
+            availability_blocker = "no_accepted_forecast_scorecard_segments"
+        elif not rejected_segments:
+            availability_blocker = "no_forecast_scorecard_segments"
+        else:
+            availability_blocker = "no_advisory_forecast_probability_rows"
+
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "accepted_segment_count": len(accepted_segments),
+        "rejected_segment_count": len(rejected_segments),
+        "alpha_positive_segment_count": len(alpha_positive_segments),
+        "harmful_segment_count": len(harmful_segments),
+        "probability_available_count": probability_available_count,
+        "rejection_reason_counts": _counter_dict(reason_counts),
+        "top_rejected_segments": top_rejected_segments,
+        "availability_blocker": availability_blocker,
+    }
+
+
 def build_observe_analytics_report(storage_dir: str | Path) -> dict[str, Any]:
     storage_path = Path(storage_dir)
     decision_path = _require_file(storage_path, _DECISION_JOURNAL_FILE)
@@ -401,6 +453,7 @@ def build_observe_analytics_report(storage_dir: str | Path) -> dict[str, Any]:
         "decision_summary": _decision_summary(decision_path),
         "shadow_summary": _shadow_summary(shadow_path),
         "latest_cycle": latest_cycle,
+        "forecast_scorecard_summary": _forecast_scorecard_summary(latest_cycle),
         "safety_summary": safety_summary,
     }
 
