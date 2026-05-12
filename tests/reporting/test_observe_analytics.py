@@ -122,6 +122,21 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
         ),
         encoding="utf-8",
     )
+    (artifacts / "cycle-2.complete.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "marker_schema": "cycle_complete_marker_v1",
+                "cycle_id": 2,
+                "cycle_complete": True,
+                "cycle_artifact_path": str(artifacts / "cycle-2.json"),
+                "cycle_artifact_sha256": "fake-sha256",
+                "cycle_artifact_bytes": 123,
+                "created_at": "2026-05-12T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
 
     report = build_observe_analytics_report(storage)
 

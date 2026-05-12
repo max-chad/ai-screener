@@ -1697,6 +1697,21 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
             "advisory_forecast_probability_not_for_runtime_policy": "true",
         }
     }
+    no_segments_summary = ForecastScorecardSummary(
+        scorecards=(),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=(),
+        accepted_segment_keys=(),
+        rejected_segment_keys=(),
+    )
+    no_segments_map = _build_advisory_forecast_probability_map(
+        (hypothesis,),
+        historical_forecast_samples=samples,
+        forecast_scorecard_summary=no_segments_summary,
+    )
+    assert no_segments_map["h-forecast"]["forecast_probability_unavailable_reason"] == "no_forecast_scorecard_segments"
+    assert no_segments_map["h-forecast"]["forecast_gate_reason"] == "no_forecast_scorecard_segments"
     explicit_probability_hypothesis = Hypothesis(
         hypothesis_id="h-explicit",
         title="Already explicit",

@@ -2028,7 +2028,9 @@ def _build_advisory_forecast_probability_map(
 ) -> dict[str, dict[str, str]]:
     accepted_segments = _accepted_advisory_forecast_segments(forecast_scorecard_summary)
     if not accepted_segments:
-        return _unavailable_advisory_forecast_probability_map(hypotheses, "no_accepted_forecast_scorecard_segments")
+        rejected_segments = tuple(getattr(forecast_scorecard_summary, "rejected_segment_keys", ()) or ())
+        reason = "no_accepted_forecast_scorecard_segments" if rejected_segments else "no_forecast_scorecard_segments"
+        return _unavailable_advisory_forecast_probability_map(hypotheses, reason)
     if not historical_forecast_samples:
         return _unavailable_advisory_forecast_probability_map(hypotheses, "no_historical_forecast_samples")
 
