@@ -1,5 +1,9 @@
 from src.forecast.coverage import ForecastCoverageSlice, ForecastCoverageSummary, summarize_forecast_coverage
-from src.forecast.dataset import build_forecast_training_samples
+from src.forecast.dataset import (
+    ForecastTrainingInputCoverageSummary,
+    build_forecast_training_samples,
+    summarize_forecast_training_input_coverage,
+)
 from src.forecast.features import ForecastFeatureVector, build_forecast_feature_vector, build_forecast_feature_vectors
 from src.forecast.hybrid_model import (
     ForecastTrainingSample,
@@ -37,6 +41,7 @@ __all__ = [
     "ForecastScorecardSkippedSlice",
     "ForecastScorecardSummary",
     "ForecastTrainingSample",
+    "ForecastTrainingInputCoverageSummary",
     "HybridModel",
     "HybridModelConfig",
     "HybridPrediction",
@@ -47,4 +52,5 @@ __all__ = [
     "build_forecast_scorecards",
     "fit_hybrid_model",
     "summarize_forecast_coverage",
+    "summarize_forecast_training_input_coverage",
 ]

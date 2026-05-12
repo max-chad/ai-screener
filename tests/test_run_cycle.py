@@ -2808,6 +2808,10 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert summary["forecast_dataset_family_counts"] == {"negative_family": 9, "positive_family": 9}
     assert summary["forecast_dataset_horizon_counts"] == {"1": 8, "2": 6, "3": 4}
     assert summary["forecast_dataset_label_source_counts"] == {"future_journal": 18}
+    assert summary["forecast_dataset_input_summary"]["journal_entry_count"] == 10
+    assert summary["forecast_dataset_input_summary"]["price_eligible_entry_count"] == 10
+    assert summary["forecast_dataset_input_summary"]["potential_future_label_count"] == 18
+    assert summary["forecast_dataset_input_summary"]["warning_codes"] == ()
     assert summary["forecast_coverage_family_horizon_counts"] == {
         "negative_family": {"1": 4, "2": 3, "3": 2},
         "positive_family": {"1": 4, "2": 3, "3": 2},

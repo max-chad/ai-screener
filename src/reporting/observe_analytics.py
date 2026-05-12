@@ -389,6 +389,8 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
     harmful_segments = list(latest_cycle.get("forecast_scorecard_harmful_segments") or ())
     probability_available_count = int(_finite_float(latest_cycle.get("advisory_forecast_probability_available_count")) or 0)
     dataset_rows = int(_finite_float(latest_cycle.get("forecast_dataset_rows")) or 0)
+    raw_dataset_input_summary = latest_cycle.get("forecast_dataset_input_summary") or {}
+    dataset_input_summary = dict(raw_dataset_input_summary) if isinstance(raw_dataset_input_summary, dict) else {}
     raw_warning_codes = latest_cycle.get("forecast_coverage_warning_codes") or ()
     coverage_warning_codes = [str(code) for code in raw_warning_codes if str(code)] if isinstance(raw_warning_codes, Iterable) and not isinstance(raw_warning_codes, (str, bytes)) else []
 
@@ -433,6 +435,7 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
         "probability_available_count": probability_available_count,
         "rejection_reason_counts": _counter_dict(reason_counts),
         "dataset_rows": dataset_rows,
+        "dataset_input_summary": dataset_input_summary,
         "coverage_warning_codes": coverage_warning_codes,
         "top_rejected_segments": top_rejected_segments,
         "availability_blocker": availability_blocker,

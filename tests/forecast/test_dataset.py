@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from src.forecast.dataset import build_forecast_training_samples
+from src.forecast.dataset import build_forecast_training_samples, summarize_forecast_training_input_coverage
 from src.storage import DecisionJournalEntry
 
 
@@ -163,3 +163,64 @@ def test_build_forecast_training_samples_requires_exact_token_match_for_current_
     samples = build_forecast_training_samples(entries, current_scan_rows)
 
     assert samples == ()
+
+
+def test_summarize_forecast_training_input_coverage_explains_empty_dataset() -> None:
+    entries = [
+        DecisionJournalEntry(
+            cycle_id=1,
+            hypothesis_id="h-singleton",
+            market_id="m-singleton",
+            decision="monitor",
+            decision_reason="ok",
+            validation_score=0.40,
+            adjusted_score=0.42,
+            regime_state="ok",
+            live_allowed=False,
+            family="neutral_family",
+            token_id="tok-singleton",
+            reference_price=0.51,
+            decision_ts=1.0,
+        ),
+        DecisionJournalEntry(
+            cycle_id=2,
+            hypothesis_id="h-missing-token",
+            market_id="m-missing-token",
+            decision="monitor",
+            decision_reason="ok",
+            validation_score=0.41,
+            adjusted_score=0.43,
+            regime_state="ok",
+            live_allowed=False,
+            family="neutral_family",
+            token_id="",
+            reference_price=0.52,
+            decision_ts=2.0,
+        ),
+        DecisionJournalEntry(
+            cycle_id=3,
+            hypothesis_id="h-bad-price",
+            market_id="m-bad-price",
+            decision="monitor",
+            decision_reason="ok",
+            validation_score=0.39,
+            adjusted_score=0.40,
+            regime_state="ok",
+            live_allowed=False,
+            family="neutral_family",
+            token_id="tok-bad",
+            reference_price=0.0,
+            decision_ts=3.0,
+        ),
+    ]
+
+    summary = summarize_forecast_training_input_coverage(entries, horizons=(1, 2))
+
+    assert summary.journal_entry_count == 3
+    assert summary.price_eligible_entry_count == 2
+    assert summary.missing_token_id_count == 1
+    assert summary.key_group_count == 2
+    assert summary.singleton_key_group_count == 2
+    assert summary.multi_entry_key_group_count == 0
+    assert summary.potential_future_label_count == 0
+    assert summary.warning_codes == ("no_repeated_market_token_history", "no_future_horizon_labels")

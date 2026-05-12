@@ -52,7 +52,7 @@ from src.signals.cross_venue_matching import build_cross_venue_equivalence_artif
 from src.signals.cross_venue_outcome_arbitrage import build_cross_venue_outcome_arbitrage_artifact
 from src.signals.hyperliquid_parity import build_hyperliquid_parity_artifact
 from src.forecast.coverage import summarize_forecast_coverage
-from src.forecast.dataset import build_forecast_training_samples
+from src.forecast.dataset import build_forecast_training_samples, summarize_forecast_training_input_coverage
 from src.forecast.features import build_forecast_feature_vector
 from src.forecast.hybrid_model import ForecastTrainingSample, fit_hybrid_model
 from src.forecast.scorecards import ForecastScorecardSummary, build_forecast_scorecards
@@ -4215,6 +4215,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             horizons=historical_forecast_horizons,
             include_current_scan_fallback=False,
         )
+        forecast_training_input_summary = summarize_forecast_training_input_coverage(
+            journal_entries_before_cycle,
+            horizons=historical_forecast_horizons,
+        )
         forecast_coverage_summary = summarize_forecast_coverage(
             historical_forecast_samples,
             min_rows_per_family_horizon=3,
@@ -5424,6 +5428,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 source: sum(1 for sample in historical_forecast_samples if sample.label_source == source)
                 for source in sorted({sample.label_source for sample in historical_forecast_samples})
             },
+            "forecast_dataset_input_summary": asdict(forecast_training_input_summary),
             "forecast_coverage_family_horizon_counts": {
                 family: dict(counts)
                 for family, counts in forecast_coverage_summary.family_horizon_counts.items()

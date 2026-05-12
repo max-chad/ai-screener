@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 from typing import Iterable
 
 from src.agents.discovery_agent import Hypothesis
@@ -9,6 +10,21 @@ from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.labels import build_horizon_label_map
 from src.storage import DecisionJournalEntry
 from src.validation.feedback import FeedbackSummary
+
+
+@dataclass(slots=True, frozen=True)
+class ForecastTrainingInputCoverageSummary:
+    journal_entry_count: int
+    price_eligible_entry_count: int
+    missing_market_id_count: int = 0
+    missing_token_id_count: int = 0
+    key_group_count: int = 0
+    singleton_key_group_count: int = 0
+    multi_entry_key_group_count: int = 0
+    potential_future_label_count: int = 0
+    max_group_size: int = 0
+    horizon_counts: dict[str, int] = field(default_factory=dict)
+    warning_codes: tuple[str, ...] = ()
 
 
 def _safe_float(raw: object, default: float = 0.0) -> float:
@@ -40,6 +56,61 @@ def _lookup_current_price(
 ) -> float | None:
     exact_key = (entry.market_id, entry.token_id)
     return current_prices.get(exact_key)
+
+
+def summarize_forecast_training_input_coverage(
+    entries: Iterable[DecisionJournalEntry],
+    *,
+    horizons: Iterable[int] = (1,),
+) -> ForecastTrainingInputCoverageSummary:
+    ordered_entries = list(entries)
+    normalized_horizons = _normalized_horizons(horizons)
+    missing_market_id_count = 0
+    missing_token_id_count = 0
+    grouped_entries: dict[tuple[str, str], list[DecisionJournalEntry]] = {}
+    for entry in ordered_entries:
+        market_id = str(entry.market_id or "").strip()
+        token_id = str(entry.token_id or "").strip()
+        if not market_id:
+            missing_market_id_count += 1
+        if not token_id:
+            missing_token_id_count += 1
+        if not market_id:
+            continue
+        if not math.isfinite(entry.reference_price) or entry.reference_price <= 0.0:
+            continue
+        grouped_entries.setdefault((market_id, token_id), []).append(entry)
+
+    group_sizes = [len(grouped) for grouped in grouped_entries.values()]
+    horizon_label_map = build_horizon_label_map(ordered_entries, horizons=normalized_horizons)
+    horizon_counts = {
+        str(horizon): sum(1 for (_cycle_id, _hypothesis_id, label_horizon) in horizon_label_map if label_horizon == horizon)
+        for horizon in normalized_horizons
+    }
+    warning_codes: list[str] = []
+    if not ordered_entries:
+        warning_codes.append("journal_empty")
+    elif not grouped_entries:
+        warning_codes.append("no_price_eligible_entries")
+    else:
+        if not any(size > 1 for size in group_sizes):
+            warning_codes.append("no_repeated_market_token_history")
+        if not horizon_label_map:
+            warning_codes.append("no_future_horizon_labels")
+
+    return ForecastTrainingInputCoverageSummary(
+        journal_entry_count=len(ordered_entries),
+        price_eligible_entry_count=sum(group_sizes),
+        missing_market_id_count=missing_market_id_count,
+        missing_token_id_count=missing_token_id_count,
+        key_group_count=len(grouped_entries),
+        singleton_key_group_count=sum(1 for size in group_sizes if size == 1),
+        multi_entry_key_group_count=sum(1 for size in group_sizes if size > 1),
+        potential_future_label_count=len(horizon_label_map),
+        max_group_size=max(group_sizes, default=0),
+        horizon_counts={horizon: count for horizon, count in horizon_counts.items() if count > 0},
+        warning_codes=tuple(warning_codes),
+    )
 
 
 def _entry_to_hypothesis(entry: DecisionJournalEntry) -> Hypothesis:
