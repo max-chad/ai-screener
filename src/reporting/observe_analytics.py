@@ -65,6 +65,123 @@ def _median(values: list[float]) -> float | None:
     return round(float(statistics.median(values)), 6)
 
 
+def _has_trusted_probability(row: dict[str, Any]) -> bool:
+    for key in ("forecast_probability", "model_probability", "predicted_probability", "hybrid_probability"):
+        value = _finite_float(row.get(key))
+        if value is not None and 0.0 < value < 1.0:
+            return True
+    return False
+
+
+def _iter_row_reasons(row: dict[str, Any]) -> Iterable[str]:
+    for key in ("blocker", "blocker_reason", "reason", "rejection_reason"):
+        value = row.get(key)
+        if isinstance(value, str):
+            for reason in value.split(","):
+                reason = reason.strip()
+                if reason:
+                    yield reason
+    for key in ("blockers", "blocked_reasons", "validation_blockers", "readiness_blockers"):
+        values = row.get(key)
+        if isinstance(values, str):
+            values = values.split(",")
+        if isinstance(values, Iterable):
+            for value in values:
+                if isinstance(value, str) and value.strip():
+                    yield value.strip()
+
+
+def _decision_ev_blockers(row: dict[str, Any]) -> list[str]:
+    explicit_reasons = set(_iter_row_reasons(row))
+    blockers: list[str] = []
+
+    def add(reason: str) -> None:
+        if reason not in blockers:
+            blockers.append(reason)
+
+    if not _has_trusted_probability(row) or "missing_probability" in explicit_reasons:
+        add("missing_probability")
+
+    fee_source = str(row.get("fee_source") or row.get("fee_state") or row.get("fee_provenance") or "").strip()
+    fee_value = _finite_float(row.get("fee_bps"))
+    fees_value = _finite_float(row.get("fees_bps"))
+    fee_rate = _finite_float(row.get("fee_rate"))
+    taker_base_fee = _finite_float(row.get("taker_base_fee"))
+    has_fee_value = any(value is not None and value >= 0.0 for value in (fee_value, fees_value, fee_rate, taker_base_fee))
+    if (fee_source in {"", "missing_fee", "fallback_fee"} and not has_fee_value) or explicit_reasons.intersection(
+        {"missing_fee", "fallback_fee"}
+    ):
+        add("missing_fee")
+
+    capacity_values = (
+        row.get("book_depth_notional"),
+        row.get("executable_notional"),
+        row.get("capacity_notional"),
+        row.get("max_executable_notional"),
+    )
+    has_capacity = any((_finite_float(value) or 0.0) > 0.0 for value in capacity_values)
+    if not has_capacity or "missing_capacity" in explicit_reasons or "insufficient_notional" in explicit_reasons:
+        add("missing_capacity")
+
+    quote_age_values = (
+        row.get("quote_age_ms"),
+        row.get("book_freshness_ms"),
+        row.get("quote_freshness_ms"),
+    )
+    stale_quote = any((_finite_float(value) or 0.0) > 5_000.0 for value in quote_age_values)
+    if stale_quote or "stale_quote" in explicit_reasons:
+        add("stale_quote")
+
+    spread = _finite_float(row.get("spread_bps"))
+    if (spread is not None and spread > 500.0) or explicit_reasons.intersection({"too_wide_spread", "wide_spread"}):
+        add("too_wide_spread")
+
+    best_bid = _finite_float(row.get("best_bid"))
+    best_ask = _finite_float(row.get("best_ask"))
+    has_one_side_only = (best_bid is None) ^ (best_ask is None)
+    if row.get("one_sided_book") is True or has_one_side_only or "one_sided_book" in explicit_reasons:
+        add("one_sided_book")
+
+    ev_values = (
+        _finite_float(row.get("ev")),
+        _finite_float(row.get("expected_value")),
+        _finite_float(row.get("net_ev")),
+        _finite_float(row.get("net_entry_edge_bps")),
+        _finite_float(row.get("edge_bps")),
+    )
+    if any(value is not None and value < 0.0 for value in ev_values) or "negative_after_cost_edge" in explicit_reasons:
+        add("negative_after_cost_edge")
+
+    return blockers
+
+
+def _ev_availability_summary(
+    row_count: int,
+    blocker_counts: Counter[str],
+    family_blocker_counts: dict[str, Counter[str]],
+    ev_complete_count: int,
+    positive_after_cost_count: int,
+    true_no_edge_count: int,
+    blocked_row_count: int,
+) -> dict[str, Any]:
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "row_count": row_count,
+        "ev_complete_count": ev_complete_count,
+        "positive_after_cost_count": positive_after_cost_count,
+        "true_no_edge_count": true_no_edge_count,
+        "blocked_count": blocked_row_count,
+        "blocker_occurrence_count": sum(blocker_counts.values()),
+        "blocker_counts": _counter_dict(blocker_counts),
+        "family_blocker_counts": {
+            family: _counter_dict(counts)
+            for family, counts in sorted(family_blocker_counts.items())
+            if counts
+        },
+    }
+
+
 def _decision_summary(path: Path) -> dict[str, Any]:
     row_count = 0
     cycles: set[int] = set()
@@ -76,6 +193,12 @@ def _decision_summary(path: Path) -> dict[str, Any]:
     missing_probability_count = 0
     nonzero_ev_count = 0
     nonzero_edge_count = 0
+    ev_blocker_counts: Counter[str] = Counter()
+    family_ev_blocker_counts: dict[str, Counter[str]] = defaultdict(Counter)
+    ev_complete_count = 0
+    positive_after_cost_count = 0
+    true_no_edge_count = 0
+    ev_blocked_row_count = 0
     first_ts: float | None = None
     last_ts: float | None = None
 
@@ -87,7 +210,8 @@ def _decision_summary(path: Path) -> dict[str, Any]:
         market_id = str(row.get("market_id") or "").strip()
         if market_id:
             markets.add(market_id)
-        family_counts[str(row.get("family") or "unknown")] += 1
+        family = str(row.get("family") or "unknown")
+        family_counts[family] += 1
         decision_counts[str(row.get("decision") or "unknown")] += 1
         if not row.get("live_allowed"):
             for reason in str(row.get("live_reason") or "").split(","):
@@ -109,6 +233,26 @@ def _decision_summary(path: Path) -> dict[str, Any]:
             nonzero_ev_count += 1
         if _finite_float(row.get("edge_bps")) not in (None, 0.0):
             nonzero_edge_count += 1
+        ev_blockers = _decision_ev_blockers(row)
+        missing_evidence_blockers = [blocker for blocker in ev_blockers if blocker != "negative_after_cost_edge"]
+        if not missing_evidence_blockers:
+            ev_complete_count += 1
+        if ev_blockers:
+            ev_blocked_row_count += 1
+            ev_blocker_counts.update(ev_blockers)
+            family_ev_blocker_counts[family].update(ev_blockers)
+        else:
+            ev_values = (
+                _finite_float(row.get("ev")),
+                _finite_float(row.get("expected_value")),
+                _finite_float(row.get("net_ev")),
+                _finite_float(row.get("net_entry_edge_bps")),
+                _finite_float(row.get("edge_bps")),
+            )
+            if any(value is not None and value > 0.0 for value in ev_values):
+                positive_after_cost_count += 1
+            elif all((value is None or value == 0.0) for value in ev_values):
+                true_no_edge_count += 1
         ts = _finite_float(row.get("decision_ts"))
         if ts is not None:
             first_ts = ts if first_ts is None else min(first_ts, ts)
@@ -127,6 +271,15 @@ def _decision_summary(path: Path) -> dict[str, Any]:
         "missing_probability_count": missing_probability_count,
         "nonzero_ev_count": nonzero_ev_count,
         "nonzero_edge_count": nonzero_edge_count,
+        "ev_availability_summary": _ev_availability_summary(
+            row_count=row_count,
+            blocker_counts=ev_blocker_counts,
+            family_blocker_counts=family_ev_blocker_counts,
+            ev_complete_count=ev_complete_count,
+            positive_after_cost_count=positive_after_cost_count,
+            true_no_edge_count=true_no_edge_count,
+            blocked_row_count=ev_blocked_row_count,
+        ),
     }
 
 

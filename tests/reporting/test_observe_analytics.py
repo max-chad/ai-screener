@@ -127,6 +127,48 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
     assert report["safety_summary"]["live_readiness_blockers"] == ["kill_switch_enabled"]
 
 
+def test_observe_analytics_report_rolls_up_ev_availability_blockers_without_true_no_edge_leakage(tmp_path: Path) -> None:
+    from src.reporting.observe_analytics import build_observe_analytics_report
+
+    storage = tmp_path / "observe"
+    storage.mkdir(parents=True)
+    rows = [
+        {"cycle_id": 1, "market_id": "missing-prob", "family": "f1", "forecast_probability": 0.0, "fee_source": "market_fee", "book_depth_notional": 100.0, "spread_bps": 10.0},
+        {"cycle_id": 1, "market_id": "missing-fee", "family": "f1", "forecast_probability": 0.55, "fee_source": "missing_fee", "book_depth_notional": 100.0, "spread_bps": 10.0},
+        {"cycle_id": 1, "market_id": "missing-capacity", "family": "f2", "forecast_probability": 0.55, "fee_source": "market_fee", "book_depth_notional": 0.0, "spread_bps": 10.0},
+        {"cycle_id": 1, "market_id": "stale", "family": "f2", "forecast_probability": 0.55, "fee_source": "market_fee", "book_depth_notional": 100.0, "quote_age_ms": 30_000.0, "spread_bps": 10.0},
+        {"cycle_id": 1, "market_id": "wide", "family": "f2", "forecast_probability": 0.55, "fee_source": "market_fee", "book_depth_notional": 100.0, "spread_bps": 1_500.0},
+        {"cycle_id": 1, "market_id": "one-sided", "family": "f3", "forecast_probability": 0.55, "fee_source": "market_fee", "book_depth_notional": 100.0, "best_bid": 0.4},
+        {"cycle_id": 1, "market_id": "negative", "family": "f3", "forecast_probability": 0.55, "fee_source": "market_fee", "book_depth_notional": 100.0, "spread_bps": 10.0, "ev": -0.01},
+        {"cycle_id": 1, "market_id": "true-no-edge", "family": "f4", "forecast_probability": 0.55, "fee_source": "market_fee", "book_depth_notional": 100.0, "spread_bps": 10.0, "ev": 0.0, "edge_bps": 0.0},
+        {"cycle_id": 1, "market_id": "positive", "family": "f4", "forecast_probability": 0.58, "fee_source": "market_fee", "book_depth_notional": 100.0, "spread_bps": 10.0, "ev": 0.02},
+        {"cycle_id": 1, "market_id": "positive-plural-fees", "family": "f4", "forecast_probability": 0.58, "fees_bps": 0.0, "book_depth_notional": 100.0, "spread_bps": 10.0, "ev": 0.03},
+    ]
+    _write_jsonl(storage / "decision_journal.jsonl", rows)
+    _write_jsonl(storage / "shadow_trade_observations.jsonl", [])
+
+    summary = build_observe_analytics_report(storage)["decision_summary"]["ev_availability_summary"]
+
+    assert summary["advisory_only"] is True
+    assert summary["not_for_runtime_policy"] is True
+    assert summary["row_count"] == 10
+    assert summary["ev_complete_count"] == 4
+    assert summary["positive_after_cost_count"] == 2
+    assert summary["true_no_edge_count"] == 1
+    assert summary["blocked_count"] == 7
+    assert summary["blocker_counts"] == {
+        "missing_probability": 1,
+        "missing_fee": 1,
+        "missing_capacity": 1,
+        "stale_quote": 1,
+        "too_wide_spread": 1,
+        "one_sided_book": 1,
+        "negative_after_cost_edge": 1,
+    }
+    assert summary["family_blocker_counts"]["f1"] == {"missing_probability": 1, "missing_fee": 1}
+    assert "true_no_edge" not in summary["blocker_counts"]
+
+
 def test_observe_analytics_report_fails_closed_on_missing_storage(tmp_path: Path) -> None:
     from src.reporting.observe_analytics import build_observe_analytics_report
 
