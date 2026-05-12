@@ -382,6 +382,49 @@ def _latest_cycle_artifact(artifacts_dir: Path) -> dict[str, Any]:
     return {"artifact_path": str(latest_path), **payload}
 
 
+def _segment_key_from_scorecard(row: dict[str, Any]) -> str | None:
+    family = str(row.get("family") or "").strip()
+    horizon = str(row.get("horizon") or "").strip()
+    if not family or not horizon:
+        return None
+    return f"{family}@{horizon}"
+
+
+def _scorecard_metric_summary(row: dict[str, Any]) -> dict[str, Any]:
+    metric_keys = (
+        "rows",
+        "accepted",
+        "brier_improvement",
+        "log_loss_improvement",
+        "hybrid_net_pnl_bps",
+        "baseline_net_pnl_bps",
+        "mean_baseline_brier",
+        "mean_hybrid_brier",
+        "mean_baseline_log_loss",
+        "mean_hybrid_log_loss",
+        "mean_baseline_net_pnl_bps",
+        "mean_hybrid_net_pnl_bps",
+        "recent_support_count",
+        "future_journal_support_count",
+        "dominant_market_share",
+    )
+    summary: dict[str, Any] = {}
+    for key in metric_keys:
+        value = row.get(key)
+        if key == "accepted" and isinstance(value, bool):
+            summary[key] = value
+        elif key == "rows" and isinstance(value, int):
+            summary[key] = value
+        else:
+            number = _finite_float(value)
+            if number is not None:
+                summary[key] = round(number, 6)
+    label = row.get("label") or row.get("scorecard_label")
+    if isinstance(label, str) and label.strip():
+        summary["label"] = label.strip()
+    return summary
+
+
 def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
     accepted_segments = list(latest_cycle.get("forecast_scorecard_accepted_segments") or ())
     rejected_segments = list(latest_cycle.get("forecast_scorecard_rejected_segments") or ())
@@ -389,6 +432,15 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
     harmful_segments = list(latest_cycle.get("forecast_scorecard_harmful_segments") or ())
     probability_available_count = int(_finite_float(latest_cycle.get("advisory_forecast_probability_available_count")) or 0)
     dataset_rows = int(_finite_float(latest_cycle.get("forecast_dataset_rows")) or 0)
+    scorecard_metrics: dict[str, dict[str, Any]] = {}
+    raw_scorecards = latest_cycle.get("forecast_scorecards") or ()
+    if isinstance(raw_scorecards, Iterable) and not isinstance(raw_scorecards, (str, bytes)):
+        for raw_scorecard in raw_scorecards:
+            if not isinstance(raw_scorecard, dict):
+                continue
+            segment_key = _segment_key_from_scorecard(raw_scorecard)
+            if segment_key:
+                scorecard_metrics[segment_key] = _scorecard_metric_summary(raw_scorecard)
     raw_dataset_input_summary = latest_cycle.get("forecast_dataset_input_summary") or {}
     dataset_input_summary = dict(raw_dataset_input_summary) if isinstance(raw_dataset_input_summary, dict) else {}
     raw_warning_codes = latest_cycle.get("forecast_coverage_warning_codes") or ()
@@ -413,7 +465,11 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
                     reason_counts.update(reason_list)
 
     top_rejected_segments = [
-        {"segment": segment, "rejection_reasons": reasons_by_segment.get(str(segment), ["rejected_unknown_reason"])}
+        {
+            "segment": segment,
+            "rejection_reasons": reasons_by_segment.get(str(segment), ["rejected_unknown_reason"]),
+            "metric_summary": scorecard_metrics.get(str(segment), {}),
+        }
         for segment in rejected_segments[:10]
     ]
     availability_blocker = None
