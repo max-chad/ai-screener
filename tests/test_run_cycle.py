@@ -1681,14 +1681,22 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
     assert payload["leakage_check_passed"] == "true"
     assert 0.0 <= float(payload["forecast_probability"]) <= 1.0
 
-    assert (
-        _build_advisory_forecast_probability_map(
-            (hypothesis,),
-            historical_forecast_samples=samples,
-            forecast_scorecard_summary=rejected_summary,
-        )
-        == {}
+    rejected_map = _build_advisory_forecast_probability_map(
+        (hypothesis,),
+        historical_forecast_samples=samples,
+        forecast_scorecard_summary=rejected_summary,
     )
+    assert rejected_map == {
+        "h-forecast": {
+            "forecast_probability_unavailable_reason": "no_accepted_forecast_scorecard_segments",
+            "advisory_forecast_probability_unavailable_reason": "no_accepted_forecast_scorecard_segments",
+            "forecast_gate_reason": "no_accepted_forecast_scorecard_segments",
+            "forecast_accepted": "false",
+            "advisory_forecast_probability_advisory_only": "true",
+            "advisory_forecast_probability_compare_only": "true",
+            "advisory_forecast_probability_not_for_runtime_policy": "true",
+        }
+    }
     explicit_probability_hypothesis = Hypothesis(
         hypothesis_id="h-explicit",
         title="Already explicit",

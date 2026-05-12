@@ -191,6 +191,7 @@ def _decision_summary(path: Path) -> dict[str, Any]:
     live_reason_counts: Counter[str] = Counter()
     high_score_blocked_count = 0
     missing_probability_count = 0
+    forecast_probability_unavailable_reason_counts: Counter[str] = Counter()
     nonzero_ev_count = 0
     nonzero_edge_count = 0
     ev_blocker_counts: Counter[str] = Counter()
@@ -221,14 +222,12 @@ def _decision_summary(path: Path) -> dict[str, Any]:
         score = _finite_float(row.get("validation_score")) or 0.0
         if score >= 0.85 and not row.get("live_allowed"):
             high_score_blocked_count += 1
-        probability_values = (
-            row.get("forecast_probability"),
-            row.get("model_probability"),
-            row.get("predicted_probability"),
-            row.get("hybrid_probability"),
-        )
-        if not any(_finite_float(value) for value in probability_values):
+        has_probability = _has_trusted_probability(row)
+        if not has_probability:
             missing_probability_count += 1
+            unavailable_reason = str(row.get("forecast_probability_unavailable_reason") or row.get("forecast_gate_reason") or "").strip()
+            if unavailable_reason:
+                forecast_probability_unavailable_reason_counts[unavailable_reason] += 1
         if _finite_float(row.get("ev")) not in (None, 0.0):
             nonzero_ev_count += 1
         if _finite_float(row.get("edge_bps")) not in (None, 0.0):
@@ -269,6 +268,7 @@ def _decision_summary(path: Path) -> dict[str, Any]:
         "live_reason_counts": _counter_dict(live_reason_counts),
         "high_score_blocked_count": high_score_blocked_count,
         "missing_probability_count": missing_probability_count,
+        "forecast_probability_unavailable_reason_counts": _counter_dict(forecast_probability_unavailable_reason_counts),
         "nonzero_ev_count": nonzero_ev_count,
         "nonzero_edge_count": nonzero_edge_count,
         "ev_availability_summary": _ev_availability_summary(

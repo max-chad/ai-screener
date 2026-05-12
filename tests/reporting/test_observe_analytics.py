@@ -27,6 +27,8 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                 "validation_score": 0.91,
                 "forecast_probability": 0.0,
                 "hybrid_probability": 0.0,
+                "forecast_probability_available": False,
+                "forecast_probability_unavailable_reason": "no_advisory_forecast_probability_metadata",
                 "ev": 0.0,
                 "edge_bps": 0.0,
                 "spread_bps": 1000.0,
@@ -44,6 +46,8 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                 "validation_score": 0.25,
                 "forecast_probability": 0.0,
                 "hybrid_probability": 0.0,
+                "forecast_probability_available": False,
+                "forecast_probability_unavailable_reason": "no_accepted_forecast_scorecard_segments",
                 "spread_bps": 25.0,
                 "book_depth_notional": 10.0,
             },
@@ -125,6 +129,10 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
     assert report["decision_summary"]["row_count"] == 2
     assert report["decision_summary"]["unique_market_count"] == 2
     assert report["decision_summary"]["high_score_blocked_count"] == 1
+    assert report["decision_summary"]["forecast_probability_unavailable_reason_counts"] == {
+        "no_advisory_forecast_probability_metadata": 1,
+        "no_accepted_forecast_scorecard_segments": 1,
+    }
     assert report["decision_summary"]["family_counts"] == {
         "orderbook_imbalance_reversion": 1,
         "spread_dislocation_mean_reversion": 1,

@@ -181,6 +181,46 @@ def test_decision_journal_metadata_overlay_is_journal_only() -> None:
     assert entry.forecast_accepted is True
 
 
+def test_decision_journal_marks_missing_advisory_probability_fail_closed() -> None:
+    hypothesis = Hypothesis(
+        hypothesis_id="h-no-forecast",
+        title="No advisory probability",
+        rationale="missing forecast metadata should be explicit",
+        confidence=0.9,
+        metadata={
+            "market_id": "m-no-forecast",
+            "family": "orderbook_imbalance_reversion",
+            "reference_price": "0.42",
+        },
+    )
+
+    class CapturingStorage:
+        def __init__(self) -> None:
+            self.entries = []
+
+        def save_decision_journal(self, entries):
+            self.entries.extend(entries)
+
+        def list_decision_journal(self, cycle_id=None, *, max_rows=None):
+            return list(self.entries)
+
+    storage = CapturingStorage()
+    coordinator = Coordinator(
+        discovery_agent=DiscoveryAgent(seed_hypotheses=(hypothesis,)),
+        validation_agent=ValidationAgent(policy=ValidationPolicy(promote_threshold=0.8, monitor_threshold=0.5)),
+        storage=storage,
+    )
+
+    coordinator.run_cycle(cycle_id=1)
+
+    assert len(storage.entries) == 1
+    entry = storage.entries[0]
+    assert entry.forecast_probability == 0.0
+    assert entry.forecast_probability_available is False
+    assert entry.forecast_probability_unavailable_reason == "no_advisory_forecast_probability_metadata"
+    assert entry.forecast_gate_reason == "no_advisory_forecast_probability_metadata"
+
+
 @pytest.mark.parametrize("cycles", [0, -1, -3])
 def test_run_rejects_non_positive_cycle_count(cycles: int) -> None:
     fixture = _make_fixture()

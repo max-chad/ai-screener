@@ -1951,6 +1951,29 @@ def _has_explicit_probability_metadata(metadata: Mapping[str, Any]) -> bool:
     return any(_unit_probability_present(metadata.get(field)) for field in _PROBABILITY_METADATA_FIELDS)
 
 
+def _unavailable_advisory_forecast_probability_map(
+    hypotheses: tuple[Hypothesis, ...], reason: str
+) -> dict[str, dict[str, str]]:
+    unavailable_by_id: dict[str, dict[str, str]] = {}
+    for hypothesis in hypotheses:
+        hypothesis_id = str(hypothesis.hypothesis_id).strip()
+        if not hypothesis_id:
+            continue
+        metadata = hypothesis.metadata if isinstance(hypothesis.metadata, Mapping) else {}
+        if _has_explicit_probability_metadata(metadata):
+            continue
+        unavailable_by_id[hypothesis_id] = {
+            "forecast_probability_unavailable_reason": reason,
+            "advisory_forecast_probability_unavailable_reason": reason,
+            "forecast_gate_reason": reason,
+            "forecast_accepted": "false",
+            "advisory_forecast_probability_advisory_only": "true",
+            "advisory_forecast_probability_compare_only": "true",
+            "advisory_forecast_probability_not_for_runtime_policy": "true",
+        }
+    return unavailable_by_id
+
+
 def _parse_forecast_segment_key(raw_key: Any) -> tuple[str, int] | None:
     text = str(raw_key or "").strip()
     if "@" not in text:
@@ -2004,8 +2027,10 @@ def _build_advisory_forecast_probability_map(
     feedback_summary: FeedbackSummary | None = None,
 ) -> dict[str, dict[str, str]]:
     accepted_segments = _accepted_advisory_forecast_segments(forecast_scorecard_summary)
-    if not accepted_segments or not historical_forecast_samples:
-        return {}
+    if not accepted_segments:
+        return _unavailable_advisory_forecast_probability_map(hypotheses, "no_accepted_forecast_scorecard_segments")
+    if not historical_forecast_samples:
+        return _unavailable_advisory_forecast_probability_map(hypotheses, "no_historical_forecast_samples")
 
     samples_by_segment: dict[tuple[str, int], list[ForecastTrainingSample]] = {}
     for sample in historical_forecast_samples:
@@ -2025,7 +2050,7 @@ def _build_advisory_forecast_probability_map(
         if str(scorecard.family).strip()
     }
     if not model_by_segment:
-        return {}
+        return _unavailable_advisory_forecast_probability_map(hypotheses, "insufficient_forecast_training_samples")
 
     advisory_by_id: dict[str, dict[str, str]] = {}
     for hypothesis in hypotheses:

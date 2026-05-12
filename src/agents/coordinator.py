@@ -88,6 +88,18 @@ def _clamp_unit(value: object) -> float:
     return max(0.0, min(1.0, _to_float(value, 0.0)))
 
 
+def _open_unit_probability_present(value: object) -> bool:
+    parsed = _to_float(value, math.nan)
+    return math.isfinite(parsed) and 0.0 < parsed < 1.0
+
+
+def _forecast_probability_available(metadata: Mapping[str, object]) -> bool:
+    for probability_field in ("forecast_probability", "model_probability", "predicted_probability", "hybrid_probability"):
+        if _open_unit_probability_present(metadata.get(probability_field)):
+            return True
+    return False
+
+
 def _case_id_text(value: object) -> str:
     text = str(value or "").strip()
     if text.lower() in {"nan", "none", "null", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}:
@@ -409,6 +421,17 @@ class Coordinator:
                     **metadata,
                     **dict(self.decision_journal_metadata_by_hypothesis_id.get(trace.hypothesis_id, {})),
                 }
+                forecast_probability_available = _forecast_probability_available(journal_metadata)
+                forecast_probability_unavailable_reason = str(
+                    journal_metadata.get("forecast_probability_unavailable_reason", "")
+                    or journal_metadata.get("advisory_forecast_probability_unavailable_reason", "")
+                    or ""
+                )
+                if not forecast_probability_available and not forecast_probability_unavailable_reason:
+                    forecast_probability_unavailable_reason = "no_advisory_forecast_probability_metadata"
+                forecast_gate_reason = str(journal_metadata.get("forecast_gate_reason", ""))
+                if not forecast_gate_reason and not forecast_probability_available:
+                    forecast_gate_reason = forecast_probability_unavailable_reason
                 journal_entries.append(
                     DecisionJournalEntry(
                         cycle_id=cycle_id,
@@ -455,8 +478,10 @@ class Coordinator:
                         hybrid_probability=_to_float(journal_metadata.get("hybrid_probability", 0.0), 0.0),
                         market_prior=_to_float(journal_metadata.get("market_prior", 0.0), 0.0),
                         forecast_model_version=str(journal_metadata.get("forecast_model_version", "")),
-                        forecast_gate_reason=str(journal_metadata.get("forecast_gate_reason", "")),
+                        forecast_gate_reason=forecast_gate_reason,
                         forecast_accepted=_to_bool(journal_metadata.get("forecast_accepted", False), default=False),
+                        forecast_probability_available=forecast_probability_available,
+                        forecast_probability_unavailable_reason=forecast_probability_unavailable_reason,
                         ev=_to_float(journal_metadata.get("ev", journal_metadata.get("expected_value", 0.0)), 0.0),
                         edge_bps=_to_float(journal_metadata.get("edge_bps", journal_metadata.get("structural_pair_executable_edge_bps", 0.0)), 0.0),
                         fees_bps=_to_float(journal_metadata.get("fees_bps", journal_metadata.get("taker_base_fee", 0.0)), 0.0),
