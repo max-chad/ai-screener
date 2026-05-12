@@ -469,10 +469,109 @@ def _forecast_repair_priority(metrics: dict[str, Any], reasons: list[str]) -> fl
     return round(metric_harm + reason_weight + support_weight, 6)
 
 
+def _rounded_float(value: Any, digits: int = 6) -> float | None:
+    number = _finite_float(value)
+    if number is None:
+        return None
+    return round(number, digits)
+
+
+def _probability_gap(left: Any, right: Any) -> float | None:
+    left_number = _finite_float(left)
+    right_number = _finite_float(right)
+    if left_number is None or right_number is None:
+        return None
+    return round(left_number - right_number, 6)
+
+
+def _worst_calibration_bucket(calibration: dict[str, Any]) -> dict[str, Any] | None:
+    raw_buckets = calibration.get("calibration_buckets") or ()
+    if not isinstance(raw_buckets, Iterable) or isinstance(raw_buckets, (str, bytes)):
+        return None
+    buckets = [bucket for bucket in raw_buckets if isinstance(bucket, dict)]
+    if not buckets:
+        return None
+    worst = min(
+        buckets,
+        key=lambda bucket: (
+            _finite_float(bucket.get("brier_improvement"))
+            if _finite_float(bucket.get("brier_improvement")) is not None
+            else 0.0
+        ),
+    )
+    summary: dict[str, Any] = {}
+    for key in ("bucket_index", "rows"):
+        value = worst.get(key)
+        if isinstance(value, int):
+            summary[key] = value
+    for key in ("mean_hybrid_probability", "mean_market_probability", "realized_rate", "brier_improvement"):
+        value = _rounded_float(worst.get(key))
+        if value is not None:
+            summary[key] = value
+    hybrid_minus_market = _probability_gap(worst.get("mean_hybrid_probability"), worst.get("mean_market_probability"))
+    if hybrid_minus_market is not None:
+        summary["hybrid_minus_market_probability"] = hybrid_minus_market
+    market_minus_realized = _probability_gap(worst.get("mean_market_probability"), worst.get("realized_rate"))
+    if market_minus_realized is not None:
+        summary["market_minus_realized_rate"] = market_minus_realized
+    return summary
+
+
+def _calibration_root_cause_label(calibration: dict[str, Any], worst_bucket: dict[str, Any] | None) -> str:
+    label = str(calibration.get("family_horizon_calibration_label") or calibration.get("full_history_calibration_label") or "")
+    if worst_bucket:
+        hybrid_market_gap = abs(_finite_float(worst_bucket.get("hybrid_minus_market_probability")) or 0.0)
+        market_realized_gap = abs(_finite_float(worst_bucket.get("market_minus_realized_rate")) or 0.0)
+        if hybrid_market_gap >= 0.05 and hybrid_market_gap >= max(0.01, market_realized_gap * 3.0):
+            return "model_probability_bias_from_market_baseline"
+        if market_realized_gap >= 0.05 and market_realized_gap > hybrid_market_gap:
+            return "market_baseline_label_mismatch"
+    net_pnl = _finite_float(calibration.get("accepted_mean_net_pnl_bps"))
+    if net_pnl is not None and net_pnl < 0.0:
+        return "negative_after_cost_forecast"
+    if "harmful" in label:
+        return "forecast_harmful_vs_baseline"
+    return "calibration_diagnostics_available"
+
+
+def _forecast_repair_diagnostics(scorecard: dict[str, Any]) -> dict[str, Any]:
+    raw_calibration = scorecard.get("forecast_calibration") or {}
+    if not isinstance(raw_calibration, dict) or not raw_calibration:
+        return {}
+    worst_bucket = _worst_calibration_bucket(raw_calibration)
+    diagnostics: dict[str, Any] = {
+        "calibration_label": str(
+            raw_calibration.get("family_horizon_calibration_label")
+            or raw_calibration.get("full_history_calibration_label")
+            or "unknown"
+        ),
+        "calibration_root_cause_label": _calibration_root_cause_label(raw_calibration, worst_bucket),
+    }
+    brier_harm = _probability_gap(raw_calibration.get("hybrid_model_brier"), raw_calibration.get("market_baseline_brier"))
+    if brier_harm is None:
+        brier_harm = _rounded_float(-(_finite_float(raw_calibration.get("brier_improvement")) or 0.0), 6)
+    if brier_harm is not None:
+        diagnostics["brier_harm"] = round(brier_harm, 6)
+    log_loss_harm = _probability_gap(
+        raw_calibration.get("hybrid_model_log_loss"), raw_calibration.get("market_baseline_log_loss")
+    )
+    if log_loss_harm is None:
+        log_loss_harm = _rounded_float(-(_finite_float(raw_calibration.get("log_loss_improvement")) or 0.0), 6)
+    if log_loss_harm is not None:
+        diagnostics["log_loss_harm"] = round(log_loss_harm, 6)
+    net_pnl = _rounded_float(raw_calibration.get("accepted_mean_net_pnl_bps"))
+    if net_pnl is not None:
+        diagnostics["net_pnl_bps"] = net_pnl
+    if worst_bucket:
+        diagnostics["worst_bucket"] = worst_bucket
+    return diagnostics
+
+
 def _forecast_repair_queue(
     rejected_segments: list[Any],
     reasons_by_segment: dict[str, list[str]],
     scorecard_metrics: dict[str, dict[str, Any]],
+    scorecard_details: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
     queue: list[dict[str, Any]] = []
     for raw_segment in rejected_segments:
@@ -486,6 +585,9 @@ def _forecast_repair_queue(
             "rejection_reasons": reasons,
             "metric_summary": metrics,
         }
+        diagnostics = _forecast_repair_diagnostics(scorecard_details.get(segment, {}))
+        if diagnostics:
+            item["repair_diagnostics"] = diagnostics
         queue.append(item)
     queue.sort(key=lambda row: (-float(row["priority_score"]), str(row["segment"])))
     return queue[:10]
@@ -499,6 +601,7 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
     probability_available_count = int(_finite_float(latest_cycle.get("advisory_forecast_probability_available_count")) or 0)
     dataset_rows = int(_finite_float(latest_cycle.get("forecast_dataset_rows")) or 0)
     scorecard_metrics: dict[str, dict[str, Any]] = {}
+    scorecard_details: dict[str, dict[str, Any]] = {}
     raw_scorecards = latest_cycle.get("forecast_scorecards") or ()
     if isinstance(raw_scorecards, Iterable) and not isinstance(raw_scorecards, (str, bytes)):
         for raw_scorecard in raw_scorecards:
@@ -507,6 +610,7 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
             segment_key = _segment_key_from_scorecard(raw_scorecard)
             if segment_key:
                 scorecard_metrics[segment_key] = _scorecard_metric_summary(raw_scorecard)
+                scorecard_details[segment_key] = raw_scorecard
     raw_dataset_input_summary = latest_cycle.get("forecast_dataset_input_summary") or {}
     dataset_input_summary = dict(raw_dataset_input_summary) if isinstance(raw_dataset_input_summary, dict) else {}
     raw_warning_codes = latest_cycle.get("forecast_coverage_warning_codes") or ()
@@ -538,7 +642,9 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
         }
         for segment in rejected_segments[:10]
     ]
-    forecast_repair_queue = _forecast_repair_queue(rejected_segments, reasons_by_segment, scorecard_metrics)
+    forecast_repair_queue = _forecast_repair_queue(
+        rejected_segments, reasons_by_segment, scorecard_metrics, scorecard_details
+    )
     availability_blocker = None
     if probability_available_count <= 0:
         if not accepted_segments and rejected_segments:

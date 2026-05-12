@@ -128,6 +128,26 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                         "log_loss_improvement": -0.25,
                         "hybrid_net_pnl_bps": -4.0,
                         "baseline_net_pnl_bps": 0.0,
+                        "forecast_calibration": {
+                            "family_horizon_calibration_label": "forecast_harmful",
+                            "brier_improvement": -0.1256789,
+                            "log_loss_improvement": -0.25,
+                            "hybrid_model_brier": 0.126,
+                            "market_baseline_brier": 0.0001,
+                            "hybrid_model_log_loss": 0.31,
+                            "market_baseline_log_loss": 0.06,
+                            "accepted_mean_net_pnl_bps": -4.0,
+                            "calibration_buckets": [
+                                {
+                                    "bucket_index": 0,
+                                    "rows": 20,
+                                    "mean_hybrid_probability": 0.2,
+                                    "mean_market_probability": 0.01,
+                                    "realized_rate": 0.01,
+                                    "brier_improvement": -0.04,
+                                }
+                            ],
+                        },
                     },
                     {
                         "family": "f2",
@@ -262,6 +282,23 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                     "hybrid_net_pnl_bps": -4.0,
                     "log_loss_improvement": -0.25,
                     "rows": 25,
+                },
+                "repair_diagnostics": {
+                    "calibration_label": "forecast_harmful",
+                    "calibration_root_cause_label": "model_probability_bias_from_market_baseline",
+                    "brier_harm": 0.1259,
+                    "log_loss_harm": 0.25,
+                    "net_pnl_bps": -4.0,
+                    "worst_bucket": {
+                        "bucket_index": 0,
+                        "rows": 20,
+                        "mean_hybrid_probability": 0.2,
+                        "mean_market_probability": 0.01,
+                        "realized_rate": 0.01,
+                        "hybrid_minus_market_probability": 0.19,
+                        "market_minus_realized_rate": 0.0,
+                        "brier_improvement": -0.04,
+                    },
                 },
             },
             {
