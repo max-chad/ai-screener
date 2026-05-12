@@ -151,3 +151,40 @@ def test_evaluate_forecast_model_exposes_alpha_metrics_and_bucket_count(monkeypa
     assert result.mean_log_loss_improvement == pytest.approx(0.2644220646343345)
     assert result.calibration_bucket_count == 4
     assert result.accepted is True
+
+
+def test_evaluate_forecast_model_reports_fail_closed_rejection_reasons(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _ContrarianModel:
+        def predict(self, feature_vector: ForecastFeatureVector) -> SimpleNamespace:
+            return SimpleNamespace(predicted_probability=1.0 - feature_vector.market_prior)
+
+    monkeypatch.setattr(
+        "src.validation.forecast_eval.fit_hybrid_model",
+        lambda samples, config=None: _ContrarianModel(),
+    )
+    samples = [
+        _sample(1, family="bad_family", prior=0.55, realized=1.0, signal_edge=0.10, feedback_edge=0.0, structural_edge=0.0),
+        _sample(2, family="bad_family", prior=0.45, realized=0.0, signal_edge=-0.10, feedback_edge=0.0, structural_edge=0.0),
+        _sample(3, family="bad_family", prior=0.56, realized=1.0, signal_edge=0.12, feedback_edge=0.0, structural_edge=0.0),
+        _sample(4, family="bad_family", prior=0.44, realized=0.0, signal_edge=-0.12, feedback_edge=0.0, structural_edge=0.0),
+    ]
+
+    result = evaluate_forecast_model(samples, min_train_size=2, n_splits=1, cost_bps=4.0)
+
+    assert result.accepted is False
+    assert result.rejection_reasons == (
+        "non_positive_brier_improvement",
+        "non_positive_log_loss_improvement",
+        "non_positive_net_pnl_delta",
+    )
+
+
+def test_evaluate_forecast_model_reports_no_oos_folds_as_rejection_reason() -> None:
+    result = evaluate_forecast_model(
+        [_sample(1, family="thin", prior=0.5, realized=1.0, signal_edge=0.0, feedback_edge=0.0, structural_edge=0.0)],
+        min_train_size=4,
+        n_splits=1,
+    )
+
+    assert result.accepted is False
+    assert result.rejection_reasons == ("no_oos_folds",)

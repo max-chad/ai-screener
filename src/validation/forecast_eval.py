@@ -43,6 +43,7 @@ class ForecastEvalResult:
     mean_brier_improvement: float = 0.0
     mean_log_loss_improvement: float = 0.0
     calibration_bucket_count: int = 0
+    rejection_reasons: tuple[str, ...] = ()
 
 
 def _clamp_probability(value: float) -> float:
@@ -234,6 +235,16 @@ def evaluate_forecast_model(
         and mean_log_loss_improvement > 0.0
         and mean_hybrid_net_pnl_bps > mean_baseline_net_pnl_bps
     )
+    rejection_reasons: list[str] = []
+    if not fold_results:
+        rejection_reasons.append("no_oos_folds")
+    else:
+        if mean_brier_improvement <= 0.0:
+            rejection_reasons.append("non_positive_brier_improvement")
+        if mean_log_loss_improvement <= 0.0:
+            rejection_reasons.append("non_positive_log_loss_improvement")
+        if mean_hybrid_net_pnl_bps <= mean_baseline_net_pnl_bps:
+            rejection_reasons.append("non_positive_net_pnl_delta")
     return ForecastEvalResult(
         folds=tuple(fold_results),
         mean_baseline_brier=mean_baseline_brier,
@@ -248,4 +259,5 @@ def evaluate_forecast_model(
         mean_hybrid_net_pnl_bps=mean_hybrid_net_pnl_bps,
         calibration_bucket_count=_non_empty_probability_bucket_count(all_hybrid_predictions, probability_bucket_count),
         accepted=accepted,
+        rejection_reasons=() if accepted else tuple(rejection_reasons),
     )

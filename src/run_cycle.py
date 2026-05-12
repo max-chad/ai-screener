@@ -5464,11 +5464,17 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                     "mean_hybrid_log_loss": scorecard.evaluation.mean_hybrid_log_loss,
                     "mean_baseline_net_pnl_bps": scorecard.evaluation.mean_baseline_net_pnl_bps,
                     "mean_hybrid_net_pnl_bps": scorecard.evaluation.mean_hybrid_net_pnl_bps,
+                    "rejection_reasons": list(scorecard.evaluation.rejection_reasons),
                 }
                 for scorecard in forecast_scorecard_summary.scorecards
             ],
             "forecast_scorecard_accepted_segments": list(forecast_scorecard_summary.accepted_segment_keys),
             "forecast_scorecard_rejected_segments": list(forecast_scorecard_summary.rejected_segment_keys),
+            "forecast_scorecard_rejection_reason_counts": dict(forecast_scorecard_summary.rejection_reason_counts),
+            "forecast_scorecard_rejection_reasons_by_segment": {
+                segment: list(reasons)
+                for segment, reasons in forecast_scorecard_summary.rejection_reasons_by_segment.items()
+            },
             "forecast_scorecard_dominance_warning_segments": list(forecast_scorecard_summary.dominance_warning_segments),
             "forecast_scorecard_market_rollup_segments": list(forecast_scorecard_summary.market_rollup_segments),
             "forecast_scorecard_recent_support_segments": list(forecast_scorecard_summary.recent_support_segments),

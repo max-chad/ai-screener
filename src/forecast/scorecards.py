@@ -344,6 +344,8 @@ class ForecastScorecardSummary:
     family_leaderboard: tuple[ForecastFamilyLeaderboardRow, ...]
     accepted_segment_keys: tuple[str, ...]
     rejected_segment_keys: tuple[str, ...]
+    rejection_reason_counts: Mapping[str, int] = MappingProxyType({})
+    rejection_reasons_by_segment: Mapping[str, tuple[str, ...]] = MappingProxyType({})
     dominance_warning_segments: tuple[str, ...] = ()
     market_rollup_segments: tuple[str, ...] = ()
     recent_support_segments: tuple[str, ...] = ()
@@ -1932,6 +1934,8 @@ def build_forecast_scorecards(
     skipped_slices: list[ForecastScorecardSkippedSlice] = []
     accepted_segment_keys: list[str] = []
     rejected_segment_keys: list[str] = []
+    rejection_reason_counts: dict[str, int] = {}
+    rejection_reasons_by_segment: dict[str, tuple[str, ...]] = {}
     dominance_warning_segments: list[str] = []
     market_rollup_segments: list[str] = []
     recent_support_segments: list[str] = []
@@ -2087,6 +2091,10 @@ def build_forecast_scorecards(
                 evidence_warning_segments.append(key)
         else:
             rejected_segment_keys.append(key)
+            rejection_reasons = tuple(getattr(evaluation, "rejection_reasons", ()) or ("rejected_unknown_reason",))
+            rejection_reasons_by_segment[key] = rejection_reasons
+            for reason in rejection_reasons:
+                rejection_reason_counts[reason] = rejection_reason_counts.get(reason, 0) + 1
         if dominance_warning is not None:
             dominance_warning_segments.append(key)
 
@@ -2266,6 +2274,8 @@ def build_forecast_scorecards(
         family_leaderboard=family_leaderboard,
         accepted_segment_keys=tuple(accepted_segment_keys),
         rejected_segment_keys=tuple(rejected_segment_keys),
+        rejection_reason_counts=MappingProxyType(dict(sorted(rejection_reason_counts.items()))),
+        rejection_reasons_by_segment=MappingProxyType(dict(sorted(rejection_reasons_by_segment.items()))),
         dominance_warning_segments=tuple(dominance_warning_segments),
         market_rollup_segments=tuple(market_rollup_segments),
         recent_support_segments=tuple(recent_support_segments),

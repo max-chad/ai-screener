@@ -3229,6 +3229,11 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         {"family": "positive_family", "horizon": "3", "rows": 2, "reason": "insufficient_rows"},
     ]
     assert len(summary["forecast_scorecard_accepted_segments"] + summary["forecast_scorecard_rejected_segments"]) == 4
+    if summary["forecast_scorecard_rejected_segments"]:
+        assert summary["forecast_scorecard_rejection_reason_counts"]
+        assert summary["forecast_scorecard_rejection_reasons_by_segment"]
+    for segment in summary["forecast_scorecard_rejected_segments"]:
+        assert summary["forecast_scorecard_rejection_reasons_by_segment"][segment]
     assert summary["forecast_eval_primary_horizon"] == "2"
     assert summary["forecast_eval"] is not None
     assert summary["forecast_eval"]["accepted"] is True
@@ -3253,6 +3258,12 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
         "positive_family@2",
     ]
     assert payload["forecast_scorecard_market_rollup_segments"] == summary["forecast_scorecard_market_rollup_segments"]
+    assert payload["forecast_scorecard_rejection_reason_counts"] == summary[
+        "forecast_scorecard_rejection_reason_counts"
+    ]
+    assert payload["forecast_scorecard_rejection_reasons_by_segment"] == summary[
+        "forecast_scorecard_rejection_reasons_by_segment"
+    ]
     assert payload["forecast_scorecard_recent_support_segments"] == summary["forecast_scorecard_recent_support_segments"]
     assert payload["forecast_scorecard_stale_segments"] == []
     assert payload["forecast_scorecard_future_journal_support_segments"] == summary["forecast_scorecard_future_journal_support_segments"]
@@ -3308,6 +3319,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
             card["skipped_market_slices"],
             card["recency"],
             card["evidence"],
+            card["rejection_reasons"],
         )
         for card in payload["forecast_scorecards"]
     ] == [
@@ -3318,6 +3330,7 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
             card["skipped_market_slices"],
             card["recency"],
             card["evidence"],
+            card["rejection_reasons"],
         )
         for card in summary["forecast_scorecards"]
     ]

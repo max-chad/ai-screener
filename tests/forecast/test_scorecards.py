@@ -143,6 +143,18 @@ def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() ->
     ]
     assert summary.accepted_segment_keys == ("strong_family@1",)
     assert summary.rejected_segment_keys == ("weak_family@1",)
+    assert summary.rejection_reason_counts == {
+        "non_positive_brier_improvement": 1,
+        "non_positive_log_loss_improvement": 1,
+        "non_positive_net_pnl_delta": 1,
+    }
+    assert summary.rejection_reasons_by_segment == {
+        "weak_family@1": (
+            "non_positive_brier_improvement",
+            "non_positive_log_loss_improvement",
+            "non_positive_net_pnl_delta",
+        )
+    }
     assert [
         {
             "family": card.family,
