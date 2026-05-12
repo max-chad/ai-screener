@@ -118,6 +118,8 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                     "f1@1": ["non_positive_brier_improvement"],
                     "f2@1": ["non_positive_net_pnl_delta"],
                 },
+                "forecast_dataset_rows": 42,
+                "forecast_coverage_warning_codes": ["sparse_family_horizon"],
             }
         ),
         encoding="utf-8",
@@ -171,6 +173,8 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
             "non_positive_brier_improvement": 1,
             "non_positive_net_pnl_delta": 1,
         },
+        "dataset_rows": 42,
+        "coverage_warning_codes": ["sparse_family_horizon"],
         "top_rejected_segments": [
             {
                 "segment": "f1@1",
