@@ -2071,6 +2071,9 @@ def _build_advisory_forecast_probability_map(
             probability = max(0.0, min(1.0, _safe_float(prediction.predicted_probability, 0.5)))
             advisory_by_id[hypothesis_id] = {
                 "forecast_probability": _format_advisory_probability(probability),
+                "forecast_model_version": f"advisory_forecast_probability_v{_ADVISORY_FORECAST_PROBABILITY_VERSION}",
+                "forecast_gate_reason": "accepted_forecast_scorecard_hybrid_model",
+                "forecast_accepted": "true",
                 "advisory_forecast_probability": _format_advisory_probability(probability),
                 "advisory_forecast_probability_version": str(_ADVISORY_FORECAST_PROBABILITY_VERSION),
                 "advisory_forecast_probability_source": "accepted_forecast_scorecard_hybrid_model",
@@ -4229,6 +4232,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             forecast_scorecard_summary=forecast_scorecard_summary,
             forecast_eval=forecast_eval,
         )
+        advisory_forecast_probability_by_id = _build_advisory_forecast_probability_map(
+            tuple(hypotheses),
+            historical_forecast_samples=tuple(historical_forecast_samples),
+            forecast_scorecard_summary=forecast_scorecard_summary,
+            feedback_summary=feedback_summary,
+        )
         effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(config, feedback_summary)
         live_safety_allowed_markets = effective_allowed_markets
         if config.enable_live and dynamic_allowlist_fail_closed:
@@ -4272,6 +4281,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             auto_calibration_config=calibration_config,
             auto_calibration_every_n_cycles=auto_calibration_every_n_cycles,
             auto_calibration_window_cycles=auto_calibration_window_cycles,
+            decision_journal_metadata_by_hypothesis_id=advisory_forecast_probability_by_id,
         )
 
         record = coordinator.run_cycle(cycle_id=cycle_id, regime_metrics=runtime_regime_metrics, drift_metrics=runtime_drift_metrics)
@@ -4657,12 +4667,6 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 getattr(coordinator.governance_policy, "min_promote_confidence", active_promote_threshold),
                 active_promote_threshold,
             ),
-        )
-        advisory_forecast_probability_by_id = _build_advisory_forecast_probability_map(
-            tuple(record.proposed),
-            historical_forecast_samples=tuple(historical_forecast_samples),
-            forecast_scorecard_summary=forecast_scorecard_summary,
-            feedback_summary=feedback_summary,
         )
         candidate_evidence = _build_candidate_evidence(
             record,

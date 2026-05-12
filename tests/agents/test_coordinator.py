@@ -131,6 +131,56 @@ def test_hypothesis_metadata_is_immutable_snapshot() -> None:
         metadata["new_key"] = "new_value"
 
 
+def test_decision_journal_metadata_overlay_is_journal_only() -> None:
+    hypothesis = Hypothesis(
+        hypothesis_id="h-forecast",
+        title="forecast candidate",
+        rationale="low confidence should remain rejected by validation",
+        confidence=0.2,
+        metadata={
+            "market_id": "m-forecast",
+            "family": "spread_dislocation_mean_reversion",
+            "reference_price": "0.42",
+        },
+    )
+
+    class CapturingStorage:
+        def __init__(self) -> None:
+            self.entries = []
+
+        def save_decision_journal(self, entries):
+            self.entries.extend(entries)
+
+        def list_decision_journal(self, cycle_id=None, *, max_rows=None):
+            return list(self.entries)
+
+    storage = CapturingStorage()
+    coordinator = Coordinator(
+        discovery_agent=DiscoveryAgent(seed_hypotheses=(hypothesis,)),
+        validation_agent=ValidationAgent(policy=ValidationPolicy(promote_threshold=0.8, monitor_threshold=0.5)),
+        storage=storage,
+        decision_journal_metadata_by_hypothesis_id={
+            "h-forecast": {
+                "forecast_probability": "0.62",
+                "model_probability": "0.61",
+                "forecast_model_version": "advisory-v1",
+                "forecast_accepted": "true",
+            }
+        },
+    )
+
+    record = coordinator.run_cycle(cycle_id=1)
+
+    assert [result.decision for result in record.decisions] == ["reject"]
+    assert record.proposed[0].metadata.get("forecast_probability") is None
+    assert len(storage.entries) == 1
+    entry = storage.entries[0]
+    assert entry.forecast_probability == 0.62
+    assert entry.model_probability == 0.61
+    assert entry.forecast_model_version == "advisory-v1"
+    assert entry.forecast_accepted is True
+
+
 @pytest.mark.parametrize("cycles", [0, -1, -3])
 def test_run_rejects_non_positive_cycle_count(cycles: int) -> None:
     fixture = _make_fixture()

@@ -1661,6 +1661,9 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
     assert set(advisory_map) == {"h-forecast"}
     payload = advisory_map["h-forecast"]
     assert payload["advisory_forecast_probability_source"] == "accepted_forecast_scorecard_hybrid_model"
+    assert payload["forecast_model_version"] == "advisory_forecast_probability_v1"
+    assert payload["forecast_gate_reason"] == "accepted_forecast_scorecard_hybrid_model"
+    assert payload["forecast_accepted"] == "true"
     assert payload["advisory_forecast_probability_advisory_only"] == "true"
     assert payload["advisory_forecast_probability_compare_only"] == "true"
     assert payload["advisory_forecast_probability_not_for_runtime_policy"] == "true"
