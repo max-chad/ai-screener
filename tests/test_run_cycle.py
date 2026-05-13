@@ -7460,6 +7460,10 @@ def test_run_single_cycle_writes_hyperliquid_observe_summary_and_artifact_when_e
     assert summary["hyperliquid_observe_executable_evidence_rows"] == 1
     assert summary["hyperliquid_outcomes_seen"] == 1
     assert summary["hyperliquid_books_valid"] == 1
+    assert summary["hyperliquid_books_one_sided"] == 0
+    assert summary["hyperliquid_books_crossed"] == 0
+    assert summary["hyperliquid_books_stale"] == 0
+    assert summary["hyperliquid_book_block_reason_counts"] == {}
     assert summary["hyperliquid_degraded"] is False
     assert summary["hyperliquid_endpoint_error_counts"] == {}
     assert summary["hyperliquid_schema_miss_counts"] == {}
@@ -7469,6 +7473,9 @@ def test_run_single_cycle_writes_hyperliquid_observe_summary_and_artifact_when_e
     assert artifact_payload["advisory_only"] is True
     assert artifact_payload["not_for_runtime_policy"] is True
     assert artifact_payload["all_mids_executable_evidence"] is False
+    assert artifact_payload["book_block_reason_counts"] == {}
+    assert artifact_payload["hyperliquid_books_crossed"] == 0
+    assert artifact_payload["hyperliquid_books_stale"] == 0
     assert artifact_payload["rows"] == [
         {
             "venue": "hyperliquid",

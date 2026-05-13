@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -26,6 +27,9 @@ class HyperliquidOutcomeIngestReport:
     hyperliquid_books_valid: int
     hyperliquid_books_one_sided: int
     hyperliquid_books_schema_miss: int
+    hyperliquid_books_crossed: int = 0
+    hyperliquid_books_stale: int = 0
+    hyperliquid_book_block_reason_counts: dict[str, int] = field(default_factory=dict)
     endpoint_error_counts: dict[str, int] = field(default_factory=dict)
     schema_miss_counts: dict[str, int] = field(default_factory=dict)
     hyperliquid_degraded: bool = False
@@ -45,6 +49,8 @@ class HyperliquidOutcomeIngestor:
     client: HyperliquidClient
     sides: tuple[int, ...] = (0, 1)
     settlement_source: str = "hyperliquid_outcome_meta"
+    now_ms: int | None = None
+    max_book_age_ms: int = 120_000
 
     def ingest(self) -> HyperliquidOutcomeIngestReport:
         endpoint_errors: Counter[str] = Counter()
@@ -56,6 +62,10 @@ class HyperliquidOutcomeIngestor:
         books_valid = 0
         books_one_sided = 0
         books_schema_miss = 0
+        books_crossed = 0
+        books_stale = 0
+        book_block_reasons: Counter[str] = Counter()
+        now_ms = self.now_ms if self.now_ms is not None else int(time.time() * 1000)
 
         meta_result = self.client.outcome_meta()
         _merge_result_telemetry(meta_result, endpoint_errors, schema_misses, degradation_reasons)
@@ -149,28 +159,55 @@ class HyperliquidOutcomeIngestor:
                         )
                     )
                     continue
-                if book.is_two_sided:
-                    books_valid += 1
-                    rows.append(
-                        HyperliquidOutcomeRow(
-                            contract_key=key,
-                            book=book,
-                            executable_evidence=True,
-                        )
-                    )
-                else:
-                    books_one_sided += 1
-                    degradation_reasons[book.signal_block_reason or "book_blocked"] += 1
+                if not book.is_two_sided:
+                    reason = book.signal_block_reason or "book_blocked"
+                    if reason == "crossed_book":
+                        books_crossed += 1
+                    else:
+                        books_one_sided += 1
+                    book_block_reasons[reason] += 1
+                    degradation_reasons[reason] += 1
                     rows.append(
                         HyperliquidOutcomeRow(
                             contract_key=key,
                             book=book,
                             executable_evidence=False,
-                            block_reason=book.signal_block_reason,
+                            block_reason=reason,
                         )
                     )
+                    continue
+                if _book_is_stale(book.snapshot_ts_ms, now_ms=now_ms, max_age_ms=self.max_book_age_ms):
+                    reason = "stale_book_timestamp"
+                    books_stale += 1
+                    book_block_reasons[reason] += 1
+                    degradation_reasons[reason] += 1
+                    rows.append(
+                        HyperliquidOutcomeRow(
+                            contract_key=key,
+                            book=book,
+                            executable_evidence=False,
+                            block_reason=reason,
+                        )
+                    )
+                    continue
+                books_valid += 1
+                rows.append(
+                    HyperliquidOutcomeRow(
+                        contract_key=key,
+                        book=book,
+                        executable_evidence=True,
+                    )
+                )
 
-        degraded = bool(endpoint_errors or schema_misses or parse_failed or books_one_sided or books_schema_miss)
+        degraded = bool(
+            endpoint_errors
+            or schema_misses
+            or parse_failed
+            or books_one_sided
+            or books_crossed
+            or books_stale
+            or books_schema_miss
+        )
         return HyperliquidOutcomeIngestReport(
             rows=rows,
             hyperliquid_outcomes_seen=outcomes_seen,
@@ -178,6 +215,9 @@ class HyperliquidOutcomeIngestor:
             hyperliquid_books_valid=books_valid,
             hyperliquid_books_one_sided=books_one_sided,
             hyperliquid_books_schema_miss=books_schema_miss,
+            hyperliquid_books_crossed=books_crossed,
+            hyperliquid_books_stale=books_stale,
+            hyperliquid_book_block_reason_counts=_positive_counts(book_block_reasons),
             endpoint_error_counts=_positive_counts(endpoint_errors),
             schema_miss_counts=_positive_counts(schema_misses),
             hyperliquid_degraded=degraded,
@@ -270,6 +310,15 @@ def _extract_snapshot_ts_ms(payload: Mapping[str, Any]) -> int:
     except (TypeError, ValueError):
         return 0
     return max(0, value)
+
+
+def _book_is_stale(snapshot_ts_ms: int, *, now_ms: int, max_age_ms: int) -> bool:
+    if max_age_ms <= 0:
+        return False
+    if snapshot_ts_ms <= 0:
+        return True
+    age_ms = now_ms - snapshot_ts_ms
+    return age_ms > max_age_ms
 
 
 def _merge_result_telemetry(

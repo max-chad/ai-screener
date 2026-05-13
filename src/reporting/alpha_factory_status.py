@@ -20,26 +20,28 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # Stage 0.1 and 0.2 are already represented by committed plan/pointer docs;
 # Stage 0.3 has an executable status reporter; Stage 1.1 restarted clean
 # observe-only collection; Stage 1.2 deployed the no-agent watchdog; Stage 1.3
-# adds a deterministic artifact retention/provenance report.
+# adds deterministic artifact retention/provenance; Stage 2.1 hardens
+# Hyperliquid observe correctness and typed book telemetry.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
+    "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 10.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 3.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_1_clean_observe_loop_and_data_retention_baseline",
+    "last_completed_stage": "stage_2_1_hyperliquid_observe_correctness_and_telemetry",
     "active_stage": "stage_2_data_coverage_and_exact_equivalence_pipeline",
-    "active_substage": "stage_2_1_hyperliquid_observe_correctness_and_telemetry",
-    "next_iteration": "Hyperliquid observe correctness and telemetry",
+    "active_substage": "stage_2_2_polymarket_candidate_probe_quality_manifest",
+    "next_iteration": "Polymarket candidate/probe quality manifest",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 25,
-    "midpoint": 29,
-    "high": 31,
+    "low": 24,
+    "midpoint": 28,
+    "high": 30,
 }
 
 
