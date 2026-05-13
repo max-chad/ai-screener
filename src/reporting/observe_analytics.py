@@ -6,6 +6,7 @@ import math
 import statistics
 import sys
 from collections import Counter, defaultdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -187,6 +188,8 @@ def _decision_summary(path: Path) -> dict[str, Any]:
     row_count = 0
     cycles: set[int] = set()
     markets: set[str] = set()
+    family_markets: dict[str, set[str]] = defaultdict(set)
+    independent_days: set[str] = set()
     family_counts: Counter[str] = Counter()
     decision_counts: Counter[str] = Counter()
     live_reason_counts: Counter[str] = Counter()
@@ -210,9 +213,10 @@ def _decision_summary(path: Path) -> dict[str, Any]:
         if isinstance(cycle_id, int):
             cycles.add(cycle_id)
         market_id = str(row.get("market_id") or "").strip()
+        family = str(row.get("family") or "unknown")
         if market_id:
             markets.add(market_id)
-        family = str(row.get("family") or "unknown")
+            family_markets[family].add(market_id)
         family_counts[family] += 1
         decision_counts[str(row.get("decision") or "unknown")] += 1
         if not row.get("live_allowed"):
@@ -257,11 +261,16 @@ def _decision_summary(path: Path) -> dict[str, Any]:
         if ts is not None:
             first_ts = ts if first_ts is None else min(first_ts, ts)
             last_ts = ts if last_ts is None else max(last_ts, ts)
+            independent_days.add(datetime.fromtimestamp(ts, tz=UTC).date().isoformat())
 
     return {
         "row_count": row_count,
         "cycle_count": len(cycles),
+        "independent_day_count": len(independent_days),
         "unique_market_count": len(markets),
+        "family_unique_market_counts": {
+            family: len(markets) for family, markets in sorted(family_markets.items())
+        },
         "first_decision_ts": first_ts,
         "last_decision_ts": last_ts,
         "family_counts": _counter_dict(family_counts),

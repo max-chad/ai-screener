@@ -51,20 +51,22 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # exposes per-category family rows/LCB/entropy and blocks broad positives that
 # hide sparse or non-positive category subsegments; Stage 5.5 adds an
 # advisory-only candidate leaderboard that ranks only gate-clear review
-# candidates and keeps watch/kill/suppressed reasons visible.
+# candidates and keeps watch/kill/suppressed reasons visible; Stage 5.6
+# reports the statistically useful observe-window readiness gates for Stage 6
+# planning without authorizing runtime/live policy.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 52.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 55.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_5_5_phase_3_candidate_leaderboard",
-    "active_stage": "stage_5_oos_repeatability_segment_stability_and_leaderboard",
-    "active_substage": "stage_5_6_statistically_useful_observe_window",
-    "next_iteration": "statistically useful observe window",
+    "last_completed_stage": "stage_5_6_statistically_useful_observe_window",
+    "active_stage": "stage_6_tiny_canary_readiness_package_separate_approval_pr",
+    "active_substage": "stage_6_1_readiness_audit_package",
+    "next_iteration": "readiness audit package",
 }
 
 
@@ -81,6 +83,35 @@ _SAFETY_SCOPE = {
     "live_authorized": False,
     "canary_authorized": False,
 }
+
+_OBSERVE_WINDOW_REQUIREMENTS = {
+    "cycles": 100,
+    "independent_days": 3,
+    "distinct_markets_per_candidate_family": 20,
+    "ev_complete_candidates": 100,
+    "fill_qualified_replay_rows": 100,
+}
+
+
+def _int_value(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float_value(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
 
 
 def _stage_weights_from_plan(plan_text: str) -> dict[str, float]:
@@ -114,6 +145,155 @@ def _plan_summary(plan_path: Path) -> dict[str, Any]:
         "stage_weights": stage_weights,
         "remaining_iteration_estimate": dict(_REMAINING_ITERATION_ESTIMATE),
         "canonical_denominator": True,
+    }
+
+
+def _requirement(observed: Any, required: Any, met: bool) -> dict[str, Any]:
+    return {"observed": observed, "required": required, "met": met}
+
+
+def _ranked_candidate_rows(latest_cycle: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in latest_cycle.get("phase3_candidate_leaderboard_rows") or ()
+        if isinstance(row, dict) and row.get("gate_clear") is True and row.get("leaderboard_rank") is not None
+    ]
+
+
+def _ranked_candidate_families(latest_cycle: dict[str, Any]) -> list[str]:
+    families: list[str] = []
+    for row in _ranked_candidate_rows(latest_cycle):
+        family = str(row.get("family") or "").strip()
+        if family and family not in families:
+            families.append(family)
+    return families
+
+
+def _category_lcb_positive(latest_cycle: dict[str, Any]) -> bool:
+    ranked_rows = _ranked_candidate_rows(latest_cycle)
+    if not ranked_rows:
+        return False
+    for row in ranked_rows:
+        by_category_source = row.get("category_source_lcb_net_ev_bps_by_category_source")
+        if not isinstance(by_category_source, dict) or not by_category_source:
+            return False
+        finite_values = [_float_value(value) for value in by_category_source.values()]
+        if any(value is None or value <= 0.0 for value in finite_values):
+            return False
+    return True
+
+
+def _near_zero_rates(latest_cycle: dict[str, Any]) -> tuple[bool, bool]:
+    ranked_rows = _ranked_candidate_rows(latest_cycle)
+    if not ranked_rows:
+        return False, False
+    stale_ok = True
+    missing_cost_ok = True
+    for row in ranked_rows:
+        stale_rate = _float_value(row.get("stale_rate"))
+        future_quote_rate = _float_value(row.get("future_quote_rate"))
+        missing_cost_rate = _float_value(row.get("missing_cost_rate"))
+        stale_ok = stale_ok and stale_rate is not None and stale_rate <= 0.01
+        stale_ok = stale_ok and future_quote_rate is not None and future_quote_rate == 0.0
+        missing_cost_ok = missing_cost_ok and missing_cost_rate is not None and missing_cost_rate == 0.0
+    return stale_ok, missing_cost_ok
+
+
+def _ranked_fill_qualified_rows(latest_cycle: dict[str, Any]) -> int:
+    total = 0
+    for row in _ranked_candidate_rows(latest_cycle):
+        total += _int_value(row.get("replay_fill_qualified_count") or row.get("fill_qualified_count"))
+    return total
+
+
+def _artifact_retention_complete(latest_cycle: dict[str, Any]) -> bool:
+    return latest_cycle.get("artifact_retention_complete") is True
+
+
+def _observe_window_readiness(report: dict[str, Any]) -> dict[str, Any]:
+    decision_summary = report.get("decision_summary") or {}
+    latest_cycle = report.get("latest_cycle") or {}
+    ev_summary = decision_summary.get("ev_availability_summary") or {}
+    family_markets_raw = decision_summary.get("family_unique_market_counts") or {}
+    family_markets = {
+        str(family): _int_value(count)
+        for family, count in family_markets_raw.items()
+        if str(family).strip()
+    } if isinstance(family_markets_raw, dict) else {}
+    ranked_families = _ranked_candidate_families(latest_cycle)
+    ranked_family_markets = {family: family_markets.get(family, 0) for family in ranked_families}
+
+    cycles = _int_value(decision_summary.get("cycle_count"))
+    independent_days = _int_value(decision_summary.get("independent_day_count"))
+    ev_complete = _int_value(ev_summary.get("ev_complete_count"))
+    fill_qualified = _ranked_fill_qualified_rows(latest_cycle)
+    category_lcb_positive = _category_lcb_positive(latest_cycle)
+    stale_ok, missing_cost_ok = _near_zero_rates(latest_cycle)
+    artifact_complete = _artifact_retention_complete(latest_cycle)
+
+    blockers: list[str] = []
+    if cycles < _OBSERVE_WINDOW_REQUIREMENTS["cycles"]:
+        blockers.append("insufficient_cycles")
+    if independent_days < _OBSERVE_WINDOW_REQUIREMENTS["independent_days"]:
+        blockers.append("insufficient_independent_days")
+    if not ranked_families:
+        blockers.append("no_ranked_candidate_families")
+    elif any(
+        count < _OBSERVE_WINDOW_REQUIREMENTS["distinct_markets_per_candidate_family"]
+        for count in ranked_family_markets.values()
+    ):
+        blockers.append("insufficient_distinct_markets_per_candidate_family")
+    if ev_complete < _OBSERVE_WINDOW_REQUIREMENTS["ev_complete_candidates"]:
+        blockers.append("insufficient_ev_complete_candidates")
+    if fill_qualified < _OBSERVE_WINDOW_REQUIREMENTS["fill_qualified_replay_rows"]:
+        blockers.append("insufficient_fill_qualified_replay_rows")
+    if ranked_families and not category_lcb_positive:
+        blockers.append("non_positive_category_source_lcb")
+    if ranked_families and not stale_ok:
+        blockers.append("stale_or_future_quote_blockers_not_near_zero")
+    if ranked_families and not missing_cost_ok:
+        blockers.append("missing_economics_blockers_present")
+    if not artifact_complete:
+        blockers.append("missing_artifact_retention_complete_evidence")
+
+    requirements = {
+        "cycles": _requirement(cycles, _OBSERVE_WINDOW_REQUIREMENTS["cycles"], cycles >= _OBSERVE_WINDOW_REQUIREMENTS["cycles"]),
+        "independent_days": _requirement(
+            independent_days,
+            _OBSERVE_WINDOW_REQUIREMENTS["independent_days"],
+            independent_days >= _OBSERVE_WINDOW_REQUIREMENTS["independent_days"],
+        ),
+        "distinct_markets_per_candidate_family": _requirement(
+            ranked_family_markets,
+            _OBSERVE_WINDOW_REQUIREMENTS["distinct_markets_per_candidate_family"],
+            bool(ranked_families)
+            and all(
+                count >= _OBSERVE_WINDOW_REQUIREMENTS["distinct_markets_per_candidate_family"]
+                for count in ranked_family_markets.values()
+            ),
+        ),
+        "ev_complete_candidates": _requirement(
+            ev_complete,
+            _OBSERVE_WINDOW_REQUIREMENTS["ev_complete_candidates"],
+            ev_complete >= _OBSERVE_WINDOW_REQUIREMENTS["ev_complete_candidates"],
+        ),
+        "fill_qualified_replay_rows": _requirement(
+            fill_qualified,
+            _OBSERVE_WINDOW_REQUIREMENTS["fill_qualified_replay_rows"],
+            fill_qualified >= _OBSERVE_WINDOW_REQUIREMENTS["fill_qualified_replay_rows"],
+        ),
+        "category_source_lcb_positive": _requirement(category_lcb_positive, True, category_lcb_positive),
+        "stale_future_quote_blockers_near_zero": _requirement(stale_ok, True, stale_ok),
+        "missing_economics_blockers_zero": _requirement(missing_cost_ok, True, missing_cost_ok),
+        "artifact_retention_complete": _requirement(artifact_complete, True, artifact_complete),
+    }
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "stage6_planning_ready": not blockers,
+        "candidate_families": ranked_families,
+        "requirements": requirements,
+        "blockers": blockers,
     }
 
 
@@ -160,6 +340,7 @@ def _latest_evidence_summary(observe_storage_dir: Path | None) -> dict[str, Any]
         "forecast_scorecard_blocker": forecast_blocker,
         "forecast_oos_calibration_blocker": oos_blocker,
         "main_blocker": main_blocker,
+        "_observe_report": report,
     }
 
 
@@ -186,12 +367,15 @@ def build_alpha_factory_status(
 ) -> dict[str, Any]:
     plan = Path(plan_path)
     storage = Path(observe_storage_dir) if observe_storage_dir is not None else None
+    latest_evidence = _latest_evidence_summary(storage)
+    report: dict[str, Any] | None = latest_evidence.pop("_observe_report", None)
     return {
         "schema_version": _SCHEMA_VERSION,
         "central_plan": _plan_summary(plan),
         "stage_status": dict(_STAGE_STATUS),
         "safety": dict(_SAFETY_SCOPE),
-        "latest_evidence": _latest_evidence_summary(storage),
+        "latest_evidence": latest_evidence,
+        "stage_5_6_observe_window_readiness": _observe_window_readiness(report or {}),
     }
 
 

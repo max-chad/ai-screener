@@ -56,6 +56,78 @@ def _write_minimal_observe_storage(storage: Path) -> None:
     )
 
 
+def _write_useful_observe_storage(
+    storage: Path,
+    *,
+    include_source_lcb: bool = True,
+    include_replay_fill: bool = True,
+) -> None:
+    artifacts = storage / "artifacts"
+    artifacts.mkdir(parents=True)
+    decision_rows = []
+    shadow_rows = []
+    for cycle_id in range(1, 101):
+        market_id = f"m{cycle_id}"
+        decision_rows.append(
+            {
+                "cycle_id": cycle_id,
+                "decision_ts": 1_700_000_000 + (cycle_id % 4) * 86_400 + cycle_id,
+                "market_id": market_id,
+                "family": "alpha",
+                "decision": "promote",
+                "live_allowed": False,
+                "forecast_probability": 0.55,
+                "fee_bps": 2.0,
+                "fee_source": "polymarket_fee_schedule",
+                "book_depth_notional": 250.0,
+                "quote_age_ms": 500.0,
+                "spread_bps": 25.0,
+                "edge_bps": 12.0,
+            }
+        )
+        shadow_rows.append(
+            {
+                "cycle_id": cycle_id,
+                "market_id": market_id,
+                "family": "alpha",
+                "observation_status": "observed",
+                "requested_notional": 1.0,
+                "executable_notional": 1.0,
+                "net_entry_edge_bps": 12.0,
+            }
+        )
+    leaderboard_row = {
+        "family": "alpha",
+        "leaderboard_rank": 1,
+        "gate_clear": True,
+        "stale_rate": 0.0,
+        "future_quote_rate": 0.0,
+        "missing_cost_rate": 0.0,
+        "readiness_blockers": [],
+    }
+    if include_source_lcb:
+        leaderboard_row["category_source_lcb_net_ev_bps_by_category_source"] = {"politics|polymarket_tags": 4.0}
+    if include_replay_fill:
+        leaderboard_row["replay_fill_qualified_count"] = 100
+    _write_jsonl(storage / "decision_journal.jsonl", decision_rows)
+    _write_jsonl(storage / "shadow_trade_observations.jsonl", shadow_rows)
+    (artifacts / "cycle-100.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 100,
+                "execution_mode": "paper",
+                "executor_dry_run": True,
+                "live_allowed": False,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+                "phase3_candidate_leaderboard_rows": [leaderboard_row],
+                "artifact_retention_complete": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_path: Path) -> None:
     from src.reporting.alpha_factory_status import build_alpha_factory_status
 
@@ -68,19 +140,19 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["schema_version"] == 1
     assert status["central_plan"]["path"] == str(plan_path)
     assert status["central_plan"]["baseline_progress_percent"] == 0.0
-    assert status["central_plan"]["current_progress_percent"] == 67.0
+    assert status["central_plan"]["current_progress_percent"] == 70.0
     assert status["central_plan"]["completed_stage_weight_percent"] == 15.0
-    assert status["central_plan"]["completed_substage_progress_percent"] == 52.0
+    assert status["central_plan"]["completed_substage_progress_percent"] == 55.0
     assert status["central_plan"]["remaining_iteration_estimate"] == {
         "low": 12,
         "midpoint": 16,
         "high": 18,
     }
     assert status["stage_status"] == {
-        "last_completed_stage": "stage_5_5_phase_3_candidate_leaderboard",
-        "active_stage": "stage_5_oos_repeatability_segment_stability_and_leaderboard",
-        "active_substage": "stage_5_6_statistically_useful_observe_window",
-        "next_iteration": "statistically useful observe window",
+        "last_completed_stage": "stage_5_6_statistically_useful_observe_window",
+        "active_stage": "stage_6_tiny_canary_readiness_package_separate_approval_pr",
+        "active_substage": "stage_6_1_readiness_audit_package",
+        "next_iteration": "readiness audit package",
     }
     assert status["safety"] == {
         "advisory_only": True,
@@ -95,6 +167,63 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["latest_evidence"]["forecast_scorecard_blocker"] == "no_forecast_scorecard_segments"
     assert status["latest_evidence"]["forecast_oos_calibration_blocker"] == "forecast_oos_calibration_report_missing"
     assert status["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
+    readiness = status["stage_5_6_observe_window_readiness"]
+    assert readiness["stage6_planning_ready"] is False
+    assert readiness["advisory_only"] is True
+    assert readiness["not_for_runtime_policy"] is True
+    assert readiness["blockers"] == [
+        "insufficient_cycles",
+        "insufficient_independent_days",
+        "no_ranked_candidate_families",
+        "insufficient_ev_complete_candidates",
+        "insufficient_fill_qualified_replay_rows",
+        "missing_artifact_retention_complete_evidence",
+    ]
+    assert readiness["requirements"]["cycles"] == {"observed": 1, "required": 100, "met": False}
+    assert readiness["requirements"]["ev_complete_candidates"] == {"observed": 0, "required": 100, "met": False}
+
+
+def test_alpha_factory_status_reports_observe_window_ready_for_stage6_planning(tmp_path: Path) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    storage = tmp_path / "observe"
+    _write_useful_observe_storage(storage)
+
+    status = build_alpha_factory_status(observe_storage_dir=storage)
+
+    readiness = status["stage_5_6_observe_window_readiness"]
+    assert readiness["stage6_planning_ready"] is True
+    assert readiness["blockers"] == []
+    assert readiness["requirements"]["cycles"] == {"observed": 100, "required": 100, "met": True}
+    assert readiness["requirements"]["independent_days"] == {"observed": 4, "required": 3, "met": True}
+    assert readiness["requirements"]["distinct_markets_per_candidate_family"] == {
+        "observed": {"alpha": 100},
+        "required": 20,
+        "met": True,
+    }
+    assert readiness["requirements"]["fill_qualified_replay_rows"] == {"observed": 100, "required": 100, "met": True}
+    assert readiness["requirements"]["artifact_retention_complete"] == {"observed": True, "required": True, "met": True}
+
+
+def test_alpha_factory_status_fails_closed_without_source_lcb_or_replay_fill(tmp_path: Path) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    missing_source_lcb = tmp_path / "missing-source-lcb"
+    _write_useful_observe_storage(missing_source_lcb, include_source_lcb=False)
+    source_readiness = build_alpha_factory_status(observe_storage_dir=missing_source_lcb)[
+        "stage_5_6_observe_window_readiness"
+    ]
+    assert source_readiness["stage6_planning_ready"] is False
+    assert "non_positive_category_source_lcb" in source_readiness["blockers"]
+
+    missing_replay_fill = tmp_path / "missing-replay-fill"
+    _write_useful_observe_storage(missing_replay_fill, include_replay_fill=False)
+    fill_readiness = build_alpha_factory_status(observe_storage_dir=missing_replay_fill)[
+        "stage_5_6_observe_window_readiness"
+    ]
+    assert fill_readiness["stage6_planning_ready"] is False
+    assert "insufficient_fill_qualified_replay_rows" in fill_readiness["blockers"]
+    assert fill_readiness["requirements"]["fill_qualified_replay_rows"] == {"observed": 0, "required": 100, "met": False}
 
 
 def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
@@ -107,8 +236,8 @@ def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr().out
     payload = json.loads(output)
 
-    assert payload["central_plan"]["current_progress_percent"] == 67.0
-    assert payload["stage_status"]["active_substage"] == "stage_5_6_statistically_useful_observe_window"
+    assert payload["central_plan"]["current_progress_percent"] == 70.0
+    assert payload["stage_status"]["active_substage"] == "stage_6_1_readiness_audit_package"
     assert payload["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
 
 
@@ -117,7 +246,7 @@ def test_alpha_factory_status_fails_closed_when_observe_storage_is_missing(tmp_p
 
     status = build_alpha_factory_status(observe_storage_dir=tmp_path / "missing-observe")
 
-    assert status["central_plan"]["current_progress_percent"] == 67.0
+    assert status["central_plan"]["current_progress_percent"] == 70.0
     assert status["latest_evidence"] == {
         "available": False,
         "observe_storage_dir": str(tmp_path / "missing-observe"),
