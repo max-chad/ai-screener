@@ -1367,6 +1367,12 @@ def _shadow_distribution_expected_value_diagnostics(
     if (fee_bps is None or fee_bps <= 0.0) and row.executable_notional > 0.0 and row.fee_notional > 0.0:
         fee_bps = (row.fee_notional / row.executable_notional) * 10_000.0
     adverse_selection_bps = _optional_shadow_float(getattr(row, "adverse_selection_bps", None))
+    quote_age_seconds = _optional_shadow_float(getattr(row, "quote_age_seconds", None))
+    max_quote_age_seconds = _optional_shadow_float(getattr(row, "max_quote_age_seconds", None))
+    quote_freshness_ready = quote_age_seconds is not None and quote_age_seconds >= 0.0 and (
+        max_quote_age_seconds is None or max_quote_age_seconds <= 0.0 or quote_age_seconds <= max_quote_age_seconds
+    )
+    quote_freshness_blocker = "missing_quote_freshness" if quote_age_seconds is None else "stale_quote_freshness"
 
     economic_input_blockers: list[str] = []
     if fee_bps is None or fee_bps < 0.0:
@@ -1377,6 +1383,8 @@ def _shadow_distribution_expected_value_diagnostics(
         economic_input_blockers.append("missing_adverse_selection_evidence")
     if capacity_notional is None or capacity_notional <= 0.0:
         economic_input_blockers.append("missing_capacity_notional")
+    if not quote_freshness_ready:
+        economic_input_blockers.append(quote_freshness_blocker)
     economics_evidence_complete = not economic_input_blockers
 
     fee_cost_bps = (
@@ -1457,6 +1465,9 @@ def _shadow_distribution_expected_value_diagnostics(
         "adverse_selection_cost_bps": adverse_selection_cost_bps,
         "capacity_notional": round(capacity_notional, 6) if capacity_notional is not None else None,
         "capacity_source": "shadow_observation_depth" if capacity_notional is not None and capacity_notional > 0.0 else "missing",
+        "quote_freshness_ready": quote_freshness_ready,
+        "quote_freshness_source": "quote_age_seconds" if quote_age_seconds is not None else "missing",
+        "quote_age_seconds": round(quote_age_seconds, 6) if quote_age_seconds is not None else None,
         "total_probability_cost_bps": total_probability_cost_bps,
         "break_even_probability": break_even_probability,
         "probability_margin_bps": probability_margin_bps,

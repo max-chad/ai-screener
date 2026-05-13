@@ -13,6 +13,7 @@ def test_buy_side_probability_ev_subtracts_fee_and_half_spread() -> None:
             "spread_bps": "10",
             "adverse_selection_bps": "0",
             "capacity_notional": "100",
+            "quote_freshness_ready": True,
         },
         fallback_fee_bps=4.0,
     )
@@ -54,6 +55,7 @@ def test_sell_side_probability_ev_uses_price_minus_probability() -> None:
             "spread_bps": "20",
             "adverse_selection_bps": "0",
             "capacity_notional": "100",
+            "quote_freshness_ready": True,
         },
         fallback_fee_bps=0.0,
     )
@@ -86,6 +88,7 @@ def test_adverse_selection_allowance_raises_break_even_and_reduces_net_ev() -> N
             "spread_bps": "10",
             "adverse_selection_bps": "20",
             "capacity_notional": "100",
+            "quote_freshness_ready": True,
         },
         fallback_fee_bps=0.0,
     )
@@ -124,15 +127,67 @@ def test_missing_economic_inputs_block_probability_ev_instead_of_becoming_zero_c
         "missing_spread_cost",
         "missing_adverse_selection_cost",
         "missing_capacity",
+        "missing_quote_freshness",
     )
     assert diagnostic["unavailable_reasons"] == [
         "missing_fee_model",
         "missing_spread_cost",
         "missing_adverse_selection_cost",
         "missing_capacity",
+        "missing_quote_freshness",
     ]
     assert diagnostic["net_ev_bps"] is None
     assert diagnostic["positive_after_cost"] is None
+
+
+def test_missing_quote_freshness_blocks_positive_after_cost_ev() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "buy",
+            "reference_price": "0.40",
+            "model_probability": "0.55",
+            "taker_base_fee": "0",
+            "spread_bps": "2",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
+        },
+        fallback_fee_bps=0.0,
+    )
+
+    assert diagnostic["economics_evidence_complete"] is False
+    assert diagnostic["probability_ev_available"] is False
+    assert diagnostic["economic_input_blockers"] == ("missing_quote_freshness",)
+    assert diagnostic["quote_freshness_ready"] is False
+    assert diagnostic["quote_freshness_source"] == "missing"
+    assert diagnostic["net_ev_bps"] is None
+    assert diagnostic["positive_after_cost"] is None
+
+
+def test_invalid_quote_age_blocks_even_when_freshness_flag_is_true() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic
+
+    diagnostic = build_expected_value_diagnostic(
+        {
+            "trade_side": "buy",
+            "reference_price": "0.40",
+            "model_probability": "0.55",
+            "taker_base_fee": "0",
+            "spread_bps": "2",
+            "adverse_selection_bps": "0",
+            "capacity_notional": "100",
+            "quote_freshness_ready": True,
+            "quote_age_seconds": "-1",
+        },
+        fallback_fee_bps=0.0,
+    )
+
+    assert diagnostic["probability_ev_available"] is False
+    assert diagnostic["economic_input_blockers"] == ("invalid_quote_freshness",)
+    assert diagnostic["quote_freshness_ready"] is False
+    assert diagnostic["quote_freshness_source"] == "quote_age_seconds"
+    assert diagnostic["net_ev_bps"] is None
 
 
 def test_missing_probability_is_unavailable_without_using_confidence_or_signal_strength() -> None:
@@ -173,6 +228,7 @@ def test_degenerate_probability_placeholders_do_not_beat_trusted_advisory_probab
         "spread_bps": "2",
         "adverse_selection_bps": "0",
         "capacity_notional": "100",
+        "quote_freshness_ready": True,
     }
 
     diagnostic = build_expected_value_diagnostic(candidate, fallback_fee_bps=0.0)
@@ -206,6 +262,7 @@ def test_all_degenerate_probability_placeholders_are_missing_probability_not_ev(
         "spread_bps": "2",
         "adverse_selection_bps": "0",
         "capacity_notional": "100",
+        "quote_freshness_ready": True,
     }
 
     diagnostic = build_expected_value_diagnostic(candidate, fallback_fee_bps=0.0)
@@ -275,6 +332,7 @@ def test_expected_value_diagnostic_preserves_advisory_phase3_ev_governance_evide
             "spread_bps": "10",
             "adverse_selection_bps": "0",
             "capacity_notional": "100",
+            "quote_freshness_ready": True,
             "forecast_baseline_brier_score": 0.41,
             "forecast_log_loss": 0.62,
             "forecast_baseline_log_loss": 0.75,
@@ -315,11 +373,19 @@ def test_candidate_summary_counts_available_unavailable_and_structural_rows() ->
             "candidate_key": "a",
             "hypothesis_id": "h-a",
             "family": "spread",
+            "market_category": "politics",
+            "source_type": "official",
             "market_id": "m-a",
             "expected_value_diagnostics": {
                 "status": "available",
+                "advisory_only": True,
+                "compare_only": True,
+                "not_for_runtime_policy": True,
                 "probability_ev_available": True,
                 "probability_source": "model_probability",
+                "economics_evidence_complete": True,
+                "economic_input_blockers": [],
+                "quote_freshness_ready": True,
                 "net_ev_bps": 12.5,
                 "positive_after_cost": True,
                 "structural_edge_available": False,
@@ -329,6 +395,8 @@ def test_candidate_summary_counts_available_unavailable_and_structural_rows() ->
             "candidate_key": "b",
             "hypothesis_id": "h-b",
             "family": "structural",
+            "market_category": "sports",
+            "source_type": "community",
             "market_id": "m-b",
             "expected_value_diagnostics": {
                 "status": "unavailable",
@@ -351,6 +419,9 @@ def test_candidate_summary_counts_available_unavailable_and_structural_rows() ->
     assert summary["expected_value_probability_ev_available"] == 1
     assert summary["expected_value_probability_ev_unavailable"] == 1
     assert summary["expected_value_unavailable_reason_counts"] == {"missing_probability": 1}
+    assert summary["expected_value_economic_blocker_counts_by_family"] == {"structural": {"missing_probability": 1}}
+    assert summary["expected_value_economic_blocker_counts_by_category"] == {"sports": {"missing_probability": 1}}
+    assert summary["expected_value_economic_blocker_counts_by_source_type"] == {"community": {"missing_probability": 1}}
     assert summary["expected_value_probability_source_counts"] == {"model_probability": 1}
     assert summary["expected_value_positive_after_cost_candidates"] == 1
     assert summary["expected_value_negative_after_cost_candidates"] == 0
@@ -367,6 +438,101 @@ def test_candidate_summary_counts_available_unavailable_and_structural_rows() ->
     ]
 
 
+def test_candidate_summary_does_not_trust_stale_available_ev_or_arbitrary_source_fallback() -> None:
+    from src.validation.expected_value import summarize_expected_value_diagnostics
+
+    summary = summarize_expected_value_diagnostics(
+        [
+            {
+                "candidate_key": "stale",
+                "family": "spread",
+                "source": "runtime/private/path",
+                "expected_value_diagnostics": {
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                    "status": "available",
+                    "probability_ev_available": True,
+                    "economics_evidence_complete": True,
+                    "economic_input_blockers": [],
+                    "quote_freshness_ready": False,
+                    "net_ev_bps": 50.0,
+                    "positive_after_cost": True,
+                },
+            }
+        ]
+    )
+
+    assert summary["expected_value_probability_ev_available"] == 0
+    assert summary["expected_value_probability_ev_unavailable"] == 1
+    assert summary["expected_value_positive_after_cost_candidates"] == 0
+    assert summary["expected_value_unavailable_reason_counts"] == {"missing_quote_freshness": 1}
+    assert summary["expected_value_economic_blocker_counts_by_source_type"] == {
+        "missing": {"missing_quote_freshness": 1}
+    }
+
+
+def test_ev_counterfactual_and_phase4_do_not_trust_incomplete_positive_ev() -> None:
+    from src.validation.expected_value import build_ev_counterfactual_summary, build_phase4_ev_promotion_diagnostics
+
+    rows = [
+        {
+            "family": "spread",
+            "decision": "monitor",
+            "expected_value_diagnostics": {
+                "advisory_only": True,
+                "compare_only": True,
+                "not_for_runtime_policy": True,
+                "probability_ev_available": True,
+                "economics_evidence_complete": True,
+                "economic_input_blockers": [],
+                "quote_freshness_ready": False,
+                "net_ev_bps": 50.0,
+                "positive_after_cost": True,
+            },
+        }
+    ]
+
+    counterfactual = build_ev_counterfactual_summary(rows)
+    phase4 = build_phase4_ev_promotion_diagnostics(rows)
+
+    assert counterfactual["ev_counterfactual_ev_positive_candidates"] == 0
+    assert counterfactual["ev_counterfactual_ev_positive_not_promoted_count"] == 0
+    assert phase4["phase4_ev_trusted_ev_row_count"] == 0
+    assert phase4["phase4_ev_untrusted_or_missing_row_count"] == 1
+    assert phase4["phase4_ev_blocker_counts"] == {"missing_quote_freshness": 1}
+
+
+def test_summary_and_counterfactual_do_not_trust_unsafe_ev_scope_flags() -> None:
+    from src.validation.expected_value import build_ev_counterfactual_summary, summarize_expected_value_diagnostics
+
+    rows = [
+        {
+            "family": "spread",
+            "decision": "monitor",
+            "expected_value_diagnostics": {
+                "advisory_only": True,
+                "compare_only": False,
+                "not_for_runtime_policy": True,
+                "probability_ev_available": True,
+                "economics_evidence_complete": True,
+                "economic_input_blockers": [],
+                "quote_freshness_ready": True,
+                "net_ev_bps": 50.0,
+                "positive_after_cost": True,
+            },
+        }
+    ]
+
+    summary = summarize_expected_value_diagnostics(rows)
+    counterfactual = build_ev_counterfactual_summary(rows)
+
+    assert summary["expected_value_probability_ev_available"] == 0
+    assert summary["expected_value_positive_after_cost_candidates"] == 0
+    assert summary["expected_value_unavailable_reason_counts"] == {"unsafe_expected_value_scope_flags": 1}
+    assert counterfactual["ev_counterfactual_ev_positive_candidates"] == 0
+
+
 def test_ev_counterfactual_does_not_count_zero_ev_as_negative_promote() -> None:
     from src.validation.expected_value import build_ev_counterfactual_summary
 
@@ -376,7 +542,13 @@ def test_ev_counterfactual_does_not_count_zero_ev_as_negative_promote() -> None:
                 "decision": "promote",
                 "family": "spread",
                 "expected_value_diagnostics": {
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
                     "probability_ev_available": True,
+                    "economics_evidence_complete": True,
+                    "economic_input_blockers": [],
+                    "quote_freshness_ready": True,
                     "net_ev_bps": 0.0,
                 },
             }
@@ -403,6 +575,9 @@ def test_phase4_ev_promotion_diagnostics_compare_only_blocks_unsafe_or_missing_e
                     "compare_only": True,
                     "not_for_runtime_policy": True,
                     "probability_ev_available": True,
+                    "economics_evidence_complete": True,
+                    "economic_input_blockers": [],
+                    "quote_freshness_ready": True,
                     "net_ev_bps": -12.5,
                 },
             },
@@ -414,6 +589,9 @@ def test_phase4_ev_promotion_diagnostics_compare_only_blocks_unsafe_or_missing_e
                     "compare_only": True,
                     "not_for_runtime_policy": True,
                     "probability_ev_available": True,
+                    "economics_evidence_complete": True,
+                    "economic_input_blockers": [],
+                    "quote_freshness_ready": True,
                     "net_ev_bps": 20.0,
                 },
             },
@@ -465,6 +643,9 @@ def test_phase4_ev_promotion_diagnostics_blocks_alignment_when_any_ev_evidence_i
                     "compare_only": True,
                     "not_for_runtime_policy": True,
                     "probability_ev_available": True,
+                    "economics_evidence_complete": True,
+                    "economic_input_blockers": [],
+                    "quote_freshness_ready": True,
                     "net_ev_bps": 10.0,
                 },
             },

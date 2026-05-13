@@ -169,6 +169,7 @@ def _ev_candidate_row(
             "not_for_runtime_policy": True,
             "probability_ev_available": True,
             "economics_evidence_complete": True,
+            "quote_freshness_ready": True,
             "net_ev_bps": net_ev_bps,
             "positive_after_cost": net_ev_bps > 0,
             "forecast_brier_score": 0.35,

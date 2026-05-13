@@ -30,27 +30,30 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # Stage 3.1 adds strict fee/source provenance so fallback/missing fees block
 # positive-after-cost readiness; Stage 3.2 adds deterministic trusted
 # probability evidence precedence so 0/1 placeholders cannot beat accepted
-# advisory forecast probability.
+# advisory forecast probability; Stage 3.3 makes full after-cost EV
+# completeness require quote freshness plus cost/capacity/probability evidence;
+# Stage 3.4 makes EV governance/report summaries trust only complete,
+# advisory-scoped economics evidence and fail closed otherwise.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 18.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 21.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_3_2_probability_evidence_source_precedence",
+    "last_completed_stage": "stage_3_4_ev_governance_report_bridge",
     "active_stage": "stage_3_economics_complete_ev_and_probability_evidence",
-    "active_substage": "stage_3_3_full_after_cost_ev_completeness",
-    "next_iteration": "Full after-cost EV completeness",
+    "active_substage": "stage_3_5_final_economics_evidence_hardening",
+    "next_iteration": "final economics evidence hardening",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 19,
-    "midpoint": 23,
-    "high": 25,
+    "low": 17,
+    "midpoint": 21,
+    "high": 23,
 }
 
 

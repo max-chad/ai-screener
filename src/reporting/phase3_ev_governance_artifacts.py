@@ -520,6 +520,9 @@ def build_phase3_ev_governance_artifacts(
             if ev_diagnostics.get("economics_evidence_complete") is not True:
                 _record_family_skip(family, "missing_economic_input_evidence")
                 continue
+            if ev_diagnostics.get("quote_freshness_ready") is not True:
+                _record_family_skip(family, "missing_quote_freshness")
+                continue
 
             net_ev_bps = _safe_float(ev_diagnostics.get("net_ev_bps"))
             if net_ev_bps is None:
@@ -795,10 +798,14 @@ def build_phase3_ev_governance_artifacts(
         family_skipped_reasons = tuple(skipped_by_family.get(family, ()))
         if "ev_diagnostics_not_advisory_only" in family_skipped_reasons:
             blockers.append("ev_diagnostics_not_advisory_only")
+        if "ev_diagnostics_not_compare_only" in family_skipped_reasons:
+            blockers.append("ev_diagnostics_not_compare_only")
         if "ev_diagnostics_not_for_runtime_policy" in family_skipped_reasons:
             blockers.append("ev_diagnostics_not_for_runtime_policy")
         if "missing_economic_input_evidence" in family_skipped_reasons:
             blockers.append("missing_economic_input_evidence")
+        if "missing_quote_freshness" in family_skipped_reasons:
+            blockers.append("missing_quote_freshness")
         if ev_sample_count == 0:
             blockers.append("missing_valid_ev_evidence")
         if ev_sample_count < min_total_samples:

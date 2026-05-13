@@ -13,6 +13,7 @@ def _expected_value_diagnostic(
     not_for_runtime_policy: bool = True,
     probability_ev_available: bool = True,
     economics_evidence_complete: object | None = True,
+    quote_freshness_ready: object | None = True,
     forecast_quality_label: object | None = None,
     forecast_brier_score: object | None = 0.35,
     forecast_baseline_brier_score: object | None = 0.45,
@@ -45,6 +46,7 @@ def _expected_value_diagnostic(
         "not_for_runtime_policy": not_for_runtime_policy,
         "probability_ev_available": probability_ev_available,
         "economics_evidence_complete": economics_evidence_complete,
+        "quote_freshness_ready": quote_freshness_ready,
         "net_ev_bps": value,
         "positive_after_cost": isinstance(value, (int, float)) and value > 0,
         "forecast_brier_score": forecast_brier_score,
@@ -86,6 +88,7 @@ def _candidate_row(
     not_for_runtime_policy: bool = True,
     probability_ev_available: bool = True,
     economics_evidence_complete: object | None = True,
+    quote_freshness_ready: object | None = True,
     forecast_quality_label: object | None = None,
     forecast_brier_score: object | None = 0.35,
     forecast_baseline_brier_score: object | None = 0.45,
@@ -121,6 +124,7 @@ def _candidate_row(
             not_for_runtime_policy=not_for_runtime_policy,
             probability_ev_available=probability_ev_available,
             economics_evidence_complete=economics_evidence_complete,
+            quote_freshness_ready=quote_freshness_ready,
             forecast_quality_label=forecast_quality_label,
             forecast_brier_score=forecast_brier_score,
             forecast_baseline_brier_score=forecast_baseline_brier_score,
@@ -298,6 +302,20 @@ def test_phase3_ev_governance_blocks_rows_with_missing_economic_inputs() -> None
     assert "missing_economic_input_evidence" in review_row["blocker_groups"]["ev"]
     assert review_row["evidence_checklist"]["economic_inputs_complete"] is False
     assert payload["phase3_ev_reviewer_evidence_gap_counts"]["economic_inputs_complete"] == 1
+
+
+def test_phase3_ev_governance_blocks_stale_or_missing_quote_freshness() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [_cycle(10, [_candidate_row("alpha", 15.0, quote_freshness_ready=False)])],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    assert payload["phase3_ev_rows_examined"] == 1
+    assert payload["phase3_ev_rows_valid"] == 0
+    assert payload["phase3_ev_rows_skipped_by_reason"]["missing_quote_freshness"] == 1
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert "missing_quote_freshness" in row["ev_governance_blockers"]
 
 
 def test_phase3_ev_governance_marks_harmful_forecast_or_negative_holdout_as_negative_or_decaying() -> None:

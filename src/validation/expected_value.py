@@ -24,6 +24,7 @@ _CAPACITY_NOTIONAL_FIELDS = (
     "structural_pair_depth_capacity_notional",
     "executable_notional",
 )
+_QUOTE_FRESHNESS_READY_FIELDS = ("quote_freshness_ready", "quote_book_freshness_ready")
 _STRUCTURAL_EDGE_FIELD = "structural_pair_executable_edge_bps"
 _ADVISORY_EV_GOVERNANCE_PASSTHROUGH_FIELDS = (
     "forecast_quality_label",
@@ -90,12 +91,17 @@ def build_expected_value_diagnostic(
     spread_cost_bps, spread_cost_source = _spread_cost_bps(candidate)
     adverse_selection_bps, adverse_selection_source = _adverse_selection_bps(candidate)
     capacity_notional, capacity_source = _capacity_notional(candidate)
+    quote_freshness_ready, quote_freshness_source, quote_age_seconds, quote_freshness_blocker = (
+        _quote_freshness(candidate)
+    )
     economic_input_blockers = _economic_input_blockers(
         fee_source=fee_source,
         spread_cost_source=spread_cost_source,
         adverse_selection_source=adverse_selection_source,
         capacity_source=capacity_source,
         capacity_notional=capacity_notional,
+        quote_freshness_ready=quote_freshness_ready,
+        quote_freshness_blocker=quote_freshness_blocker,
     )
     economics_evidence_complete = not economic_input_blockers
     if economic_input_blockers:
@@ -161,6 +167,9 @@ def build_expected_value_diagnostic(
         "adverse_selection_cost_bps": adverse_selection_cost_bps,
         "capacity_notional": _round_probability(capacity_notional),
         "capacity_source": capacity_source,
+        "quote_freshness_ready": quote_freshness_ready,
+        "quote_freshness_source": quote_freshness_source,
+        "quote_age_seconds": _round_probability(quote_age_seconds),
         "economics_evidence_complete": economics_evidence_complete,
         "economic_input_blockers": tuple(economic_input_blockers),
         "total_probability_cost_bps": total_probability_cost_bps,
@@ -216,6 +225,9 @@ def summarize_expected_value_diagnostics(
     top_n: int = 10,
 ) -> dict[str, object]:
     unavailable_reason_counts: Counter[str] = Counter()
+    blocker_counts_by_family: dict[str, Counter[str]] = {}
+    blocker_counts_by_category: dict[str, Counter[str]] = {}
+    blocker_counts_by_source_type: dict[str, Counter[str]] = {}
     probability_source_counts: Counter[str] = Counter()
     top_positive_candidates: list[dict[str, object]] = []
     available_count = 0
@@ -233,7 +245,8 @@ def summarize_expected_value_diagnostics(
         if _coerce_bool(diagnostic.get("structural_edge_available")):
             structural_edge_count += 1
 
-        if _coerce_bool(diagnostic.get("probability_ev_available")):
+        trusted_ev_available, unavailable_reasons = _trusted_complete_ev_state(diagnostic)
+        if trusted_ev_available:
             available_count += 1
             probability_source = _text(diagnostic.get("probability_source"))
             if probability_source and probability_source != "missing":
@@ -259,8 +272,19 @@ def summarize_expected_value_diagnostics(
                 zero_count += 1
             continue
 
-        reasons = _texts(diagnostic.get("unavailable_reasons"))
+        reasons = unavailable_reasons or _texts(diagnostic.get("unavailable_reasons"))
         unavailable_reason_counts.update(reasons or ("unknown",))
+        _update_nested_counts(blocker_counts_by_family, _text(row.get("family")) or "missing", reasons or ("unknown",))
+        _update_nested_counts(
+            blocker_counts_by_category,
+            _text(row.get("market_category") or row.get("category")) or "missing",
+            reasons or ("unknown",),
+        )
+        _update_nested_counts(
+            blocker_counts_by_source_type,
+            _text(row.get("source_type")) or "missing",
+            reasons or ("unknown",),
+        )
 
     unavailable_count = max(0, len(rows) - available_count)
     top_positive_candidates.sort(
@@ -280,6 +304,9 @@ def summarize_expected_value_diagnostics(
         "expected_value_probability_ev_available": available_count,
         "expected_value_probability_ev_unavailable": unavailable_count,
         "expected_value_unavailable_reason_counts": _sorted_positive_counts(unavailable_reason_counts),
+        "expected_value_economic_blocker_counts_by_family": _sorted_nested_positive_counts(blocker_counts_by_family),
+        "expected_value_economic_blocker_counts_by_category": _sorted_nested_positive_counts(blocker_counts_by_category),
+        "expected_value_economic_blocker_counts_by_source_type": _sorted_nested_positive_counts(blocker_counts_by_source_type),
         "expected_value_probability_source_counts": _sorted_positive_counts(probability_source_counts),
         "expected_value_positive_after_cost_candidates": positive_count,
         "expected_value_negative_after_cost_candidates": negative_count,
@@ -383,9 +410,7 @@ def build_ev_counterfactual_summary(rows: Sequence[Mapping[str, Any]]) -> dict[s
             current_promotes += 1
 
         diagnostic = row.get("expected_value_diagnostics")
-        if not isinstance(diagnostic, Mapping) or not _coerce_bool(
-            diagnostic.get("probability_ev_available")
-        ):
+        if not isinstance(diagnostic, Mapping) or not _trusted_complete_ev_state(diagnostic)[0]:
             continue
         net_ev_bps = _finite_float(diagnostic.get("net_ev_bps"))
         if net_ev_bps is None:
@@ -453,11 +478,12 @@ def build_phase4_ev_promotion_diagnostics(rows: Sequence[Mapping[str, Any]]) -> 
             blocker_counts["unsafe_expected_value_scope_flags"] += 1
             continue
 
-        if diagnostic.get("probability_ev_available") is not True:
+        trusted_ev_available, trust_blockers = _trusted_complete_ev_state(diagnostic)
+        if not trusted_ev_available:
             untrusted_or_missing_rows += 1
-            reasons = _texts(diagnostic.get("unavailable_reasons")) or ("unknown_ev_unavailable",)
+            reasons = trust_blockers or _texts(diagnostic.get("unavailable_reasons")) or ("unknown_ev_unavailable",)
             for reason in reasons:
-                blocker_counts[f"ev_unavailable:{reason}"] += 1
+                blocker_counts[reason] += 1
             continue
 
         net_ev_bps = _finite_float(diagnostic.get("net_ev_bps"))
@@ -511,6 +537,35 @@ def build_phase4_ev_promotion_diagnostics(rows: Sequence[Mapping[str, Any]]) -> 
         "phase4_ev_clob_submission_authorized": False,
         "phase4_ev_clob_cancellation_authorized": False,
     }
+
+
+def _trusted_complete_ev_state(diagnostic: Mapping[str, Any]) -> tuple[bool, tuple[str, ...]]:
+    """Fail closed unless probability EV is backed by complete economics evidence."""
+
+    blockers: list[str] = []
+    if diagnostic.get("probability_ev_available") is not True:
+        unavailable = _texts(diagnostic.get("unavailable_reasons")) or ("unknown_ev_unavailable",)
+        return False, tuple(dict.fromkeys(unavailable))
+    if not (
+        diagnostic.get("advisory_only") is True
+        and diagnostic.get("compare_only") is True
+        and diagnostic.get("not_for_runtime_policy") is True
+    ):
+        blockers.append("unsafe_expected_value_scope_flags")
+    if diagnostic.get("economics_evidence_complete") is not True:
+        blockers.extend(_texts(diagnostic.get("economic_input_blockers")) or ("missing_economic_input_evidence",))
+    if diagnostic.get("quote_freshness_ready") is not True:
+        quote_blockers = _texts(diagnostic.get("economic_input_blockers"))
+        quote_blocker = next((reason for reason in quote_blockers if "quote" in reason), "missing_quote_freshness")
+        blockers.append(quote_blocker)
+    if _finite_float(diagnostic.get("net_ev_bps")) is None:
+        blockers.append("missing_net_ev_bps")
+
+    deduped: list[str] = []
+    for blocker in blockers:
+        if blocker and blocker not in deduped:
+            deduped.append(blocker)
+    return not deduped, tuple(deduped)
 
 
 def _unit_value(
@@ -676,6 +731,35 @@ def _capacity_notional(candidate: Mapping[str, Any]) -> tuple[float | None, str]
     return None, "missing"
 
 
+def _quote_freshness(candidate: Mapping[str, Any]) -> tuple[bool, str, float | None, str | None]:
+    quote_age_seconds = _finite_float(candidate.get("quote_age_seconds"))
+    max_quote_age_seconds = _finite_float(candidate.get("max_quote_age_seconds"))
+    for field in _QUOTE_FRESHNESS_READY_FIELDS:
+        if field not in candidate:
+            continue
+        if candidate.get(field) is not True:
+            return False, field, quote_age_seconds, "stale_quote_freshness"
+        if "quote_age_seconds" in candidate and (quote_age_seconds is None or quote_age_seconds < 0.0):
+            return False, "quote_age_seconds", quote_age_seconds, "invalid_quote_freshness"
+        if max_quote_age_seconds is not None:
+            if max_quote_age_seconds <= 0.0:
+                return False, "max_quote_age_seconds", quote_age_seconds, "invalid_quote_freshness"
+            if quote_age_seconds is None or quote_age_seconds > max_quote_age_seconds:
+                return False, "quote_age_seconds", quote_age_seconds, "stale_quote_freshness"
+        return True, field, quote_age_seconds, None
+
+    if quote_age_seconds is not None or max_quote_age_seconds is not None:
+        if quote_age_seconds is None or quote_age_seconds < 0.0:
+            return False, "quote_age_seconds", quote_age_seconds, "invalid_quote_freshness"
+        if max_quote_age_seconds is None or max_quote_age_seconds <= 0.0:
+            return False, "max_quote_age_seconds", quote_age_seconds, "invalid_quote_freshness"
+        if quote_age_seconds > max_quote_age_seconds:
+            return False, "quote_age_seconds", quote_age_seconds, "stale_quote_freshness"
+        return True, "quote_age_seconds", quote_age_seconds, None
+
+    return False, "missing", None, "missing_quote_freshness"
+
+
 def _economic_input_blockers(
     *,
     fee_source: str,
@@ -683,6 +767,8 @@ def _economic_input_blockers(
     adverse_selection_source: str,
     capacity_source: str,
     capacity_notional: float | None,
+    quote_freshness_ready: bool,
+    quote_freshness_blocker: str | None,
 ) -> list[str]:
     blockers: list[str] = []
     if fee_source in {"missing", "fallback_fee_bps"}:
@@ -693,6 +779,8 @@ def _economic_input_blockers(
         blockers.append("missing_adverse_selection_cost")
     if capacity_source == "missing" or capacity_notional is None or capacity_notional <= 0.0:
         blockers.append("missing_capacity")
+    if not quote_freshness_ready:
+        blockers.append(quote_freshness_blocker or "missing_quote_freshness")
     return blockers
 
 
@@ -763,5 +851,18 @@ def _coerce_bool(raw: Any) -> bool:
     return False
 
 
+def _update_nested_counts(target: dict[str, Counter[str]], key: str, reasons: Sequence[str]) -> None:
+    bucket = target.setdefault(key, Counter())
+    bucket.update(reasons)
+
+
 def _sorted_positive_counts(counter: Counter[str]) -> dict[str, int]:
     return {key: int(counter[key]) for key in sorted(counter) if counter[key] > 0}
+
+
+def _sorted_nested_positive_counts(counters: Mapping[str, Counter[str]]) -> dict[str, dict[str, int]]:
+    return {
+        key: counts
+        for key in sorted(counters)
+        if (counts := _sorted_positive_counts(counters[key]))
+    }

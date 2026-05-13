@@ -66,6 +66,30 @@ from src.run_cycle import (
 from src.signals.scanner import ScanReport
 
 
+def test_shadow_distribution_expected_value_requires_quote_freshness() -> None:
+    diagnostic = run_cycle_module._shadow_distribution_expected_value_diagnostics(
+        SimpleNamespace(
+            fees_bps=1.0,
+            executable_notional=100.0,
+            fee_notional=0.0,
+            adverse_selection_bps=0.0,
+            net_entry_edge_bps=10.0,
+        ),
+        trade_side="buy",
+        reference_price=0.40,
+        probability=0.55,
+        spread_cost_probability_bps=1.0,
+        capacity_notional=100.0,
+    )
+
+    assert diagnostic["probability_ev_available"] is False
+    assert diagnostic["economics_evidence_complete"] is False
+    assert diagnostic["economic_input_blockers"] == ["missing_quote_freshness"]
+    assert diagnostic["quote_freshness_ready"] is False
+    assert diagnostic["net_ev_bps"] is None
+    assert diagnostic["positive_after_cost"] is None
+
+
 def test_artifact_writer_uses_atomic_replace_and_reports_lineage(tmp_path) -> None:
     artifact_path = tmp_path / "observe-sample-quality-cycle-7.json"
 
@@ -773,6 +797,7 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
     assert rows[0]["expected_value_diagnostics"]["economics_evidence_complete"] is False
     assert rows[0]["expected_value_diagnostics"]["economic_input_blockers"] == [
         "missing_adverse_selection_evidence",
+        "missing_quote_freshness",
     ]
     assert rows[0]["expected_value_diagnostics"]["spread_cost_probability_bps"] == 12.0
     assert rows[0]["expected_value_diagnostics"]["total_probability_cost_bps"] is None
@@ -1383,6 +1408,7 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
             "spread_bps": "4",
             "adverse_selection_bps": "0",
             "capacity_notional": "100",
+            "quote_freshness_ready": True,
             "source_type": "markets",
         },
     )
@@ -1540,6 +1566,7 @@ def test_build_candidate_evidence_applies_advisory_forecast_probability_compare_
             "spread_bps": "2",
             "adverse_selection_bps": "0",
             "capacity_notional": "100",
+            "quote_freshness_ready": True,
             "source_type": "markets",
         },
     )
@@ -1632,6 +1659,7 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
             "spread_bps": "2",
             "adverse_selection_bps": "0",
             "capacity_notional": "100",
+            "quote_freshness_ready": True,
         },
     )
     samples = tuple(
