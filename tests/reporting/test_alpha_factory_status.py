@@ -68,19 +68,19 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["schema_version"] == 1
     assert status["central_plan"]["path"] == str(plan_path)
     assert status["central_plan"]["baseline_progress_percent"] == 0.0
-    assert status["central_plan"]["current_progress_percent"] == 8.0
+    assert status["central_plan"]["current_progress_percent"] == 11.0
     assert status["central_plan"]["completed_stage_weight_percent"] == 5.0
-    assert status["central_plan"]["completed_substage_progress_percent"] == 3.0
+    assert status["central_plan"]["completed_substage_progress_percent"] == 6.0
     assert status["central_plan"]["remaining_iteration_estimate"] == {
-        "low": 29,
-        "midpoint": 33,
-        "high": 36,
+        "low": 28,
+        "midpoint": 32,
+        "high": 35,
     }
     assert status["stage_status"] == {
-        "last_completed_stage": "stage_1_1_clean_post_plan_observe_restart",
+        "last_completed_stage": "stage_1_2_observe_health_status_watchdog_without_llm_burn",
         "active_stage": "stage_1_clean_observe_loop_and_data_retention_baseline",
-        "active_substage": "stage_1_2_observe_health_status_watchdog_without_llm_burn",
-        "next_iteration": "Observe health/status watchdog without LLM burn",
+        "active_substage": "stage_1_3_artifact_retention_and_provenance_check",
+        "next_iteration": "Artifact retention and provenance check",
     }
     assert status["safety"] == {
         "advisory_only": True,
@@ -107,8 +107,8 @@ def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr().out
     payload = json.loads(output)
 
-    assert payload["central_plan"]["current_progress_percent"] == 8.0
-    assert payload["stage_status"]["active_substage"] == "stage_1_2_observe_health_status_watchdog_without_llm_burn"
+    assert payload["central_plan"]["current_progress_percent"] == 11.0
+    assert payload["stage_status"]["active_substage"] == "stage_1_3_artifact_retention_and_provenance_check"
     assert payload["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
 
 
@@ -117,7 +117,7 @@ def test_alpha_factory_status_fails_closed_when_observe_storage_is_missing(tmp_p
 
     status = build_alpha_factory_status(observe_storage_dir=tmp_path / "missing-observe")
 
-    assert status["central_plan"]["current_progress_percent"] == 8.0
+    assert status["central_plan"]["current_progress_percent"] == 11.0
     assert status["latest_evidence"] == {
         "available": False,
         "observe_storage_dir": str(tmp_path / "missing-observe"),

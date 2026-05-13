@@ -18,27 +18,27 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 
 # This file is the first executable reporter after the central-plan baseline.
 # Stage 0.1 and 0.2 are already represented by committed plan/pointer docs;
-# Stage 0.3 has an executable status reporter, and Stage 1.1 has a verified
-# clean observe-only restart from current PR #24 HEAD.
+# Stage 0.3 has an executable status reporter, Stage 1.1 has a verified clean
+# observe-only restart, and Stage 1.2 has a deployed no-agent watchdog.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 3.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 6.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_1_1_clean_post_plan_observe_restart",
+    "last_completed_stage": "stage_1_2_observe_health_status_watchdog_without_llm_burn",
     "active_stage": "stage_1_clean_observe_loop_and_data_retention_baseline",
-    "active_substage": "stage_1_2_observe_health_status_watchdog_without_llm_burn",
-    "next_iteration": "Observe health/status watchdog without LLM burn",
+    "active_substage": "stage_1_3_artifact_retention_and_provenance_check",
+    "next_iteration": "Artifact retention and provenance check",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 29,
-    "midpoint": 33,
-    "high": 36,
+    "low": 28,
+    "midpoint": 32,
+    "high": 35,
 }
 
 
