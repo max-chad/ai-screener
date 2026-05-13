@@ -18,6 +18,7 @@ _DEFAULT_REQUIRED_ARTIFACT_PREFIXES = (
     "cross-venue-ev",
     "shadow-execution-replay",
     "observe-sample-quality",
+    "polymarket-probe-quality",
 )
 
 

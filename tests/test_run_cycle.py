@@ -46,6 +46,7 @@ from src.run_cycle import (
     _build_monetization_candidate_distribution_summary,
     _build_monetization_scorecard_summary,
     _build_observe_sample_quality_scorecard,
+    _build_polymarket_candidate_probe_quality_manifest,
     _build_rejection_diagnostics_summary,
     _build_shadow_execution_replay_summary,
     _build_shadow_pnl_summary,
@@ -462,6 +463,81 @@ def test_monetization_scorecard_labels_segments_without_runtime_policy_effect() 
     assert good["not_for_runtime_policy"] is True
     assert good["live_readiness_blockers"] == ["kill_switch_enabled"]
     assert "live_readiness_clear" in good["gate_failures"]
+
+
+def test_polymarket_candidate_probe_quality_manifest_keeps_lifecycle_and_no_edge_semantics() -> None:
+    summary = _build_polymarket_candidate_probe_quality_manifest(
+        cycle_id=91,
+        scan_volume_summary={
+            "discovery_candidate_budget": 500000,
+            "discovery_candidate_rows_seen": 117678,
+            "discovery_discovered_total": 82774,
+            "discovery_prefilter_passed_count": 29577,
+            "discovery_book_probe_attempts": 3803,
+            "discovery_usable_bundle_total": 2500,
+            "discovery_drop_reason_counts": {"low_quality_batch_quote": 26940, "no_batch_quote": 26219},
+            "discovery_manifest_ready": True,
+            "probe_manifest_ready": True,
+            "discovery_manifest_status_counts": {"passed": 82736, "skipped": 38},
+            "probe_manifest_status_counts": {"failed": 1303, "skipped": 53159, "unprobed": 25774, "usable": 2500},
+            "discovery_coverage_unprobed_prefiltered_count": 25774,
+            "discovery_coverage_gap_reason_counts": {"usable_target_reached_before_prefilter_exhausted": 1},
+            "discovery_universe_complete": False,
+            "discovery_universe_blockers": ("usable_target_reached_before_prefilter_exhausted",),
+            "discovery_market_limit_role": "usable_bundle_target_not_universe_cap",
+        },
+    )
+
+    assert summary["polymarket_candidate_probe_quality_manifest_version"] == 1
+    assert summary["polymarket_candidate_probe_quality_advisory_only"] is True
+    assert summary["polymarket_candidate_probe_quality_not_for_runtime_policy"] is True
+    assert summary["polymarket_candidate_probe_quality_ready"] is True
+    assert summary["polymarket_candidate_probe_quality_low_quality_batch_quotes_executable_evidence"] is False
+    assert summary["polymarket_candidate_probe_quality_no_edge_interpretation_allowed"] is False
+    assert summary["polymarket_candidate_probe_quality_market_limit_is_universe_cap"] is False
+    assert summary["polymarket_candidate_probe_quality_lifecycle_counts"] == {
+        "universe_candidate_budget": 500000,
+        "universe_candidate_rows_seen": 117678,
+        "deduped_discovered_markets": 82774,
+        "prefilter_passed_candidates": 29577,
+        "quote_shortlist_candidates": 29577,
+        "book_probe_attempts": 3803,
+        "executable_evidence_bundles": 2500,
+    }
+    assert summary["polymarket_candidate_probe_quality_low_quality_batch_quote_count"] == 26940
+    assert summary["polymarket_candidate_probe_quality_no_batch_quote_count"] == 26219
+    assert summary["polymarket_candidate_probe_quality_probe_manifest_status_counts"] == {
+        "failed": 1303,
+        "skipped": 53159,
+        "unprobed": 25774,
+        "usable": 2500,
+    }
+    assert summary["polymarket_candidate_probe_quality_blockers"] == [
+        "coverage_gap:usable_target_reached_before_prefilter_exhausted",
+        "universe:usable_target_reached_before_prefilter_exhausted",
+    ]
+
+
+def test_polymarket_candidate_probe_quality_manifest_blocks_no_edge_semantics_without_lifecycle_evidence() -> None:
+    summary = _build_polymarket_candidate_probe_quality_manifest(
+        cycle_id=92,
+        scan_volume_summary={
+            "discovery_manifest_ready": True,
+            "probe_manifest_ready": True,
+            "discovery_universe_complete": True,
+            "discovery_coverage_gap_reason_counts": {},
+            "discovery_universe_blockers": (),
+        },
+    )
+
+    assert summary["polymarket_candidate_probe_quality_ready"] is False
+    assert summary["polymarket_candidate_probe_quality_no_edge_interpretation_allowed"] is False
+    assert summary["polymarket_candidate_probe_quality_blockers"] == [
+        "no_book_probe_attempts",
+        "no_candidate_rows_seen",
+        "no_prefilter_passed_candidates",
+        "no_quote_shortlist_candidates",
+    ]
 
 
 def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() -> None:
@@ -2498,6 +2574,20 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert [row["market_id"] for row in summary["probe_manifest_rows_sample"]] == ["m-primary", "m-event"]
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 2}
     assert summary["scan_source_counts"] == {"event": 1, "primary": 1}
+    assert summary["polymarket_candidate_probe_quality_manifest_version"] == 1
+    assert summary["polymarket_candidate_probe_quality_artifact_path"] == "polymarket-probe-quality-cycle-43.json"
+    assert summary["polymarket_candidate_probe_quality_low_quality_batch_quotes_executable_evidence"] is False
+    assert summary["polymarket_candidate_probe_quality_no_edge_interpretation_allowed"] is False
+    assert summary["polymarket_candidate_probe_quality_lifecycle_counts"] == {
+        "universe_candidate_budget": 15,
+        "universe_candidate_rows_seen": 9,
+        "deduped_discovered_markets": 3,
+        "prefilter_passed_candidates": 0,
+        "quote_shortlist_candidates": 8,
+        "book_probe_attempts": 4,
+        "executable_evidence_bundles": 2,
+    }
+    assert "no_prefilter_passed_candidates" in summary["polymarket_candidate_probe_quality_blockers"]
 
     artifact_path = config.artifacts_dir / "cycle-43.json"
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
@@ -2547,6 +2637,16 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
     assert [row["market_id"] for row in payload["discovery_manifest_rows_sample"]] == ["m-primary", "m-event"]
     assert [row["market_id"] for row in payload["probe_manifest_rows_sample"]] == ["m-primary", "m-event"]
     assert payload["scan_source_counts"] == {"event": 1, "primary": 1}
+    assert payload["polymarket_candidate_probe_quality_artifact_path"] == "polymarket-probe-quality-cycle-43.json"
+    assert payload["polymarket_candidate_probe_quality_lifecycle_counts"]["executable_evidence_bundles"] == 2
+    quality_payload = json.loads((config.artifacts_dir / "polymarket-probe-quality-cycle-43.json").read_text(encoding="utf-8"))
+    assert quality_payload["polymarket_candidate_probe_quality_manifest_version"] == 1
+    assert quality_payload["polymarket_candidate_probe_quality_low_quality_batch_quotes_executable_evidence"] is False
+    assert quality_payload["polymarket_candidate_probe_quality_lifecycle_counts"]["book_probe_attempts"] == 4
+    assert any(
+        row["artifact_path"] == "polymarket-probe-quality-cycle-43.json"
+        for row in payload["artifact_lineage_rows"]
+    )
 
 
 def test_run_single_cycle_passes_wide_discovery_controls_to_scanner(tmp_path, monkeypatch) -> None:

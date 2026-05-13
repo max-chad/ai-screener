@@ -68,19 +68,19 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["schema_version"] == 1
     assert status["central_plan"]["path"] == str(plan_path)
     assert status["central_plan"]["baseline_progress_percent"] == 0.0
-    assert status["central_plan"]["current_progress_percent"] == 18.0
+    assert status["central_plan"]["current_progress_percent"] == 21.0
     assert status["central_plan"]["completed_stage_weight_percent"] == 15.0
-    assert status["central_plan"]["completed_substage_progress_percent"] == 3.0
+    assert status["central_plan"]["completed_substage_progress_percent"] == 6.0
     assert status["central_plan"]["remaining_iteration_estimate"] == {
-        "low": 24,
-        "midpoint": 28,
-        "high": 30,
+        "low": 23,
+        "midpoint": 27,
+        "high": 29,
     }
     assert status["stage_status"] == {
-        "last_completed_stage": "stage_2_1_hyperliquid_observe_correctness_and_telemetry",
+        "last_completed_stage": "stage_2_2_polymarket_candidate_probe_quality_manifest",
         "active_stage": "stage_2_data_coverage_and_exact_equivalence_pipeline",
-        "active_substage": "stage_2_2_polymarket_candidate_probe_quality_manifest",
-        "next_iteration": "Polymarket candidate/probe quality manifest",
+        "active_substage": "stage_2_3_exact_equivalence_taxonomy",
+        "next_iteration": "Exact-equivalence taxonomy",
     }
     assert status["safety"] == {
         "advisory_only": True,
@@ -107,8 +107,8 @@ def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr().out
     payload = json.loads(output)
 
-    assert payload["central_plan"]["current_progress_percent"] == 18.0
-    assert payload["stage_status"]["active_substage"] == "stage_2_2_polymarket_candidate_probe_quality_manifest"
+    assert payload["central_plan"]["current_progress_percent"] == 21.0
+    assert payload["stage_status"]["active_substage"] == "stage_2_3_exact_equivalence_taxonomy"
     assert payload["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
 
 
@@ -117,7 +117,7 @@ def test_alpha_factory_status_fails_closed_when_observe_storage_is_missing(tmp_p
 
     status = build_alpha_factory_status(observe_storage_dir=tmp_path / "missing-observe")
 
-    assert status["central_plan"]["current_progress_percent"] == 18.0
+    assert status["central_plan"]["current_progress_percent"] == 21.0
     assert status["latest_evidence"] == {
         "available": False,
         "observe_storage_dir": str(tmp_path / "missing-observe"),

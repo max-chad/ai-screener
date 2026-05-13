@@ -260,7 +260,11 @@ def _build_artifact_lineage_summary(artifacts_dir: Path, *, cycle_id: int, since
             continue
         try:
             stat = path.stat()
-            if since_ts is not None and stat.st_mtime < since_ts:
+            # Files written at the start of a fast cycle can have a filesystem
+            # mtime rounded a few micro/milliseconds before the Python timestamp
+            # captured at lock acquisition. Keep this tolerance tiny so genuinely
+            # stale same-cycle files remain excluded.
+            if since_ts is not None and stat.st_mtime + 0.01 < since_ts:
                 continue
             content = path.read_bytes()
         except OSError:
@@ -2904,6 +2908,92 @@ def _build_phase4_ev_operator_closeout_summary(
     }
 
 
+def _build_polymarket_candidate_probe_quality_manifest(
+    *,
+    cycle_id: int,
+    scan_volume_summary: Mapping[str, Any],
+) -> dict[str, Any]:
+    drop_reason_counts = _coerce_count_mapping(scan_volume_summary.get("discovery_drop_reason_counts", {}))
+    probe_status_counts = _coerce_count_mapping(scan_volume_summary.get("probe_manifest_status_counts", {}))
+    discovery_status_counts = _coerce_count_mapping(scan_volume_summary.get("discovery_manifest_status_counts", {}))
+    candidate_budget = _safe_count(scan_volume_summary.get("discovery_candidate_budget", 0))
+    candidate_rows_seen = _safe_count(scan_volume_summary.get("discovery_candidate_rows_seen", 0))
+    discovered_total = _safe_count(scan_volume_summary.get("discovery_discovered_total", 0))
+    prefilter_passed = _safe_count(scan_volume_summary.get("discovery_prefilter_passed_count", 0))
+    book_probe_attempts = _safe_count(scan_volume_summary.get("discovery_book_probe_attempts", 0))
+    usable_bundle_total = _safe_count(scan_volume_summary.get("discovery_usable_bundle_total", 0))
+    unprobed_prefiltered = _safe_count(scan_volume_summary.get("discovery_coverage_unprobed_prefiltered_count", 0))
+    quote_shortlist_count = book_probe_attempts + max(0, unprobed_prefiltered)
+    market_limit_role = str(scan_volume_summary.get("discovery_market_limit_role", "") or "").strip()
+    universe_blockers = _coerce_text_list(scan_volume_summary.get("discovery_universe_blockers", ()))
+    coverage_gap_reason_counts = _coerce_count_mapping(scan_volume_summary.get("discovery_coverage_gap_reason_counts", {}))
+    low_quality_batch_quote_count = drop_reason_counts.get("low_quality_batch_quote", 0)
+    no_batch_quote_count = drop_reason_counts.get("no_batch_quote", 0)
+    manifest_ready = _safe_bool(scan_volume_summary.get("discovery_manifest_ready", False)) and _safe_bool(
+        scan_volume_summary.get("probe_manifest_ready", False)
+    )
+    market_limit_is_universe_cap = bool(market_limit_role and market_limit_role != "usable_bundle_target_not_universe_cap")
+    blockers: list[str] = []
+    if not manifest_ready:
+        blockers.append("candidate_probe_manifest_not_ready")
+    if candidate_rows_seen <= 0:
+        blockers.append("no_candidate_rows_seen")
+    if prefilter_passed <= 0:
+        blockers.append("no_prefilter_passed_candidates")
+    if quote_shortlist_count <= 0:
+        blockers.append("no_quote_shortlist_candidates")
+    if book_probe_attempts <= 0:
+        blockers.append("no_book_probe_attempts")
+    if market_limit_is_universe_cap:
+        blockers.append("market_limit_is_universe_cap")
+    for blocker in universe_blockers:
+        blockers.append(f"universe:{blocker}")
+    for reason, count in coverage_gap_reason_counts.items():
+        if count > 0:
+            blockers.append(f"coverage_gap:{reason}")
+
+    unique_blockers = sorted(set(blockers))
+    quality_ready = bool(
+        manifest_ready
+        and candidate_rows_seen > 0
+        and prefilter_passed > 0
+        and quote_shortlist_count > 0
+        and book_probe_attempts > 0
+    )
+    no_edge_interpretation_allowed = bool(
+        quality_ready and not unique_blockers and _safe_bool(scan_volume_summary.get("discovery_universe_complete", False))
+    )
+
+    return {
+        "polymarket_candidate_probe_quality_manifest_version": 1,
+        "polymarket_candidate_probe_quality_advisory_only": True,
+        "polymarket_candidate_probe_quality_not_for_runtime_policy": True,
+        "polymarket_candidate_probe_quality_cycle_id": int(cycle_id),
+        "polymarket_candidate_probe_quality_ready": quality_ready,
+        "polymarket_candidate_probe_quality_blockers": unique_blockers,
+        "polymarket_candidate_probe_quality_no_edge_interpretation_allowed": no_edge_interpretation_allowed,
+        "polymarket_candidate_probe_quality_low_quality_batch_quotes_executable_evidence": False,
+        "polymarket_candidate_probe_quality_market_limit_is_universe_cap": market_limit_is_universe_cap,
+        "polymarket_candidate_probe_quality_market_limit_role": market_limit_role,
+        "polymarket_candidate_probe_quality_lifecycle_counts": {
+            "universe_candidate_budget": candidate_budget,
+            "universe_candidate_rows_seen": candidate_rows_seen,
+            "deduped_discovered_markets": discovered_total,
+            "prefilter_passed_candidates": prefilter_passed,
+            "quote_shortlist_candidates": quote_shortlist_count,
+            "book_probe_attempts": book_probe_attempts,
+            "executable_evidence_bundles": usable_bundle_total,
+        },
+        "polymarket_candidate_probe_quality_drop_reason_counts": drop_reason_counts,
+        "polymarket_candidate_probe_quality_coverage_gap_reason_counts": coverage_gap_reason_counts,
+        "polymarket_candidate_probe_quality_discovery_manifest_status_counts": discovery_status_counts,
+        "polymarket_candidate_probe_quality_probe_manifest_status_counts": probe_status_counts,
+        "polymarket_candidate_probe_quality_low_quality_batch_quote_count": low_quality_batch_quote_count,
+        "polymarket_candidate_probe_quality_no_batch_quote_count": no_batch_quote_count,
+        "polymarket_candidate_probe_quality_unprobed_prefiltered_count": unprobed_prefiltered,
+    }
+
+
 def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) -> dict[str, Any]:
     scan_family_counts = _coerce_count_mapping(getattr(scan_report, "scan_family_counts", {}))
     if not scan_family_counts:
@@ -4285,6 +4375,19 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         runtime_regime_metrics = _build_runtime_regime_metrics(hypotheses, feedback_summary)
         runtime_drift_metrics = _build_runtime_drift_metrics(hypotheses, feedback_summary)
         cycle_id = _resolve_cycle_id(config, storage)
+        polymarket_candidate_probe_quality_summary = _build_polymarket_candidate_probe_quality_manifest(
+            cycle_id=cycle_id,
+            scan_volume_summary=scan_volume_summary,
+        )
+        polymarket_candidate_probe_quality_artifact_name = f"polymarket-probe-quality-cycle-{cycle_id}.json"
+        _write_json_artifact_atomic(
+            config.artifacts_dir / polymarket_candidate_probe_quality_artifact_name,
+            polymarket_candidate_probe_quality_summary,
+        )
+        polymarket_candidate_probe_quality_summary = {
+            **polymarket_candidate_probe_quality_summary,
+            "polymarket_candidate_probe_quality_artifact_path": polymarket_candidate_probe_quality_artifact_name,
+        }
 
         promote_threshold = max(0.0, min(1.0, config.promote_threshold))
         monitor_threshold = max(0.0, min(1.0, config.monitor_threshold))
@@ -4891,6 +4994,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **build_ev_counterfactual_summary(candidate_evidence),
             **phase4_ev_promotion_diagnostics,
             **_build_phase4_ev_operator_closeout_summary(phase4_ev_promotion_diagnostics),
+            **polymarket_candidate_probe_quality_summary,
             **shadow_pnl_summary,
             **shadow_execution_replay_summary,
             **shadow_markout_enrichment_summary,
