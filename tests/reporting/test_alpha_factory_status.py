@@ -64,6 +64,10 @@ def _write_useful_observe_storage(
     include_audit_chain: bool = True,
     include_review_clearance: bool = True,
     source_lcb_key: str = "politics|polymarket_tags",
+    include_canary_user_approval: bool = True,
+    duplicate_retry_submission_guard: bool = True,
+    canary_selected_market_id: str = "m100",
+    canary_allowlist_market_id: str = "m100",
 ) -> None:
     artifacts = storage / "artifacts"
     artifacts.mkdir(parents=True)
@@ -127,6 +131,19 @@ def _write_useful_observe_storage(
             "data_leakage_findings": [],
             "readiness_shortcut_findings": [],
         }
+    canary_controls = {
+        "user_approval_artifact_ref": "approvals/stage-6.2-user-approval.md" if include_canary_user_approval else "",
+        "max_notional_per_order": 5.0,
+        "max_orders_per_cycle": 1,
+        "max_daily_loss": 10.0,
+        "selected_market_id": canary_selected_market_id,
+        "allowlist": [{"family": "alpha", "category": "politics", "market_id": canary_allowlist_market_id}],
+        "kill_switch_tested": True,
+        "durable_pre_submit_intent_ledger": True,
+        "duplicate_retry_submission_guard": duplicate_retry_submission_guard,
+        "mandatory_reconciliation": True,
+        "unknown_order_state_blocks_submit": True,
+    }
     _write_jsonl(storage / "decision_journal.jsonl", decision_rows)
     _write_jsonl(storage / "shadow_trade_observations.jsonl", shadow_rows)
     (artifacts / "cycle-100.json").write_text(
@@ -140,6 +157,7 @@ def _write_useful_observe_storage(
                 "executions_submitted": 0,
                 "phase3_candidate_leaderboard_rows": [leaderboard_row],
                 "artifact_retention_complete": True,
+                "stage6_canary_manifest_controls": canary_controls,
             }
         ),
         encoding="utf-8",
@@ -158,19 +176,19 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["schema_version"] == 1
     assert status["central_plan"]["path"] == str(plan_path)
     assert status["central_plan"]["baseline_progress_percent"] == 0.0
-    assert status["central_plan"]["current_progress_percent"] == 73.0
+    assert status["central_plan"]["current_progress_percent"] == 76.0
     assert status["central_plan"]["completed_stage_weight_percent"] == 15.0
-    assert status["central_plan"]["completed_substage_progress_percent"] == 58.0
+    assert status["central_plan"]["completed_substage_progress_percent"] == 61.0
     assert status["central_plan"]["remaining_iteration_estimate"] == {
         "low": 12,
         "midpoint": 16,
         "high": 18,
     }
     assert status["stage_status"] == {
-        "last_completed_stage": "stage_6_1_readiness_audit_package",
+        "last_completed_stage": "stage_6_2_canary_manifest_and_controls",
         "active_stage": "stage_6_tiny_canary_readiness_package_separate_approval_pr",
-        "active_substage": "stage_6_2_canary_manifest_and_controls",
-        "next_iteration": "canary manifest and controls",
+        "active_substage": "stage_6_3_separate_canary_pr",
+        "next_iteration": "separate canary PR",
     }
     assert status["safety"] == {
         "advisory_only": True,
@@ -244,6 +262,72 @@ def test_alpha_factory_status_reports_observe_window_ready_for_stage6_planning(t
     assert audit["evidence_chain"]["oos_after_cost_ref"] == "oos_after_cost:alpha:politics:polymarket_tags"
 
 
+def test_alpha_factory_status_reports_canary_manifest_controls_for_separate_pr(tmp_path: Path) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    storage = tmp_path / "observe"
+    _write_useful_observe_storage(storage)
+
+    status = build_alpha_factory_status(observe_storage_dir=storage)
+
+    manifest = status["stage_6_2_canary_manifest_and_controls"]
+    assert manifest["advisory_only"] is True
+    assert manifest["not_for_runtime_policy"] is True
+    assert manifest["live_authorized"] is False
+    assert manifest["canary_authorized"] is False
+    assert manifest["separate_pr_required"] is True
+    assert manifest["ready_for_separate_pr"] is True
+    assert manifest["blockers"] == []
+    assert manifest["selected_candidate"] == {
+        "family": "alpha",
+        "category": "politics",
+        "source": "polymarket_tags",
+        "market_id": "m100",
+        "leaderboard_rank": 1,
+    }
+    assert manifest["user_approval_artifact_ref"] == "approvals/stage-6.2-user-approval.md"
+    assert manifest["control_gates"] == {
+        "readiness_audit_package_green": True,
+        "explicit_user_approval_artifact": True,
+        "tiny_max_notional_per_order": True,
+        "max_orders_per_cycle_one": True,
+        "max_daily_loss_cap_present": True,
+        "family_category_market_allowlist": True,
+        "kill_switch_tested": True,
+        "durable_pre_submit_intent_ledger": True,
+        "duplicate_retry_submission_guard": True,
+        "mandatory_reconciliation": True,
+        "unknown_order_state_blocks_submit": True,
+    }
+    assert manifest["controls"]["max_notional_per_order"] == {"observed": 5.0, "required_max": 5.0, "met": True}
+
+
+def test_alpha_factory_status_canary_manifest_fails_closed_without_approval_or_retry_guard(tmp_path: Path) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    storage = tmp_path / "observe"
+    _write_useful_observe_storage(
+        storage,
+        include_canary_user_approval=False,
+        duplicate_retry_submission_guard=False,
+    )
+
+    manifest = build_alpha_factory_status(observe_storage_dir=storage)["stage_6_2_canary_manifest_and_controls"]
+    assert manifest["ready_for_separate_pr"] is False
+    assert manifest["canary_authorized"] is False
+    assert manifest["blockers"] == [
+        "missing_explicit_user_approval_artifact",
+        "missing_duplicate_retry_submission_guard",
+    ]
+    mismatched_allowlist = tmp_path / "mismatched-allowlist"
+    _write_useful_observe_storage(mismatched_allowlist, canary_allowlist_market_id="other-market")
+    allowlist_manifest = build_alpha_factory_status(observe_storage_dir=mismatched_allowlist)[
+        "stage_6_2_canary_manifest_and_controls"
+    ]
+    assert allowlist_manifest["ready_for_separate_pr"] is False
+    assert "incomplete_family_category_market_allowlist" in allowlist_manifest["blockers"]
+
+
 def test_alpha_factory_status_audit_package_fails_closed_without_chain_or_review(tmp_path: Path) -> None:
     from src.reporting.alpha_factory_status import build_alpha_factory_status
 
@@ -299,8 +383,8 @@ def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr().out
     payload = json.loads(output)
 
-    assert payload["central_plan"]["current_progress_percent"] == 73.0
-    assert payload["stage_status"]["active_substage"] == "stage_6_2_canary_manifest_and_controls"
+    assert payload["central_plan"]["current_progress_percent"] == 76.0
+    assert payload["stage_status"]["active_substage"] == "stage_6_3_separate_canary_pr"
     assert payload["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
 
 
@@ -309,7 +393,7 @@ def test_alpha_factory_status_fails_closed_when_observe_storage_is_missing(tmp_p
 
     status = build_alpha_factory_status(observe_storage_dir=tmp_path / "missing-observe")
 
-    assert status["central_plan"]["current_progress_percent"] == 73.0
+    assert status["central_plan"]["current_progress_percent"] == 76.0
     assert status["latest_evidence"] == {
         "available": False,
         "observe_storage_dir": str(tmp_path / "missing-observe"),

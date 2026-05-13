@@ -54,20 +54,22 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # candidates and keeps watch/kill/suppressed reasons visible; Stage 5.6
 # reports the statistically useful observe-window readiness gates for Stage 6
 # planning without authorizing runtime/live policy; Stage 6.1 adds a human-
-# reviewable readiness audit package and still does not authorize canary/live.
+# reviewable readiness audit package and still does not authorize canary/live;
+# Stage 6.2 adds a separate-PR canary manifest/control checklist while
+# keeping live and canary authorization false.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 58.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 61.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_6_1_readiness_audit_package",
+    "last_completed_stage": "stage_6_2_canary_manifest_and_controls",
     "active_stage": "stage_6_tiny_canary_readiness_package_separate_approval_pr",
-    "active_substage": "stage_6_2_canary_manifest_and_controls",
-    "next_iteration": "canary manifest and controls",
+    "active_substage": "stage_6_3_separate_canary_pr",
+    "next_iteration": "separate canary PR",
 }
 
 
@@ -411,6 +413,117 @@ def _readiness_audit_package(
     }
 
 
+_CANARY_CONTROL_LIMITS = {
+    "max_notional_per_order": 5.0,
+    "max_daily_loss": 10.0,
+}
+
+
+def _as_mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _nonempty_str(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _canary_allowlist_covers_candidate(allowlist: Any, selected_candidate: dict[str, Any] | None) -> bool:
+    if selected_candidate is None or not isinstance(allowlist, list):
+        return False
+    family = selected_candidate.get("family")
+    category = selected_candidate.get("category")
+    market_id = selected_candidate.get("market_id")
+    if not market_id:
+        return False
+    for entry in allowlist:
+        if not isinstance(entry, dict):
+            continue
+        if (
+            entry.get("family") == family
+            and entry.get("category") == category
+            and entry.get("market_id") == market_id
+        ):
+            return True
+    return False
+
+
+def _canary_manifest_and_controls(report: dict[str, Any], audit_package: dict[str, Any]) -> dict[str, Any]:
+    latest_cycle = report.get("latest_cycle") or {}
+    controls_source = _as_mapping(latest_cycle.get("stage6_canary_manifest_controls"))
+    selected_candidate = audit_package.get("selected_candidate") if isinstance(audit_package.get("selected_candidate"), dict) else None
+
+    max_notional = _float_value(controls_source.get("max_notional_per_order"))
+    max_orders = _int_value(controls_source.get("max_orders_per_cycle"))
+    max_daily_loss = _float_value(controls_source.get("max_daily_loss"))
+    user_approval_ref = _nonempty_str(controls_source.get("user_approval_artifact_ref"))
+    selected_market_id = _nonempty_str(controls_source.get("selected_market_id"))
+    if selected_candidate is not None:
+        selected_candidate = dict(selected_candidate)
+        selected_candidate["market_id"] = selected_market_id
+    allowlist = controls_source.get("allowlist")
+
+    tiny_notional = max_notional is not None and 0.0 < max_notional <= _CANARY_CONTROL_LIMITS["max_notional_per_order"]
+    daily_loss_cap = max_daily_loss is not None and 0.0 < max_daily_loss <= _CANARY_CONTROL_LIMITS["max_daily_loss"]
+    allowlist_ok = _canary_allowlist_covers_candidate(allowlist, selected_candidate)
+    control_gates = {
+        "readiness_audit_package_green": audit_package.get("human_review_ready") is True,
+        "explicit_user_approval_artifact": user_approval_ref is not None,
+        "tiny_max_notional_per_order": tiny_notional,
+        "max_orders_per_cycle_one": max_orders == 1,
+        "max_daily_loss_cap_present": daily_loss_cap,
+        "family_category_market_allowlist": allowlist_ok,
+        "kill_switch_tested": controls_source.get("kill_switch_tested") is True,
+        "durable_pre_submit_intent_ledger": controls_source.get("durable_pre_submit_intent_ledger") is True,
+        "duplicate_retry_submission_guard": controls_source.get("duplicate_retry_submission_guard") is True,
+        "mandatory_reconciliation": controls_source.get("mandatory_reconciliation") is True,
+        "unknown_order_state_blocks_submit": controls_source.get("unknown_order_state_blocks_submit") is True,
+    }
+    blocker_by_gate = {
+        "readiness_audit_package_green": "readiness_audit_package_not_green",
+        "explicit_user_approval_artifact": "missing_explicit_user_approval_artifact",
+        "tiny_max_notional_per_order": "max_notional_per_order_not_tiny",
+        "max_orders_per_cycle_one": "max_orders_per_cycle_not_one",
+        "max_daily_loss_cap_present": "missing_max_daily_loss_cap",
+        "family_category_market_allowlist": "incomplete_family_category_market_allowlist",
+        "kill_switch_tested": "kill_switch_not_tested",
+        "durable_pre_submit_intent_ledger": "missing_durable_pre_submit_intent_ledger",
+        "duplicate_retry_submission_guard": "missing_duplicate_retry_submission_guard",
+        "mandatory_reconciliation": "missing_mandatory_reconciliation",
+        "unknown_order_state_blocks_submit": "unknown_order_state_not_blocking_submit",
+    }
+    blockers = [blocker_by_gate[gate] for gate, met in control_gates.items() if not met]
+
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "separate_pr_required": True,
+        "ready_for_separate_pr": not blockers,
+        "selected_candidate": selected_candidate,
+        "user_approval_artifact_ref": user_approval_ref,
+        "control_gates": control_gates,
+        "controls": {
+            "max_notional_per_order": {
+                "observed": max_notional,
+                "required_max": _CANARY_CONTROL_LIMITS["max_notional_per_order"],
+                "met": tiny_notional,
+            },
+            "max_orders_per_cycle": {"observed": max_orders, "required": 1, "met": max_orders == 1},
+            "max_daily_loss": {
+                "observed": max_daily_loss,
+                "required_max": _CANARY_CONTROL_LIMITS["max_daily_loss"],
+                "met": daily_loss_cap,
+            },
+            "allowlist": {"observed": allowlist if isinstance(allowlist, list) else [], "met": allowlist_ok},
+        },
+        "blockers": blockers,
+    }
+
+
 def _latest_evidence_summary(observe_storage_dir: Path | None) -> dict[str, Any]:
     if observe_storage_dir is None:
         return {
@@ -484,6 +597,7 @@ def build_alpha_factory_status(
     latest_evidence = _latest_evidence_summary(storage)
     report: dict[str, Any] | None = latest_evidence.pop("_observe_report", None)
     observe_readiness = _observe_window_readiness(report or {})
+    audit_package = _readiness_audit_package(report or {}, observe_readiness)
     return {
         "schema_version": _SCHEMA_VERSION,
         "central_plan": _plan_summary(plan),
@@ -491,7 +605,8 @@ def build_alpha_factory_status(
         "safety": dict(_SAFETY_SCOPE),
         "latest_evidence": latest_evidence,
         "stage_5_6_observe_window_readiness": observe_readiness,
-        "stage_6_1_readiness_audit_package": _readiness_audit_package(report or {}, observe_readiness),
+        "stage_6_1_readiness_audit_package": audit_package,
+        "stage_6_2_canary_manifest_and_controls": _canary_manifest_and_controls(report or {}, audit_package),
     }
 
 
