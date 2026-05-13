@@ -184,6 +184,97 @@ def _survival_blocker_counts(rows: Sequence[Mapping[str, object]]) -> Counter[st
     return counter
 
 
+def _survival_funnel_dashboard(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    counts: Counter[str] = Counter({"raw_candidate_rows": len(rows)})
+    stage_skip_blockers: Counter[str] = Counter()
+
+    for row in rows:
+        observed = str(row.get("source_observation_status", "")).strip().lower() == "observed"
+        if not observed:
+            continue
+        counts["observed_quote_or_replay_evidence"] += 1
+
+        quote_checked = _safe_float(row.get("executable_notional")) > 0.0
+        if not quote_checked:
+            continue
+        counts["quote_checked"] += 1
+
+        fill_qualified = bool(row.get("fill_qualified")) or _safe_float(row.get("fill_ratio")) > 0.0
+        if not fill_qualified:
+            continue
+        counts["book_walk_fill_qualified"] += 1
+
+        eligible_markouts = _eligible_net_markout_mapping(row)
+        markout_observed = bool(eligible_markouts)
+        if markout_observed:
+            counts["markout_observed"] += 1
+            if max(eligible_markouts.values()) > 0.0:
+                counts["positive_markout_after_cost"] += 1
+
+        resolved_pnl = _strict_optional_float(row.get("net_resolution_pnl"))
+        closeout_resolved = (
+            str(row.get("resolution_status", "")).strip().lower() == "resolved"
+            and resolved_pnl is not None
+        )
+        if not closeout_resolved:
+            continue
+        if not markout_observed:
+            stage_skip_blockers["closeout_without_markout_evidence"] += 1
+            if resolved_pnl > 0.0:
+                stage_skip_blockers["positive_closeout_without_markout_evidence"] += 1
+            continue
+
+        counts["closeout_resolved_after_markout"] += 1
+        if resolved_pnl > 0.0:
+            counts["positive_closeout_after_markout"] += 1
+
+    ordered_counts = {
+        "raw_candidate_rows": counts["raw_candidate_rows"],
+        "observed_quote_or_replay_evidence": counts["observed_quote_or_replay_evidence"],
+        "quote_checked": counts["quote_checked"],
+        "book_walk_fill_qualified": counts["book_walk_fill_qualified"],
+        "markout_observed": counts["markout_observed"],
+        "positive_markout_after_cost": counts["positive_markout_after_cost"],
+        "closeout_resolved_after_markout": counts["closeout_resolved_after_markout"],
+        "positive_closeout_after_markout": counts["positive_closeout_after_markout"],
+    }
+    rates = {
+        "observed_quote_or_replay_evidence_rate": _rate(
+            ordered_counts["observed_quote_or_replay_evidence"],
+            ordered_counts["raw_candidate_rows"],
+        ),
+        "quote_checked_rate": _rate(
+            ordered_counts["quote_checked"],
+            ordered_counts["observed_quote_or_replay_evidence"],
+        ),
+        "book_walk_fill_qualified_rate": _rate(
+            ordered_counts["book_walk_fill_qualified"],
+            ordered_counts["quote_checked"],
+        ),
+        "markout_observed_rate": _rate(
+            ordered_counts["markout_observed"],
+            ordered_counts["book_walk_fill_qualified"],
+        ),
+        "positive_markout_after_cost_rate": _rate(
+            ordered_counts["positive_markout_after_cost"],
+            ordered_counts["markout_observed"],
+        ),
+        "closeout_resolved_after_markout_rate": _rate(
+            ordered_counts["closeout_resolved_after_markout"],
+            ordered_counts["markout_observed"],
+        ),
+        "positive_closeout_after_markout_rate": _rate(
+            ordered_counts["positive_closeout_after_markout"],
+            ordered_counts["closeout_resolved_after_markout"],
+        ),
+    }
+    return {
+        "counts": ordered_counts,
+        "rates": {key: value for key, value in rates.items() if value is not None},
+        "stage_skip_blocker_counts": dict(sorted(stage_skip_blockers.items())),
+    }
+
+
 def _survival_label_rollups(
     rows: Sequence[Mapping[str, object]],
 ) -> tuple[dict[str, object], ...]:
@@ -603,6 +694,9 @@ class ShadowExecutionReplayRollup:
     family_suppression_label_counts: Mapping[str, int]
     survival_label_counts: Mapping[str, int]
     survival_blocker_counts: Mapping[str, int]
+    survival_funnel_counts: Mapping[str, int]
+    survival_funnel_rates: Mapping[str, float]
+    survival_stage_skip_blocker_counts: Mapping[str, int]
     survival_label_rollups: tuple[dict[str, object], ...]
     phase2_closeout_label: str
     phase2_closeout_blockers: tuple[str, ...]
@@ -645,11 +739,16 @@ class ShadowExecutionReplayRollup:
             "family_suppression_not_for_runtime_policy": True,
             "survival_label_counts": dict(self.survival_label_counts),
             "survival_blocker_counts": dict(self.survival_blocker_counts),
+            "survival_funnel_counts": dict(self.survival_funnel_counts),
+            "survival_funnel_rates": dict(self.survival_funnel_rates),
+            "survival_stage_skip_blocker_counts": dict(self.survival_stage_skip_blocker_counts),
             "survival_label_rollups": [dict(row) for row in self.survival_label_rollups],
             "survival_label_advisory_only": True,
             "survival_label_not_for_runtime_policy": True,
             "survival_blocker_advisory_only": True,
             "survival_blocker_not_for_runtime_policy": True,
+            "survival_funnel_advisory_only": True,
+            "survival_funnel_not_for_runtime_policy": True,
             "phase2_closeout_label": self.phase2_closeout_label,
             "phase2_closeout_blockers": list(self.phase2_closeout_blockers),
             "phase2_closeout_advisory_only": True,
@@ -697,6 +796,7 @@ def build_shadow_execution_replay_rollup(
 
     survival_label_counter = Counter(_row_survival_label(row) for row in all_rows)
     survival_blocker_counter = _survival_blocker_counts(all_rows)
+    survival_funnel = _survival_funnel_dashboard(all_rows)
     survival_rollups = _survival_label_rollups(all_rows)
     label_counter: Counter[str] = Counter()
     paper_gate_counter: Counter[str] = Counter()
@@ -894,6 +994,9 @@ def build_shadow_execution_replay_rollup(
         ),
         survival_label_counts=dict(sorted((str(label), count) for label, count in survival_label_counter.items())),
         survival_blocker_counts=dict(sorted((str(blocker), count) for blocker, count in survival_blocker_counter.items())),
+        survival_funnel_counts=dict(survival_funnel["counts"]),
+        survival_funnel_rates=dict(survival_funnel["rates"]),
+        survival_stage_skip_blocker_counts=dict(survival_funnel["stage_skip_blocker_counts"]),
         survival_label_rollups=survival_rollups,
         phase2_closeout_label=phase2_closeout_label,
         phase2_closeout_blockers=phase2_closeout_blockers,

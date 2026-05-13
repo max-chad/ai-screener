@@ -971,6 +971,28 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_survival_blocker_counts"] == {"negative_after_cost_evidence": 1}
     assert payload["execution_replay_oos_survival_blocker_advisory_only"] is True
     assert payload["execution_replay_oos_survival_blocker_not_for_runtime_policy"] is True
+    assert payload["execution_replay_oos_survival_funnel_counts"] == {
+        "raw_candidate_rows": 2,
+        "observed_quote_or_replay_evidence": 2,
+        "quote_checked": 2,
+        "book_walk_fill_qualified": 2,
+        "markout_observed": 2,
+        "positive_markout_after_cost": 2,
+        "closeout_resolved_after_markout": 2,
+        "positive_closeout_after_markout": 1,
+    }
+    assert payload["execution_replay_oos_survival_funnel_rates"] == {
+        "observed_quote_or_replay_evidence_rate": 1.0,
+        "quote_checked_rate": 1.0,
+        "book_walk_fill_qualified_rate": 1.0,
+        "markout_observed_rate": 1.0,
+        "positive_markout_after_cost_rate": 1.0,
+        "closeout_resolved_after_markout_rate": 1.0,
+        "positive_closeout_after_markout_rate": 0.5,
+    }
+    assert payload["execution_replay_oos_survival_stage_skip_blocker_counts"] == {}
+    assert payload["execution_replay_oos_survival_funnel_advisory_only"] is True
+    assert payload["execution_replay_oos_survival_funnel_not_for_runtime_policy"] is True
     assert payload["execution_replay_oos_survival_label_rollups"] == [
         {
             "family": "family:cli",
@@ -1020,6 +1042,95 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_top_family_rollups"][0]["resolution_profitability_advisory_only"] is True
     assert payload["execution_replay_oos_top_family_rollups"][0]["resolution_profitability_not_for_runtime_policy"] is True
     assert payload["execution_replay_oos_top_family_rollups"][0]["outcome_sources"] == ["fixture-outcome-feed"]
+
+
+def test_monetization_report_markdown_renders_execution_replay_survival_dashboard(tmp_path, capsys) -> None:
+    (tmp_path / "cycle-60.json").write_text(
+        json.dumps(_artifact(60, [_segment("family:cli", "positive_watch")])),
+        encoding="utf-8",
+    )
+    raw_only = _execution_replay_row(
+        cycle_id=60,
+        family="family:raw-only",
+        fill_ratio=0.0,
+        requested_notional=0.0,
+        net_markout_by_horizon={},
+    )
+    raw_only.update(
+        {
+            "resolution_status": "unresolved",
+            "resolution_price": None,
+            "resolved_win_loss": "",
+            "gross_resolution_pnl": None,
+            "net_resolution_pnl": None,
+            "outcome_source": "",
+            "outcome_checked_ts": None,
+        }
+    )
+    replay_payload = _execution_replay_artifact(
+        60,
+        [
+            _execution_replay_row(
+                cycle_id=60,
+                family="family:cli",
+                fill_ratio=1.0,
+                net_markout_by_horizon={"5m": 4.0},
+                net_resolution_pnl=1.0,
+                resolved_win_loss="win",
+            ),
+            raw_only,
+        ],
+    )
+    (tmp_path / "shadow-execution-replay-cycle-60.json").write_text(
+        json.dumps(replay_payload),
+        encoding="utf-8",
+    )
+
+    assert main([str(tmp_path), "--latest-n", "1", "--format", "markdown"]) == 0
+
+    markdown = capsys.readouterr().out
+    assert "Execution replay OOS survival funnel:" in markdown
+    assert "- raw_candidate_rows: 2" in markdown
+    assert "- quote_checked: 1" in markdown
+    assert "- markout_observed: 1" in markdown
+    assert "- positive_closeout_after_markout: 1" in markdown
+    assert "- stage_skip_blockers: none" in markdown
+    assert "- scope: advisory-only; not runtime policy; no canary/live authorization" in markdown
+
+
+def test_monetization_report_survival_dashboard_blocks_stage_skips(tmp_path, capsys) -> None:
+    (tmp_path / "cycle-61.json").write_text(
+        json.dumps(_artifact(61, [_segment("family:cli", "positive_watch")])),
+        encoding="utf-8",
+    )
+    raw_closeout = _execution_replay_row(
+        cycle_id=61,
+        family="family:cli",
+        fill_ratio=1.0,
+        net_markout_by_horizon={},
+    )
+    raw_closeout["resolution_status"] = "resolved"
+    raw_closeout["resolution_price"] = 1.0
+    raw_closeout["resolved_win_loss"] = "win"
+    raw_closeout["net_resolution_pnl"] = 1.0
+    raw_closeout["gross_resolution_pnl"] = 1.05
+    raw_closeout["outcome_source"] = "fixture-outcome-feed"
+    raw_closeout["outcome_checked_ts"] = 1061.0
+    (tmp_path / "shadow-execution-replay-cycle-61.json").write_text(
+        json.dumps(_execution_replay_artifact(61, [raw_closeout])),
+        encoding="utf-8",
+    )
+
+    assert main([str(tmp_path), "--latest-n", "1", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["execution_replay_oos_survival_label_counts"] == {"closeout_positive": 1}
+    assert payload["execution_replay_oos_survival_funnel_counts"]["closeout_resolved_after_markout"] == 0
+    assert payload["execution_replay_oos_survival_funnel_counts"]["positive_closeout_after_markout"] == 0
+    assert payload["execution_replay_oos_survival_stage_skip_blocker_counts"] == {
+        "closeout_without_markout_evidence": 1,
+        "positive_closeout_without_markout_evidence": 1,
+    }
 
 
 def test_monetization_report_cli_builds_phase3_governance_summaries(tmp_path, capsys) -> None:

@@ -2443,11 +2443,25 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_family_suppression_label_counts": {},
         "execution_replay_oos_survival_label_counts": {},
         "execution_replay_oos_survival_blocker_counts": {},
+        "execution_replay_oos_survival_funnel_counts": {
+            "raw_candidate_rows": 0,
+            "observed_quote_or_replay_evidence": 0,
+            "quote_checked": 0,
+            "book_walk_fill_qualified": 0,
+            "markout_observed": 0,
+            "positive_markout_after_cost": 0,
+            "closeout_resolved_after_markout": 0,
+            "positive_closeout_after_markout": 0,
+        },
+        "execution_replay_oos_survival_funnel_rates": {},
+        "execution_replay_oos_survival_stage_skip_blocker_counts": {},
         "execution_replay_oos_survival_label_rollups": [],
         "execution_replay_oos_survival_label_advisory_only": True,
         "execution_replay_oos_survival_label_not_for_runtime_policy": True,
         "execution_replay_oos_survival_blocker_advisory_only": True,
         "execution_replay_oos_survival_blocker_not_for_runtime_policy": True,
+        "execution_replay_oos_survival_funnel_advisory_only": True,
+        "execution_replay_oos_survival_funnel_not_for_runtime_policy": True,
         "execution_replay_oos_phase2_closeout_label": "phase2_closeout_blocked",
         "execution_replay_oos_phase2_closeout_blockers": ["missing_execution_replay_artifacts"],
         "execution_replay_oos_phase2_closeout_advisory_only": True,
@@ -2621,6 +2635,11 @@ def _build_execution_replay_oos_summary_from_payload(
         ),
         "execution_replay_oos_survival_label_counts": dict(payload.get("survival_label_counts", {})),
         "execution_replay_oos_survival_blocker_counts": dict(payload.get("survival_blocker_counts", {})),
+        "execution_replay_oos_survival_funnel_counts": dict(payload.get("survival_funnel_counts", {})),
+        "execution_replay_oos_survival_funnel_rates": dict(payload.get("survival_funnel_rates", {})),
+        "execution_replay_oos_survival_stage_skip_blocker_counts": dict(
+            payload.get("survival_stage_skip_blocker_counts", {})
+        ),
         "execution_replay_oos_survival_label_rollups": tuple(
             dict(row)
             for row in payload.get("survival_label_rollups", [])
@@ -2634,6 +2653,12 @@ def _build_execution_replay_oos_summary_from_payload(
         "execution_replay_oos_survival_blocker_advisory_only": payload.get("survival_blocker_advisory_only") is True,
         "execution_replay_oos_survival_blocker_not_for_runtime_policy": payload.get(
             "survival_blocker_not_for_runtime_policy"
+        )
+        is True,
+        "execution_replay_oos_survival_funnel_advisory_only": payload.get("survival_funnel_advisory_only")
+        is True,
+        "execution_replay_oos_survival_funnel_not_for_runtime_policy": payload.get(
+            "survival_funnel_not_for_runtime_policy"
         )
         is True,
         "execution_replay_oos_phase2_closeout_label": str(payload.get("phase2_closeout_label", "")),
@@ -3992,6 +4017,32 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             "- latest_manifest_matches_latest_cycle: "
             f"{str(payload['canary_evidence_manifest_diagnostics']['latest_manifest_matches_latest_cycle']).lower()}",
             "- advisory-only; not runtime policy",
+        ]
+    )
+    survival_funnel_counts = _mapping(payload.get("execution_replay_oos_survival_funnel_counts"))
+    survival_stage_skip_blockers = _mapping(
+        payload.get("execution_replay_oos_survival_stage_skip_blocker_counts")
+    )
+    lines.extend(["", "Execution replay OOS survival funnel:"])
+    if survival_funnel_counts:
+        for key in (
+            "raw_candidate_rows",
+            "observed_quote_or_replay_evidence",
+            "quote_checked",
+            "book_walk_fill_qualified",
+            "markout_observed",
+            "positive_markout_after_cost",
+            "closeout_resolved_after_markout",
+            "positive_closeout_after_markout",
+        ):
+            lines.append(f"- {key}: {_safe_int(survival_funnel_counts.get(key))}")
+    else:
+        lines.append("- none")
+    lines.extend(
+        [
+            f"- survival_blockers: {_positive_count_tokens(_mapping(payload.get('execution_replay_oos_survival_blocker_counts')))}",
+            f"- stage_skip_blockers: {_positive_count_tokens(survival_stage_skip_blockers)}",
+            "- scope: advisory-only; not runtime policy; no canary/live authorization",
         ]
     )
     lines.extend(

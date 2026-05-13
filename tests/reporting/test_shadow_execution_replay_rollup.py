@@ -188,6 +188,28 @@ def test_rollup_emits_survival_labels_by_family_category_and_source(tmp_path: Pa
     }
     assert payload["survival_blocker_advisory_only"] is True
     assert payload["survival_blocker_not_for_runtime_policy"] is True
+    assert payload["survival_funnel_counts"] == {
+        "raw_candidate_rows": 4,
+        "observed_quote_or_replay_evidence": 3,
+        "quote_checked": 3,
+        "book_walk_fill_qualified": 3,
+        "markout_observed": 2,
+        "positive_markout_after_cost": 1,
+        "closeout_resolved_after_markout": 2,
+        "positive_closeout_after_markout": 1,
+    }
+    assert payload["survival_funnel_rates"] == {
+        "observed_quote_or_replay_evidence_rate": 0.75,
+        "quote_checked_rate": 1.0,
+        "book_walk_fill_qualified_rate": 1.0,
+        "markout_observed_rate": 0.666667,
+        "positive_markout_after_cost_rate": 0.5,
+        "closeout_resolved_after_markout_rate": 1.0,
+        "positive_closeout_after_markout_rate": 0.5,
+    }
+    assert payload["survival_stage_skip_blocker_counts"] == {}
+    assert payload["survival_funnel_advisory_only"] is True
+    assert payload["survival_funnel_not_for_runtime_policy"] is True
     assert payload["survival_label_rollups"] == [
         {
             "family": "cross_venue",
@@ -216,6 +238,68 @@ def test_rollup_emits_survival_labels_by_family_category_and_source(tmp_path: Pa
             "not_for_runtime_policy": True,
         },
     ]
+
+
+def test_rollup_survival_funnel_blocks_closeout_stage_skips(tmp_path: Path) -> None:
+    raw_positive_payload = _artifact(
+        24,
+        [_replay_row(cycle_id=24, family="forecast", fill_ratio=1.0, requested_notional=10.0)],
+    )
+    raw_positive_payload["rows"][0]["resolution_status"] = "resolved"
+    raw_positive_payload["rows"][0]["resolution_price"] = 1.0
+    raw_positive_payload["rows"][0]["resolved_win_loss"] = "win"
+    raw_positive_payload["rows"][0]["net_resolution_pnl"] = 1.5
+    raw_positive_payload["rows"][0]["gross_resolution_pnl"] = 1.55
+    raw_positive_payload["rows"][0]["outcome_source"] = "fixture-outcome-feed"
+    raw_positive_payload["rows"][0]["outcome_checked_ts"] = 1024.0
+    _write(tmp_path / "shadow-execution-replay-cycle-24.json", raw_positive_payload)
+
+    payload = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+
+    assert payload["survival_label_counts"] == {"closeout_positive": 1}
+    assert payload["survival_funnel_counts"] == {
+        "raw_candidate_rows": 1,
+        "observed_quote_or_replay_evidence": 1,
+        "quote_checked": 1,
+        "book_walk_fill_qualified": 1,
+        "markout_observed": 0,
+        "positive_markout_after_cost": 0,
+        "closeout_resolved_after_markout": 0,
+        "positive_closeout_after_markout": 0,
+    }
+    assert payload["survival_stage_skip_blocker_counts"] == {
+        "closeout_without_markout_evidence": 1,
+        "positive_closeout_without_markout_evidence": 1,
+    }
+
+
+def test_rollup_survival_funnel_blocks_stale_markout_closeout_stage_skips(tmp_path: Path) -> None:
+    stale_markout_payload = _artifact(
+        25,
+        [_replay_row(cycle_id=25, family="forecast", fill_ratio=1.0, requested_notional=10.0)],
+    )
+    row = stale_markout_payload["rows"][0]
+    row["markout_status_by_horizon"] = {"5m": "stale"}
+    row["observed_markout_bps_by_horizon"] = {}
+    row["net_markout_after_entry_cost_bps_by_horizon"] = {}
+    row["observed_markout_horizon_count"] = 0
+    row["resolution_status"] = "resolved"
+    row["resolution_price"] = 1.0
+    row["resolved_win_loss"] = "win"
+    row["net_resolution_pnl"] = 1.5
+    row["gross_resolution_pnl"] = 1.55
+    row["outcome_source"] = "fixture-outcome-feed"
+    row["outcome_checked_ts"] = 1025.0
+    _write(tmp_path / "shadow-execution-replay-cycle-25.json", stale_markout_payload)
+
+    payload = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+
+    assert payload["survival_funnel_counts"]["markout_observed"] == 0
+    assert payload["survival_funnel_counts"]["positive_closeout_after_markout"] == 0
+    assert payload["survival_stage_skip_blocker_counts"] == {
+        "closeout_without_markout_evidence": 1,
+        "positive_closeout_without_markout_evidence": 1,
+    }
 
 
 def test_shadow_execution_replay_rollup_markdown_renders_survival_labels(tmp_path: Path) -> None:
