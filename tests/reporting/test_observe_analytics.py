@@ -6,6 +6,155 @@ def _write_jsonl(path: Path, rows: list[dict]) -> None:
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
 
+def test_forecast_repair_shadow_experiment_evidence_scores_brier_log_loss_pnl_and_blocks_threshold_relaxation() -> None:
+    from src.reporting.observe_analytics import _repair_shadow_experiment_evidence
+
+    scorecard = {"market_counts": {f"m{i}": 1 for i in range(25)}}
+    calibration = {
+        "rows": 40,
+        "accepted_mean_net_pnl_bps": 3.0,
+        "calibration_buckets": [
+            {
+                "bucket_index": 0,
+                "rows": 20,
+                "mean_hybrid_probability": 0.2,
+                "mean_market_probability": 0.1,
+                "realized_rate": 0.1,
+                "cost_bps": 2.0,
+            },
+            {
+                "bucket_index": 1,
+                "rows": 20,
+                "mean_hybrid_probability": 0.8,
+                "mean_market_probability": 0.9,
+                "realized_rate": 0.9,
+                "cost_bps": 2.0,
+            },
+        ],
+    }
+
+    evidence = _repair_shadow_experiment_evidence(
+        scorecard,
+        calibration,
+        "model_probability_bias_from_market_baseline",
+    )
+
+    assert evidence is not None
+    assert evidence["advisory_only"] is True
+    assert evidence["not_for_runtime_policy"] is True
+    assert evidence["live_authorized"] is False
+    assert evidence["canary_authorized"] is False
+    assert evidence["metric_scope"] == "calibration_bucket_weighted_offline_shadow_proxy"
+    assert evidence["support"] == {
+        "calibration_rows": 40,
+        "calibration_bucket_count": 2,
+        "evaluated_bucket_count": 2,
+        "independent_market_count": 25,
+    }
+    assert evidence["recommended_trial_id"] == "market_baseline_passthrough_control"
+    assert evidence["threshold_relaxation_authorized"] is False
+    assert evidence["readiness_label"] == "blocked_baseline_not_beaten"
+    assert evidence["readiness_blockers"] == [
+        "candidate_does_not_beat_market_baseline_brier",
+        "candidate_does_not_beat_market_baseline_log_loss",
+        "candidate_does_not_beat_market_baseline_net_pnl",
+        "threshold_relaxation_requires_oos_baseline_outperformance",
+    ]
+    trials = {trial["trial_id"]: trial for trial in evidence["shadow_trials"]}
+    assert trials["market_baseline_passthrough_control"] == {
+        "trial_id": "market_baseline_passthrough_control",
+        "candidate_brier": 0.0,
+        "brier_improvement_vs_hybrid": 0.01,
+        "brier_delta_vs_market": 0.0,
+        "candidate_log_loss": 0.325083,
+        "log_loss_improvement_vs_hybrid": 0.03669,
+        "log_loss_delta_vs_market": 0.0,
+        "candidate_net_pnl_bps": 0.0,
+        "net_pnl_delta_vs_market_bps": 0.0,
+        "after_cost_evidence_complete": True,
+        "max_probability_adjustment_abs": 0.1,
+        "beats_market_baseline": False,
+    }
+    assert trials["cap_hybrid_delta_0_02"]["candidate_brier"] == 0.0004
+    assert trials["cap_hybrid_delta_0_02"]["candidate_log_loss"] > trials["market_baseline_passthrough_control"]["candidate_log_loss"]
+    assert trials["cap_hybrid_delta_0_02"]["candidate_net_pnl_bps"] < 0.0
+    assert trials["cap_hybrid_delta_0_02"]["beats_market_baseline"] is False
+
+
+def test_forecast_repair_shadow_experiment_can_authorize_review_candidate_only_after_baseline_outperformance() -> None:
+    from src.reporting.observe_analytics import _repair_shadow_experiment_evidence
+
+    scorecard = {"market_counts": {f"m{i}": 1 for i in range(25)}}
+    calibration = {
+        "rows": 40,
+        "calibration_buckets": [
+            {
+                "bucket_index": 0,
+                "rows": 40,
+                "mean_hybrid_probability": 0.2,
+                "mean_market_probability": 0.1,
+                "realized_rate": 0.2,
+                "cost_bps": 2.0,
+            },
+        ],
+    }
+
+    evidence = _repair_shadow_experiment_evidence(
+        scorecard,
+        calibration,
+        "model_probability_bias_from_market_baseline",
+    )
+
+    assert evidence is not None
+    assert evidence["recommended_trial_id"] == "cap_hybrid_delta_0_02"
+    assert evidence["threshold_relaxation_authorized"] is True
+    assert evidence["readiness_label"] == "candidate_oos_calibration_repair"
+    assert evidence["readiness_blockers"] == []
+    recommended = {trial["trial_id"]: trial for trial in evidence["shadow_trials"]}["cap_hybrid_delta_0_02"]
+    assert recommended["beats_market_baseline"] is True
+    assert recommended["brier_delta_vs_market"] < 0.0
+    assert recommended["log_loss_delta_vs_market"] < 0.0
+    assert recommended["net_pnl_delta_vs_market_bps"] > 0.0
+
+
+def test_forecast_repair_shadow_experiment_fails_closed_without_after_cost_evidence() -> None:
+    from src.reporting.observe_analytics import _repair_shadow_experiment_evidence
+
+    scorecard = {"market_counts": {f"m{i}": 1 for i in range(25)}}
+    calibration = {
+        "rows": 40,
+        "calibration_buckets": [
+            {
+                "bucket_index": 0,
+                "rows": 40,
+                "mean_hybrid_probability": 0.2,
+                "mean_market_probability": 0.1,
+                "realized_rate": 0.2,
+            },
+        ],
+    }
+
+    evidence = _repair_shadow_experiment_evidence(
+        scorecard,
+        calibration,
+        "model_probability_bias_from_market_baseline",
+    )
+
+    assert evidence is not None
+    assert evidence["threshold_relaxation_authorized"] is False
+    assert evidence["readiness_label"] == "blocked_baseline_not_beaten"
+    assert evidence["readiness_blockers"] == [
+        "after_cost_evidence_missing",
+        "candidate_does_not_beat_market_baseline_net_pnl",
+        "threshold_relaxation_requires_oos_baseline_outperformance",
+    ]
+    recommended = {trial["trial_id"]: trial for trial in evidence["shadow_trials"]}["cap_hybrid_delta_0_02"]
+    assert recommended["after_cost_evidence_complete"] is False
+    assert recommended["candidate_net_pnl_bps"] is None
+    assert recommended["net_pnl_delta_vs_market_bps"] is None
+    assert recommended["beats_market_baseline"] is False
+
+
 def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifact(tmp_path: Path) -> None:
     from src.reporting.observe_analytics import build_observe_analytics_report
 
@@ -403,28 +552,47 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                             "evaluated_bucket_count": 1,
                             "independent_market_count": 0,
                         },
-                        "metric_scope": "calibration_bucket_weighted_proxy",
+                        "metric_scope": "calibration_bucket_weighted_offline_shadow_proxy",
                         "shadow_trials": [
                             {
                                 "trial_id": "market_baseline_passthrough_control",
                                 "candidate_brier": 0.0,
                                 "brier_improvement_vs_hybrid": 0.0361,
                                 "brier_delta_vs_market": 0.0,
+                                "candidate_log_loss": 0.056002,
+                                "log_loss_improvement_vs_hybrid": 0.181005,
+                                "log_loss_delta_vs_market": 0.0,
+                                "candidate_net_pnl_bps": None,
+                                "net_pnl_delta_vs_market_bps": None,
+                                "after_cost_evidence_complete": False,
                                 "max_probability_adjustment_abs": 0.19,
+                                "beats_market_baseline": False,
                             },
                             {
                                 "trial_id": "cap_hybrid_delta_0_02",
                                 "candidate_brier": 0.0004,
                                 "brier_improvement_vs_hybrid": 0.0357,
                                 "brier_delta_vs_market": 0.0004,
+                                "candidate_log_loss": 0.06522,
+                                "log_loss_improvement_vs_hybrid": 0.171786,
+                                "log_loss_delta_vs_market": 0.009219,
+                                "candidate_net_pnl_bps": None,
+                                "net_pnl_delta_vs_market_bps": None,
+                                "after_cost_evidence_complete": False,
                                 "max_probability_adjustment_abs": 0.17,
+                                "beats_market_baseline": False,
                             },
                         ],
                         "recommended_trial_id": "market_baseline_passthrough_control",
+                        "threshold_relaxation_authorized": False,
+                        "readiness_label": "blocked_baseline_not_beaten",
                         "readiness_blockers": [
-                            "after_cost_evidence_negative",
+                            "after_cost_evidence_missing",
+                            "candidate_does_not_beat_market_baseline_brier",
+                            "candidate_does_not_beat_market_baseline_log_loss",
+                            "candidate_does_not_beat_market_baseline_net_pnl",
                             "insufficient_independent_market_support",
-                            "oos_evidence_not_computed",
+                            "threshold_relaxation_requires_oos_baseline_outperformance",
                         ],
                         "next_action": "keep_market_baseline_as_control_until_calibrated_trial_beats_it",
                     },
@@ -466,9 +634,12 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
             "experiment_counts": {"market_baseline_calibration_shadow_experiment": 1},
             "root_cause_counts": {"model_probability_bias_from_market_baseline": 1},
             "readiness_blocker_counts": {
-                "after_cost_evidence_negative": 1,
+                "after_cost_evidence_missing": 1,
+                "candidate_does_not_beat_market_baseline_brier": 1,
+                "candidate_does_not_beat_market_baseline_log_loss": 1,
+                "candidate_does_not_beat_market_baseline_net_pnl": 1,
                 "insufficient_independent_market_support": 1,
-                "oos_evidence_not_computed": 1,
+                "threshold_relaxation_requires_oos_baseline_outperformance": 1,
             },
             "top_experiment_id": "market_baseline_calibration_shadow_experiment",
             "top_segments": ["f1@1"],

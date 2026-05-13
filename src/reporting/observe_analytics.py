@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -608,6 +609,27 @@ def _bucket_brier(probability: float, realized_rate: float) -> float:
     return (probability - realized_rate) ** 2
 
 
+def _bucket_log_loss(probability: float, realized_rate: float) -> float:
+    clipped = max(1e-6, min(1.0 - 1e-6, probability))
+    return -(realized_rate * math.log(clipped) + (1.0 - realized_rate) * math.log(1.0 - clipped))
+
+
+def _bucket_after_cost_net_pnl_bps(
+    *,
+    candidate_probability: float,
+    market_probability: float,
+    realized_rate: float,
+    cost_bps: float,
+) -> float:
+    edge = candidate_probability - market_probability
+    if abs(edge) <= 1e-12:
+        return 0.0
+    cost_probability = max(0.0, cost_bps) / 10_000.0
+    if edge > 0.0:
+        return (realized_rate - market_probability - cost_probability) * 10_000.0
+    return (market_probability - realized_rate - cost_probability) * 10_000.0
+
+
 def _bucket_weighted_mean(values: list[tuple[float, int]]) -> float | None:
     total_rows = sum(rows for _, rows in values if rows > 0)
     if total_rows <= 0:
@@ -621,10 +643,16 @@ def _calibration_shadow_trial(
     buckets: list[dict[str, Any]],
     max_hybrid_market_delta: float | None,
 ) -> dict[str, Any] | None:
-    candidate_values: list[tuple[float, int]] = []
-    hybrid_values: list[tuple[float, int]] = []
-    market_values: list[tuple[float, int]] = []
+    candidate_brier_values: list[tuple[float, int]] = []
+    candidate_log_loss_values: list[tuple[float, int]] = []
+    candidate_net_pnl_values: list[tuple[float, int]] = []
+    hybrid_brier_values: list[tuple[float, int]] = []
+    hybrid_log_loss_values: list[tuple[float, int]] = []
+    market_brier_values: list[tuple[float, int]] = []
+    market_log_loss_values: list[tuple[float, int]] = []
+    market_net_pnl_values: list[tuple[float, int]] = []
     max_adjustment_abs = 0.0
+    after_cost_evidence_complete = True
     for bucket in buckets:
         rows = int(_finite_float(bucket.get("rows")) or 0)
         hybrid = _finite_float(bucket.get("mean_hybrid_probability"))
@@ -639,21 +667,76 @@ def _calibration_shadow_trial(
         else:
             delta = max(-max_hybrid_market_delta, min(max_hybrid_market_delta, hybrid - market))
             candidate = _bounded_probability(market + delta)
-        candidate_values.append((_bucket_brier(candidate, realized), rows))
-        hybrid_values.append((_bucket_brier(hybrid, realized), rows))
-        market_values.append((_bucket_brier(market, realized), rows))
+        cost_bps = _finite_float(bucket.get("cost_bps"))
+        if cost_bps is None:
+            cost_bps = _finite_float(bucket.get("mean_cost_bps"))
+        if cost_bps is None:
+            after_cost_evidence_complete = False
+        candidate_brier_values.append((_bucket_brier(candidate, realized), rows))
+        candidate_log_loss_values.append((_bucket_log_loss(candidate, realized), rows))
+        if cost_bps is not None:
+            candidate_net_pnl_values.append(
+                (
+                    _bucket_after_cost_net_pnl_bps(
+                        candidate_probability=candidate,
+                        market_probability=market,
+                        realized_rate=realized,
+                        cost_bps=cost_bps,
+                    ),
+                    rows,
+                )
+            )
+        hybrid_brier_values.append((_bucket_brier(hybrid, realized), rows))
+        hybrid_log_loss_values.append((_bucket_log_loss(hybrid, realized), rows))
+        market_brier_values.append((_bucket_brier(market, realized), rows))
+        market_log_loss_values.append((_bucket_log_loss(market, realized), rows))
+        market_net_pnl_values.append((0.0, rows))
         max_adjustment_abs = max(max_adjustment_abs, abs(candidate - hybrid))
-    candidate_brier = _bucket_weighted_mean(candidate_values)
-    hybrid_brier = _bucket_weighted_mean(hybrid_values)
-    market_brier = _bucket_weighted_mean(market_values)
-    if candidate_brier is None or hybrid_brier is None or market_brier is None:
+    candidate_brier = _bucket_weighted_mean(candidate_brier_values)
+    candidate_log_loss = _bucket_weighted_mean(candidate_log_loss_values)
+    candidate_net_pnl_bps = _bucket_weighted_mean(candidate_net_pnl_values)
+    hybrid_brier = _bucket_weighted_mean(hybrid_brier_values)
+    hybrid_log_loss = _bucket_weighted_mean(hybrid_log_loss_values)
+    market_brier = _bucket_weighted_mean(market_brier_values)
+    market_log_loss = _bucket_weighted_mean(market_log_loss_values)
+    market_net_pnl_bps = _bucket_weighted_mean(market_net_pnl_values)
+    if (
+        candidate_brier is None
+        or candidate_log_loss is None
+        or hybrid_brier is None
+        or hybrid_log_loss is None
+        or market_brier is None
+        or market_log_loss is None
+        or market_net_pnl_bps is None
+    ):
         return None
+    brier_delta_vs_market = candidate_brier - market_brier
+    log_loss_delta_vs_market = candidate_log_loss - market_log_loss
+    net_pnl_delta_vs_market_bps = (
+        candidate_net_pnl_bps - market_net_pnl_bps
+        if after_cost_evidence_complete and candidate_net_pnl_bps is not None and market_net_pnl_bps is not None
+        else None
+    )
     return {
         "trial_id": trial_id,
         "candidate_brier": round(candidate_brier, 6),
         "brier_improvement_vs_hybrid": round(hybrid_brier - candidate_brier, 6),
-        "brier_delta_vs_market": round(candidate_brier - market_brier, 6),
+        "brier_delta_vs_market": round(brier_delta_vs_market, 6),
+        "candidate_log_loss": round(candidate_log_loss, 6),
+        "log_loss_improvement_vs_hybrid": round(hybrid_log_loss - candidate_log_loss, 6),
+        "log_loss_delta_vs_market": round(log_loss_delta_vs_market, 6),
+        "candidate_net_pnl_bps": round(candidate_net_pnl_bps, 6) if candidate_net_pnl_bps is not None else None,
+        "net_pnl_delta_vs_market_bps": round(net_pnl_delta_vs_market_bps, 6)
+        if net_pnl_delta_vs_market_bps is not None
+        else None,
+        "after_cost_evidence_complete": after_cost_evidence_complete,
         "max_probability_adjustment_abs": round(max_adjustment_abs, 6),
+        "beats_market_baseline": bool(
+            brier_delta_vs_market < 0.0
+            and log_loss_delta_vs_market < 0.0
+            and net_pnl_delta_vs_market_bps is not None
+            and net_pnl_delta_vs_market_bps > 0.0
+        ),
     }
 
 
@@ -682,23 +765,44 @@ def _repair_shadow_experiment_evidence(scorecard: dict[str, Any], calibration: d
     ]
     if not trials:
         return None
-    recommended = min(trials, key=lambda trial: (float(trial["candidate_brier"]), str(trial["trial_id"])))
+    recommended = min(
+        trials,
+        key=lambda trial: (
+            bool(trial.get("beats_market_baseline")) is False,
+            float(trial["candidate_brier"]),
+            float(trial["candidate_log_loss"]),
+            -(_finite_float(trial.get("candidate_net_pnl_bps")) if _finite_float(trial.get("candidate_net_pnl_bps")) is not None else float("-inf")),
+            str(trial["trial_id"]),
+        ),
+    )
     market_counts = scorecard.get("market_counts") or {}
     independent_market_count = len(market_counts) if isinstance(market_counts, dict) else 0
     calibration_rows = int(
         _finite_float(calibration.get("rows"))
         or sum(int(_finite_float(bucket.get("rows")) or 0) for bucket in buckets)
     )
-    blockers: list[str] = ["oos_evidence_not_computed"]
+    blockers: list[str] = []
     min_markets = 20
     if independent_market_count < min_markets:
         blockers.append("insufficient_independent_market_support")
-    net_pnl = _finite_float(calibration.get("accepted_mean_net_pnl_bps"))
-    if net_pnl is None:
-        blockers.append("after_cost_evidence_missing")
-    elif net_pnl < 0.0:
-        blockers.append("after_cost_evidence_negative")
+    baseline_outperformed = bool(recommended.get("beats_market_baseline"))
+    if not baseline_outperformed:
+        blockers.append("threshold_relaxation_requires_oos_baseline_outperformance")
+        brier_delta = _finite_float(recommended.get("brier_delta_vs_market"))
+        log_loss_delta = _finite_float(recommended.get("log_loss_delta_vs_market"))
+        net_pnl_delta = _finite_float(recommended.get("net_pnl_delta_vs_market_bps"))
+        if brier_delta is None or brier_delta >= 0.0:
+            blockers.append("candidate_does_not_beat_market_baseline_brier")
+        if log_loss_delta is None or log_loss_delta >= 0.0:
+            blockers.append("candidate_does_not_beat_market_baseline_log_loss")
+        if net_pnl_delta is None:
+            blockers.append("after_cost_evidence_missing")
+            blockers.append("candidate_does_not_beat_market_baseline_net_pnl")
+        elif net_pnl_delta <= 0.0:
+            blockers.append("candidate_does_not_beat_market_baseline_net_pnl")
     blockers = sorted(set(blockers))
+    threshold_relaxation_authorized = baseline_outperformed and not blockers
+    readiness_label = "candidate_oos_calibration_repair" if threshold_relaxation_authorized else "blocked_baseline_not_beaten"
     next_action = (
         "keep_market_baseline_as_control_until_calibrated_trial_beats_it"
         if recommended["trial_id"] == "market_baseline_passthrough_control"
@@ -723,9 +827,11 @@ def _repair_shadow_experiment_evidence(scorecard: dict[str, Any], calibration: d
             "evaluated_bucket_count": evaluated_bucket_count,
             "independent_market_count": independent_market_count,
         },
-        "metric_scope": "calibration_bucket_weighted_proxy",
+        "metric_scope": "calibration_bucket_weighted_offline_shadow_proxy",
         "shadow_trials": trials,
         "recommended_trial_id": str(recommended["trial_id"]),
+        "threshold_relaxation_authorized": threshold_relaxation_authorized,
+        "readiness_label": readiness_label,
         "readiness_blockers": blockers,
         "next_action": next_action,
     }

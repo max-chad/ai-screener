@@ -43,20 +43,22 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # feeds the strict survival funnel into dashboard/report output and blocks
 # closeout success from skipping markout evidence; Stage 5.1 adds advisory-only
 # strategy-family contracts and blocks promotion-review labels when contracts
-# are missing, incomplete, or runtime-scoped.
+# are missing, incomplete, or runtime-scoped; Stage 5.2 makes market-baseline
+# and capped hybrid-delta calibration repairs explicit offline shadow trials
+# with Brier/log-loss/after-cost blockers before any gate relaxation.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 40.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 43.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_5_1_strategy_family_contracts",
+    "last_completed_stage": "stage_5_2_forecast_oos_calibration_repair",
     "active_stage": "stage_5_oos_repeatability_segment_stability_and_leaderboard",
-    "active_substage": "stage_5_2_forecast_oos_calibration_repair",
-    "next_iteration": "forecast/OOS calibration repair",
+    "active_substage": "stage_5_3_category_and_source_provenance",
+    "next_iteration": "category and source provenance",
 }
 
 
