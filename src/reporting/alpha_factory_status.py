@@ -41,20 +41,22 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # and resolved outcomes require finite closeout numerics; Stage 4.3 adds
 # survival labels and blocker rollups by family/category/source; Stage 4.4
 # feeds the strict survival funnel into dashboard/report output and blocks
-# closeout success from skipping markout evidence.
+# closeout success from skipping markout evidence; Stage 5.1 adds advisory-only
+# strategy-family contracts and blocks promotion-review labels when contracts
+# are missing, incomplete, or runtime-scoped.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 37.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 40.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_4_4_survival_dashboard_integration",
-    "active_stage": "stage_4_opportunity_survival_replay_closeout_evidence",
-    "active_substage": "stage_5_1_strategy_family_contracts",
-    "next_iteration": "strategy-family contracts",
+    "last_completed_stage": "stage_5_1_strategy_family_contracts",
+    "active_stage": "stage_5_oos_repeatability_segment_stability_and_leaderboard",
+    "active_substage": "stage_5_2_forecast_oos_calibration_repair",
+    "next_iteration": "forecast/OOS calibration repair",
 }
 
 

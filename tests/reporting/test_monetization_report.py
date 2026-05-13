@@ -167,6 +167,25 @@ def _execution_replay_artifact(cycle_id: int, rows: list[dict[str, object]]) -> 
     }
 
 
+def _strategy_family_contract(family: str) -> dict[str, object]:
+    normalized = family.removeprefix("family:")
+    return {
+        "family": family,
+        "family_id": f"family:{normalized}",
+        "signal_definition": "positive after-cost EV from complete advisory evidence",
+        "data_requirements": ("trusted_probability", "fresh_quote", "cost_capacity", "oos_forecast"),
+        "entry_rule": "candidate only after allowlist review and complete evidence gates",
+        "exit_or_markout_rule": "deprioritize when EV decays, forecast is harmful, or resolution risk rises",
+        "cost_model": "spread + fee + slippage/capacity model",
+        "capacity_model": "book-depth bounded simulated notional only",
+        "known_failure_modes": ("stale_quotes", "forecast_leakage", "resolution_ambiguity", "thin_book"),
+        "oos_test": "time-ordered holdout with leakage checks",
+        "promotion_gate": "human review required before any policy/runtime change",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+
+
 def _ev_candidate_row(
     family: str,
     net_ev_bps: float,
@@ -1147,6 +1166,7 @@ def test_monetization_report_cli_builds_phase3_governance_summaries(tmp_path, ca
                 _ev_candidate_row("family:alpha", 12.0 + cycle_id * 0.1),
             ],
         )
+        cycle["phase3_strategy_family_contract_rows"] = [_strategy_family_contract("family:alpha")]
         cycle["monetization_live_readiness_blockers"] = []
         (tmp_path / f"cycle-{cycle_id}.json").write_text(json.dumps(cycle), encoding="utf-8")
         (tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json").write_text(
@@ -1246,6 +1266,7 @@ def test_monetization_report_cli_fails_closed_when_phase3_source_flags_missing(t
                 _ev_candidate_row("family:alpha", 12.0 + cycle_id * 0.1),
             ],
         )
+        cycle["phase3_strategy_family_contract_rows"] = [_strategy_family_contract("family:alpha")]
         cycle["monetization_live_readiness_blockers"] = []
         cycle.pop("monetization_advisory_only")
         cycle.pop("monetization_not_for_runtime_policy")
@@ -1295,6 +1316,7 @@ def test_monetization_report_cli_renders_phase3_ev_governance_section_from_artif
                 _ev_candidate_row("family:alpha", 12.0 + cycle_id * 0.1),
             ],
         )
+        cycle["phase3_strategy_family_contract_rows"] = [_strategy_family_contract("family:alpha")]
         cycle["monetization_live_readiness_blockers"] = []
         (tmp_path / f"cycle-{cycle_id}.json").write_text(json.dumps(cycle), encoding="utf-8")
         (tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json").write_text(

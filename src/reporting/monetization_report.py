@@ -1223,6 +1223,25 @@ def _candidate_distribution_row_identity(
     )
 
 
+def _strategy_family_contract_rows(cycles: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, object], ...]:
+    rows: list[Mapping[str, object]] = []
+    seen_families: set[str] = set()
+    for payload in cycles:
+        for key in ("phase3_strategy_family_contract_rows", "strategy_family_contract_rows"):
+            raw_rows = payload.get(key, [])
+            if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
+                continue
+            for raw_row in raw_rows:
+                if not isinstance(raw_row, Mapping):
+                    continue
+                family = str(raw_row.get("family") or raw_row.get("family_id") or "").strip()
+                if not family or family in seen_families:
+                    continue
+                seen_families.add(family)
+                rows.append(raw_row)
+    return tuple(rows)
+
+
 def _candidate_evidence_rows(cycles: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, object], ...]:
     rows: list[Mapping[str, object]] = []
     seen_distribution_rows: set[tuple[object, ...]] = set()
@@ -2369,6 +2388,7 @@ def _empty_phase3_ev_governance_summary() -> dict[str, object]:
             "ev_negative_or_decaying": 0,
             "insufficient_ev_evidence": 0,
         },
+        "phase3_ev_strategy_contract_gap_counts": {},
         "phase3_ev_reviewer_decision_rows": [],
         "phase3_ev_reviewer_status_counts": {},
         "phase3_ev_reviewer_blocker_group_counts": {
@@ -2377,6 +2397,7 @@ def _empty_phase3_ev_governance_summary() -> dict[str, object]:
             "oos_leakage": 0,
             "semantic_resolution": 0,
             "phase3_readiness": 0,
+            "strategy_contract": 0,
             "safety_flags": 0,
             "other": 0,
         },
@@ -2401,6 +2422,7 @@ def _empty_phase3_ev_governance_summary() -> dict[str, object]:
             "forecast_leakage_clear": 0,
             "semantic_resolution_risk_clear": 0,
             "phase3_allowlist_ready": 0,
+            "strategy_family_contract_complete": 0,
             "advisory_only_not_runtime_policy": 0,
         },
         "phase3_ev_reviewer_ready_family_count": 0,
@@ -3456,9 +3478,13 @@ def _build_phase3_governance_summaries(
         phase3_governance_summary = _empty_phase3_governance_summary()
 
     try:
+        phase3_ev_governance_input = dict(phase3_governance_summary)
+        contract_rows = _strategy_family_contract_rows(normalized_cycles)
+        if contract_rows:
+            phase3_ev_governance_input["phase3_strategy_family_contract_rows"] = contract_rows
         phase3_ev_governance_summary = build_phase3_ev_governance_artifacts(
             normalized_cycles,
-            phase3_governance_summary,
+            phase3_ev_governance_input,
         )
     except Exception:
         phase3_ev_governance_summary = _empty_phase3_ev_governance_summary()
