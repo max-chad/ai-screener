@@ -159,6 +159,68 @@ def test_missing_probability_is_unavailable_without_using_confidence_or_signal_s
     assert diagnostic["positive_after_cost"] is None
 
 
+def test_degenerate_probability_placeholders_do_not_beat_trusted_advisory_probability() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic, build_expected_value_input_diagnostic
+
+    candidate = {
+        "trade_side": "buy",
+        "reference_price": "0.40",
+        "model_probability": "1.0",
+        "predicted_probability": "0.0",
+        "forecast_probability": "0.62",
+        "advisory_forecast_probability": "0.57",
+        "taker_base_fee": "0",
+        "spread_bps": "2",
+        "adverse_selection_bps": "0",
+        "capacity_notional": "100",
+    }
+
+    diagnostic = build_expected_value_diagnostic(candidate, fallback_fee_bps=0.0)
+    input_diagnostic = build_expected_value_input_diagnostic(candidate)
+
+    assert diagnostic["probability_ev_available"] is True
+    assert diagnostic["probability"] == 0.57
+    assert diagnostic["probability_source"] == "advisory_forecast_probability"
+    assert diagnostic["probability_source_precedence"] == [
+        "advisory_forecast_probability",
+        "hybrid_probability",
+        "forecast_probability",
+        "model_probability",
+        "predicted_probability",
+    ]
+    assert diagnostic["ignored_probability_placeholder_fields"] == ["model_probability", "predicted_probability"]
+    assert input_diagnostic["probability_available"] is True
+    assert input_diagnostic["probability_source"] == "advisory_forecast_probability"
+    assert input_diagnostic["ignored_probability_placeholder_fields"] == ["model_probability", "predicted_probability"]
+
+
+def test_all_degenerate_probability_placeholders_are_missing_probability_not_ev() -> None:
+    from src.validation.expected_value import build_expected_value_diagnostic, build_expected_value_input_diagnostic
+
+    candidate = {
+        "trade_side": "buy",
+        "reference_price": "0.40",
+        "model_probability": "1.0",
+        "forecast_probability": "0.0",
+        "taker_base_fee": "0",
+        "spread_bps": "2",
+        "adverse_selection_bps": "0",
+        "capacity_notional": "100",
+    }
+
+    diagnostic = build_expected_value_diagnostic(candidate, fallback_fee_bps=0.0)
+    input_diagnostic = build_expected_value_input_diagnostic(candidate)
+
+    assert diagnostic["probability_ev_available"] is False
+    assert diagnostic["status"] == "unavailable"
+    assert diagnostic["probability"] is None
+    assert diagnostic["probability_source"] == "missing"
+    assert diagnostic["unavailable_reasons"] == ["missing_probability"]
+    assert diagnostic["ignored_probability_placeholder_fields"] == ["forecast_probability", "model_probability"]
+    assert input_diagnostic["probability_available"] is False
+    assert input_diagnostic["probability_source"] == "missing"
+
+
 def test_boolean_probability_is_invalid_not_numeric_certainty() -> None:
     from src.validation.expected_value import build_expected_value_diagnostic
 

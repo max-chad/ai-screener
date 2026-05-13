@@ -28,27 +28,29 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # EV/actionability counts; Stage 2.4 makes the coverage production-quality
 # gate explicit with observed-vs-required counts and independent-day evidence;
 # Stage 3.1 adds strict fee/source provenance so fallback/missing fees block
-# positive-after-cost readiness.
+# positive-after-cost readiness; Stage 3.2 adds deterministic trusted
+# probability evidence precedence so 0/1 placeholders cannot beat accepted
+# advisory forecast probability.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 15.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 18.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_3_1_strict_fee_source_provenance",
+    "last_completed_stage": "stage_3_2_probability_evidence_source_precedence",
     "active_stage": "stage_3_economics_complete_ev_and_probability_evidence",
-    "active_substage": "stage_3_2_probability_evidence_source_precedence",
-    "next_iteration": "Probability evidence source precedence",
+    "active_substage": "stage_3_3_full_after_cost_ev_completeness",
+    "next_iteration": "Full after-cost EV completeness",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 20,
-    "midpoint": 24,
-    "high": 26,
+    "low": 19,
+    "midpoint": 23,
+    "high": 25,
 }
 
 

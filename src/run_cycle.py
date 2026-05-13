@@ -1251,7 +1251,7 @@ def _build_monetization_scorecard_summary(
 
 def _open_unit_probability(raw: Any) -> float | None:
     value = _safe_float(raw, math.nan)
-    if math.isfinite(value) and 0.0 < value <= 1.0:
+    if math.isfinite(value) and 0.0 < value < 1.0:
         return value
     return None
 

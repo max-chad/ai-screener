@@ -68,19 +68,19 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["schema_version"] == 1
     assert status["central_plan"]["path"] == str(plan_path)
     assert status["central_plan"]["baseline_progress_percent"] == 0.0
-    assert status["central_plan"]["current_progress_percent"] == 30.0
+    assert status["central_plan"]["current_progress_percent"] == 33.0
     assert status["central_plan"]["completed_stage_weight_percent"] == 15.0
-    assert status["central_plan"]["completed_substage_progress_percent"] == 15.0
+    assert status["central_plan"]["completed_substage_progress_percent"] == 18.0
     assert status["central_plan"]["remaining_iteration_estimate"] == {
-        "low": 20,
-        "midpoint": 24,
-        "high": 26,
+        "low": 19,
+        "midpoint": 23,
+        "high": 25,
     }
     assert status["stage_status"] == {
-        "last_completed_stage": "stage_3_1_strict_fee_source_provenance",
+        "last_completed_stage": "stage_3_2_probability_evidence_source_precedence",
         "active_stage": "stage_3_economics_complete_ev_and_probability_evidence",
-        "active_substage": "stage_3_2_probability_evidence_source_precedence",
-        "next_iteration": "Probability evidence source precedence",
+        "active_substage": "stage_3_3_full_after_cost_ev_completeness",
+        "next_iteration": "Full after-cost EV completeness",
     }
     assert status["safety"] == {
         "advisory_only": True,
@@ -107,8 +107,8 @@ def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr().out
     payload = json.loads(output)
 
-    assert payload["central_plan"]["current_progress_percent"] == 30.0
-    assert payload["stage_status"]["active_substage"] == "stage_3_2_probability_evidence_source_precedence"
+    assert payload["central_plan"]["current_progress_percent"] == 33.0
+    assert payload["stage_status"]["active_substage"] == "stage_3_3_full_after_cost_ev_completeness"
     assert payload["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
 
 
@@ -117,7 +117,7 @@ def test_alpha_factory_status_fails_closed_when_observe_storage_is_missing(tmp_p
 
     status = build_alpha_factory_status(observe_storage_dir=tmp_path / "missing-observe")
 
-    assert status["central_plan"]["current_progress_percent"] == 30.0
+    assert status["central_plan"]["current_progress_percent"] == 33.0
     assert status["latest_evidence"] == {
         "available": False,
         "observe_storage_dir": str(tmp_path / "missing-observe"),

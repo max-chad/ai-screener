@@ -813,6 +813,37 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
     assert rows[1]["shadow_outcome_ev_diagnostics"]["not_for_runtime_policy"] is True
 
 
+def test_monetization_candidate_distribution_ignores_degenerate_probability_placeholders() -> None:
+    summary = _build_monetization_candidate_distribution_summary(
+        [
+            _shadow_obs(
+                family="momentum_exhaustion_reversal",
+                candidate_key="placeholder-one",
+                net_pnl=None,
+                entry_edge_bps=42.0,
+                cycle_id=11,
+                trade_side="buy",
+                entry_price=0.43,
+                spread_slippage_bps=12.0,
+                forecast_probability=1.0,
+                condition_id="cond-placeholder-one",
+                requested_notional=5.0,
+                executable_notional=5.0,
+                capacity_notional=40.0,
+                spread_bps=18.0,
+                ask_depth_notional=42.0,
+            )
+        ]
+    )
+
+    [row] = summary["monetization_candidate_distribution_rows"]
+    assert row["expected_value_input_diagnostics"]["probability_available"] is False
+    assert row["expected_value_input_diagnostics"]["probability_source"] == "missing"
+    assert row["expected_value_diagnostics"]["probability_ev_available"] is False
+    assert row["expected_value_diagnostics"]["probability"] is None
+    assert row["expected_value_diagnostics"]["status"] == "missing_probability"
+
+
 def test_rejection_diagnostics_rolls_up_reasons_and_counterfactuals() -> None:
     candidate_evidence = [
         {
@@ -1449,9 +1480,10 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
         "model_probability",
     ]
     assert row["expected_value_input_diagnostics"]["probability_fields_missing"] == [
-        "predicted_probability",
-        "forecast_probability",
+        "advisory_forecast_probability",
         "hybrid_probability",
+        "forecast_probability",
+        "predicted_probability",
     ]
     assert row["expected_value_input_diagnostics"]["price_fields_present"] == [
         "reference_price",
@@ -1479,10 +1511,11 @@ def test_build_candidate_evidence_attaches_compare_only_expected_value_diagnosti
     assert "missing_probability" in non_probability_row["expected_value_diagnostics"]["unavailable_reasons"]
     assert input_diagnostics["probability_fields_present"] == []
     assert input_diagnostics["probability_fields_missing"] == [
+        "advisory_forecast_probability",
+        "hybrid_probability",
+        "forecast_probability",
         "model_probability",
         "predicted_probability",
-        "forecast_probability",
-        "hybrid_probability",
     ]
     assert input_diagnostics["probability_available"] is False
     assert input_diagnostics["price_available"] is True
@@ -1556,11 +1589,12 @@ def test_build_candidate_evidence_applies_advisory_forecast_probability_compare_
     assert len(evidence) == 1
     row = evidence[0]
     assert row["expected_value_diagnostics"]["probability_ev_available"] is True
-    assert row["expected_value_diagnostics"]["probability_source"] == "forecast_probability"
+    assert row["expected_value_diagnostics"]["probability_source"] == "advisory_forecast_probability"
     assert row["expected_value_diagnostics"]["positive_after_cost"] is True
     assert row["expected_value_input_diagnostics"]["probability_available"] is True
     assert row["expected_value_input_diagnostics"]["probability_fields_present"] == [
-        "forecast_probability"
+        "advisory_forecast_probability",
+        "forecast_probability",
     ]
     assert row["forecast_probability_advisory"] == {
         "version": 1,
@@ -1840,7 +1874,8 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
         advisory_forecast_probability_by_id=zero_placeholder_map,
     )[0]
     assert zero_placeholder_evidence["expected_value_diagnostics"]["probability_ev_available"] is True
-    assert zero_placeholder_evidence["expected_value_diagnostics"]["probability_source"] == "forecast_probability"
+    assert zero_placeholder_evidence["expected_value_diagnostics"]["probability_source"] == "advisory_forecast_probability"
+    assert zero_placeholder_evidence["expected_value_input_diagnostics"]["probability_source"] == "advisory_forecast_probability"
     assert zero_placeholder_evidence["forecast_probability_advisory"]["source"] == "accepted_forecast_scorecard_hybrid_model"
     assert zero_placeholder_evidence["forecast_probability_advisory"]["advisory_only"] is True
     assert zero_placeholder_evidence["forecast_probability_advisory"]["compare_only"] is True

@@ -11,10 +11,11 @@ DEFAULT_FALLBACK_FEE_BPS = 4.0
 
 _PRICE_FIELDS = ("reference_price", "price")
 _PROBABILITY_FIELDS = (
+    "advisory_forecast_probability",
+    "hybrid_probability",
+    "forecast_probability",
     "model_probability",
     "predicted_probability",
-    "forecast_probability",
-    "hybrid_probability",
 )
 _SIDE_FIELDS = ("trade_side", "side", "action")
 _ADVERSE_SELECTION_BPS_FIELDS = ("adverse_selection_bps", "adverse_selection_allowance_bps")
@@ -68,11 +69,8 @@ def build_expected_value_diagnostic(
 ) -> dict[str, object]:
     side, side_source, side_invalid = _side(candidate)
     price, price_source, price_invalid = _unit_value(candidate, _PRICE_FIELDS, allow_zero=False)
-    probability, probability_source, probability_invalid = _unit_value(
-        candidate,
-        _PROBABILITY_FIELDS,
-        allow_zero=True,
-    )
+    probability, probability_source, probability_invalid = _trusted_probability_value(candidate)
+    ignored_probability_placeholder_fields = _ignored_probability_placeholder_fields(candidate)
     structural_edge = _finite_float(candidate.get(_STRUCTURAL_EDGE_FIELD))
     structural_edge_available = structural_edge is not None and structural_edge > 0.0
 
@@ -149,6 +147,8 @@ def build_expected_value_diagnostic(
         "price_source": price_source,
         "probability": _round_probability(probability),
         "probability_source": probability_source,
+        "probability_source_precedence": list(_PROBABILITY_FIELDS),
+        "ignored_probability_placeholder_fields": ignored_probability_placeholder_fields,
         "fee_bps": fee_bps,
         "fee_source": fee_source,
         "fee_cost_bps": fee_cost_bps,
@@ -187,6 +187,7 @@ def build_expected_value_input_diagnostic(candidate: Mapping[str, Any]) -> dict[
     probability_fields_present = _present_fields(candidate, _PROBABILITY_FIELDS)
     price_fields_present = _present_fields(candidate, _PRICE_FIELDS)
     side_fields_present = _present_fields(candidate, _SIDE_FIELDS)
+    probability, probability_source, _probability_invalid = _trusted_probability_value(candidate)
 
     return {
         "version": DIAGNOSTIC_VERSION,
@@ -198,7 +199,10 @@ def build_expected_value_input_diagnostic(candidate: Mapping[str, Any]) -> dict[
         "price_fields_missing": _missing_fields(_PRICE_FIELDS, price_fields_present),
         "side_fields_present": side_fields_present,
         "side_fields_missing": _missing_fields(_SIDE_FIELDS, side_fields_present),
-        "probability_available": _has_unit_value(candidate, _PROBABILITY_FIELDS, allow_zero=True),
+        "probability_available": probability is not None,
+        "probability_source": probability_source,
+        "probability_source_precedence": list(_PROBABILITY_FIELDS),
+        "ignored_probability_placeholder_fields": _ignored_probability_placeholder_fields(candidate),
         "price_available": _has_unit_value(candidate, _PRICE_FIELDS, allow_zero=False),
         "side_available": _has_buy_sell_side(candidate),
         "probability_recovery_candidate": "none",
@@ -531,6 +535,49 @@ def _unit_value(
             return value, field, False
         return None, field, True
     return None, "missing", False
+
+
+def _is_degenerate_probability_placeholder(value: float) -> bool:
+    return value in (0.0, 1.0)
+
+
+def _trusted_probability_value(candidate: Mapping[str, Any]) -> tuple[float | None, str, bool]:
+    """Select probability evidence with deterministic precedence.
+
+    Exact 0/1 values are treated as scanner/default placeholders, not trusted
+    probability evidence. They are skipped so accepted advisory forecast metadata
+    can supply compare-only probability instead of being shadowed by defaults.
+    """
+
+    for field in _PROBABILITY_FIELDS:
+        if field not in candidate:
+            continue
+        raw = candidate.get(field)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        value = _finite_float(raw)
+        if value is None:
+            return None, field, True
+        if _is_degenerate_probability_placeholder(value):
+            continue
+        if 0.0 < value < 1.0:
+            return value, field, False
+        return None, field, True
+    return None, "missing", False
+
+
+def _ignored_probability_placeholder_fields(candidate: Mapping[str, Any]) -> list[str]:
+    ignored: list[str] = []
+    for field in sorted(_PROBABILITY_FIELDS):
+        if field not in candidate:
+            continue
+        raw = candidate.get(field)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        value = _finite_float(raw)
+        if value is not None and _is_degenerate_probability_placeholder(value):
+            ignored.append(field)
+    return ignored
 
 
 def _present_fields(candidate: Mapping[str, Any], fields: Sequence[str]) -> list[str]:
