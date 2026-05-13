@@ -497,6 +497,64 @@ def test_phase3_governance_negative_edge_wins_over_watch() -> None:
     assert "negative_resolution_profitability" in row["governance_gate_failures"]
 
 
+def test_phase3_candidate_leaderboard_ranks_only_gate_clear_advisory_candidates() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [
+                _profitability_row("zeta"),
+                _profitability_row("alpha"),
+                _profitability_row("watch", live_readiness_blockers=["live_readiness_not_evaluated"]),
+                _profitability_row("bad", label="negative_edge_kill"),
+            ],
+            category_rollups=[_category_rollup("politics", replay_fill_qualified_count=12, market_family_count=4)],
+        ),
+        _replay_payload(
+            [
+                _replay_row("zeta"),
+                _replay_row("alpha"),
+                _replay_row("watch"),
+                _replay_row(
+                    "bad",
+                    family_suppression_label="suppress_negative_edge",
+                    family_suppression_reasons=["negative_resolution_profitability"],
+                ),
+            ]
+        ),
+    )
+
+    assert payload["phase3_candidate_leaderboard_advisory_only"] is True
+    assert payload["phase3_candidate_leaderboard_not_for_runtime_policy"] is True
+    assert payload["phase3_candidate_leaderboard_row_count"] == 4
+    assert payload["phase3_candidate_leaderboard_candidate_count"] == 2
+    rows = payload["phase3_candidate_leaderboard_rows"]
+    assert [(row["family"], row["leaderboard_rank"], row["leaderboard_bucket"]) for row in rows] == [
+        ("alpha", 1, "candidate_clear_for_advisory_review"),
+        ("zeta", 2, "candidate_clear_for_advisory_review"),
+        ("bad", None, "excluded_advisory_kill_review"),
+        ("watch", None, "excluded_advisory_positive_watch"),
+    ]
+    assert all(row["advisory_only"] is True and row["not_for_runtime_policy"] is True for row in rows)
+    assert rows[0]["gate_clear"] is True
+    assert rows[0]["review_or_block_reasons"] == []
+    assert rows[0]["readiness_label"] == "advisory_allowlist_review"
+    assert rows[0]["candidate_count"] == 0
+    assert rows[0]["fill_qualified_count"] == 0
+    assert rows[0]["resolved_count"] == 0
+    assert rows[0]["mean_net_ev_bps"] is None
+    assert rows[0]["median_net_ev_bps"] is None
+    assert rows[0]["lcb_net_ev_bps"] is None
+    assert rows[0]["capacity_at_size"] is None
+    assert rows[0]["stale_rate"] is None
+    assert rows[0]["missing_cost_rate"] is None
+    assert rows[0]["oos_win_rate"] is None
+    assert rows[2]["gate_clear"] is False
+    assert rows[2]["readiness_blockers"] == ["negative_profitability_scorecard", "negative_resolution_profitability"]
+    assert rows[3]["review_or_block_reasons"] == [
+        "profitability_live_readiness_blocked",
+        "live_readiness_not_evaluated",
+    ]
+
+
 def test_phase3_governance_normalizes_family_names_and_sorts_deterministically() -> None:
     payload = build_phase3_governance_artifacts(
         _profitability_payload(
@@ -597,4 +655,5 @@ def test_phase3_governance_reports_generated_row_counts() -> None:
     assert payload["phase3_generated_artifact_row_counts"] == {
         "phase3_category_readiness_rows": 1,
         "phase3_family_governance_rows": 2,
+        "phase3_candidate_leaderboard_rows": 2,
     }

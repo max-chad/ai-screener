@@ -49,20 +49,22 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # requires trusted category/source provenance and blocks title/heuristic or
 # missing category-source metadata from category-level promotion; Stage 5.4
 # exposes per-category family rows/LCB/entropy and blocks broad positives that
-# hide sparse or non-positive category subsegments.
+# hide sparse or non-positive category subsegments; Stage 5.5 adds an
+# advisory-only candidate leaderboard that ranks only gate-clear review
+# candidates and keeps watch/kill/suppressed reasons visible.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 49.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 52.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_5_4_segment_stability_and_anti_middle_diagnostics",
+    "last_completed_stage": "stage_5_5_phase_3_candidate_leaderboard",
     "active_stage": "stage_5_oos_repeatability_segment_stability_and_leaderboard",
-    "active_substage": "stage_5_5_phase_3_candidate_leaderboard",
-    "next_iteration": "phase 3 candidate leaderboard",
+    "active_substage": "stage_5_6_statistically_useful_observe_window",
+    "next_iteration": "statistically useful observe window",
 }
 
 

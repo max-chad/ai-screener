@@ -670,6 +670,16 @@ def _build_row(
         "category_repeatability_blockers": list(category_blockers),
         "family_category_repeatability_met": family_category_repeatability_met,
         "family_category_repeatability_blockers": list(family_category_blockers),
+        "candidate_count": _int_field(profitability_row, "candidate_count"),
+        "fill_qualified_count": _int_field(replay_row, "fill_qualified_count"),
+        "resolved_count": _int_field(replay_row, "resolved_count"),
+        "mean_net_ev_bps": _optional_float_field(profitability_row, "mean_net_ev_bps"),
+        "median_net_ev_bps": _optional_float_field(profitability_row, "median_net_ev_bps"),
+        "lcb_net_ev_bps": _optional_float_field(profitability_row, "lcb_net_ev_bps"),
+        "capacity_at_size": _optional_float_field(profitability_row, "capacity_at_size"),
+        "stale_rate": _optional_float_field(replay_row, "stale_rate"),
+        "missing_cost_rate": _optional_float_field(replay_row, "missing_cost_rate"),
+        "oos_win_rate": _optional_float_field(replay_row, "oos_win_rate"),
         "category_entropy": segment_stability_evidence["category_entropy"],
         "qualified_rows_by_category": segment_stability_evidence["qualified_rows_by_category"],
         "category_lcb_net_ev_bps_by_category": segment_stability_evidence[
@@ -715,6 +725,54 @@ def _sort_rows(rows: Sequence[dict[str, object]]) -> list[dict[str, object]]:
     )
 
 
+def _candidate_leaderboard_rows(rows: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+    rank = 0
+    out: list[dict[str, object]] = []
+    for row in rows:
+        governance_label = _string(row.get("governance_label"), "insufficient_evidence")
+        gate_clear = governance_label == "advisory_allowlist_review" and not _string_list(
+            row.get("governance_gate_failures")
+        )
+        if gate_clear:
+            rank += 1
+            leaderboard_rank: int | None = rank
+            leaderboard_bucket = "candidate_clear_for_advisory_review"
+        else:
+            leaderboard_rank = None
+            leaderboard_bucket = f"excluded_{governance_label}"
+        out.append(
+            {
+                "family": _string(row.get("family"), "unknown"),
+                "leaderboard_rank": leaderboard_rank,
+                "leaderboard_bucket": leaderboard_bucket,
+                "governance_label": governance_label,
+                "governance_action": _string(row.get("governance_action"), "missing"),
+                "market_category": _string(row.get("market_category"), "unknown"),
+                "market_category_source": _string(row.get("market_category_source"), "missing"),
+                "category_source_trusted": row.get("category_source_trusted") is True,
+                "category_repeatability_met": row.get("category_repeatability_met") is True,
+                "family_category_repeatability_met": row.get("family_category_repeatability_met") is True,
+                "candidate_count": _int_field(row, "candidate_count"),
+                "fill_qualified_count": _int_field(row, "fill_qualified_count"),
+                "resolved_count": _int_field(row, "resolved_count"),
+                "mean_net_ev_bps": row.get("mean_net_ev_bps"),
+                "median_net_ev_bps": row.get("median_net_ev_bps"),
+                "lcb_net_ev_bps": row.get("lcb_net_ev_bps"),
+                "capacity_at_size": row.get("capacity_at_size"),
+                "stale_rate": row.get("stale_rate"),
+                "missing_cost_rate": row.get("missing_cost_rate"),
+                "oos_win_rate": row.get("oos_win_rate"),
+                "readiness_label": governance_label,
+                "readiness_blockers": list(_string_list(row.get("governance_gate_failures"))),
+                "gate_clear": gate_clear,
+                "review_or_block_reasons": list(_string_list(row.get("governance_gate_failures"))),
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return out
+
+
 def build_phase3_governance_artifacts(
     profitability_artifacts: object,
     replay_oos_artifacts: object | None,
@@ -752,6 +810,8 @@ def build_phase3_governance_artifacts(
         ]
     )
 
+    leaderboard_rows = _candidate_leaderboard_rows(rows)
+
     def bucket(label: str) -> list[str]:
         return [_string(row["family"]) for row in rows if row.get("governance_label") == label]
 
@@ -765,9 +825,17 @@ def build_phase3_governance_artifacts(
         "phase3_generated_artifact_row_counts": {
             "phase3_category_readiness_rows": len(category_readiness_by_category),
             "phase3_family_governance_rows": len(rows),
+            "phase3_candidate_leaderboard_rows": len(leaderboard_rows),
         },
         "phase3_category_readiness_rows": [category_readiness_by_category[key] for key in sorted(category_readiness_by_category)],
         "phase3_family_governance_rows": rows,
+        "phase3_candidate_leaderboard_advisory_only": True,
+        "phase3_candidate_leaderboard_not_for_runtime_policy": True,
+        "phase3_candidate_leaderboard_row_count": len(leaderboard_rows),
+        "phase3_candidate_leaderboard_candidate_count": sum(
+            1 for row in leaderboard_rows if row["gate_clear"] is True
+        ),
+        "phase3_candidate_leaderboard_rows": leaderboard_rows,
         "phase3_advisory_allowlist_review_families": bucket("advisory_allowlist_review"),
         "phase3_advisory_kill_review_families": bucket("advisory_kill_review"),
         "phase3_advisory_suppressed_families": bucket("advisory_suppressed"),

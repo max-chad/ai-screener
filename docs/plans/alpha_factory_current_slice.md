@@ -6,51 +6,46 @@ Updated: 2026-05-13
 
 - PR: https://github.com/max-chad/ai-screener/pull/24
 - Branch: `bot/20260509-alpha-factory-data-coverage-foundation`
-- Mode: advisory/reporting/validation only
+- Mode: advisory/reporting/validation only; no runtime enablement.
 
-## Completed latest slice
+## Current stage
 
-- Stage 5.4 — Segment stability and anti-middle diagnostics
-- Central-plan progress: 64.0%
-- Last completed substage: `stage_5_4_segment_stability_and_anti_middle_diagnostics`
-- Next substage: `stage_5_5_phase_3_candidate_leaderboard`
+- Completed through: Stage 5.5 — Phase 3 candidate leaderboard
+- Active next: Stage 5.6 — Statistically useful observe window
+- Progress: 67.0%
 
-## Current safety constraints
+## Stage 5.5 scope
 
-- `live_authorized=false`
-- `canary_authorized=false`
-- no live submit/cancel/replace
-- no `/exchange` runtime enablement
-- no signer/private-key paths
-- green tests are not trading authorization
+Add an advisory-only Phase 3 candidate leaderboard artifact that ranks only gate-clear governance rows and keeps watch/kill/suppressed blockers visible.
 
-## Recent implementation notes
+Acceptance:
 
-- Stage 5.1: `src/reporting/phase3_ev_governance_artifacts.py` validates strategy-family contracts for Phase 3 EV governance promotion-review readiness.
-- Stage 5.2: `src/reporting/observe_analytics.py` emits offline calibration repair shadow-trial evidence for market-baseline and capped hybrid-delta trials.
-- Stage 5.3: `src/reporting/phase3_governance_artifacts.py` treats category/source provenance as an explicit advisory gate.
-- Stage 5.4: `src/reporting/phase3_governance_artifacts.py` now surfaces family-level category entropy, per-category qualified rows, and per-category LCB evidence.
-- A family cannot promote to allowlist review when its own active category LCB is <= 0, even if global/category rollups are positive.
-- Broad positive families that hide non-positive or sparse category subsegments emit explicit `segment_stability_blockers` and remain watch-only.
-- Category/source readiness remains fail-closed and keyed by `(market_category, market_category_source)`.
-- All Stage 5.4 fields remain advisory-only / not-for-runtime.
+- leaderboard remains advisory-only / not-for-runtime-policy;
+- rows include family/category/source, count/economics/capacity/stale/missing-cost/OOS fields when present;
+- only `advisory_allowlist_review` rows with no gate failures receive ranks;
+- watch/kill/suppressed rows are included as excluded rows with explicit reasons;
+- one huge positive trade cannot bypass upstream governance blockers.
 
-## Verification for latest slice
+## Files touched in current slice
 
-- RED targeted tests first failed because globally positive families with non-positive/sparse category subsegments could still promote to allowlist review.
-- Targeted Phase 3 governance/status tests: `pytest -q tests/reporting/test_phase3_governance_artifacts.py tests/reporting/test_alpha_factory_status.py` — 24 passed.
-- Related targeted verification: `pytest -q tests/reporting/test_phase3_governance_artifacts.py tests/reporting/test_monetization_report.py tests/reporting/test_alpha_factory_status.py` — 107 passed.
-- Lint: `./scripts/lint.sh` — passed.
-- Full gates: `./scripts/lint.sh && ./scripts/test.sh && ./scripts/build.sh && ./scripts/audit_gates.sh` — 1144 passed; secret scan 0 findings / `secret_scan_passed=true`.
-- Bounded diff-only review: PASS; no runtime/live authorization paths found and category/source provenance remained fail-closed.
+- `src/reporting/phase3_governance_artifacts.py`
+- `tests/reporting/test_phase3_governance_artifacts.py`
+- `src/reporting/alpha_factory_status.py`
+- `tests/reporting/test_alpha_factory_status.py`
+- `docs/plans/alpha_factory_current_slice.md`
 
-## Next best slice
+## Verification
 
-Stage 5.5 — Phase 3 candidate leaderboard.
+- RED: `pytest -q tests/reporting/test_phase3_governance_artifacts.py::test_phase3_candidate_leaderboard_ranks_only_gate_clear_advisory_candidates` failed on missing `phase3_candidate_leaderboard_*` artifact.
+- Targeted Phase 3/status: `pytest -q tests/reporting/test_phase3_governance_artifacts.py tests/reporting/test_alpha_factory_status.py` — 25 passed.
+- Related targeted verification: `pytest -q tests/reporting/test_phase3_governance_artifacts.py tests/reporting/test_monetization_report.py tests/reporting/test_alpha_factory_status.py` — 108 passed.
+- Full gates: `./scripts/lint.sh && ./scripts/test.sh && ./scripts/build.sh && ./scripts/audit_gates.sh` — 1145 passed; secret scan 0 findings / `secret_scan_passed=true`.
+- Bounded diff-only review: PASS; no blocking findings on advisory-only leaderboard ranking, excluded-row handling, gate-clear logic, blocker visibility, or stage-status update.
 
-Target acceptance:
+## Safety notes
 
-- leaderboard ranks only advisory candidates that clear safety/evidence gates;
-- ranking exposes why each family is review/watch/kill/suppressed;
-- no runtime allowlist or canary/live authorization is produced;
-- remains advisory-only and not canary/live authorization.
+- No live submit/cancel/replace.
+- No `/exchange` runtime enablement.
+- No signer/private-key paths.
+- No canary/live authorization.
+- Outputs are advisory artifacts only.
