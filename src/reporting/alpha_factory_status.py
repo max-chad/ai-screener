@@ -18,27 +18,28 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 
 # This file is the first executable reporter after the central-plan baseline.
 # Stage 0.1 and 0.2 are already represented by committed plan/pointer docs;
-# Stage 0.3 has an executable status reporter, Stage 1.1 has a verified clean
-# observe-only restart, and Stage 1.2 has a deployed no-agent watchdog.
+# Stage 0.3 has an executable status reporter; Stage 1.1 restarted clean
+# observe-only collection; Stage 1.2 deployed the no-agent watchdog; Stage 1.3
+# adds a deterministic artifact retention/provenance report.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 6.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 10.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_1_2_observe_health_status_watchdog_without_llm_burn",
-    "active_stage": "stage_1_clean_observe_loop_and_data_retention_baseline",
-    "active_substage": "stage_1_3_artifact_retention_and_provenance_check",
-    "next_iteration": "Artifact retention and provenance check",
+    "last_completed_stage": "stage_1_clean_observe_loop_and_data_retention_baseline",
+    "active_stage": "stage_2_data_coverage_and_exact_equivalence_pipeline",
+    "active_substage": "stage_2_1_hyperliquid_observe_correctness_and_telemetry",
+    "next_iteration": "Hyperliquid observe correctness and telemetry",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 28,
-    "midpoint": 32,
-    "high": 35,
+    "low": 25,
+    "midpoint": 29,
+    "high": 31,
 }
 
 
