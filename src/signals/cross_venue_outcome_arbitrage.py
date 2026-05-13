@@ -108,6 +108,8 @@ def build_cross_venue_outcome_arbitrage_artifact(
                 taker_fee_bps=taker_fee_bps,
                 fee_state=normalized_fee_state,
                 fee_provenance_ready=fee_provenance_ready,
+                max_quote_age_ms=max_quote_age_ms,
+                as_of_ts_ms=as_of_ts_ms,
             )
         )
 
@@ -196,6 +198,8 @@ def _opportunity_rows_for_pair(
     taker_fee_bps: float,
     fee_state: str,
     fee_provenance_ready: bool,
+    max_quote_age_ms: int,
+    as_of_ts_ms: int,
 ) -> list[dict[str, Any]]:
     assert left.book is not None
     assert right.book is not None
@@ -222,6 +226,8 @@ def _opportunity_rows_for_pair(
                 equivalence_reasons=equivalence_reasons,
                 fee_state=fee_state,
                 fee_provenance_ready=fee_provenance_ready,
+                max_quote_age_ms=max_quote_age_ms,
+                as_of_ts_ms=as_of_ts_ms,
             )
         )
 
@@ -242,6 +248,8 @@ def _opportunity_rows_for_pair(
                 equivalence_reasons=equivalence_reasons,
                 fee_state=fee_state,
                 fee_provenance_ready=fee_provenance_ready,
+                max_quote_age_ms=max_quote_age_ms,
+                as_of_ts_ms=as_of_ts_ms,
             )
         )
     return opportunities
@@ -261,6 +269,8 @@ def _opportunity_row(
     equivalence_reasons: tuple[str, ...],
     fee_state: str,
     fee_provenance_ready: bool,
+    max_quote_age_ms: int,
+    as_of_ts_ms: int,
 ) -> dict[str, Any]:
     row = _base_row(buy, sell)
     row.update(
@@ -279,6 +289,14 @@ def _opportunity_row(
             "fee_cost": round(fee_cost, 12),
             "fee_state": fee_state,
             "fee_provenance_ready": fee_provenance_ready,
+            "quote_freshness_ready": _quote_freshness_ready(
+                buy,
+                sell,
+                max_quote_age_ms=max_quote_age_ms,
+                as_of_ts_ms=as_of_ts_ms,
+            ),
+            "quote_age_seconds": _quote_age_seconds(buy, sell, as_of_ts_ms=as_of_ts_ms),
+            "max_quote_age_seconds": round(max_quote_age_ms / 1000.0, 6),
             "after_cost_edge": round(after_cost_edge, 12),
             "capacity_notional": round(capacity_notional, 12),
         }
@@ -327,6 +345,14 @@ def _blocked_row(
             ),
             "fee_state": fee_state,
             "fee_provenance_ready": fee_provenance_ready,
+            "quote_freshness_ready": _quote_freshness_ready(
+                left,
+                right,
+                max_quote_age_ms=max_quote_age_ms,
+                as_of_ts_ms=as_of_ts_ms,
+            ),
+            "quote_age_seconds": _quote_age_seconds(left, right, as_of_ts_ms=as_of_ts_ms),
+            "max_quote_age_seconds": round(max_quote_age_ms / 1000.0, 6),
         }
     )
     return row
@@ -361,6 +387,24 @@ def _identity(row: NormalizedOutcomeMarket) -> dict[str, Any]:
         "rules_source": row.rules_source,
         "executable_evidence": row.executable_evidence,
     }
+
+
+def _quote_age_seconds(left: NormalizedOutcomeMarket, right: NormalizedOutcomeMarket, *, as_of_ts_ms: int) -> float | None:
+    if left.book is None or right.book is None:
+        return None
+    age_ms = max(as_of_ts_ms - left.book.snapshot_ts_ms, as_of_ts_ms - right.book.snapshot_ts_ms)
+    return round(age_ms / 1000.0, 6)
+
+
+def _quote_freshness_ready(
+    left: NormalizedOutcomeMarket,
+    right: NormalizedOutcomeMarket,
+    *,
+    max_quote_age_ms: int,
+    as_of_ts_ms: int,
+) -> bool:
+    age_seconds = _quote_age_seconds(left, right, as_of_ts_ms=as_of_ts_ms)
+    return age_seconds is not None and 0.0 <= age_seconds <= max_quote_age_ms / 1000.0
 
 
 def _best_bid_notional(row: NormalizedOutcomeMarket) -> float:

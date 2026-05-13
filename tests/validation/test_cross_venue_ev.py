@@ -19,6 +19,9 @@ def _opportunity_row(**overrides):
         "fee_cost": 0.0025,
         "fee_state": "market_fee",
         "fee_provenance_ready": True,
+        "quote_freshness_ready": True,
+        "quote_age_seconds": 1.0,
+        "max_quote_age_seconds": 10.0,
         "after_cost_edge": 0.0375,
         "capacity_notional": 100.0,
     }
@@ -234,3 +237,36 @@ def test_cross_venue_ev_blocks_explicit_unready_fee_provenance_flag() -> None:
     assert artifact["fee_state_counts"] == {"market_fee": 1}
     assert artifact["fee_provenance_blocked_count"] == 1
     assert artifact["rows"][0]["fee_provenance_ready"] is False
+
+
+def test_cross_venue_ev_requires_explicit_fresh_quote_evidence_for_positive_ev() -> None:
+    artifact = build_cross_venue_ev_artifact(
+        {
+            "schema": "cross_venue_outcome_arbitrage_v1",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "requires_exact_equivalence": True,
+            "rows": [
+                _opportunity_row(quote_freshness_ready=False),
+                _opportunity_row(quote_age_seconds=30.0, max_quote_age_seconds=10.0),
+                _opportunity_row(quote_age_seconds=None),
+            ],
+        },
+        min_after_cost_edge_bps=0.0,
+    )
+
+    assert artifact["ev_available_count"] == 0
+    assert artifact["positive_after_cost_count"] == 0
+    assert artifact["blocked_reason_counts"] == {
+        "missing_quote_freshness": 2,
+        "stale_quote_freshness": 1,
+    }
+    assert artifact["coverage_reason_counts"] == {"stale_quote": 3}
+    assert [row["quote_freshness_ready"] for row in artifact["rows"]] == [False, False, False]
+    assert [row["blocked_reason"] for row in artifact["rows"]] == [
+        "missing_quote_freshness",
+        "stale_quote_freshness",
+        "missing_quote_freshness",
+    ]

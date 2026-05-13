@@ -133,7 +133,13 @@ def _coverage_reason_counts(
 def _coverage_reason_for_blocker(reason: str) -> str:
     if reason == "non_exact_equivalence":
         return "no_exact_equivalence"
-    if reason in {"stale_quote", "future_quote"}:
+    if reason in {
+        "stale_quote",
+        "future_quote",
+        "missing_quote_freshness",
+        "invalid_quote_freshness",
+        "stale_quote_freshness",
+    }:
         return "stale_quote"
     if reason == "missing_two_sided_book":
         return "one_sided_book"
@@ -177,6 +183,7 @@ def _ev_row(
     blocked_reason = source_guardrail_reason or _row_block_reason(row, min_after_cost_edge_bps=min_after_cost_edge_bps)
     fee_state = _normalize_fee_state(row.get("fee_state"))
     fee_provenance_ready = _row_fee_provenance_ready(row, fee_state)
+    quote_freshness_ready, quote_age_seconds, max_quote_age_seconds = _quote_freshness_state(row)
     after_cost_edge = _finite_float(row.get("after_cost_edge"))
     capacity_notional = _finite_float(row.get("capacity_notional"))
     net_edge_bps = round(after_cost_edge * 10_000.0, 8) if blocked_reason is None and after_cost_edge is not None else None
@@ -207,6 +214,9 @@ def _ev_row(
         "fee_model_available": _finite_float(row.get("fee_cost")) is not None,
         "fee_state": fee_state,
         "fee_provenance_ready": fee_provenance_ready,
+        "quote_freshness_ready": quote_freshness_ready,
+        "quote_age_seconds": quote_age_seconds,
+        "max_quote_age_seconds": max_quote_age_seconds,
         "after_cost_edge": after_cost_edge,
         "net_edge_per_share": after_cost_edge if ev_available else None,
         "net_edge_bps": net_edge_bps,
@@ -233,12 +243,36 @@ def _row_block_reason(row: Mapping[str, Any], *, min_after_cost_edge_bps: float)
     fee_block_reason = _fee_provenance_block_reason(row, fee_state)
     if fee_block_reason is not None:
         return fee_block_reason
+    quote_freshness_block_reason = _quote_freshness_block_reason(row)
+    if quote_freshness_block_reason is not None:
+        return quote_freshness_block_reason
     after_cost_edge = _finite_float(row.get("after_cost_edge"))
     if after_cost_edge is None or after_cost_edge * 10_000.0 <= min_after_cost_edge_bps:
         return "non_positive_after_cost_edge"
     capacity = _finite_float(row.get("capacity_notional"))
     if capacity is None or capacity <= 0.0:
         return "missing_capacity"
+    return None
+
+
+def _quote_freshness_state(row: Mapping[str, Any]) -> tuple[bool, float | None, float | None]:
+    age = _finite_float(row.get("quote_age_seconds"))
+    max_age = _finite_float(row.get("max_quote_age_seconds"))
+    ready = _quote_freshness_block_reason(row) is None
+    return ready, age, max_age
+
+
+def _quote_freshness_block_reason(row: Mapping[str, Any]) -> str | None:
+    if row.get("quote_freshness_ready") is not True:
+        return "missing_quote_freshness"
+    age = _finite_float(row.get("quote_age_seconds"))
+    max_age = _finite_float(row.get("max_quote_age_seconds"))
+    if age is None or max_age is None or max_age <= 0.0:
+        return "missing_quote_freshness"
+    if age < 0.0:
+        return "invalid_quote_freshness"
+    if age > max_age:
+        return "stale_quote_freshness"
     return None
 
 

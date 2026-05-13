@@ -82,6 +82,9 @@ def test_cross_venue_outcome_arbitrage_reports_exact_buy_low_sell_high_only() ->
     assert row["price_source"] == "best_bid_ask_depth"
     assert row["fee_state"] == "market_fee"
     assert row["fee_provenance_ready"] is True
+    assert row["quote_freshness_ready"] is True
+    assert row["quote_age_seconds"] == 10.0
+    assert row["max_quote_age_seconds"] == 120.0
 
 
 def test_cross_venue_outcome_arbitrage_fallback_fee_blocks_opportunity_readiness() -> None:
