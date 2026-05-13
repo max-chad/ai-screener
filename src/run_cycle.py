@@ -1062,6 +1062,8 @@ def _build_observe_sample_quality_scorecard(
         blockers["hyperliquid_degraded_or_missing"] = 1
     if cross_venue_ev_rows <= 0:
         blockers["cross_venue_ev_missing"] = 1
+    elif cross_venue_ev_available <= 0:
+        blockers["cross_venue_ev_unavailable"] = 1
     if shadow_replay_rows <= 0:
         blockers["shadow_replay_missing"] = 1
     if not quote_book_freshness_ready and (
@@ -4205,6 +4207,14 @@ def _build_cross_venue_outcome_arbitrage_summary(
             "cross_venue_outcome_arbitrage_opportunity_count": int(artifact_payload.get("opportunity_count", 0)),
             "cross_venue_outcome_arbitrage_blocked_count": int(artifact_payload.get("blocked_count", 0)),
             "cross_venue_outcome_arbitrage_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+            "cross_venue_outcome_arbitrage_fee_state": str(artifact_payload.get("fee_state", "missing_fee")),
+            "cross_venue_outcome_arbitrage_fee_provenance_ready": bool(
+                artifact_payload.get("fee_provenance_ready", False)
+            ),
+            "cross_venue_outcome_arbitrage_fee_state_counts": dict(artifact_payload.get("fee_state_counts", {})),
+            "cross_venue_outcome_arbitrage_fee_provenance_blocked_count": int(
+                artifact_payload.get("fee_provenance_blocked_count", 0)
+            ),
         },
     }
 
@@ -4220,6 +4230,7 @@ def _build_cross_venue_ev_summary(
     _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     source_blocked_reason_counts = dict(artifact_payload.get("source_blocked_reason_counts", {}))
     coverage_reason_counts = dict(artifact_payload.get("coverage_reason_counts", {}))
+    fee_state_counts = dict(artifact_payload.get("fee_state_counts", {}))
     return {
         "cross_venue_ev_artifact_path": artifact_name,
         "cross_venue_ev_advisory_only": True,
@@ -4238,12 +4249,17 @@ def _build_cross_venue_ev_summary(
         "cross_venue_ev_source_opportunity_count": int(artifact_payload.get("source_opportunity_count", 0)),
         "cross_venue_ev_source_blocked_reason_counts": source_blocked_reason_counts,
         "cross_venue_ev_coverage_reason_counts": coverage_reason_counts,
+        "cross_venue_ev_fee_state_counts": fee_state_counts,
+        "cross_venue_ev_fee_provenance_blocked_count": int(artifact_payload.get("fee_provenance_blocked_count", 0)),
+        "cross_venue_ev_requires_fee_provenance": bool(artifact_payload.get("requires_fee_provenance", False)),
         # Unprefixed aliases keep downstream scorecard helpers source-artifact-agnostic.
         "source_pair_count": int(artifact_payload.get("source_pair_count", 0)),
         "source_exact_pair_count": int(artifact_payload.get("source_exact_pair_count", 0)),
         "source_opportunity_count": int(artifact_payload.get("source_opportunity_count", 0)),
         "source_blocked_reason_counts": source_blocked_reason_counts,
         "coverage_reason_counts": coverage_reason_counts,
+        "fee_state_counts": fee_state_counts,
+        "fee_provenance_blocked_count": int(artifact_payload.get("fee_provenance_blocked_count", 0)),
     }
 
 

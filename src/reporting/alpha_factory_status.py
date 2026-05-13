@@ -26,27 +26,29 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # quote shortlist, book probes, and executable evidence; Stage 2.3 hardens
 # exact-equivalence taxonomy so title/shared-event similarity cannot produce
 # EV/actionability counts; Stage 2.4 makes the coverage production-quality
-# gate explicit with observed-vs-required counts and independent-day evidence.
+# gate explicit with observed-vs-required counts and independent-day evidence;
+# Stage 3.1 adds strict fee/source provenance so fallback/missing fees block
+# positive-after-cost readiness.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 12.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 15.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_2_4_coverage_production_quality_gate",
+    "last_completed_stage": "stage_3_1_strict_fee_source_provenance",
     "active_stage": "stage_3_economics_complete_ev_and_probability_evidence",
-    "active_substage": "stage_3_1_strict_fee_source_provenance",
-    "next_iteration": "Strict fee/source provenance",
+    "active_substage": "stage_3_2_probability_evidence_source_precedence",
+    "next_iteration": "Probability evidence source precedence",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 21,
-    "midpoint": 25,
-    "high": 27,
+    "low": 20,
+    "midpoint": 24,
+    "high": 26,
 }
 
 

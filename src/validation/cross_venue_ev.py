@@ -6,6 +6,34 @@ from typing import Any
 
 
 _ALLOWED_SOURCE_SCHEMA = "cross_venue_outcome_arbitrage_v1"
+_ALLOWED_FEE_STATES = {
+    "known_zero_fee",
+    "market_fee",
+    "category_fee",
+    "token_specific_fee",
+    "fallback_fee",
+    "missing_fee",
+}
+_BLOCKING_FEE_STATES = {"fallback_fee", "missing_fee"}
+
+
+def _normalize_fee_state(value: Any) -> str:
+    state = str(value or "").strip().lower()
+    return state if state in _ALLOWED_FEE_STATES else "missing_fee"
+
+
+def _fee_provenance_ready(fee_state: str) -> bool:
+    return fee_state not in _BLOCKING_FEE_STATES
+
+
+def _row_fee_provenance_ready(row: Mapping[str, Any], fee_state: str) -> bool:
+    return row.get("fee_provenance_ready") is True and _fee_provenance_ready(fee_state)
+
+
+def _fee_provenance_block_reason(row: Mapping[str, Any], fee_state: str) -> str | None:
+    if _row_fee_provenance_ready(row, fee_state):
+        return None
+    return fee_state if fee_state in _BLOCKING_FEE_STATES else "fee_provenance_not_ready"
 
 
 def build_cross_venue_ev_artifact(
@@ -29,6 +57,8 @@ def build_cross_venue_ev_artifact(
         if isinstance(row, Mapping)
     ]
     blocked_reasons = Counter(row["blocked_reason"] for row in artifact_rows if row["blocked_reason"] is not None)
+    fee_states = Counter(str(row.get("fee_state") or "missing_fee") for row in artifact_rows)
+    fee_provenance_blocked_count = sum(1 for row in artifact_rows if row.get("fee_provenance_ready") is False)
     ev_available_count = sum(1 for row in artifact_rows if row["ev_available"])
     positive_after_cost_count = sum(1 for row in artifact_rows if row["positive_after_cost"] is True)
     source_blocked_reason_counts = _coerce_count_mapping(source.get("blocked_reason_counts"))
@@ -59,6 +89,9 @@ def build_cross_venue_ev_artifact(
         "blocked_count": sum(blocked_reasons.values()),
         "blocked_reason_counts": dict(sorted(blocked_reasons.items())),
         "coverage_reason_counts": coverage_reason_counts,
+        "fee_state_counts": dict(sorted(fee_states.items())),
+        "fee_provenance_blocked_count": fee_provenance_blocked_count,
+        "requires_fee_provenance": True,
         "rows": artifact_rows,
     }
 
@@ -106,7 +139,11 @@ def _coverage_reason_for_blocker(reason: str) -> str:
         return "one_sided_book"
     if reason in {"insufficient_capacity", "missing_capacity"}:
         return "insufficient_notional"
-    if reason == "missing_fee_model":
+    if reason in {"missing_fee_model", "missing_fee"}:
+        return "missing_fee"
+    if reason == "fallback_fee":
+        return "fallback_fee"
+    if reason == "fee_provenance_not_ready":
         return "missing_fee"
     if reason == "non_positive_after_cost_edge":
         return "negative_after_cost_edge"
@@ -138,6 +175,8 @@ def _ev_row(
     min_after_cost_edge_bps: float,
 ) -> dict[str, Any]:
     blocked_reason = source_guardrail_reason or _row_block_reason(row, min_after_cost_edge_bps=min_after_cost_edge_bps)
+    fee_state = _normalize_fee_state(row.get("fee_state"))
+    fee_provenance_ready = _row_fee_provenance_ready(row, fee_state)
     after_cost_edge = _finite_float(row.get("after_cost_edge"))
     capacity_notional = _finite_float(row.get("capacity_notional"))
     net_edge_bps = round(after_cost_edge * 10_000.0, 8) if blocked_reason is None and after_cost_edge is not None else None
@@ -166,6 +205,8 @@ def _ev_row(
         "sell_price": _finite_float(row.get("sell_price")),
         "fee_cost": _finite_float(row.get("fee_cost")),
         "fee_model_available": _finite_float(row.get("fee_cost")) is not None,
+        "fee_state": fee_state,
+        "fee_provenance_ready": fee_provenance_ready,
         "after_cost_edge": after_cost_edge,
         "net_edge_per_share": after_cost_edge if ev_available else None,
         "net_edge_bps": net_edge_bps,
@@ -188,6 +229,10 @@ def _row_block_reason(row: Mapping[str, Any], *, min_after_cost_edge_bps: float)
     fee_cost = _finite_float(row.get("fee_cost"))
     if fee_cost is None:
         return "missing_fee_model"
+    fee_state = _normalize_fee_state(row.get("fee_state"))
+    fee_block_reason = _fee_provenance_block_reason(row, fee_state)
+    if fee_block_reason is not None:
+        return fee_block_reason
     after_cost_edge = _finite_float(row.get("after_cost_edge"))
     if after_cost_edge is None or after_cost_edge * 10_000.0 <= min_after_cost_edge_bps:
         return "non_positive_after_cost_edge"

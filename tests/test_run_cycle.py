@@ -638,13 +638,15 @@ def test_observe_sample_quality_scorecard_is_advisory_and_fail_closed_on_gaps() 
             },
         },
     )
-    assert zero_ev_available["observe_sample_quality_status"] == "observe_sample_quality_ready_for_analysis"
+    assert zero_ev_available["observe_sample_quality_status"] == "observe_sample_quality_blocked_or_insufficient"
+    assert zero_ev_available["observe_sample_quality_blocker_counts"] == {"cross_venue_ev_unavailable": 1}
     assert zero_ev_available["observe_sample_quality_cross_venue_coverage_reason_counts"] == {
         "missing_fee": 3,
         "negative_after_cost_edge": 7,
     }
     assert zero_ev_available["observe_profitability_calibration_status"] == "calibration_sample_blocked_or_insufficient"
     assert zero_ev_available["observe_profitability_calibration_blocker_counts"] == {
+        "cross_venue_ev_unavailable": 1,
         "insufficient_cross_venue_ev_rows": 1,
         "insufficient_polymarket_usable_bundles": 1,
         "insufficient_shadow_replay_rows": 1,
@@ -8348,16 +8350,23 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert summary["cross_venue_outcome_arbitrage_requires_exact_equivalence"] is True
     assert summary["cross_venue_outcome_arbitrage_pair_count"] == 1
     assert summary["cross_venue_outcome_arbitrage_exact_pair_count"] == 1
-    assert summary["cross_venue_outcome_arbitrage_opportunity_count"] == 1
-    assert summary["cross_venue_outcome_arbitrage_blocked_count"] == 0
+    assert summary["cross_venue_outcome_arbitrage_opportunity_count"] == 0
+    assert summary["cross_venue_outcome_arbitrage_fee_state"] == "missing_fee"
+    assert summary["cross_venue_outcome_arbitrage_fee_provenance_ready"] is False
+    assert summary["cross_venue_outcome_arbitrage_fee_state_counts"] == {"missing_fee": 1}
+    assert summary["cross_venue_outcome_arbitrage_fee_provenance_blocked_count"] == 1
+    assert summary["cross_venue_outcome_arbitrage_blocked_count"] == 1
     assert summary["cross_venue_ev_artifact_path"] == "cross-venue-ev-cycle-89.json"
     assert summary["cross_venue_ev_advisory_only"] is True
     assert summary["cross_venue_ev_not_for_runtime_policy"] is True
     assert summary["cross_venue_ev_generates_signals"] is False
     assert summary["cross_venue_ev_all_mids_executable_evidence"] is False
-    assert summary["cross_venue_ev_available_count"] == 1
-    assert summary["cross_venue_ev_positive_after_cost_count"] == 1
-    assert summary["cross_venue_ev_blocked_count"] == 0
+    assert summary["cross_venue_ev_available_count"] == 0
+    assert summary["cross_venue_ev_positive_after_cost_count"] == 0
+    assert summary["cross_venue_ev_fee_state_counts"] == {"missing_fee": 1}
+    assert summary["cross_venue_ev_fee_provenance_blocked_count"] == 1
+    assert summary["cross_venue_ev_requires_fee_provenance"] is True
+    assert summary["cross_venue_ev_blocked_count"] == 1
 
     payload = json.loads((config.artifacts_dir / "cross-venue-outcome-arbitrage-cycle-89.json").read_text(encoding="utf-8"))
     assert payload["schema"] == "cross_venue_outcome_arbitrage_v1"
@@ -8366,11 +8375,14 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert payload["generates_signals"] is False
     assert payload["all_mids_executable_evidence"] is False
     assert payload["requires_exact_equivalence"] is True
-    assert payload["opportunity_count"] == 1
-    assert payload["rows"][0]["paper_trade_allowed"] is True
-    assert payload["rows"][0]["arbitrage_type"] == "buy_left_sell_right"
-    assert payload["rows"][0]["after_cost_edge"] == 0.0375
-    assert payload["rows"][0]["capacity_notional"] == 43.2
+    assert payload["fee_state"] == "missing_fee"
+    assert payload["fee_provenance_ready"] is False
+    assert payload["opportunity_count"] == 0
+    assert payload["blocked_reason_counts"] == {"missing_fee": 1}
+    assert payload["rows"][0]["paper_trade_allowed"] is False
+    assert payload["rows"][0]["arbitrage_type"] == "blocked"
+    assert payload["rows"][0]["blocked_reason"] == "missing_fee"
+    assert payload["rows"][0]["capacity_notional"] == 37.6
 
     ev_payload = json.loads((config.artifacts_dir / "cross-venue-ev-cycle-89.json").read_text(encoding="utf-8"))
     assert ev_payload["schema"] == "cross_venue_ev_v1"
@@ -8378,13 +8390,17 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert ev_payload["not_for_runtime_policy"] is True
     assert ev_payload["generates_signals"] is False
     assert ev_payload["all_mids_executable_evidence"] is False
-    assert ev_payload["ev_available_count"] == 1
-    assert ev_payload["positive_after_cost_count"] == 1
-    assert ev_payload["rows"][0]["net_edge_bps"] == 375.0
-    assert ev_payload["rows"][0]["expected_net_notional_edge"] == 1.62
+    assert ev_payload["requires_fee_provenance"] is True
+    assert ev_payload["fee_state_counts"] == {"missing_fee": 1}
+    assert ev_payload["fee_provenance_blocked_count"] == 1
+    assert ev_payload["ev_available_count"] == 0
+    assert ev_payload["positive_after_cost_count"] == 0
+    assert ev_payload["blocked_reason_counts"] == {"missing_fee": 1}
+    assert ev_payload["rows"][0]["net_edge_bps"] is None
+    assert ev_payload["rows"][0]["expected_net_notional_edge"] is None
 
     cycle_payload = json.loads((config.artifacts_dir / "cycle-89.json").read_text(encoding="utf-8"))
     assert cycle_payload["cross_venue_outcome_arbitrage_artifact_path"] == "cross-venue-outcome-arbitrage-cycle-89.json"
-    assert cycle_payload["cross_venue_outcome_arbitrage_opportunity_count"] == 1
+    assert cycle_payload["cross_venue_outcome_arbitrage_opportunity_count"] == 0
     assert cycle_payload["cross_venue_ev_artifact_path"] == "cross-venue-ev-cycle-89.json"
-    assert cycle_payload["cross_venue_ev_positive_after_cost_count"] == 1
+    assert cycle_payload["cross_venue_ev_positive_after_cost_count"] == 0
