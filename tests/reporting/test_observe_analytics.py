@@ -311,6 +311,42 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                         "live_authorized": False,
                         "canary_authorized": False,
                     },
+                    "repair_shadow_experiment_evidence": {
+                        "advisory_only": True,
+                        "not_for_runtime_policy": True,
+                        "live_authorized": False,
+                        "canary_authorized": False,
+                        "support": {
+                            "calibration_rows": 20,
+                            "calibration_bucket_count": 1,
+                            "evaluated_bucket_count": 1,
+                            "independent_market_count": 0,
+                        },
+                        "metric_scope": "calibration_bucket_weighted_proxy",
+                        "shadow_trials": [
+                            {
+                                "trial_id": "market_baseline_passthrough_control",
+                                "candidate_brier": 0.0,
+                                "brier_improvement_vs_hybrid": 0.0361,
+                                "brier_delta_vs_market": 0.0,
+                                "max_probability_adjustment_abs": 0.19,
+                            },
+                            {
+                                "trial_id": "cap_hybrid_delta_0_02",
+                                "candidate_brier": 0.0004,
+                                "brier_improvement_vs_hybrid": 0.0357,
+                                "brier_delta_vs_market": 0.0004,
+                                "max_probability_adjustment_abs": 0.17,
+                            },
+                        ],
+                        "recommended_trial_id": "market_baseline_passthrough_control",
+                        "readiness_blockers": [
+                            "after_cost_evidence_negative",
+                            "insufficient_independent_market_support",
+                            "oos_evidence_not_computed",
+                        ],
+                        "next_action": "keep_market_baseline_as_control_until_calibrated_trial_beats_it",
+                    },
                     "brier_harm": 0.1259,
                     "log_loss_harm": 0.25,
                     "net_pnl_bps": -4.0,
@@ -341,6 +377,22 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                 },
             },
         ],
+        "forecast_repair_experiment_summary": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "live_authorized": False,
+            "canary_authorized": False,
+            "experiment_counts": {"market_baseline_calibration_shadow_experiment": 1},
+            "root_cause_counts": {"model_probability_bias_from_market_baseline": 1},
+            "readiness_blocker_counts": {
+                "after_cost_evidence_negative": 1,
+                "insufficient_independent_market_support": 1,
+                "oos_evidence_not_computed": 1,
+            },
+            "top_experiment_id": "market_baseline_calibration_shadow_experiment",
+            "top_segments": ["f1@1"],
+            "next_action": "run_market_baseline_calibration_shadow_experiment_offline",
+        },
         "availability_blocker": "no_accepted_forecast_scorecard_segments",
     }
     assert report["safety_summary"]["executions_submitted"] == 0
@@ -348,7 +400,7 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
 
 
 def test_calibration_repair_experiments_are_advisory_only() -> None:
-    from src.reporting.observe_analytics import _calibration_repair_experiment
+    from src.reporting.observe_analytics import _calibration_repair_experiment, _forecast_repair_experiment_summary
 
     expected_ids = {
         "model_probability_bias_from_market_baseline": "market_baseline_calibration_shadow_experiment",
@@ -367,6 +419,50 @@ def test_calibration_repair_experiments_are_advisory_only() -> None:
         assert experiment["required_evidence"]
         assert experiment["success_criteria"]
 
+    summary = _forecast_repair_experiment_summary(
+        [
+            {
+                "segment": "f1@1",
+                "repair_diagnostics": {
+                    "calibration_root_cause_label": "model_probability_bias_from_market_baseline",
+                    "suggested_repair_experiment": _calibration_repair_experiment(
+                        "model_probability_bias_from_market_baseline"
+                    ),
+                    "repair_shadow_experiment_evidence": {
+                        "readiness_blockers": ["oos_evidence_not_computed"],
+                    },
+                },
+            },
+            {
+                "segment": "f2@1",
+                "repair_diagnostics": {
+                    "calibration_root_cause_label": "forecast_harmful_vs_baseline",
+                    "suggested_repair_experiment": _calibration_repair_experiment(
+                        "forecast_harmful_vs_baseline"
+                    ),
+                },
+            },
+            {
+                "segment": "f3@1",
+                "repair_diagnostics": {
+                    "calibration_root_cause_label": "forecast_harmful_vs_baseline",
+                    "suggested_repair_experiment": _calibration_repair_experiment(
+                        "forecast_harmful_vs_baseline"
+                    ),
+                },
+            },
+        ]
+    )
+    assert summary["advisory_only"] is True
+    assert summary["not_for_runtime_policy"] is True
+    assert summary["live_authorized"] is False
+    assert summary["canary_authorized"] is False
+    assert summary["experiment_counts"] == {
+        "forecast_scorecard_input_audit": 2,
+        "market_baseline_calibration_shadow_experiment": 1,
+    }
+    assert summary["top_experiment_id"] == "forecast_scorecard_input_audit"
+    assert summary["readiness_blocker_counts"] == {"oos_evidence_not_computed": 1}
 
 def test_observe_analytics_report_rolls_up_ev_availability_blockers_without_true_no_edge_leakage(tmp_path: Path) -> None:
     from src.reporting.observe_analytics import build_observe_analytics_report

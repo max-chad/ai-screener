@@ -600,6 +600,137 @@ def _calibration_repair_experiment(root_cause_label: str) -> dict[str, Any]:
     }
 
 
+def _bounded_probability(value: float) -> float:
+    return max(0.0, min(1.0, value))
+
+
+def _bucket_brier(probability: float, realized_rate: float) -> float:
+    return (probability - realized_rate) ** 2
+
+
+def _bucket_weighted_mean(values: list[tuple[float, int]]) -> float | None:
+    total_rows = sum(rows for _, rows in values if rows > 0)
+    if total_rows <= 0:
+        return None
+    return sum(value * rows for value, rows in values if rows > 0) / total_rows
+
+
+def _calibration_shadow_trial(
+    *,
+    trial_id: str,
+    buckets: list[dict[str, Any]],
+    max_hybrid_market_delta: float | None,
+) -> dict[str, Any] | None:
+    candidate_values: list[tuple[float, int]] = []
+    hybrid_values: list[tuple[float, int]] = []
+    market_values: list[tuple[float, int]] = []
+    max_adjustment_abs = 0.0
+    for bucket in buckets:
+        rows = int(_finite_float(bucket.get("rows")) or 0)
+        hybrid = _finite_float(bucket.get("mean_hybrid_probability"))
+        market = _finite_float(bucket.get("mean_market_probability"))
+        realized = _finite_float(bucket.get("realized_rate"))
+        if rows <= 0 or hybrid is None or market is None or realized is None:
+            continue
+        if not (0.0 <= hybrid <= 1.0 and 0.0 <= market <= 1.0 and 0.0 <= realized <= 1.0):
+            continue
+        if max_hybrid_market_delta is None:
+            candidate = _bounded_probability(market)
+        else:
+            delta = max(-max_hybrid_market_delta, min(max_hybrid_market_delta, hybrid - market))
+            candidate = _bounded_probability(market + delta)
+        candidate_values.append((_bucket_brier(candidate, realized), rows))
+        hybrid_values.append((_bucket_brier(hybrid, realized), rows))
+        market_values.append((_bucket_brier(market, realized), rows))
+        max_adjustment_abs = max(max_adjustment_abs, abs(candidate - hybrid))
+    candidate_brier = _bucket_weighted_mean(candidate_values)
+    hybrid_brier = _bucket_weighted_mean(hybrid_values)
+    market_brier = _bucket_weighted_mean(market_values)
+    if candidate_brier is None or hybrid_brier is None or market_brier is None:
+        return None
+    return {
+        "trial_id": trial_id,
+        "candidate_brier": round(candidate_brier, 6),
+        "brier_improvement_vs_hybrid": round(hybrid_brier - candidate_brier, 6),
+        "brier_delta_vs_market": round(candidate_brier - market_brier, 6),
+        "max_probability_adjustment_abs": round(max_adjustment_abs, 6),
+    }
+
+
+def _repair_shadow_experiment_evidence(scorecard: dict[str, Any], calibration: dict[str, Any], root_cause_label: str) -> dict[str, Any] | None:
+    if root_cause_label != "model_probability_bias_from_market_baseline":
+        return None
+    raw_buckets = calibration.get("calibration_buckets") or ()
+    if not isinstance(raw_buckets, Iterable) or isinstance(raw_buckets, (str, bytes)):
+        return None
+    buckets = [bucket for bucket in raw_buckets if isinstance(bucket, dict)]
+    trials = [
+        trial
+        for trial in (
+            _calibration_shadow_trial(
+                trial_id="market_baseline_passthrough_control",
+                buckets=buckets,
+                max_hybrid_market_delta=None,
+            ),
+            _calibration_shadow_trial(
+                trial_id="cap_hybrid_delta_0_02",
+                buckets=buckets,
+                max_hybrid_market_delta=0.02,
+            ),
+        )
+        if trial is not None
+    ]
+    if not trials:
+        return None
+    recommended = min(trials, key=lambda trial: (float(trial["candidate_brier"]), str(trial["trial_id"])))
+    market_counts = scorecard.get("market_counts") or {}
+    independent_market_count = len(market_counts) if isinstance(market_counts, dict) else 0
+    calibration_rows = int(
+        _finite_float(calibration.get("rows"))
+        or sum(int(_finite_float(bucket.get("rows")) or 0) for bucket in buckets)
+    )
+    blockers: list[str] = ["oos_evidence_not_computed"]
+    min_markets = 20
+    if independent_market_count < min_markets:
+        blockers.append("insufficient_independent_market_support")
+    net_pnl = _finite_float(calibration.get("accepted_mean_net_pnl_bps"))
+    if net_pnl is None:
+        blockers.append("after_cost_evidence_missing")
+    elif net_pnl < 0.0:
+        blockers.append("after_cost_evidence_negative")
+    blockers = sorted(set(blockers))
+    next_action = (
+        "keep_market_baseline_as_control_until_calibrated_trial_beats_it"
+        if recommended["trial_id"] == "market_baseline_passthrough_control"
+        else "evaluate_capped_hybrid_delta_on_oos_shadow_split"
+    )
+    evaluated_bucket_count = sum(
+        1
+        for bucket in buckets
+        if int(_finite_float(bucket.get("rows")) or 0) > 0
+        and _finite_float(bucket.get("mean_hybrid_probability")) is not None
+        and _finite_float(bucket.get("mean_market_probability")) is not None
+        and _finite_float(bucket.get("realized_rate")) is not None
+    )
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "support": {
+            "calibration_rows": calibration_rows,
+            "calibration_bucket_count": len(buckets),
+            "evaluated_bucket_count": evaluated_bucket_count,
+            "independent_market_count": independent_market_count,
+        },
+        "metric_scope": "calibration_bucket_weighted_proxy",
+        "shadow_trials": trials,
+        "recommended_trial_id": str(recommended["trial_id"]),
+        "readiness_blockers": blockers,
+        "next_action": next_action,
+    }
+
+
 def _forecast_repair_diagnostics(scorecard: dict[str, Any]) -> dict[str, Any]:
     raw_calibration = scorecard.get("forecast_calibration") or {}
     if not isinstance(raw_calibration, dict) or not raw_calibration:
@@ -616,6 +747,9 @@ def _forecast_repair_diagnostics(scorecard: dict[str, Any]) -> dict[str, Any]:
         "suggested_repair_actions": _calibration_repair_actions(root_cause_label),
         "suggested_repair_experiment": _calibration_repair_experiment(root_cause_label),
     }
+    shadow_evidence = _repair_shadow_experiment_evidence(scorecard, raw_calibration, root_cause_label)
+    if shadow_evidence:
+        diagnostics["repair_shadow_experiment_evidence"] = shadow_evidence
     brier_harm = _probability_gap(raw_calibration.get("hybrid_model_brier"), raw_calibration.get("market_baseline_brier"))
     if brier_harm is None:
         brier_harm = _rounded_float(-(_finite_float(raw_calibration.get("brier_improvement")) or 0.0), 6)
@@ -660,6 +794,52 @@ def _forecast_repair_queue(
         queue.append(item)
     queue.sort(key=lambda row: (-float(row["priority_score"]), str(row["segment"])))
     return queue[:10]
+
+
+def _forecast_repair_experiment_summary(forecast_repair_queue: list[dict[str, Any]]) -> dict[str, Any]:
+    experiment_counts: Counter[str] = Counter()
+    root_cause_counts: Counter[str] = Counter()
+    readiness_blocker_counts: Counter[str] = Counter()
+    segments_by_experiment: dict[str, list[str]] = defaultdict(list)
+    for item in forecast_repair_queue:
+        diagnostics = item.get("repair_diagnostics") or {}
+        if not isinstance(diagnostics, dict):
+            continue
+        root_cause = str(diagnostics.get("calibration_root_cause_label") or "")
+        if root_cause:
+            root_cause_counts[root_cause] += 1
+        experiment = diagnostics.get("suggested_repair_experiment") or {}
+        if not isinstance(experiment, dict):
+            continue
+        experiment_id = str(experiment.get("experiment_id") or "")
+        if not experiment_id:
+            continue
+        experiment_counts[experiment_id] += 1
+        segments_by_experiment[experiment_id].append(str(item.get("segment") or ""))
+        evidence = diagnostics.get("repair_shadow_experiment_evidence") or {}
+        if isinstance(evidence, dict):
+            blockers = evidence.get("readiness_blockers") or ()
+            if isinstance(blockers, Iterable) and not isinstance(blockers, (str, bytes)):
+                readiness_blocker_counts.update(str(blocker) for blocker in blockers if str(blocker))
+
+    top_experiment_id = None
+    if experiment_counts:
+        top_experiment_id = sorted(experiment_counts.items(), key=lambda row: (-row[1], row[0]))[0][0]
+    top_segments = [segment for segment in segments_by_experiment.get(str(top_experiment_id), []) if segment]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "experiment_counts": _counter_dict(experiment_counts),
+        "root_cause_counts": _counter_dict(root_cause_counts),
+        "readiness_blocker_counts": _counter_dict(readiness_blocker_counts),
+        "top_experiment_id": top_experiment_id,
+        "top_segments": top_segments[:5],
+        "next_action": "run_market_baseline_calibration_shadow_experiment_offline"
+        if top_experiment_id == "market_baseline_calibration_shadow_experiment"
+        else "inspect_forecast_repair_queue",
+    }
 
 
 def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
@@ -714,6 +894,7 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
     forecast_repair_queue = _forecast_repair_queue(
         rejected_segments, reasons_by_segment, scorecard_metrics, scorecard_details
     )
+    forecast_repair_experiment_summary = _forecast_repair_experiment_summary(forecast_repair_queue)
     availability_blocker = None
     if probability_available_count <= 0:
         if not accepted_segments and rejected_segments:
@@ -737,6 +918,7 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
         "coverage_warning_codes": coverage_warning_codes,
         "top_rejected_segments": top_rejected_segments,
         "forecast_repair_queue": forecast_repair_queue,
+        "forecast_repair_experiment_summary": forecast_repair_experiment_summary,
         "availability_blocker": availability_blocker,
     }
 
