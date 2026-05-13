@@ -56,20 +56,22 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # planning without authorizing runtime/live policy; Stage 6.1 adds a human-
 # reviewable readiness audit package and still does not authorize canary/live;
 # Stage 6.2 adds a separate-PR canary manifest/control checklist while
-# keeping live and canary authorization false.
+# keeping live and canary authorization false; Stage 6.3 adds a separate-PR
+# boundary package that verifies canary work stays outside the evidence PR and
+# still does not authorize merge/deploy/live execution.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 61.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 64.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_6_2_canary_manifest_and_controls",
+    "last_completed_stage": "stage_6_3_separate_canary_pr_boundary",
     "active_stage": "stage_6_tiny_canary_readiness_package_separate_approval_pr",
-    "active_substage": "stage_6_3_separate_canary_pr",
-    "next_iteration": "separate canary PR",
+    "active_substage": "stage_6_4_tiny_canary_postmortem_loop",
+    "next_iteration": "tiny canary postmortem loop",
 }
 
 
@@ -524,6 +526,77 @@ def _canary_manifest_and_controls(report: dict[str, Any], audit_package: dict[st
     }
 
 
+def _separate_canary_pr_boundary(
+    report: dict[str, Any],
+    canary_manifest: dict[str, Any],
+) -> dict[str, Any]:
+    latest_cycle = report.get("latest_cycle") or {}
+    source = _as_mapping(latest_cycle.get("stage6_separate_canary_pr"))
+    pr_url = _nonempty_str(source.get("pr_url"))
+    branch = _nonempty_str(source.get("branch"))
+    runbook_ref = _nonempty_str(source.get("safety_runbook_ref"))
+    minimal_capital = _float_value(source.get("minimal_capital_notional"))
+    stop_conditions = source.get("immediate_stop_conditions")
+    stop_conditions_present = isinstance(stop_conditions, list) and all(
+        isinstance(condition, str) and bool(condition.strip()) for condition in stop_conditions
+    ) and bool(stop_conditions)
+    minimal_capital_ok = (
+        minimal_capital is not None
+        and 0.0 < minimal_capital <= _CANARY_CONTROL_LIMITS["max_notional_per_order"]
+    )
+    no_live_leak = source.get("live_enablement_in_evidence_pr") is False
+    acceptance_gates = {
+        "canary_manifest_ready_for_separate_pr": canary_manifest.get("ready_for_separate_pr") is True,
+        "separate_pr_url_present": pr_url is not None,
+        "separate_from_evidence_pr": source.get("separate_from_evidence_pr") is True,
+        "full_gates_green": source.get("full_gates_green") is True,
+        "safety_runbook_updated": runbook_ref is not None,
+        "explicit_user_approval_before_merge": source.get("explicit_user_approval_before_merge") is True,
+        "minimal_capital": minimal_capital_ok,
+        "immediate_stop_conditions_present": stop_conditions_present,
+        "no_live_enablement_in_evidence_pr": no_live_leak,
+    }
+    blocker_by_gate = {
+        "canary_manifest_ready_for_separate_pr": "canary_manifest_not_ready_for_separate_pr",
+        "separate_pr_url_present": "missing_separate_canary_pr_url",
+        "separate_from_evidence_pr": "separate_canary_pr_not_proven_separate",
+        "full_gates_green": "separate_canary_pr_full_gates_not_green",
+        "safety_runbook_updated": "missing_safety_runbook_update",
+        "explicit_user_approval_before_merge": "missing_explicit_user_approval_before_merge",
+        "minimal_capital": "canary_capital_not_minimal",
+        "immediate_stop_conditions_present": "missing_immediate_stop_conditions",
+        "no_live_enablement_in_evidence_pr": "live_enablement_leaked_into_evidence_pr",
+    }
+    blockers = [blocker_by_gate[gate] for gate, met in acceptance_gates.items() if not met]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "separate_pr_required": True,
+        "merge_or_deploy_authorized": False,
+        "ready_for_user_merge_review": not blockers,
+        "separate_pr": {
+            "pr_url": pr_url,
+            "branch": branch,
+            "safety_runbook_ref": runbook_ref,
+        },
+        "acceptance_gates": acceptance_gates,
+        "controls": {
+            "minimal_capital_notional": {
+                "observed": minimal_capital,
+                "required_max": _CANARY_CONTROL_LIMITS["max_notional_per_order"],
+                "met": minimal_capital_ok,
+            },
+            "immediate_stop_conditions": {
+                "observed": stop_conditions if isinstance(stop_conditions, list) else [],
+                "met": stop_conditions_present,
+            },
+        },
+        "blockers": blockers,
+    }
+
+
 def _latest_evidence_summary(observe_storage_dir: Path | None) -> dict[str, Any]:
     if observe_storage_dir is None:
         return {
@@ -598,6 +671,7 @@ def build_alpha_factory_status(
     report: dict[str, Any] | None = latest_evidence.pop("_observe_report", None)
     observe_readiness = _observe_window_readiness(report or {})
     audit_package = _readiness_audit_package(report or {}, observe_readiness)
+    canary_manifest = _canary_manifest_and_controls(report or {}, audit_package)
     return {
         "schema_version": _SCHEMA_VERSION,
         "central_plan": _plan_summary(plan),
@@ -606,7 +680,8 @@ def build_alpha_factory_status(
         "latest_evidence": latest_evidence,
         "stage_5_6_observe_window_readiness": observe_readiness,
         "stage_6_1_readiness_audit_package": audit_package,
-        "stage_6_2_canary_manifest_and_controls": _canary_manifest_and_controls(report or {}, audit_package),
+        "stage_6_2_canary_manifest_and_controls": canary_manifest,
+        "stage_6_3_separate_canary_pr_boundary": _separate_canary_pr_boundary(report or {}, canary_manifest),
     }
 
 

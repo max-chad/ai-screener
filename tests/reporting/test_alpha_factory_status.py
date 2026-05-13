@@ -68,6 +68,9 @@ def _write_useful_observe_storage(
     duplicate_retry_submission_guard: bool = True,
     canary_selected_market_id: str = "m100",
     canary_allowlist_market_id: str = "m100",
+    include_separate_canary_pr: bool = True,
+    separate_canary_pr_approval_before_merge: bool = True,
+    separate_canary_pr_from_evidence_pr: bool = True,
 ) -> None:
     artifacts = storage / "artifacts"
     artifacts.mkdir(parents=True)
@@ -144,6 +147,17 @@ def _write_useful_observe_storage(
         "mandatory_reconciliation": True,
         "unknown_order_state_blocks_submit": True,
     }
+    separate_canary_pr = {
+        "pr_url": "https://github.com/max-chad/ai-screener/pull/99",
+        "branch": "bot/20260513-stage-6-3-tiny-canary",
+        "safety_runbook_ref": "docs/runbooks/tiny-canary.md",
+        "full_gates_green": True,
+        "explicit_user_approval_before_merge": separate_canary_pr_approval_before_merge,
+        "minimal_capital_notional": 5.0,
+        "immediate_stop_conditions": ["daily_loss_cap", "unknown_order_state", "live_shadow_divergence"],
+        "separate_from_evidence_pr": separate_canary_pr_from_evidence_pr,
+        "live_enablement_in_evidence_pr": False,
+    } if include_separate_canary_pr else {}
     _write_jsonl(storage / "decision_journal.jsonl", decision_rows)
     _write_jsonl(storage / "shadow_trade_observations.jsonl", shadow_rows)
     (artifacts / "cycle-100.json").write_text(
@@ -158,6 +172,7 @@ def _write_useful_observe_storage(
                 "phase3_candidate_leaderboard_rows": [leaderboard_row],
                 "artifact_retention_complete": True,
                 "stage6_canary_manifest_controls": canary_controls,
+                "stage6_separate_canary_pr": separate_canary_pr,
             }
         ),
         encoding="utf-8",
@@ -176,19 +191,19 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["schema_version"] == 1
     assert status["central_plan"]["path"] == str(plan_path)
     assert status["central_plan"]["baseline_progress_percent"] == 0.0
-    assert status["central_plan"]["current_progress_percent"] == 76.0
+    assert status["central_plan"]["current_progress_percent"] == 79.0
     assert status["central_plan"]["completed_stage_weight_percent"] == 15.0
-    assert status["central_plan"]["completed_substage_progress_percent"] == 61.0
+    assert status["central_plan"]["completed_substage_progress_percent"] == 64.0
     assert status["central_plan"]["remaining_iteration_estimate"] == {
         "low": 12,
         "midpoint": 16,
         "high": 18,
     }
     assert status["stage_status"] == {
-        "last_completed_stage": "stage_6_2_canary_manifest_and_controls",
+        "last_completed_stage": "stage_6_3_separate_canary_pr_boundary",
         "active_stage": "stage_6_tiny_canary_readiness_package_separate_approval_pr",
-        "active_substage": "stage_6_3_separate_canary_pr",
-        "next_iteration": "separate canary PR",
+        "active_substage": "stage_6_4_tiny_canary_postmortem_loop",
+        "next_iteration": "tiny canary postmortem loop",
     }
     assert status["safety"] == {
         "advisory_only": True,
@@ -328,6 +343,72 @@ def test_alpha_factory_status_canary_manifest_fails_closed_without_approval_or_r
     assert "incomplete_family_category_market_allowlist" in allowlist_manifest["blockers"]
 
 
+def test_alpha_factory_status_reports_separate_canary_pr_boundary(tmp_path: Path) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    storage = tmp_path / "observe"
+    _write_useful_observe_storage(storage)
+
+    status = build_alpha_factory_status(observe_storage_dir=storage)
+
+    boundary = status["stage_6_3_separate_canary_pr_boundary"]
+    assert boundary["advisory_only"] is True
+    assert boundary["not_for_runtime_policy"] is True
+    assert boundary["live_authorized"] is False
+    assert boundary["canary_authorized"] is False
+    assert boundary["separate_pr_required"] is True
+    assert boundary["merge_or_deploy_authorized"] is False
+    assert boundary["ready_for_user_merge_review"] is True
+    assert boundary["blockers"] == []
+    assert boundary["separate_pr"] == {
+        "pr_url": "https://github.com/max-chad/ai-screener/pull/99",
+        "branch": "bot/20260513-stage-6-3-tiny-canary",
+        "safety_runbook_ref": "docs/runbooks/tiny-canary.md",
+    }
+    assert boundary["acceptance_gates"] == {
+        "canary_manifest_ready_for_separate_pr": True,
+        "separate_pr_url_present": True,
+        "separate_from_evidence_pr": True,
+        "full_gates_green": True,
+        "safety_runbook_updated": True,
+        "explicit_user_approval_before_merge": True,
+        "minimal_capital": True,
+        "immediate_stop_conditions_present": True,
+        "no_live_enablement_in_evidence_pr": True,
+    }
+    assert boundary["controls"]["minimal_capital_notional"] == {"observed": 5.0, "required_max": 5.0, "met": True}
+
+
+def test_alpha_factory_status_separate_canary_pr_boundary_fails_closed_without_approval_or_separation(
+    tmp_path: Path,
+) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    missing_pr = tmp_path / "missing-pr"
+    _write_useful_observe_storage(missing_pr, include_separate_canary_pr=False)
+    missing_boundary = build_alpha_factory_status(observe_storage_dir=missing_pr)[
+        "stage_6_3_separate_canary_pr_boundary"
+    ]
+    assert missing_boundary["ready_for_user_merge_review"] is False
+    assert missing_boundary["merge_or_deploy_authorized"] is False
+    assert "missing_separate_canary_pr_url" in missing_boundary["blockers"]
+    assert "separate_canary_pr_not_proven_separate" in missing_boundary["blockers"]
+
+    unsafe_pr = tmp_path / "unsafe-pr"
+    _write_useful_observe_storage(
+        unsafe_pr,
+        separate_canary_pr_approval_before_merge=False,
+        separate_canary_pr_from_evidence_pr=False,
+    )
+    unsafe_boundary = build_alpha_factory_status(observe_storage_dir=unsafe_pr)[
+        "stage_6_3_separate_canary_pr_boundary"
+    ]
+    assert unsafe_boundary["ready_for_user_merge_review"] is False
+    assert unsafe_boundary["merge_or_deploy_authorized"] is False
+    assert "missing_explicit_user_approval_before_merge" in unsafe_boundary["blockers"]
+    assert "separate_canary_pr_not_proven_separate" in unsafe_boundary["blockers"]
+
+
 def test_alpha_factory_status_audit_package_fails_closed_without_chain_or_review(tmp_path: Path) -> None:
     from src.reporting.alpha_factory_status import build_alpha_factory_status
 
@@ -383,8 +464,8 @@ def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr().out
     payload = json.loads(output)
 
-    assert payload["central_plan"]["current_progress_percent"] == 76.0
-    assert payload["stage_status"]["active_substage"] == "stage_6_3_separate_canary_pr"
+    assert payload["central_plan"]["current_progress_percent"] == 79.0
+    assert payload["stage_status"]["active_substage"] == "stage_6_4_tiny_canary_postmortem_loop"
     assert payload["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
 
 
@@ -393,7 +474,7 @@ def test_alpha_factory_status_fails_closed_when_observe_storage_is_missing(tmp_p
 
     status = build_alpha_factory_status(observe_storage_dir=tmp_path / "missing-observe")
 
-    assert status["central_plan"]["current_progress_percent"] == 76.0
+    assert status["central_plan"]["current_progress_percent"] == 79.0
     assert status["latest_evidence"] == {
         "available": False,
         "observe_storage_dir": str(tmp_path / "missing-observe"),
