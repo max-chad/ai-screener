@@ -2831,9 +2831,20 @@ def test_run_single_cycle_emits_offline_forecast_eval_summary(tmp_path, monkeypa
     assert all(card["forecast_calibration"]["advisory_only"] is True for card in summary["forecast_scorecards"])
     assert all(card["forecast_calibration"]["not_for_runtime_policy"] is True for card in summary["forecast_scorecards"])
     assert {card["forecast_calibration"]["family_horizon_calibration_label"] for card in summary["forecast_scorecards"]}
+    assert all(card["forecast_oos_calibration_evidence"]["advisory_only"] is True for card in summary["forecast_scorecards"])
+    assert all(card["forecast_oos_calibration_evidence"]["not_for_runtime_policy"] is True for card in summary["forecast_scorecards"])
+    assert all(card["forecast_oos_calibration_evidence"]["live_authorized"] is False for card in summary["forecast_scorecards"])
+    assert all(card["forecast_oos_calibration_evidence"]["canary_authorized"] is False for card in summary["forecast_scorecards"])
+    assert {card["forecast_oos_calibration_evidence"]["readiness_label"] for card in summary["forecast_scorecards"]}
     assert summary["forecast_scorecard_calibration_report"]["advisory_only"] is True
     assert summary["forecast_scorecard_calibration_report"]["not_for_runtime_policy"] is True
     assert isinstance(summary["forecast_scorecard_calibration_report"]["label_counts"], dict)
+    assert summary["forecast_oos_calibration_report"]["advisory_only"] is True
+    assert summary["forecast_oos_calibration_report"]["not_for_runtime_policy"] is True
+    assert summary["forecast_oos_calibration_report"]["live_authorized"] is False
+    assert summary["forecast_oos_calibration_report"]["canary_authorized"] is False
+    assert isinstance(summary["forecast_oos_calibration_report"]["label_counts"], dict)
+    assert isinstance(summary["forecast_oos_calibration_report"]["blocker_counts"], dict)
     assert set(summary["forecast_scorecard_alpha_positive_segments"]).issubset(
         {f"{card['family']}@{card['horizon']}" for card in summary["forecast_scorecards"]}
     )

@@ -5490,6 +5490,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                         if scorecard.forecast_calibration is not None
                         else None
                     ),
+                    "forecast_oos_calibration_evidence": (
+                        asdict(scorecard.forecast_oos_calibration_evidence)
+                        if scorecard.forecast_oos_calibration_evidence is not None
+                        else None
+                    ),
                     "mean_baseline_brier": scorecard.evaluation.mean_baseline_brier,
                     "mean_hybrid_brier": scorecard.evaluation.mean_hybrid_brier,
                     "mean_baseline_log_loss": scorecard.evaluation.mean_baseline_log_loss,
@@ -5516,6 +5521,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             "forecast_scorecard_calibration_report": (
                 asdict(forecast_scorecard_summary.forecast_calibration_report)
                 if forecast_scorecard_summary.forecast_calibration_report is not None
+                else None
+            ),
+            "forecast_oos_calibration_report": (
+                asdict(forecast_scorecard_summary.forecast_oos_calibration_report)
+                if forecast_scorecard_summary.forecast_oos_calibration_report is not None
                 else None
             ),
             "forecast_scorecard_alpha_positive_segments": list(forecast_scorecard_summary.forecast_alpha_positive_segments),
