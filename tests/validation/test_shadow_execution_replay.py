@@ -222,9 +222,21 @@ def test_replay_observation_carries_cost_adjusted_markout_proxy() -> None:
     replay = replay_shadow_trade_observation(
         _observation(
             markout_5m_bps=18.0,
+            markout_15m_bps=12.0,
             markout_30m_bps=None,
+            markout_1h_bps=9.0,
             markout_2h_bps=-4.5,
-            markout_status_by_horizon={"5m": "observed", "2h": "observed"},
+            markout_4h_bps=6.0,
+            markout_24h_bps=3.0,
+            markout_status_by_horizon={
+                "5m": "observed",
+                "15m": "observed",
+                "30m": "pending",
+                "1h": "observed",
+                "2h": "observed",
+                "4h": "observed",
+                "24h": "observed",
+            },
             spread_slippage_bps=3.0,
             ask_book_levels="[[0.43, 20.0]]",
         )
@@ -233,10 +245,32 @@ def test_replay_observation_carries_cost_adjusted_markout_proxy() -> None:
 
     assert replay.advisory_only is True
     assert replay.not_for_runtime_policy is True
-    assert payload["observed_markout_bps_by_horizon"] == {"5m": 18.0, "2h": -4.5}
-    assert payload["net_markout_after_entry_cost_bps_by_horizon"] == {"5m": 15.0, "2h": -7.5}
-    assert payload["markout_status_by_horizon"] == {"5m": "observed", "2h": "observed"}
-    assert payload["observed_markout_horizon_count"] == 2
+    assert payload["observed_markout_bps_by_horizon"] == {
+        "5m": 18.0,
+        "15m": 12.0,
+        "1h": 9.0,
+        "2h": -4.5,
+        "4h": 6.0,
+        "24h": 3.0,
+    }
+    assert payload["net_markout_after_entry_cost_bps_by_horizon"] == {
+        "5m": 15.0,
+        "15m": 9.0,
+        "1h": 6.0,
+        "2h": -7.5,
+        "4h": 3.0,
+        "24h": 0.0,
+    }
+    assert payload["markout_status_by_horizon"] == {
+        "5m": "observed",
+        "15m": "observed",
+        "30m": "pending",
+        "1h": "observed",
+        "2h": "observed",
+        "4h": "observed",
+        "24h": "observed",
+    }
+    assert payload["observed_markout_horizon_count"] == 6
     assert payload["cost_adjusted_markout_advisory_only"] is True
     assert payload["cost_adjusted_markout_not_for_runtime_policy"] is True
 
@@ -459,6 +493,60 @@ def test_load_shadow_execution_replay_artifacts_skips_rows_missing_strict_replay
     assert artifact.row_count == 1
     assert artifact.declared_row_count == 11
     assert artifact.skipped_row_count == 10
+
+
+def test_load_shadow_execution_replay_artifacts_skips_inconsistent_markout_closeout_evidence(tmp_path: Path) -> None:
+    replay = replay_shadow_trade_observation(
+        _observation(
+            cycle_id=19,
+            markout_5m_bps=18.0,
+            markout_status_by_horizon={"5m": "observed", "15m": "pending", "30m": "stale"},
+            resolution_status="resolved",
+            resolution_price=1.0,
+            resolved_win_loss="win",
+            gross_resolution_pnl=2.25,
+            net_resolution_pnl=2.10,
+            outcome_source="fixture-outcome-feed",
+            outcome_checked_ts=900.0,
+            ask_book_levels="[[0.43, 20.0]]",
+        )
+    )
+    valid_payload = build_shadow_execution_replay_artifact(19, [replay])
+    strict_row = dict(valid_payload["rows"][0])
+    missing_observed_value = dict(
+        strict_row,
+        observed_markout_bps_by_horizon={},
+        net_markout_after_entry_cost_bps_by_horizon={"5m": 15.0},
+    )
+    zero_filled_pending = dict(
+        strict_row,
+        observed_markout_bps_by_horizon={"5m": 18.0, "15m": 0.0},
+        net_markout_after_entry_cost_bps_by_horizon={"5m": 18.0, "15m": 0.0},
+    )
+    bool_resolution_price = dict(strict_row, resolution_price=True)
+    missing_resolution_price = dict(strict_row, resolution_price=None)
+    missing_resolution_pnl = dict(strict_row, net_resolution_pnl=None)
+    unresolved_win_loss = dict(strict_row, resolution_status="pending", resolved_win_loss="win")
+    valid_payload["rows"] = [
+        strict_row,
+        missing_observed_value,
+        zero_filled_pending,
+        bool_resolution_price,
+        missing_resolution_price,
+        missing_resolution_pnl,
+        unresolved_win_loss,
+    ]
+    valid_payload["row_count"] = len(valid_payload["rows"])
+    (tmp_path / "shadow-execution-replay-cycle-19.json").write_text(
+        json.dumps(valid_payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    [artifact] = load_shadow_execution_replay_artifacts(tmp_path)
+
+    assert artifact.row_count == 1
+    assert artifact.declared_row_count == 7
+    assert artifact.skipped_row_count == 6
 
 
 def test_load_shadow_execution_replay_artifacts_strict_mode_rejects_row_count_mismatch(tmp_path: Path) -> None:

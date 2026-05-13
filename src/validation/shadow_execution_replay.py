@@ -53,6 +53,17 @@ _SHADOW_EXECUTION_REPLAY_REQUIRED_ROW_KEYS = (
     "reasons",
     "fill_qualified",
     "markout_eligible",
+    "observed_markout_bps_by_horizon",
+    "net_markout_after_entry_cost_bps_by_horizon",
+    "markout_status_by_horizon",
+    "observed_markout_horizon_count",
+    "resolution_status",
+    "resolution_price",
+    "resolved_win_loss",
+    "gross_resolution_pnl",
+    "net_resolution_pnl",
+    "outcome_source",
+    "outcome_checked_ts",
 )
 _SHADOW_EXECUTION_REPLAY_REQUIRED_TEXT_ROW_KEYS = (
     "candidate_key",
@@ -296,8 +307,11 @@ def _observed_markouts_by_horizon(row: ShadowTradeObservation) -> dict[str, floa
         return {}
     raw_by_horizon = {
         "5m": row.markout_5m_bps,
+        "15m": row.markout_15m_bps,
         "30m": row.markout_30m_bps,
+        "1h": row.markout_1h_bps,
         "2h": row.markout_2h_bps,
+        "4h": row.markout_4h_bps,
         "24h": row.markout_24h_bps,
     }
     statuses = _markout_statuses_by_horizon(row)
@@ -925,6 +939,57 @@ def _level_notional(value: object) -> float | None:
     return total
 
 
+def _is_text_mapping(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    return all(isinstance(key, str) and key.strip() and isinstance(item, str) and item.strip() for key, item in value.items())
+
+
+def _is_finite_number_mapping(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    return all(isinstance(key, str) and key.strip() and _is_finite_number(item) for key, item in value.items())
+
+
+def _has_strict_markout_evidence(row: Mapping[str, Any]) -> bool:
+    statuses = row.get("markout_status_by_horizon")
+    observed = row.get("observed_markout_bps_by_horizon")
+    net = row.get("net_markout_after_entry_cost_bps_by_horizon")
+    if not _is_text_mapping(statuses) or not _is_finite_number_mapping(observed) or not _is_finite_number_mapping(net):
+        return False
+    assert isinstance(statuses, Mapping)
+    assert isinstance(observed, Mapping)
+    assert isinstance(net, Mapping)
+    observed_horizons = {str(horizon) for horizon, status in statuses.items() if str(status).strip().lower() == "observed"}
+    if set(observed) != observed_horizons or set(net) != observed_horizons:
+        return False
+    count = row.get("observed_markout_horizon_count")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return False
+    return count == len(observed_horizons)
+
+
+def _has_strict_closeout_evidence(row: Mapping[str, Any]) -> bool:
+    status = _text(row.get("resolution_status")).lower()
+    win_loss = _text(row.get("resolved_win_loss")).lower()
+    if row.get("outcome_checked_ts") is not None and not _is_finite_number(row.get("outcome_checked_ts")):
+        return False
+    if status != "resolved":
+        return (
+            win_loss == ""
+            and row.get("resolution_price") is None
+            and row.get("gross_resolution_pnl") is None
+            and row.get("net_resolution_pnl") is None
+        )
+    if win_loss not in {"win", "loss"}:
+        return False
+    if not _is_finite_number(row.get("resolution_price")):
+        return False
+    if not _is_finite_number(row.get("gross_resolution_pnl")) or not _is_finite_number(row.get("net_resolution_pnl")):
+        return False
+    return bool(_text(row.get("outcome_source")))
+
+
 def _is_valid_shadow_execution_replay_row(row: Mapping[str, Any], cycle_id: int) -> bool:
     if any(field not in row for field in _SHADOW_EXECUTION_REPLAY_REQUIRED_ROW_KEYS):
         return False
@@ -971,6 +1036,10 @@ def _is_valid_shadow_execution_replay_row(row: Mapping[str, Any], cycle_id: int)
             return False
         if not math.isclose(active_notional, executable_notional, rel_tol=1e-6, abs_tol=1e-6):
             return False
+    if not _has_strict_markout_evidence(row):
+        return False
+    if not _has_strict_closeout_evidence(row):
+        return False
     reasons = row.get("reasons")
     if not isinstance(reasons, Sequence) or isinstance(reasons, (str, bytes, bytearray)):
         return False

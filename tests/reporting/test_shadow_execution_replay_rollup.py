@@ -110,6 +110,7 @@ def _resolved_payload(
     row["markout_status_by_horizon"] = {"5m": "observed"}
     row["observed_markout_horizon_count"] = 1
     row["resolution_status"] = "resolved"
+    row["resolution_price"] = 1.0 if net_pnl > 0 else 0.0
     row["resolved_win_loss"] = "win" if net_pnl > 0 else "loss"
     row["net_resolution_pnl"] = net_pnl
     row["gross_resolution_pnl"] = net_pnl + 0.05
@@ -439,13 +440,11 @@ def test_rollup_ignores_unobserved_cost_adjusted_markout_proxy(tmp_path: Path) -
     _write(tmp_path / "shadow-execution-replay-cycle-92.json", payload)
 
     rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
-    [family] = rollup.to_dict()["family_rollups"]
+    payload_dict = rollup.to_dict()
 
-    assert family["observed_markout_count_by_horizon"] == {}
-    assert family["mean_net_markout_after_entry_cost_bps_by_horizon"] == {}
-    assert family["best_net_markout_after_entry_cost_bps"] is None
-    assert family["best_net_markout_horizon"] == ""
-    assert rollup.to_dict()["cost_adjusted_markout_family_count"] == 0
+    assert payload_dict["family_rollups"] == []
+    assert payload_dict["shadow_execution_replay_artifact_skipped_row_count"] == 1
+    assert payload_dict["cost_adjusted_markout_family_count"] == 0
 
 
 def test_rollup_summarizes_resolved_outcome_pnl_by_family(tmp_path: Path) -> None:
@@ -507,18 +506,11 @@ def test_rollup_ignores_unresolved_outcome_pnl_proxy(tmp_path: Path) -> None:
     _write(tmp_path / "shadow-execution-replay-cycle-95.json", payload)
 
     rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
-    [family] = rollup.to_dict()["family_rollups"]
+    payload_dict = rollup.to_dict()
 
-    assert family["resolved_outcome_sample_count"] == 0
-    assert family["total_net_resolution_pnl"] is None
-    assert family["mean_net_resolution_pnl"] is None
-    assert family["median_net_resolution_pnl"] is None
-    assert family["resolved_outcome_win_rate"] is None
-    assert family["resolved_outcome_loss_rate"] is None
-    assert family["max_resolution_drawdown_pnl"] is None
-    assert family["resolution_profitability_label"] == "insufficient_resolved_evidence"
-    assert family["outcome_sources"] == []
-    assert rollup.to_dict()["resolved_outcome_family_count"] == 0
+    assert payload_dict["family_rollups"] == []
+    assert payload_dict["shadow_execution_replay_artifact_skipped_row_count"] == 4
+    assert payload_dict["resolved_outcome_family_count"] == 0
 
 
 
@@ -526,9 +518,12 @@ def test_rollup_labels_negative_resolution_profitability(tmp_path: Path) -> None
     for cycle_id, net_pnl, win_loss in ((96, -0.75, "loss"), (97, 0.25, "win"), (98, -0.50, "loss")):
         payload = _artifact(cycle_id, [_replay_row(cycle_id=cycle_id, family="fam-negative", fill_ratio=1.0)])
         payload["rows"][0]["resolution_status"] = "resolved"
+        payload["rows"][0]["resolution_price"] = 1.0 if win_loss == "win" else 0.0
         payload["rows"][0]["resolved_win_loss"] = win_loss
+        payload["rows"][0]["gross_resolution_pnl"] = net_pnl + 0.05
         payload["rows"][0]["net_resolution_pnl"] = net_pnl
         payload["rows"][0]["outcome_source"] = "fixture-outcome-feed"
+        payload["rows"][0]["outcome_checked_ts"] = 1000.0 + cycle_id
         _write(tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json", payload)
 
     rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
