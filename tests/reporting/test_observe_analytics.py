@@ -148,6 +148,27 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                                 }
                             ],
                         },
+                        "forecast_oos_calibration_evidence": {
+                            "advisory_only": True,
+                            "not_for_runtime_policy": True,
+                            "live_authorized": False,
+                            "canary_authorized": False,
+                            "oos_fold_count": 3,
+                            "oos_test_rows": 12,
+                            "independent_days": 2,
+                            "distinct_markets": 18,
+                            "brier_improvement": -0.1256789,
+                            "log_loss_improvement": -0.25,
+                            "after_cost_net_pnl_delta_bps": -4.0,
+                            "readiness_label": "blocked_negative_oos_evidence",
+                            "readiness_blockers": [
+                                "insufficient_independent_days",
+                                "insufficient_distinct_markets",
+                                "non_positive_brier_improvement",
+                                "non_positive_log_loss_improvement",
+                                "non_positive_after_cost_net_pnl_delta",
+                            ],
+                        },
                     },
                     {
                         "family": "f2",
@@ -158,8 +179,46 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                         "log_loss_improvement": 0.02,
                         "hybrid_net_pnl_bps": -2.5,
                         "baseline_net_pnl_bps": 0.0,
+                        "forecast_oos_calibration_evidence": {
+                            "advisory_only": True,
+                            "not_for_runtime_policy": True,
+                            "live_authorized": False,
+                            "canary_authorized": False,
+                            "oos_fold_count": 1,
+                            "oos_test_rows": 4,
+                            "independent_days": 1,
+                            "distinct_markets": 1,
+                            "brier_improvement": 0.01,
+                            "log_loss_improvement": 0.02,
+                            "after_cost_net_pnl_delta_bps": 2.5,
+                            "readiness_label": "blocked_insufficient_oos_support",
+                            "readiness_blockers": [
+                                "insufficient_independent_days",
+                                "insufficient_distinct_markets",
+                            ],
+                        },
                     },
                 ],
+                "forecast_oos_calibration_report": {
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "live_authorized": False,
+                    "canary_authorized": False,
+                    "candidate_segment_count": 0,
+                    "blocked_segment_count": 2,
+                    "label_counts": {
+                        "blocked_insufficient_oos_support": 1,
+                        "blocked_negative_oos_evidence": 1,
+                    },
+                    "blocker_counts": {
+                        "insufficient_distinct_markets": 2,
+                        "insufficient_independent_days": 2,
+                        "non_positive_after_cost_net_pnl_delta": 1,
+                        "non_positive_brier_improvement": 1,
+                        "non_positive_log_loss_improvement": 1,
+                    },
+                    "top_candidate_segments": [],
+                },
                 "forecast_dataset_rows": 42,
                 "forecast_dataset_input_summary": {
                     "journal_entry_count": 500,
@@ -243,6 +302,28 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
             "warning_codes": ["sparse_history_overlap"],
         },
         "coverage_warning_codes": ["sparse_family_horizon"],
+        "forecast_oos_calibration_report": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "live_authorized": False,
+            "canary_authorized": False,
+            "candidate_segment_count": 0,
+            "blocked_segment_count": 2,
+            "label_counts": {
+                "blocked_insufficient_oos_support": 1,
+                "blocked_negative_oos_evidence": 1,
+            },
+            "blocker_counts": {
+                "insufficient_distinct_markets": 2,
+                "insufficient_independent_days": 2,
+                "non_positive_after_cost_net_pnl_delta": 1,
+                "non_positive_brier_improvement": 1,
+                "non_positive_log_loss_improvement": 1,
+            },
+            "top_candidate_segments": [],
+            "availability_blocker": "no_oos_calibration_candidate_segments",
+            "next_action": "repair_blocked_oos_calibration_evidence_before_probability_gate_changes",
+        },
         "top_rejected_segments": [
             {
                 "segment": "f1@1",
@@ -397,6 +478,51 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
     }
     assert report["safety_summary"]["executions_submitted"] == 0
     assert report["safety_summary"]["live_readiness_blockers"] == ["kill_switch_enabled"]
+
+
+def test_forecast_oos_calibration_report_fails_closed_and_overrides_raw_authorization() -> None:
+    from src.reporting.observe_analytics import _forecast_oos_calibration_report
+
+    missing = _forecast_oos_calibration_report({})
+    assert missing == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "candidate_segment_count": 0,
+        "blocked_segment_count": 0,
+        "label_counts": {},
+        "blocker_counts": {},
+        "top_candidate_segments": [],
+        "availability_blocker": "forecast_oos_calibration_report_missing",
+        "next_action": "wait_for_forecast_oos_calibration_evidence",
+    }
+
+    report = _forecast_oos_calibration_report(
+        {
+            "forecast_oos_calibration_report": {
+                "advisory_only": False,
+                "not_for_runtime_policy": False,
+                "live_authorized": True,
+                "canary_authorized": True,
+                "candidate_segment_count": 1,
+                "blocked_segment_count": 2,
+                "label_counts": {2: 1, "blocked": 2},
+                "blocker_counts": {3: 1, "insufficient_support": 2},
+                "top_candidate_segments": ["f1@1", ""],
+            }
+        }
+    )
+    assert report["advisory_only"] is True
+    assert report["not_for_runtime_policy"] is True
+    assert report["live_authorized"] is False
+    assert report["canary_authorized"] is False
+    assert report["label_counts"] == {"2": 1, "blocked": 2}
+    assert report["blocker_counts"] == {"3": 1, "insufficient_support": 2}
+    assert report["top_candidate_segments"] == ["f1@1"]
+    assert report["availability_blocker"] is None
+    assert report["next_action"] == "review_oos_calibration_candidates_before_any_gate_change"
+
 
 
 def test_calibration_repair_experiments_are_advisory_only() -> None:

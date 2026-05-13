@@ -842,6 +842,68 @@ def _forecast_repair_experiment_summary(forecast_repair_queue: list[dict[str, An
     }
 
 
+def _forecast_oos_calibration_report(latest_cycle: dict[str, Any]) -> dict[str, Any]:
+    raw_report = latest_cycle.get("forecast_oos_calibration_report") or {}
+    report: dict[str, Any] = {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+    }
+    if not isinstance(raw_report, dict) or not raw_report:
+        report.update(
+            {
+                "candidate_segment_count": 0,
+                "blocked_segment_count": 0,
+                "label_counts": {},
+                "blocker_counts": {},
+                "top_candidate_segments": [],
+                "availability_blocker": "forecast_oos_calibration_report_missing",
+                "next_action": "wait_for_forecast_oos_calibration_evidence",
+            }
+        )
+        return report
+
+    candidate_count = int(_finite_float(raw_report.get("candidate_segment_count")) or 0)
+    blocked_count = int(_finite_float(raw_report.get("blocked_segment_count")) or 0)
+    raw_label_counts = raw_report.get("label_counts") or {}
+    raw_blocker_counts = raw_report.get("blocker_counts") or {}
+    top_candidates = raw_report.get("top_candidate_segments") or ()
+    report.update(
+        {
+            "candidate_segment_count": candidate_count,
+            "blocked_segment_count": blocked_count,
+            "label_counts": {
+                str(label): int(count)
+                for label, count in sorted(raw_label_counts.items(), key=lambda item: str(item[0]))
+                if isinstance(raw_label_counts, dict) and isinstance(count, int)
+            }
+            if isinstance(raw_label_counts, dict)
+            else {},
+            "blocker_counts": {
+                str(blocker): int(count)
+                for blocker, count in sorted(raw_blocker_counts.items(), key=lambda item: str(item[0]))
+                if isinstance(raw_blocker_counts, dict) and isinstance(count, int)
+            }
+            if isinstance(raw_blocker_counts, dict)
+            else {},
+            "top_candidate_segments": [str(segment) for segment in top_candidates if str(segment)]
+            if isinstance(top_candidates, Iterable) and not isinstance(top_candidates, (str, bytes))
+            else [],
+        }
+    )
+    if candidate_count <= 0:
+        report["availability_blocker"] = (
+            "no_oos_calibration_candidate_segments" if blocked_count > 0 else "no_forecast_oos_calibration_segments"
+        )
+        report["next_action"] = "repair_blocked_oos_calibration_evidence_before_probability_gate_changes"
+    else:
+        report["availability_blocker"] = None
+        report["next_action"] = "review_oos_calibration_candidates_before_any_gate_change"
+    return report
+
+
+
 def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
     accepted_segments = list(latest_cycle.get("forecast_scorecard_accepted_segments") or ())
     rejected_segments = list(latest_cycle.get("forecast_scorecard_rejected_segments") or ())
@@ -895,6 +957,7 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
         rejected_segments, reasons_by_segment, scorecard_metrics, scorecard_details
     )
     forecast_repair_experiment_summary = _forecast_repair_experiment_summary(forecast_repair_queue)
+    forecast_oos_calibration_report = _forecast_oos_calibration_report(latest_cycle)
     availability_blocker = None
     if probability_available_count <= 0:
         if not accepted_segments and rejected_segments:
@@ -916,6 +979,7 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
         "dataset_rows": dataset_rows,
         "dataset_input_summary": dataset_input_summary,
         "coverage_warning_codes": coverage_warning_codes,
+        "forecast_oos_calibration_report": forecast_oos_calibration_report,
         "top_rejected_segments": top_rejected_segments,
         "forecast_repair_queue": forecast_repair_queue,
         "forecast_repair_experiment_summary": forecast_repair_experiment_summary,
