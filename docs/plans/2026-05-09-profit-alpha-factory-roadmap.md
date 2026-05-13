@@ -1,5 +1,7 @@
 # Profit Alpha Factory Implementation Plan
 
+> **Status as of 2026-05-13:** historical/source roadmap. The active central denominator for future development and `% complete` reports is `docs/plans/2026-05-13-central-alpha-factory-development-plan.md`.
+
 > **For Hermes:** Use `subagent-driven-development` or OpenClaw task slices to implement this plan task-by-task. Keep PR #23 observe-only; do not enable live/canary in this PR.
 
 **Goal:** Turn the current safety/evidence infrastructure into a measurable alpha factory that can prove, falsify, and rank repeatable after-cost trading edges before any live capital is used.

@@ -1,5 +1,7 @@
 # Multi-Venue Profitability Roadmap
 
+> **Status as of 2026-05-13:** historical/source roadmap. The active central denominator for future development and `% complete` reports is `docs/plans/2026-05-13-central-alpha-factory-development-plan.md`.
+
 > **For Hermes:** implement this roadmap as narrow TDD slices on the active PR branch. Preserve observe/paper-only semantics until the explicit live-canary gates pass.
 
 **Goal:** Move `ai-screener` from Polymarket-only evidence hardening toward a multi-venue Polymarket + Hyperliquid HIP-4 research stack that proves executable after-cost edge before any live trading.

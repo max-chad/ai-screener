@@ -1,5 +1,7 @@
 # Alpha Factory Token-Efficient Development Plan
 
+> **Status as of 2026-05-13:** operational/source plan. The active central denominator for future development and `% complete` reports is `docs/plans/2026-05-13-central-alpha-factory-development-plan.md`; this document remains the token-efficiency operating guide.
+
 ## Goal
 
 Continue PR #24 as the canonical Alpha Factory / observe-only evidence track while optimizing the development process for lower token spend, fewer redundant agent loops, and better verification density per LLM turn.
@@ -9,7 +11,8 @@ Continue PR #24 as the canonical Alpha Factory / observe-only evidence track whi
 - Repository: `/opt/repos/ai-screener`
 - Branch: `bot/20260509-alpha-factory-data-coverage-foundation`
 - PR: https://github.com/max-chad/ai-screener/pull/24
-- Canonical roadmap: `docs/plans/2026-05-09-profit-alpha-factory-roadmap.md`
+- Canonical central plan: `docs/plans/2026-05-13-central-alpha-factory-development-plan.md`
+- Source roadmap: `docs/plans/2026-05-09-profit-alpha-factory-roadmap.md`
 - Observe-only collection cron: paused while analysis/code improvements run.
 - Current posture: Stage 0 / observe-research only; no live/canary enablement.
 - User preference: minimize token spend; use system cron/timers for simple periodic tasks instead of agent cron; consolidate meaningful code changes into PRs.
