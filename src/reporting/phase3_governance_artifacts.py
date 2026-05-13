@@ -325,23 +325,58 @@ def _row_mapping(row: Mapping[str, object] | None, key: str) -> Mapping[str, obj
     return value if isinstance(value, Mapping) else {}
 
 
-def _family_category_repeatability(
+def _family_segment_stability(
     *,
     market_category: str,
     strategy_taxonomy_row: Mapping[str, object] | None,
-) -> tuple[bool, tuple[str, ...]]:
-    if strategy_taxonomy_row is None:
-        return True, ()
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    qualified_rows_by_category = dict(_row_mapping(strategy_taxonomy_row, "qualified_rows_by_category"))
+    lcb_by_category = _float_mapping(strategy_taxonomy_row, "lower_confidence_bound_net_ev_bps_by_category")
+    if not lcb_by_category:
+        lcb_by_category = _float_mapping(strategy_taxonomy_row, "category_lcb_net_ev_bps_by_category")
+    category_entropy = _optional_float_field(strategy_taxonomy_row, "category_entropy")
     blockers: list[str] = []
-    qualified_rows_by_category = _row_mapping(strategy_taxonomy_row, "qualified_rows_by_category")
     if qualified_rows_by_category:
         family_category_replay_rows = _int_field(qualified_rows_by_category, market_category)
         if family_category_replay_rows < DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS:
             blockers.append("family_min_replay_qualified_rows")
+    if market_category != "unknown" and market_category in lcb_by_category and lcb_by_category[market_category] <= 0.0:
+        blockers.append("family_category_lcb_not_positive")
+    if len(lcb_by_category) > 1 and any(
+        category != market_category and lcb <= 0.0 for category, lcb in lcb_by_category.items()
+    ):
+        blockers.append("unstable_category_subsegment_lcb")
+    if len(qualified_rows_by_category) > 1 and any(
+        _int_field(qualified_rows_by_category, category) < DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS
+        for category in qualified_rows_by_category
+    ):
+        blockers.append("sparse_category_subsegment_rows")
+    evidence = {
+        "category_entropy": category_entropy,
+        "qualified_rows_by_category": qualified_rows_by_category,
+        "category_lcb_net_ev_bps_by_category": lcb_by_category,
+        "segment_stability_blockers": list(_dedup(blockers)),
+    }
+    return evidence, _dedup(blockers)
+
+
+def _family_category_repeatability(
+    *,
+    market_category: str,
+    strategy_taxonomy_row: Mapping[str, object] | None,
+) -> tuple[bool, tuple[str, ...], dict[str, object]]:
+    evidence, blockers = _family_segment_stability(
+        market_category=market_category,
+        strategy_taxonomy_row=strategy_taxonomy_row,
+    )
+    if strategy_taxonomy_row is None:
+        return True, (), evidence
+    blocker_list = list(blockers)
     dominant_category = _category_key(strategy_taxonomy_row.get("dominant_category"))
     if dominant_category != "unknown" and market_category != "unknown" and dominant_category != market_category:
-        blockers.append("family_dominant_category_mismatch")
-    return not blockers, tuple(blockers)
+        blocker_list.append("family_dominant_category_mismatch")
+    final_blockers = _dedup(blocker_list)
+    return not final_blockers, final_blockers, evidence
 
 
 def _float_field(row: Mapping[str, object] | None, key: str, default: float = 0.0) -> float:
@@ -360,7 +395,48 @@ def _float_field(row: Mapping[str, object] | None, key: str, default: float = 0.
     return default
 
 
-def _operator_caution_notes(strategy_taxonomy_row: Mapping[str, object] | None) -> tuple[str, ...]:
+def _optional_float_field(row: Mapping[str, object] | None, key: str) -> float | None:
+    if row is None:
+        return None
+    value = row.get(key)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _float_mapping(row: Mapping[str, object] | None, key: str) -> dict[str, float]:
+    if row is None:
+        return {}
+    value = row.get(key)
+    if not isinstance(value, Mapping):
+        return {}
+    out: dict[str, float] = {}
+    for raw_key, raw_value in value.items():
+        if isinstance(raw_value, bool):
+            continue
+        if isinstance(raw_value, (int, float)):
+            out[_category_key(raw_key)] = float(raw_value)
+            continue
+        if isinstance(raw_value, str):
+            try:
+                out[_category_key(raw_key)] = float(raw_value.strip())
+            except ValueError:
+                pass
+    return out
+
+
+def _operator_caution_notes(
+    strategy_taxonomy_row: Mapping[str, object] | None,
+    *,
+    segment_stability_blockers: Sequence[str] = (),
+) -> tuple[str, ...]:
     if strategy_taxonomy_row is None:
         return ()
     label = _row_string(
@@ -377,7 +453,8 @@ def _operator_caution_notes(strategy_taxonomy_row: Mapping[str, object] | None) 
         notes.append("positive_result_dominated_by_single_category")
     notes.extend(
         f"segment_stability_blocker:{blocker}"
-        for blocker in _row_list(strategy_taxonomy_row, "segment_stability_blockers")
+        for blocker in tuple(_row_list(strategy_taxonomy_row, "segment_stability_blockers"))
+        + tuple(segment_stability_blockers)
     )
     return _dedup(notes)
 
@@ -555,7 +632,7 @@ def _build_row(
             blockers.append("category_repeatability_blocked")
         blockers.extend(category_blockers)
     category_repeatability_met = category_readiness is not None and category_readiness.get("category_repeatability_met") is True
-    family_category_repeatability_met, family_category_blockers = _family_category_repeatability(
+    family_category_repeatability_met, family_category_blockers, segment_stability_evidence = _family_category_repeatability(
         market_category=market_category,
         strategy_taxonomy_row=strategy_taxonomy_row,
     )
@@ -593,6 +670,12 @@ def _build_row(
         "category_repeatability_blockers": list(category_blockers),
         "family_category_repeatability_met": family_category_repeatability_met,
         "family_category_repeatability_blockers": list(family_category_blockers),
+        "category_entropy": segment_stability_evidence["category_entropy"],
+        "qualified_rows_by_category": segment_stability_evidence["qualified_rows_by_category"],
+        "category_lcb_net_ev_bps_by_category": segment_stability_evidence[
+            "category_lcb_net_ev_bps_by_category"
+        ],
+        "segment_stability_blockers": segment_stability_evidence["segment_stability_blockers"],
         "strategy_taxonomy_label": _row_string(
             strategy_taxonomy_row,
             "strategy_taxonomy_label",
@@ -607,7 +690,12 @@ def _build_row(
         "strategy_taxonomy_segment_stability_blockers": list(
             _row_list(strategy_taxonomy_row, "segment_stability_blockers")
         ),
-        "operator_caution_notes": list(_operator_caution_notes(strategy_taxonomy_row)),
+        "operator_caution_notes": list(
+            _operator_caution_notes(
+                strategy_taxonomy_row,
+                segment_stability_blockers=segment_stability_evidence["segment_stability_blockers"],
+            )
+        ),
         "governance_label": governance_label,
         "governance_action": governance_action,
         "governance_gate_results": _gate_results(blockers=gate_failures),

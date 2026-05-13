@@ -301,6 +301,86 @@ def test_phase3_governance_does_not_borrow_category_readiness_from_other_familie
     assert "family_category_repeatability_blocked" in row["governance_gate_failures"]
 
 
+def test_phase3_governance_blocks_allowlist_when_family_category_lcb_is_not_positive() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [_profitability_row("alpha", market_category="politics")],
+            category_rollups=[
+                _category_rollup(
+                    "politics",
+                    replay_fill_qualified_count=8,
+                    independent_cycle_count=4,
+                    independent_day_count=2,
+                    market_family_count=2,
+                )
+            ],
+            strategy_taxonomy_rows=[
+                {
+                    "family": "alpha",
+                    "strategy_taxonomy_label": "systematic_volume",
+                    "dominant_category": "politics",
+                    "dominant_category_share": 0.55,
+                    "category_entropy": 0.69,
+                    "qualified_rows_by_category": {"politics": 5, "sports": 4},
+                    "lower_confidence_bound_net_ev_bps_by_category": {"politics": -0.25, "sports": 3.5},
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                }
+            ],
+        ),
+        _replay_payload([_replay_row("alpha")]),
+    )
+
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    assert payload["phase3_advisory_watch_families"] == ["alpha"]
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["category_entropy"] == 0.69
+    assert row["qualified_rows_by_category"] == {"politics": 5, "sports": 4}
+    assert row["category_lcb_net_ev_bps_by_category"] == {"politics": -0.25, "sports": 3.5}
+    assert row["family_category_repeatability_met"] is False
+    assert row["family_category_repeatability_blockers"] == ["family_category_lcb_not_positive"]
+    assert "family_category_repeatability_blocked" in row["governance_gate_failures"]
+    assert "family_category_lcb_not_positive" in row["governance_gate_failures"]
+    assert "segment_stability_blocker:family_category_lcb_not_positive" in row["operator_caution_notes"]
+
+
+def test_phase3_governance_blocks_broad_positive_when_any_visible_category_segment_is_unstable() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [_profitability_row("alpha", market_category="politics")],
+            category_rollups=[_category_rollup("politics", replay_fill_qualified_count=8, independent_cycle_count=4)],
+            strategy_taxonomy_rows=[
+                {
+                    "family": "alpha",
+                    "strategy_taxonomy_label": "systematic_volume",
+                    "dominant_category": "politics",
+                    "dominant_category_share": 0.5,
+                    "category_entropy": 1.1,
+                    "qualified_rows_by_category": {"politics": 5, "sports": 1},
+                    "lower_confidence_bound_net_ev_bps_by_category": {"politics": 2.0, "sports": -1.0},
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                }
+            ],
+        ),
+        _replay_payload([_replay_row("alpha")]),
+    )
+
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["segment_stability_blockers"] == [
+        "unstable_category_subsegment_lcb",
+        "sparse_category_subsegment_rows",
+    ]
+    assert row["family_category_repeatability_blockers"] == [
+        "unstable_category_subsegment_lcb",
+        "sparse_category_subsegment_rows",
+    ]
+    assert "family_category_repeatability_blocked" in row["governance_gate_failures"]
+    assert "unstable_category_subsegment_lcb" in row["governance_gate_failures"]
+    assert "sparse_category_subsegment_rows" in row["governance_gate_failures"]
+
+
 def test_phase3_governance_carries_strategy_taxonomy_without_overriding_readiness() -> None:
     payload = build_phase3_governance_artifacts(
         _profitability_payload(
