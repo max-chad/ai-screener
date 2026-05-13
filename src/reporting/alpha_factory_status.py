@@ -18,23 +18,27 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 
 # This file is the first executable reporter after the central-plan baseline.
 # Stage 0.1 and 0.2 are already represented by committed plan/pointer docs;
-# this reporter completes Stage 0.3 and moves the active execution queue to Stage 1.1.
-_COMPLETED_STAGE_KEY = "stage_0_plan_consolidation_and_baseline_control"
+# Stage 0.3 has an executable status reporter, and Stage 1.1 has a verified
+# clean observe-only restart from current PR #24 HEAD.
+_COMPLETED_STAGE_KEYS = (
+    "stage_0_plan_consolidation_and_baseline_control",
+)
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 3.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_0_plan_consolidation_and_baseline_control",
+    "last_completed_stage": "stage_1_1_clean_post_plan_observe_restart",
     "active_stage": "stage_1_clean_observe_loop_and_data_retention_baseline",
-    "active_substage": "stage_1_1_clean_post_plan_observe_restart",
-    "next_iteration": "Clean current-code observe restart",
+    "active_substage": "stage_1_2_observe_health_status_watchdog_without_llm_burn",
+    "next_iteration": "Observe health/status watchdog without LLM burn",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 30,
-    "midpoint": 34,
-    "high": 37,
+    "low": 29,
+    "midpoint": 33,
+    "high": 36,
 }
 
 
@@ -66,12 +70,14 @@ def _slugify(value: str) -> str:
 def _plan_summary(plan_path: Path) -> dict[str, Any]:
     text = plan_path.read_text(encoding="utf-8")
     stage_weights = _stage_weights_from_plan(text)
-    completed_stage_weight_percent = float(stage_weights.get(_COMPLETED_STAGE_KEY, 0.0))
+    completed_stage_weight_percent = sum(float(stage_weights.get(stage_key, 0.0)) for stage_key in _COMPLETED_STAGE_KEYS)
+    current_progress_percent = completed_stage_weight_percent + _COMPLETED_SUBSTAGE_PROGRESS_PERCENT
     return {
         "path": str(plan_path),
         "baseline_progress_percent": _BASELINE_PROGRESS_PERCENT,
-        "current_progress_percent": completed_stage_weight_percent,
+        "current_progress_percent": current_progress_percent,
         "completed_stage_weight_percent": completed_stage_weight_percent,
+        "completed_substage_progress_percent": _COMPLETED_SUBSTAGE_PROGRESS_PERCENT,
         "stage_weights": stage_weights,
         "remaining_iteration_estimate": dict(_REMAINING_ITERATION_ESTIMATE),
         "canonical_denominator": True,
@@ -133,13 +139,11 @@ def _main_blocker(
 ) -> str:
     if live_attempts not in (None, 0) or submitted not in (None, 0):
         return "unexpected_live_submission_evidence"
-    if forecast_blocker == "no_forecast_scorecard_segments" or oos_blocker == "forecast_oos_calibration_report_missing":
-        return "clean_current_code_observe_restart_pending"
     if forecast_blocker:
         return str(forecast_blocker)
     if oos_blocker:
         return str(oos_blocker)
-    return "stage_1_clean_observe_restart_pending"
+    return "stage_1_2_watchdog_pending"
 
 
 def build_alpha_factory_status(
