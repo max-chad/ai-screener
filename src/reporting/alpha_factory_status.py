@@ -53,20 +53,21 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # advisory-only candidate leaderboard that ranks only gate-clear review
 # candidates and keeps watch/kill/suppressed reasons visible; Stage 5.6
 # reports the statistically useful observe-window readiness gates for Stage 6
-# planning without authorizing runtime/live policy.
+# planning without authorizing runtime/live policy; Stage 6.1 adds a human-
+# reviewable readiness audit package and still does not authorize canary/live.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 55.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 58.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_5_6_statistically_useful_observe_window",
+    "last_completed_stage": "stage_6_1_readiness_audit_package",
     "active_stage": "stage_6_tiny_canary_readiness_package_separate_approval_pr",
-    "active_substage": "stage_6_1_readiness_audit_package",
-    "next_iteration": "readiness audit package",
+    "active_substage": "stage_6_2_canary_manifest_and_controls",
+    "next_iteration": "canary manifest and controls",
 }
 
 
@@ -297,6 +298,119 @@ def _observe_window_readiness(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_AUDIT_CHAIN_REQUIRED_KEYS = (
+    "raw_signal_ref",
+    "advisory_forecast_ref",
+    "economics_ref",
+    "replay_ref",
+    "oos_after_cost_ref",
+    "artifact_retention_ref",
+)
+
+
+def _top_ranked_candidate(latest_cycle: dict[str, Any]) -> dict[str, Any] | None:
+    rows = _ranked_candidate_rows(latest_cycle)
+    if not rows:
+        return None
+    return sorted(rows, key=lambda row: _int_value(row.get("leaderboard_rank")) or 10**9)[0]
+
+
+def _candidate_category_source(row: dict[str, Any]) -> tuple[str | None, str | None]:
+    by_category_source = row.get("category_source_lcb_net_ev_bps_by_category_source")
+    if not isinstance(by_category_source, dict) or not by_category_source:
+        return None, None
+    first_key = str(next(iter(by_category_source))).strip()
+    if "|" not in first_key:
+        return first_key or None, None
+    category, source = first_key.split("|", 1)
+    return category.strip() or None, source.strip() or None
+
+
+def _full_evidence_chain(row: dict[str, Any] | None) -> tuple[bool, dict[str, Any]]:
+    if row is None:
+        return False, {}
+    chain = row.get("readiness_audit_evidence_chain")
+    if not isinstance(chain, dict):
+        return False, {}
+    normalized = {key: chain.get(key) for key in _AUDIT_CHAIN_REQUIRED_KEYS}
+    complete = all(isinstance(value, str) and bool(value.strip()) for value in normalized.values())
+    return complete, normalized
+
+
+def _independent_review_clear(row: dict[str, Any] | None) -> bool:
+    if row is None:
+        return False
+    review = row.get("independent_review")
+    if not isinstance(review, dict):
+        return False
+    return (
+        review.get("reviewed") is True
+        and review.get("data_leakage_findings") == []
+        and review.get("readiness_shortcut_findings") == []
+    )
+
+
+def _readiness_audit_package(
+    report: dict[str, Any],
+    observe_readiness: dict[str, Any],
+) -> dict[str, Any]:
+    latest_cycle = report.get("latest_cycle") or {}
+    candidate = _top_ranked_candidate(latest_cycle)
+    category, source = _candidate_category_source(candidate or {})
+    chain_complete, evidence_chain = _full_evidence_chain(candidate)
+    artifact_complete = _artifact_retention_complete(latest_cycle)
+    candidate_blockers = candidate.get("readiness_blockers") if isinstance(candidate, dict) else None
+    blocker_counts_clean_or_accepted = candidate_blockers == [] or bool(
+        isinstance(candidate, dict) and candidate.get("user_accepted_blockers") is True
+    )
+    review_clear = _independent_review_clear(candidate)
+    observe_ready = observe_readiness.get("stage6_planning_ready") is True
+
+    acceptance_gates = {
+        "observe_window_ready": observe_ready,
+        "full_evidence_chain_present": chain_complete,
+        "blocker_counts_clean_or_user_accepted": blocker_counts_clean_or_accepted,
+        "artifact_retention_complete": artifact_complete,
+        "independent_review_clear": review_clear,
+    }
+    blockers: list[str] = []
+    if not observe_ready:
+        blockers.append("observe_window_not_ready")
+    if candidate is None:
+        blockers.append("no_ranked_candidate_for_audit")
+    if candidate is not None and (not category or not source):
+        blockers.append("missing_candidate_category_source_identity")
+    if not chain_complete:
+        blockers.append("missing_full_evidence_chain")
+    if not blocker_counts_clean_or_accepted:
+        blockers.append("candidate_blockers_not_clean_or_accepted")
+    if not artifact_complete:
+        blockers.append("missing_artifact_retention_complete_evidence")
+    if not review_clear:
+        blockers.append("independent_review_not_clear")
+
+    selected_candidate = None
+    if candidate is not None:
+        selected_candidate = {
+            "family": str(candidate.get("family") or ""),
+            "category": category,
+            "source": source,
+            "leaderboard_rank": _int_value(candidate.get("leaderboard_rank")),
+        }
+
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "human_review_ready": not blockers,
+        "selected_candidate": selected_candidate,
+        "acceptance_gates": acceptance_gates,
+        "evidence_chain": evidence_chain,
+        "blockers": blockers,
+    }
+
+
 def _latest_evidence_summary(observe_storage_dir: Path | None) -> dict[str, Any]:
     if observe_storage_dir is None:
         return {
@@ -369,13 +483,15 @@ def build_alpha_factory_status(
     storage = Path(observe_storage_dir) if observe_storage_dir is not None else None
     latest_evidence = _latest_evidence_summary(storage)
     report: dict[str, Any] | None = latest_evidence.pop("_observe_report", None)
+    observe_readiness = _observe_window_readiness(report or {})
     return {
         "schema_version": _SCHEMA_VERSION,
         "central_plan": _plan_summary(plan),
         "stage_status": dict(_STAGE_STATUS),
         "safety": dict(_SAFETY_SCOPE),
         "latest_evidence": latest_evidence,
-        "stage_5_6_observe_window_readiness": _observe_window_readiness(report or {}),
+        "stage_5_6_observe_window_readiness": observe_readiness,
+        "stage_6_1_readiness_audit_package": _readiness_audit_package(report or {}, observe_readiness),
     }
 
 

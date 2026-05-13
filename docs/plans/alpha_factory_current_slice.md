@@ -10,26 +10,23 @@ Updated: 2026-05-13
 
 ## Current stage
 
-- Completed slice: Stage 5.6 — Statistically useful observe window.
-- Next slice: Stage 6.1 — Readiness audit package.
-- Central-plan progress: 70.0%.
+- Completed slice: Stage 6.1 — Readiness audit package.
+- Next slice: Stage 6.2 — Canary manifest and controls.
+- Central-plan progress: 73.0%.
 
-## Stage 5.6 implementation
+## Stage 6.1 implementation
 
-- Added `stage_5_6_observe_window_readiness` to `alpha_factory_status`.
-- Readiness remains advisory-only and not-for-runtime-policy.
-- Stage 6 planning readiness requires:
-  - `cycles >= 100`
-  - `independent_days >= 3`
-  - `distinct_markets_per_candidate_family >= 20` for ranked candidates
-  - `ev_complete_candidates >= 100`
-  - `fill_qualified_replay_rows >= 100`
-  - positive category/source LCB for selected leaderboard rows
-  - stale/future quote blockers near zero
-  - missing economics blockers zero
-  - artifact retention evidence present
-- Added decision-summary support for independent days and family market coverage.
-- Missing/incomplete evidence fails closed into explicit blockers.
+- Added `stage_6_1_readiness_audit_package` to `alpha_factory_status`.
+- Package remains advisory-only and not-for-runtime-policy.
+- Human-review readiness requires:
+  - Stage 5.6 observe-window readiness already green
+  - one top ranked candidate family/category/source
+  - full evidence chain: raw signal, advisory forecast, economics, replay, OOS after-cost, artifact retention
+  - candidate blockers clean or explicitly user-accepted
+  - explicit artifact retention complete evidence
+  - independent review clear of data-leakage and readiness-shortcut findings
+- Missing/incomplete chain or review evidence fails closed into explicit blockers.
+- Status advances to Stage 6.2, but still does not authorize canary/live.
 
 ## Safety boundaries
 
@@ -41,7 +38,7 @@ Updated: 2026-05-13
 
 ## Verification
 
-- Targeted status/observe: `13 passed`.
-- Related reporting targeted: `118 passed`.
-- Full gates: `./scripts/lint.sh && ./scripts/test.sh && ./scripts/build.sh && ./scripts/audit_gates.sh` — 1147 passed; secret scan 0 findings / `secret_scan_passed=true`.
-- Bounded diff-only review: PASS after fixing review blockers around borrowed/global LCB, non-explicit replay fill evidence, artifact retention, and future-quote evidence.
+- Targeted status/observe: `14 passed`.
+- Related reporting targeted: `119 passed`.
+- Full gates: `./scripts/lint.sh && ./scripts/test.sh && ./scripts/build.sh && ./scripts/audit_gates.sh` — 1148 passed; secret scan 0 findings / `secret_scan_passed=true`.
+- Bounded diff-only review: PASS after fixing source-identity fail-closed blocker; no live/canary authorization leakage found.
