@@ -23,27 +23,29 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # adds deterministic artifact retention/provenance; Stage 2.1 hardens
 # Hyperliquid observe correctness and typed book telemetry; Stage 2.2 adds
 # a Polymarket candidate/probe quality manifest that separates universe,
-# quote shortlist, book probes, and executable evidence.
+# quote shortlist, book probes, and executable evidence; Stage 2.3 hardens
+# exact-equivalence taxonomy so title/shared-event similarity cannot produce
+# EV/actionability counts.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 6.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 9.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_2_2_polymarket_candidate_probe_quality_manifest",
+    "last_completed_stage": "stage_2_3_exact_equivalence_taxonomy",
     "active_stage": "stage_2_data_coverage_and_exact_equivalence_pipeline",
-    "active_substage": "stage_2_3_exact_equivalence_taxonomy",
-    "next_iteration": "Exact-equivalence taxonomy",
+    "active_substage": "stage_2_4_coverage_production_quality_gate",
+    "next_iteration": "Coverage production-quality gate",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 23,
-    "midpoint": 27,
-    "high": 29,
+    "low": 22,
+    "midpoint": 26,
+    "high": 28,
 }
 
 

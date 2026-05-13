@@ -8134,6 +8134,10 @@ def test_run_single_cycle_writes_advisory_cross_venue_equivalence_artifact(tmp_p
     assert summary["cross_venue_equivalence_exact_pair_count"] == 1
     assert summary["cross_venue_equivalence_actionable_pair_count"] == 1
     assert summary["cross_venue_equivalence_class_counts"] == {"EXACT": 1}
+    assert summary["cross_venue_equivalence_strict_settlement_match_required"] is True
+    assert summary["cross_venue_equivalence_title_similarity_match_allowed"] is False
+    assert summary["cross_venue_equivalence_non_exact_reason_counts"] == {}
+    assert summary["cross_venue_equivalence_coverage_blocker_counts"] == {}
 
     payload = json.loads((config.artifacts_dir / "cross-venue-equivalence-cycle-87.json").read_text(encoding="utf-8"))
     assert payload["schema"] == "cross_venue_equivalence_v1"

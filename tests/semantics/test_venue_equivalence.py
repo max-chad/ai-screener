@@ -112,11 +112,53 @@ def test_cross_venue_equivalence_artifact_is_advisory_and_only_exact_pairs_are_a
     assert artifact["advisory_only"] is True
     assert artifact["not_for_runtime_policy"] is True
     assert artifact["cross_venue_trade_candidates_require_exact"] is True
+    assert artifact["title_similarity_match_allowed"] is False
+    assert artifact["strict_settlement_match_required"] is True
     assert artifact["pair_count"] == 2
     assert artifact["exact_pair_count"] == 1
     assert artifact["actionable_pair_count"] == 1
     assert artifact["class_counts"] == {"EXACT": 1, "SOURCE_MISMATCH": 1}
+    assert artifact["non_exact_reason_counts"] == {"settlement_source_mismatch": 1}
+    assert artifact["coverage_blocker_counts"] == {"no_exact_equivalence": 1}
     assert artifact["pairs"][0]["match_class"] == "EXACT"
+    assert artifact["pairs"][0]["exact_settlement_match"] is True
+    assert artifact["pairs"][0]["title_similarity_match_used"] is False
     assert artifact["pairs"][0]["cross_venue_trade_allowed"] is True
     assert artifact["pairs"][1]["match_class"] == "SOURCE_MISMATCH"
+    assert artifact["pairs"][1]["exact_settlement_match"] is False
+    assert artifact["pairs"][1]["strict_settlement_fields"]["settlement_source"] is False
     assert artifact["pairs"][1]["cross_venue_trade_allowed"] is False
+
+
+def test_title_similarity_or_shared_event_id_never_creates_exact_equivalence() -> None:
+    polymarket = _market(
+        venue="polymarket",
+        underlying=None,
+        expiry=None,
+        target=None,
+        settlement_source=None,
+        rules_text="",
+        rules_source="",
+    )
+    hyperliquid = _market(
+        venue="hyperliquid",
+        side="side_0",
+        underlying=None,
+        expiry=None,
+        target=None,
+        settlement_source=None,
+        rules_text="",
+        rules_source="",
+    )
+
+    result = classify_venue_equivalence(polymarket, hyperliquid)
+    artifact = build_cross_venue_equivalence_artifact([polymarket, hyperliquid])
+
+    assert polymarket.contract_key.normalized_event_id.split(":", 1)[1] == hyperliquid.contract_key.normalized_event_id.split(":", 1)[1]
+    assert result.match_class is not EquivalenceClass.EXACT
+    assert result.cross_venue_trade_allowed is False
+    assert "missing_settlement_source" in result.reasons
+    assert artifact["title_similarity_match_allowed"] is False
+    assert artifact["coverage_blocker_counts"] == {"no_exact_equivalence": 1}
+    assert artifact["pairs"][0]["title_similarity_match_used"] is False
+    assert artifact["pairs"][0]["exact_settlement_match"] is False

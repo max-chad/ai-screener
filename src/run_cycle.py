@@ -4153,6 +4153,18 @@ def _build_cross_venue_equivalence_summary(
         "cross_venue_equivalence_exact_pair_count": int(artifact_payload.get("exact_pair_count", 0)),
         "cross_venue_equivalence_actionable_pair_count": int(artifact_payload.get("actionable_pair_count", 0)),
         "cross_venue_equivalence_class_counts": dict(artifact_payload.get("class_counts", {})),
+        "cross_venue_equivalence_strict_settlement_match_required": bool(
+            artifact_payload.get("strict_settlement_match_required", True)
+        ),
+        "cross_venue_equivalence_title_similarity_match_allowed": bool(
+            artifact_payload.get("title_similarity_match_allowed", False)
+        ),
+        "cross_venue_equivalence_non_exact_reason_counts": dict(
+            artifact_payload.get("non_exact_reason_counts", {})
+        ),
+        "cross_venue_equivalence_coverage_blocker_counts": dict(
+            artifact_payload.get("coverage_blocker_counts", {})
+        ),
     }
 
 
