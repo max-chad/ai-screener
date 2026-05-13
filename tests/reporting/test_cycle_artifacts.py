@@ -579,6 +579,67 @@ def test_rollup_totals_and_count_maps_are_merged_deterministically(tmp_path: Pat
     }
 
 
+def test_profitability_gate_dashboard_requires_three_independent_observe_days_for_production_quality(
+    tmp_path: Path,
+) -> None:
+    for cycle_id in (1_700_000_000, 1_700_086_400):
+        _write_artifact(
+            tmp_path / f"cycle-{cycle_id}.json",
+            _complete_artifact(
+                cycle_id,
+                hyperliquid_observe_row_count=250,
+                cross_venue_ev_row_count=10,
+                cross_venue_ev_available_count=10,
+                cross_venue_ev_positive_after_cost_count=1,
+                cross_venue_ev_source_pair_count=60,
+                cross_venue_ev_source_exact_pair_count=50,
+                cross_venue_ev_source_opportunity_count=10,
+            ),
+        )
+
+    dashboard = rollup_cycle_artifacts(tmp_path).to_dict()["profitability_gate_dashboard"]
+
+    assert dashboard["production_quality_requirements"] == {
+        "hyperliquid_rows": {"observed": 500, "required": 500, "ready": True},
+        "exact_equivalence_candidates": {"observed": 100, "required": 100, "ready": True},
+        "ev_complete_opportunities": {"observed": 20, "required": 20, "ready": True},
+        "independent_days": {"observed": 2, "required": 3, "ready": False},
+    }
+    assert dashboard["production_quality_targets"]["independent_days_gte_3"] is False
+    assert dashboard["gate_blockers"] == ["production_independent_days_below_target"]
+    assert dashboard["status"] == "blocked_production_quality_targets"
+
+    _write_artifact(
+        tmp_path / "cycle-1700172800.json",
+        _complete_artifact(
+            1_700_172_800,
+            hyperliquid_observe_row_count=0,
+            cross_venue_ev_row_count=0,
+            cross_venue_ev_available_count=0,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_source_pair_count=0,
+            cross_venue_ev_source_exact_pair_count=0,
+            cross_venue_ev_source_opportunity_count=0,
+        ),
+    )
+
+    dashboard = rollup_cycle_artifacts(tmp_path).to_dict()["profitability_gate_dashboard"]
+
+    assert dashboard["production_quality_requirements"]["independent_days"] == {
+        "observed": 3,
+        "required": 3,
+        "ready": True,
+    }
+    assert dashboard["production_quality_targets"] == {
+        "hyperliquid_rows_gte_500": True,
+        "exact_equivalence_candidates_gte_100": True,
+        "ev_complete_opportunities_gte_20": True,
+        "independent_days_gte_3": True,
+    }
+    assert dashboard["gate_blockers"] == []
+    assert dashboard["status"] == "advisory_positive_after_cost_evidence_present"
+
+
 def test_profitability_gate_dashboard_exposes_roadmap_thresholds_and_stage_gates(tmp_path: Path) -> None:
     _write_artifact(
         tmp_path / "cycle-1.json",
@@ -647,6 +708,9 @@ def test_cycle_artifact_cli_renders_profitability_gate_dashboard_markdown(tmp_pa
     assert "Live execution authorized: false" in result.stdout
     assert "Canary authorized: false" in result.stdout
     assert "- hyperliquid_rows: 0" in result.stdout
+    assert "### Production quality requirements" in result.stdout
+    assert "- independent_days: 1/3 ready=false" in result.stdout
+    assert "- hyperliquid_rows: 0/500 ready=false" in result.stdout
     assert "- no_hyperliquid_rows: 2" in result.stdout
     assert "Next action: repair_hyperliquid_observe_coverage_before_ev_interpretation" in result.stdout
     assert result.stderr == ""

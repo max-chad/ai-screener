@@ -9,6 +9,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -337,8 +338,50 @@ def _rate(numerator: int, denominator: int) -> float:
     return numerator / denominator
 
 
+def _build_production_quality_requirements(rollup: CycleArtifactRollup, *, hyperliquid_rows: int) -> dict[str, dict[str, object]]:
+    independent_day_count = _independent_utc_day_count(rollup.cycle_ids)
+    return {
+        "hyperliquid_rows": {
+            "observed": hyperliquid_rows,
+            "required": 500,
+            "ready": hyperliquid_rows >= 500,
+        },
+        "exact_equivalence_candidates": {
+            "observed": rollup.cross_venue_ev_source_exact_pair_count,
+            "required": 100,
+            "ready": rollup.cross_venue_ev_source_exact_pair_count >= 100,
+        },
+        "ev_complete_opportunities": {
+            "observed": rollup.cross_venue_ev_available_count,
+            "required": 20,
+            "ready": rollup.cross_venue_ev_available_count >= 20,
+        },
+        "independent_days": {
+            "observed": independent_day_count,
+            "required": 3,
+            "ready": independent_day_count >= 3,
+        },
+    }
+
+
+def _independent_utc_day_count(cycle_ids: Iterable[int]) -> int:
+    days: set[str] = set()
+    for cycle_id in cycle_ids:
+        try:
+            timestamp = int(cycle_id)
+            day = datetime.fromtimestamp(timestamp, tz=timezone.utc).date().isoformat()
+        except (OSError, OverflowError, ValueError):
+            continue
+        days.add(day)
+    return len(days)
+
+
 def _build_profitability_gate_dashboard(rollup: CycleArtifactRollup) -> dict[str, object]:
     hyperliquid_rows = max(rollup.hyperliquid_observe_row_count, rollup.observe_sample_quality_hyperliquid_rows)
+    production_quality_requirements = _build_production_quality_requirements(
+        rollup,
+        hyperliquid_rows=hyperliquid_rows,
+    )
     minimum_coverage_gate = {
         "hyperliquid_rows_nonzero": hyperliquid_rows > 0,
         "exact_equivalence_nonzero": rollup.cross_venue_ev_source_exact_pair_count > 0,
@@ -347,10 +390,12 @@ def _build_profitability_gate_dashboard(rollup: CycleArtifactRollup) -> dict[str
         "positive_after_cost_nonzero": rollup.cross_venue_ev_positive_after_cost_count > 0,
     }
     production_quality_targets = {
-        "hyperliquid_rows_gte_500": hyperliquid_rows >= 500,
-        "exact_equivalence_candidates_gte_100": rollup.cross_venue_ev_source_exact_pair_count >= 100,
-        "ev_complete_opportunities_gte_20": rollup.cross_venue_ev_available_count >= 20,
-        "independent_days_gte_3": False,
+        "hyperliquid_rows_gte_500": bool(production_quality_requirements["hyperliquid_rows"]["ready"]),
+        "exact_equivalence_candidates_gte_100": bool(
+            production_quality_requirements["exact_equivalence_candidates"]["ready"]
+        ),
+        "ev_complete_opportunities_gte_20": bool(production_quality_requirements["ev_complete_opportunities"]["ready"]),
+        "independent_days_gte_3": bool(production_quality_requirements["independent_days"]["ready"]),
     }
 
     blocker_counts: Counter[str] = Counter()
@@ -430,6 +475,7 @@ def _build_profitability_gate_dashboard(rollup: CycleArtifactRollup) -> dict[str
         "gate_blockers": gate_blockers,
         "minimum_coverage_gate": minimum_coverage_gate,
         "production_quality_targets": production_quality_targets,
+        "production_quality_requirements": production_quality_requirements,
         "funnel": {
             "cycles": rollup.cycle_count,
             "hyperliquid_rows": hyperliquid_rows,
@@ -1869,6 +1915,7 @@ def _render_profitability_gate_dashboard_markdown(payload: Mapping[str, object])
     dashboard = _mapping(payload.get("profitability_gate_dashboard"))
     funnel = _mapping(dashboard.get("funnel"))
     top_blockers = _mapping(dashboard.get("top_blockers"))
+    production_requirements = _mapping(dashboard.get("production_quality_requirements"))
     gate_blockers = dashboard.get("gate_blockers", [])
     if not isinstance(gate_blockers, Sequence) or isinstance(gate_blockers, (str, bytes, bytearray)):
         gate_blockers = []
@@ -1886,6 +1933,15 @@ def _render_profitability_gate_dashboard_markdown(payload: Mapping[str, object])
     ]
     for key in sorted(funnel):
         lines.append(f"- {key}: {funnel[key]}")
+    lines.extend(["", "### Production quality requirements"])
+    for key in sorted(production_requirements):
+        requirement = _mapping(production_requirements.get(key))
+        lines.append(
+            f"- {key}: {requirement.get('observed', 'missing')}/{requirement.get('required', 'missing')} "
+            f"ready={_format_bool(requirement.get('ready'))}"
+        )
+    if not production_requirements:
+        lines.append("- none")
     lines.extend(["", "### Gate blockers"])
     for blocker in gate_blockers:
         lines.append(f"- {blocker}")
