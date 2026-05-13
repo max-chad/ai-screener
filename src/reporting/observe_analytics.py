@@ -549,6 +549,57 @@ def _calibration_repair_actions(root_cause_label: str) -> list[str]:
     return ["inspect_forecast_calibration_and_scorecard_inputs"]
 
 
+def _calibration_repair_experiment(root_cause_label: str) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+    }
+    if root_cause_label == "model_probability_bias_from_market_baseline":
+        return {
+            "experiment_id": "market_baseline_calibration_shadow_experiment",
+            "objective": "reduce_hybrid_market_probability_gap_without_worsening_oos_brier",
+            "required_evidence": [
+                "out_of_sample_brier_improvement_vs_market",
+                "out_of_sample_log_loss_improvement_vs_market",
+                "after_cost_net_pnl_non_negative",
+                "independent_market_support",
+            ],
+            "success_criteria": {
+                "min_independent_days": 3,
+                "min_independent_markets": 20,
+                "min_oos_brier_improvement": 0.0,
+                "min_oos_log_loss_improvement": 0.0,
+                "min_net_pnl_bps": 0.0,
+            },
+            **base,
+        }
+    if root_cause_label == "market_baseline_label_mismatch":
+        return {
+            "experiment_id": "market_baseline_label_audit",
+            "objective": "verify_market_baseline_and_realized_labels_before_model_changes",
+            "required_evidence": ["label_source_audit", "recomputed_scorecard_after_label_fix"],
+            "success_criteria": {"label_mismatch_count": 0},
+            **base,
+        }
+    if root_cause_label == "negative_after_cost_forecast":
+        return {
+            "experiment_id": "after_cost_forecast_threshold_shadow_experiment",
+            "objective": "keep_forecast_segments_disabled_until_after_cost_pnl_is_non_negative_oos",
+            "required_evidence": ["after_cost_net_pnl_non_negative", "economics_evidence_complete"],
+            "success_criteria": {"min_net_pnl_bps": 0.0},
+            **base,
+        }
+    return {
+        "experiment_id": "forecast_scorecard_input_audit",
+        "objective": "inspect_scorecard_inputs_before_relaxing_forecast_gates",
+        "required_evidence": ["scorecard_input_audit", "recomputed_forecast_scorecard"],
+        "success_criteria": {"scorecard_recomputed": True},
+        **base,
+    }
+
+
 def _forecast_repair_diagnostics(scorecard: dict[str, Any]) -> dict[str, Any]:
     raw_calibration = scorecard.get("forecast_calibration") or {}
     if not isinstance(raw_calibration, dict) or not raw_calibration:
@@ -563,6 +614,7 @@ def _forecast_repair_diagnostics(scorecard: dict[str, Any]) -> dict[str, Any]:
         ),
         "calibration_root_cause_label": root_cause_label,
         "suggested_repair_actions": _calibration_repair_actions(root_cause_label),
+        "suggested_repair_experiment": _calibration_repair_experiment(root_cause_label),
     }
     brier_harm = _probability_gap(raw_calibration.get("hybrid_model_brier"), raw_calibration.get("market_baseline_brier"))
     if brier_harm is None:

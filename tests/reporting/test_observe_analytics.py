@@ -290,6 +290,27 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                         "calibrate_hybrid_probability_against_market_baseline",
                         "cap_model_probability_delta_until_oos_brier_beats_market",
                     ],
+                    "suggested_repair_experiment": {
+                        "experiment_id": "market_baseline_calibration_shadow_experiment",
+                        "objective": "reduce_hybrid_market_probability_gap_without_worsening_oos_brier",
+                        "required_evidence": [
+                            "out_of_sample_brier_improvement_vs_market",
+                            "out_of_sample_log_loss_improvement_vs_market",
+                            "after_cost_net_pnl_non_negative",
+                            "independent_market_support",
+                        ],
+                        "success_criteria": {
+                            "min_independent_days": 3,
+                            "min_independent_markets": 20,
+                            "min_oos_brier_improvement": 0.0,
+                            "min_oos_log_loss_improvement": 0.0,
+                            "min_net_pnl_bps": 0.0,
+                        },
+                        "advisory_only": True,
+                        "not_for_runtime_policy": True,
+                        "live_authorized": False,
+                        "canary_authorized": False,
+                    },
                     "brier_harm": 0.1259,
                     "log_loss_harm": 0.25,
                     "net_pnl_bps": -4.0,
@@ -324,6 +345,27 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
     }
     assert report["safety_summary"]["executions_submitted"] == 0
     assert report["safety_summary"]["live_readiness_blockers"] == ["kill_switch_enabled"]
+
+
+def test_calibration_repair_experiments_are_advisory_only() -> None:
+    from src.reporting.observe_analytics import _calibration_repair_experiment
+
+    expected_ids = {
+        "model_probability_bias_from_market_baseline": "market_baseline_calibration_shadow_experiment",
+        "market_baseline_label_mismatch": "market_baseline_label_audit",
+        "negative_after_cost_forecast": "after_cost_forecast_threshold_shadow_experiment",
+        "forecast_harmful_vs_baseline": "forecast_scorecard_input_audit",
+    }
+
+    for root_cause, experiment_id in expected_ids.items():
+        experiment = _calibration_repair_experiment(root_cause)
+        assert experiment["experiment_id"] == experiment_id
+        assert experiment["advisory_only"] is True
+        assert experiment["not_for_runtime_policy"] is True
+        assert experiment["live_authorized"] is False
+        assert experiment["canary_authorized"] is False
+        assert experiment["required_evidence"]
+        assert experiment["success_criteria"]
 
 
 def test_observe_analytics_report_rolls_up_ev_availability_blockers_without_true_no_edge_leakage(tmp_path: Path) -> None:
