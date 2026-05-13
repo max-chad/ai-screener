@@ -35,27 +35,28 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # Stage 3.4 makes EV governance/report summaries trust only complete,
 # advisory-scoped economics evidence and fail closed otherwise; Stage 3.5
 # hardens cross-venue EV artifacts so positive after-cost rows also require
-# explicit fresh quote evidence.
+# explicit fresh quote evidence; Stage 4.1 adds strict execution replay fields
+# and loader skip counters for malformed replay evidence.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 22.5
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 26.75
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_3_5_final_economics_evidence_hardening",
+    "last_completed_stage": "stage_4_1_strict_execution_replay_rows",
     "active_stage": "stage_4_opportunity_survival_replay_closeout_evidence",
-    "active_substage": "stage_4_1_strict_execution_replay_rows",
-    "next_iteration": "strict execution replay rows",
+    "active_substage": "stage_4_2_markout_and_closeout_evidence",
+    "next_iteration": "markout and closeout evidence",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 16,
-    "midpoint": 20,
-    "high": 22,
+    "low": 15,
+    "midpoint": 19,
+    "high": 21,
 }
 
 

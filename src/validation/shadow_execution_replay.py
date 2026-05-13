@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import json
 import re
+import datetime as dt
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,16 @@ _SHADOW_EXECUTION_REPLAY_REQUIRED_ROW_KEYS = (
     "trade_side",
     "source_event_type",
     "source_observation_status",
+    "order_identity",
+    "run_id",
+    "quote_timestamp",
+    "receive_timestamp",
+    "bid_levels_used",
+    "ask_levels_used",
+    "intended_notional",
+    "fee_source",
+    "capacity_source",
+    "adverse_selection_source",
     "requested_notional",
     "executable_notional",
     "unfilled_notional",
@@ -52,9 +63,15 @@ _SHADOW_EXECUTION_REPLAY_REQUIRED_TEXT_ROW_KEYS = (
     "trade_side",
     "source_event_type",
     "source_observation_status",
+    "order_identity",
+    "run_id",
+    "fee_source",
+    "capacity_source",
+    "adverse_selection_source",
     "status",
 )
 _SHADOW_EXECUTION_REPLAY_REQUIRED_FLOAT_ROW_KEYS = (
+    "intended_notional",
     "requested_notional",
     "executable_notional",
     "unfilled_notional",
@@ -81,6 +98,16 @@ class ShadowExecutionReplayRow:
     trade_side: str
     source_event_type: str
     source_observation_status: str
+    order_identity: str
+    run_id: str
+    quote_timestamp: float | None
+    receive_timestamp: float | None
+    bid_levels_used: tuple[tuple[float, float], ...]
+    ask_levels_used: tuple[tuple[float, float], ...]
+    intended_notional: float
+    fee_source: str
+    capacity_source: str
+    adverse_selection_source: str
     requested_notional: float
     executable_notional: float
     unfilled_notional: float
@@ -144,6 +171,82 @@ def _optional_finite_float(value: object) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _timestamp_seconds(value: object) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, dt.datetime):
+        parsed = value if value.tzinfo is not None else value.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+    numeric = _optional_finite_float(value)
+    if numeric is not None:
+        return numeric
+    text = str(value).strip()
+    if not text:
+        return None
+    numeric = _optional_finite_float(text)
+    if numeric is not None:
+        return numeric
+    try:
+        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.timestamp()
+
+
+def _parse_book_levels(raw: object, *, side: str) -> tuple[tuple[float, float], ...]:
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return ()
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError:
+            return ()
+    if raw is None or not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return ()
+    levels: list[tuple[float, float]] = []
+    for item in raw:
+        if isinstance(item, Mapping):
+            price_raw = item.get("price", item.get("px"))
+            size_raw = item.get("size", item.get("sz", item.get("quantity")))
+        elif isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray)) and len(item) >= 2:
+            price_raw = item[0]
+            size_raw = item[1]
+        else:
+            return ()
+        price = _optional_finite_float(price_raw)
+        size = _optional_finite_float(size_raw)
+        if price is None or size is None or price <= 0.0 or price > 1.0 or size <= 0.0:
+            return ()
+        levels.append((price, size))
+    levels.sort(key=lambda item: item[0], reverse=side == "bid")
+    return tuple(levels)
+
+
+def _levels_used(levels: Sequence[tuple[float, float]], *, executable_notional: float) -> tuple[tuple[float, float], ...]:
+    remaining = max(0.0, _finite_float(executable_notional))
+    used: list[tuple[float, float]] = []
+    for price, size in levels:
+        if remaining <= 1e-9:
+            break
+        level_notional = price * size
+        take_notional = min(remaining, level_notional)
+        if take_notional <= 0.0:
+            continue
+        used.append((round(price, 6), round(take_notional / price, 6)))
+        remaining -= take_notional
+    return tuple(used)
+
+
+def _order_identity(case_id: str, *, cycle_id: int, candidate_key: str, market_id: str, token_id: str) -> str:
+    explicit = _text(case_id)
+    if explicit:
+        return f"shadow-replay:{explicit}"
+    return f"shadow-replay:cycle={cycle_id}:candidate={candidate_key}:market={market_id}:token={token_id}"
 
 
 def _positive_float(value: object) -> float:
@@ -302,6 +405,11 @@ def _row_from_fill(
     source_event_type: str,
     source_observation_status: str,
     legacy_advisory: bool,
+    run_id: str,
+    quote_timestamp: object | None,
+    receive_timestamp: object | None,
+    bid_book_levels: object,
+    ask_book_levels: object,
     fill_qualified_min_ratio: float,
     markout_min_fill_ratio: float,
     max_quote_age_seconds: float,
@@ -325,6 +433,14 @@ def _row_from_fill(
     net_markouts = _net_markouts_after_entry_cost(observed_markouts, entry_cost_bps=cost_bps)
     status = "blocked" if block_reasons else fill.status
     reasons = tuple(dict.fromkeys((*fill.reasons, *block_reasons)))
+    quote_ts = _timestamp_seconds(quote_timestamp)
+    receive_ts = _timestamp_seconds(receive_timestamp)
+    bid_levels = _parse_book_levels(bid_book_levels, side="bid")
+    ask_levels = _parse_book_levels(ask_book_levels, side="ask")
+    bid_used = _levels_used(bid_levels, executable_notional=fill.executable_notional) if trade_side == "sell" else ()
+    ask_used = _levels_used(ask_levels, executable_notional=fill.executable_notional) if trade_side == "buy" else ()
+    capacity_source = "ask_book_levels" if trade_side == "buy" and ask_levels else "bid_book_levels" if trade_side == "sell" and bid_levels else "missing"
+    adverse_selection_source = "quote_timestamp_vs_receive_timestamp" if quote_ts is not None and receive_ts is not None else "missing"
     return ShadowExecutionReplayRow(
         execution_replay_version=EXECUTION_REPLAY_VERSION,
         advisory_only=True,
@@ -339,6 +455,22 @@ def _row_from_fill(
         trade_side=trade_side,
         source_event_type=source_event_type,
         source_observation_status=source_observation_status,
+        order_identity=_order_identity(
+            case_id,
+            cycle_id=cycle_id,
+            candidate_key=candidate_key,
+            market_id=market_id,
+            token_id=token_id,
+        ),
+        run_id=_text(run_id),
+        quote_timestamp=quote_ts,
+        receive_timestamp=receive_ts,
+        bid_levels_used=bid_used,
+        ask_levels_used=ask_used,
+        intended_notional=fill.requested_notional,
+        fee_source=_text(fill.fee_source) or "missing",
+        capacity_source=capacity_source,
+        adverse_selection_source=adverse_selection_source,
         requested_notional=fill.requested_notional,
         executable_notional=fill.executable_notional,
         unfilled_notional=fill.unfilled_notional,
@@ -403,6 +535,11 @@ def replay_shadow_trade_input(
         source_event_type=_text(row.event_type),
         source_observation_status="input",
         legacy_advisory=False,
+        run_id=_text(row.run_id),
+        quote_timestamp=row.book_ts,
+        receive_timestamp=as_of,
+        bid_book_levels=row.bid_book_levels,
+        ask_book_levels=row.ask_book_levels,
         fill_qualified_min_ratio=fill_qualified_min_ratio,
         markout_min_fill_ratio=markout_min_fill_ratio,
         max_quote_age_seconds=max_quote_age_seconds,
@@ -453,6 +590,11 @@ def replay_shadow_trade_observation(
         source_event_type=_text(row.event_type),
         source_observation_status=_text(row.observation_status),
         legacy_advisory=True,
+        run_id=_text(row.run_id),
+        quote_timestamp=row.book_ts,
+        receive_timestamp=as_of,
+        bid_book_levels=row.bid_book_levels,
+        ask_book_levels=row.ask_book_levels,
         fill_qualified_min_ratio=fill_qualified_min_ratio,
         markout_min_fill_ratio=markout_min_fill_ratio,
         max_quote_age_seconds=max_quote_age_seconds,
@@ -543,6 +685,16 @@ def shadow_execution_replay_row_to_dict(row: ShadowExecutionReplayRow) -> dict[s
         "trade_side": row.trade_side,
         "source_event_type": row.source_event_type,
         "source_observation_status": row.source_observation_status,
+        "order_identity": row.order_identity,
+        "run_id": row.run_id,
+        "quote_timestamp": row.quote_timestamp,
+        "receive_timestamp": row.receive_timestamp,
+        "bid_levels_used": [list(level) for level in row.bid_levels_used],
+        "ask_levels_used": [list(level) for level in row.ask_levels_used],
+        "intended_notional": row.intended_notional,
+        "fee_source": row.fee_source,
+        "capacity_source": row.capacity_source,
+        "adverse_selection_source": row.adverse_selection_source,
         "requested_notional": row.requested_notional,
         "executable_notional": row.executable_notional,
         "unfilled_notional": row.unfilled_notional,
@@ -749,6 +901,30 @@ def _is_finite_number(value: object) -> bool:
     return math.isfinite(float(value))
 
 
+def _is_valid_level_list(value: object) -> bool:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        return False
+    for level in value:
+        if not isinstance(level, Sequence) or isinstance(level, (str, bytes, bytearray)) or len(level) != 2:
+            return False
+        if not _is_finite_number(level[0]) or not _is_finite_number(level[1]):
+            return False
+        if float(level[0]) <= 0.0 or float(level[0]) > 1.0 or float(level[1]) <= 0.0:
+            return False
+    return True
+
+
+def _level_notional(value: object) -> float | None:
+    if not _is_valid_level_list(value):
+        return None
+    total = 0.0
+    assert isinstance(value, Sequence)
+    for level in value:
+        assert isinstance(level, Sequence)
+        total += float(level[0]) * float(level[1])
+    return total
+
+
 def _is_valid_shadow_execution_replay_row(row: Mapping[str, Any], cycle_id: int) -> bool:
     if any(field not in row for field in _SHADOW_EXECUTION_REPLAY_REQUIRED_ROW_KEYS):
         return False
@@ -766,12 +942,35 @@ def _is_valid_shadow_execution_replay_row(row: Mapping[str, Any], cycle_id: int)
         return False
     if row.get("average_fill_price") is not None and not _is_finite_number(row.get("average_fill_price")):
         return False
+    if not _is_finite_number(row.get("quote_timestamp")):
+        return False
+    if not _is_finite_number(row.get("receive_timestamp")):
+        return False
     if row.get("quote_age_seconds") is not None and not _is_finite_number(row.get("quote_age_seconds")):
         return False
     if any(not isinstance(row.get(field), str) for field in _SHADOW_EXECUTION_REPLAY_REQUIRED_TEXT_ROW_KEYS):
         return False
+    if any(not str(row.get(field, "")).strip() for field in ("order_identity", "run_id")):
+        return False
+    if any(
+        str(row.get(field, "")).strip() in {"", "missing"}
+        for field in ("fee_source", "capacity_source", "adverse_selection_source")
+    ):
+        return False
+    bid_notional = _level_notional(row.get("bid_levels_used"))
+    ask_notional = _level_notional(row.get("ask_levels_used"))
+    if bid_notional is None or ask_notional is None:
+        return False
     if any(not _is_finite_number(row.get(field)) for field in _SHADOW_EXECUTION_REPLAY_REQUIRED_FLOAT_ROW_KEYS):
         return False
+    executable_notional = float(row["executable_notional"])
+    if executable_notional > 1e-9:
+        trade_side = str(row.get("trade_side", "")).strip().lower()
+        active_notional = ask_notional if trade_side == "buy" else bid_notional if trade_side == "sell" else None
+        if active_notional is None or active_notional <= 0.0:
+            return False
+        if not math.isclose(active_notional, executable_notional, rel_tol=1e-6, abs_tol=1e-6):
+            return False
     reasons = row.get("reasons")
     if not isinstance(reasons, Sequence) or isinstance(reasons, (str, bytes, bytearray)):
         return False

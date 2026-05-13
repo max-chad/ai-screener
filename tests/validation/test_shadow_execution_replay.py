@@ -58,6 +58,7 @@ def _observation(**overrides: object) -> ShadowTradeObservation:
         "executable_edge_bps": 100.0,
         "net_entry_edge_bps": 100.0,
         "blocked_reasons": (),
+        "run_id": "test-run",
         "entry_ts": 120.0,
         "book_ts": "100",
         "ask_book_levels": "[[0.43, 20.0]]",
@@ -187,6 +188,34 @@ def test_replay_rows_carry_advisory_flags_and_legacy_marker() -> None:
     assert payload["advisory_only"] is True
     assert payload["not_for_runtime_policy"] is True
     assert payload["legacy_advisory"] is True
+
+
+def test_replay_rows_carry_strict_execution_reproducibility_fields() -> None:
+    replay = replay_shadow_trade_observation(
+        _observation(
+            case_id="case-strict-1",
+            run_id="run-strict-1",
+            requested_notional=6.0,
+            ask_book_levels="[[0.43, 10.0], [0.44, 20.0]]",
+            book_ts="100",
+            entry_ts=120.0,
+            fees_bps=2.5,
+            spread_slippage_bps=1.0,
+        )
+    )
+    payload = shadow_execution_replay_row_to_dict(replay)
+
+    assert payload["order_identity"] == "shadow-replay:case-strict-1"
+    assert payload["run_id"] == "run-strict-1"
+    assert payload["quote_timestamp"] == 100.0
+    assert payload["receive_timestamp"] == 120.0
+    assert payload["bid_levels_used"] == []
+    assert payload["ask_levels_used"] == [[0.43, 10.0], [0.44, pytest.approx(3.863636)]]
+    assert payload["intended_notional"] == 6.0
+    assert payload["executable_notional"] == 6.0
+    assert payload["fee_source"] == "explicit_fee_bps"
+    assert payload["capacity_source"] == "ask_book_levels"
+    assert payload["adverse_selection_source"] == "quote_timestamp_vs_receive_timestamp"
 
 
 def test_replay_observation_carries_cost_adjusted_markout_proxy() -> None:
@@ -388,6 +417,48 @@ def test_load_shadow_execution_replay_artifacts_skips_invalid_payloads_and_rows(
     assert artifacts[1].row_count == 1
     assert artifacts[1].declared_row_count == 7
     assert artifacts[1].skipped_row_count == 6
+
+
+def test_load_shadow_execution_replay_artifacts_skips_rows_missing_strict_replay_fields(tmp_path: Path) -> None:
+    valid_rows = _make_shadow_rows(cycle_id=18)
+    valid_payload = build_shadow_execution_replay_artifact(18, valid_rows)
+    strict_row = dict(valid_payload["rows"][0])
+    missing_quote_ts = dict(strict_row)
+    missing_quote_ts.pop("quote_timestamp")
+    missing_order_identity = dict(strict_row, order_identity="")
+    invalid_levels = dict(strict_row, ask_levels_used=[[0.43, "bad-size"]])
+    missing_source = dict(strict_row, fee_source="")
+    missing_run_id = dict(strict_row)
+    missing_run_id.pop("run_id")
+    blank_run_id = dict(strict_row, run_id="")
+    missing_capacity_source = dict(strict_row, capacity_source="missing")
+    missing_adverse_selection_source = dict(strict_row, adverse_selection_source="missing")
+    missing_active_levels = dict(strict_row, ask_levels_used=[])
+    mismatched_active_levels = dict(strict_row, ask_levels_used=[[0.43, 1.0]])
+    valid_payload["rows"] = [
+        strict_row,
+        missing_quote_ts,
+        missing_order_identity,
+        invalid_levels,
+        missing_source,
+        missing_run_id,
+        blank_run_id,
+        missing_capacity_source,
+        missing_adverse_selection_source,
+        missing_active_levels,
+        mismatched_active_levels,
+    ]
+    valid_payload["row_count"] = len(valid_payload["rows"])
+    (tmp_path / "shadow-execution-replay-cycle-18.json").write_text(
+        json.dumps(valid_payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    [artifact] = load_shadow_execution_replay_artifacts(tmp_path)
+
+    assert artifact.row_count == 1
+    assert artifact.declared_row_count == 11
+    assert artifact.skipped_row_count == 10
 
 
 def test_load_shadow_execution_replay_artifacts_strict_mode_rejects_row_count_mismatch(tmp_path: Path) -> None:
