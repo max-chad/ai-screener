@@ -163,15 +163,42 @@ def _row_survival_label(row: Mapping[str, object]) -> str:
     return "raw_only"
 
 
+def _survival_blocker_for_label(label: str) -> str:
+    if label == "blocked_missing_evidence":
+        return "missing_observed_quote_or_replay_evidence"
+    if label == "blocked_negative_after_cost":
+        return "negative_after_cost_evidence"
+    if label == "raw_only":
+        return "no_quote_or_book_walk_evidence"
+    if label == "quote_checked":
+        return "missing_book_walk_fill_evidence"
+    return ""
+
+
+def _survival_blocker_counts(rows: Sequence[Mapping[str, object]]) -> Counter[str]:
+    counter: Counter[str] = Counter()
+    for row in rows:
+        blocker = _survival_blocker_for_label(_row_survival_label(row))
+        if blocker:
+            counter[blocker] += 1
+    return counter
+
+
 def _survival_label_rollups(
     rows: Sequence[Mapping[str, object]],
 ) -> tuple[dict[str, object], ...]:
     grouped: dict[tuple[str, str, str], Counter[str]] = {}
+    blocker_grouped: dict[tuple[str, str, str], Counter[str]] = {}
     for row in rows:
         key = (_text_or_unknown(row.get("family")), _row_category(row), _row_source(row))
-        grouped.setdefault(key, Counter())[_row_survival_label(row)] += 1
+        label = _row_survival_label(row)
+        grouped.setdefault(key, Counter())[label] += 1
+        blocker = _survival_blocker_for_label(label)
+        if blocker:
+            blocker_grouped.setdefault(key, Counter())[blocker] += 1
     rollups: list[dict[str, object]] = []
     for (family, category, source), counter in sorted(grouped.items()):
+        key = (family, category, source)
         rollups.append(
             {
                 "family": family,
@@ -179,6 +206,7 @@ def _survival_label_rollups(
                 "source": source,
                 "row_count": sum(counter.values()),
                 "label_counts": dict(sorted(counter.items())),
+                "blocker_counts": dict(sorted(blocker_grouped.get(key, Counter()).items())),
                 "advisory_only": True,
                 "not_for_runtime_policy": True,
             }
@@ -574,6 +602,7 @@ class ShadowExecutionReplayRollup:
     segment_scorecard_label_counts: Mapping[str, int]
     family_suppression_label_counts: Mapping[str, int]
     survival_label_counts: Mapping[str, int]
+    survival_blocker_counts: Mapping[str, int]
     survival_label_rollups: tuple[dict[str, object], ...]
     phase2_closeout_label: str
     phase2_closeout_blockers: tuple[str, ...]
@@ -615,9 +644,12 @@ class ShadowExecutionReplayRollup:
             "family_suppression_advisory_only": True,
             "family_suppression_not_for_runtime_policy": True,
             "survival_label_counts": dict(self.survival_label_counts),
+            "survival_blocker_counts": dict(self.survival_blocker_counts),
             "survival_label_rollups": [dict(row) for row in self.survival_label_rollups],
             "survival_label_advisory_only": True,
             "survival_label_not_for_runtime_policy": True,
+            "survival_blocker_advisory_only": True,
+            "survival_blocker_not_for_runtime_policy": True,
             "phase2_closeout_label": self.phase2_closeout_label,
             "phase2_closeout_blockers": list(self.phase2_closeout_blockers),
             "phase2_closeout_advisory_only": True,
@@ -664,6 +696,7 @@ def build_shadow_execution_replay_rollup(
             all_rows.append(row)
 
     survival_label_counter = Counter(_row_survival_label(row) for row in all_rows)
+    survival_blocker_counter = _survival_blocker_counts(all_rows)
     survival_rollups = _survival_label_rollups(all_rows)
     label_counter: Counter[str] = Counter()
     paper_gate_counter: Counter[str] = Counter()
@@ -860,6 +893,7 @@ def build_shadow_execution_replay_rollup(
             sorted((str(label), count) for label, count in family_suppression_counter.items())
         ),
         survival_label_counts=dict(sorted((str(label), count) for label, count in survival_label_counter.items())),
+        survival_blocker_counts=dict(sorted((str(blocker), count) for blocker, count in survival_blocker_counter.items())),
         survival_label_rollups=survival_rollups,
         phase2_closeout_label=phase2_closeout_label,
         phase2_closeout_blockers=phase2_closeout_blockers,

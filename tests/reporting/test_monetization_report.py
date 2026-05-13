@@ -968,6 +968,9 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
         "blocked_negative_after_cost": 1,
         "closeout_positive": 1,
     }
+    assert payload["execution_replay_oos_survival_blocker_counts"] == {"negative_after_cost_evidence": 1}
+    assert payload["execution_replay_oos_survival_blocker_advisory_only"] is True
+    assert payload["execution_replay_oos_survival_blocker_not_for_runtime_policy"] is True
     assert payload["execution_replay_oos_survival_label_rollups"] == [
         {
             "family": "family:cli",
@@ -975,6 +978,7 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
             "source": "observation",
             "row_count": 2,
             "label_counts": {"blocked_negative_after_cost": 1, "closeout_positive": 1},
+            "blocker_counts": {"negative_after_cost_evidence": 1},
             "advisory_only": True,
             "not_for_runtime_policy": True,
         }

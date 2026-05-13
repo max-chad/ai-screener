@@ -182,6 +182,12 @@ def test_rollup_emits_survival_labels_by_family_category_and_source(tmp_path: Pa
     }
     assert payload["survival_label_advisory_only"] is True
     assert payload["survival_label_not_for_runtime_policy"] is True
+    assert payload["survival_blocker_counts"] == {
+        "missing_observed_quote_or_replay_evidence": 1,
+        "negative_after_cost_evidence": 1,
+    }
+    assert payload["survival_blocker_advisory_only"] is True
+    assert payload["survival_blocker_not_for_runtime_policy"] is True
     assert payload["survival_label_rollups"] == [
         {
             "family": "cross_venue",
@@ -192,6 +198,7 @@ def test_rollup_emits_survival_labels_by_family_category_and_source(tmp_path: Pa
                 "blocked_missing_evidence": 1,
                 "book_walk_fill_qualified": 1,
             },
+            "blocker_counts": {"missing_observed_quote_or_replay_evidence": 1},
             "advisory_only": True,
             "not_for_runtime_policy": True,
         },
@@ -204,6 +211,7 @@ def test_rollup_emits_survival_labels_by_family_category_and_source(tmp_path: Pa
                 "blocked_negative_after_cost": 1,
                 "closeout_positive": 1,
             },
+            "blocker_counts": {"negative_after_cost_evidence": 1},
             "advisory_only": True,
             "not_for_runtime_policy": True,
         },

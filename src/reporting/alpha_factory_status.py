@@ -38,27 +38,28 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # explicit fresh quote evidence; Stage 4.1 adds strict execution replay fields
 # and loader skip counters for malformed replay evidence; Stage 4.2 makes
 # markout/closeout evidence strict so pending/stale horizons are not zero-filled
-# and resolved outcomes require finite closeout numerics.
+# and resolved outcomes require finite closeout numerics; Stage 4.3 adds
+# survival labels and blocker rollups by family/category/source.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 31.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 34.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_4_2_markout_and_closeout_evidence",
+    "last_completed_stage": "stage_4_3_survival_labels_and_rollups",
     "active_stage": "stage_4_opportunity_survival_replay_closeout_evidence",
-    "active_substage": "stage_4_3_survival_labels_and_rollups",
-    "next_iteration": "survival labels and rollups",
+    "active_substage": "stage_4_4_survival_dashboard_integration",
+    "next_iteration": "survival dashboard integration",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 14,
-    "midpoint": 18,
-    "high": 20,
+    "low": 13,
+    "midpoint": 17,
+    "high": 19,
 }
 
 
