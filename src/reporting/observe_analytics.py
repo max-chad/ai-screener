@@ -534,18 +534,35 @@ def _calibration_root_cause_label(calibration: dict[str, Any], worst_bucket: dic
     return "calibration_diagnostics_available"
 
 
+def _calibration_repair_actions(root_cause_label: str) -> list[str]:
+    if root_cause_label == "model_probability_bias_from_market_baseline":
+        return [
+            "calibrate_hybrid_probability_against_market_baseline",
+            "cap_model_probability_delta_until_oos_brier_beats_market",
+        ]
+    if root_cause_label == "market_baseline_label_mismatch":
+        return ["audit_market_baseline_vs_realized_labels", "rebuild_scorecard_after_label_fix"]
+    if root_cause_label == "negative_after_cost_forecast":
+        return ["raise_after_cost_edge_threshold", "keep_segment_disabled_until_net_pnl_positive"]
+    if root_cause_label == "forecast_harmful_vs_baseline":
+        return ["keep_segment_rejected_until_baseline_beaten", "inspect_feature_family_horizon_split"]
+    return ["inspect_forecast_calibration_and_scorecard_inputs"]
+
+
 def _forecast_repair_diagnostics(scorecard: dict[str, Any]) -> dict[str, Any]:
     raw_calibration = scorecard.get("forecast_calibration") or {}
     if not isinstance(raw_calibration, dict) or not raw_calibration:
         return {}
     worst_bucket = _worst_calibration_bucket(raw_calibration)
+    root_cause_label = _calibration_root_cause_label(raw_calibration, worst_bucket)
     diagnostics: dict[str, Any] = {
         "calibration_label": str(
             raw_calibration.get("family_horizon_calibration_label")
             or raw_calibration.get("full_history_calibration_label")
             or "unknown"
         ),
-        "calibration_root_cause_label": _calibration_root_cause_label(raw_calibration, worst_bucket),
+        "calibration_root_cause_label": root_cause_label,
+        "suggested_repair_actions": _calibration_repair_actions(root_cause_label),
     }
     brier_harm = _probability_gap(raw_calibration.get("hybrid_model_brier"), raw_calibration.get("market_baseline_brier"))
     if brier_harm is None:

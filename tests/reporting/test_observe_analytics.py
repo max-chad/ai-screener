@@ -286,6 +286,10 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
                 "repair_diagnostics": {
                     "calibration_label": "forecast_harmful",
                     "calibration_root_cause_label": "model_probability_bias_from_market_baseline",
+                    "suggested_repair_actions": [
+                        "calibrate_hybrid_probability_against_market_baseline",
+                        "cap_model_probability_delta_until_oos_brier_beats_market",
+                    ],
                     "brier_harm": 0.1259,
                     "log_loss_harm": 0.25,
                     "net_pnl_bps": -4.0,
