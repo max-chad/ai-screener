@@ -9,6 +9,15 @@ DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS = 3
 DEFAULT_MIN_CATEGORY_INDEPENDENT_CYCLES = 3
 DEFAULT_MIN_CATEGORY_INDEPENDENT_DAYS = 1
 DEFAULT_MIN_CATEGORY_MARKET_FAMILIES = 1
+_TRUSTED_CATEGORY_SOURCES = frozenset(
+    {
+        "polymarket_tags",
+        "polymarket_api_metadata",
+        "venue_metadata",
+        "manual_verified_metadata",
+    }
+)
+_UNTRUSTED_CATEGORY_SOURCE_HINTS = ("title", "heuristic", "guess", "inferred")
 
 _LABEL_ORDER = {
     "advisory_allowlist_review": 0,
@@ -196,6 +205,17 @@ def _category_source_key(value: object) -> str:
     return _string(value, "missing")
 
 
+def _category_source_trust(source: str) -> tuple[bool, str]:
+    if source == "missing":
+        return False, "missing_category_source"
+    lowered = source.lower()
+    if lowered in _TRUSTED_CATEGORY_SOURCES:
+        return True, "trusted_category_metadata"
+    if any(hint in lowered for hint in _UNTRUSTED_CATEGORY_SOURCE_HINTS):
+        return False, "untrusted_title_or_heuristic_source"
+    return False, "untrusted_category_source"
+
+
 def _category_readiness_rows(
     payload: Mapping[str, object],
     *,
@@ -217,12 +237,15 @@ def _category_readiness_rows(
     for row in source_rows:
         category = _category_key(row.get("market_category"))
         source = _category_source_key(row.get("market_category_source"))
+        source_trusted, source_trust_label = _category_source_trust(source)
         replay_fill_qualified_count = _int_field(row, "replay_fill_qualified_count")
         independent_cycle_count = _int_field(row, "independent_cycle_count")
         independent_day_count = _int_field(row, "independent_day_count")
         market_family_count = _int_field(row, "market_family_count")
         min_replay_rows_met = replay_fill_qualified_count >= DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS
         blockers: list[str] = []
+        if not source_trusted:
+            blockers.append("missing_category_source" if source_trust_label == "missing_category_source" else "untrusted_category_source")
         if row.get("advisory_only") is not True:
             blockers.append("category_source_not_advisory_only")
         if row.get("not_for_runtime_policy") is not True:
@@ -239,6 +262,8 @@ def _category_readiness_rows(
         readiness[(category, source)] = {
             "market_category": category,
             "market_category_source": source,
+            "category_source_trusted": source_trusted,
+            "category_source_trust_label": source_trust_label,
             "min_replay_qualified_rows_met": min_replay_rows_met,
             "category_repeatability_met": category_repeatability_met,
             "category_repeatability_blockers": blockers,
@@ -373,6 +398,9 @@ def _gate_results(*, blockers: Sequence[str]) -> dict[str, bool]:
         "replay_oos_evidence_complete": "replay_oos_evidence_incomplete" not in blocker_set,
         "category_readiness_met": "category_repeatability_blocked" not in blocker_set
         and "missing_family_market_category" not in blocker_set
+        and "missing_category_source" not in blocker_set
+        and "untrusted_category_source" not in blocker_set
+        and "untrusted_title_or_heuristic_source" not in blocker_set
         and "missing_category_readiness" not in blocker_set
         and "category_source_mismatch" not in blocker_set
         and "family_category_repeatability_blocked" not in blocker_set,
@@ -505,10 +533,13 @@ def _build_row(
         or _row_string(replay_row, "market_category_source")
     )
     category_readiness = category_readiness_by_category.get((market_category, market_category_source))
+    category_source_trusted, category_source_trust_label = _category_source_trust(market_category_source)
     has_other_source_readiness = any(
         category == market_category and source != market_category_source
         for category, source in category_readiness_by_category
     )
+    if not category_source_trusted:
+        blockers.append("missing_category_source" if category_source_trust_label == "missing_category_source" else "untrusted_category_source")
     if market_category == "unknown":
         category_blockers = ("missing_family_market_category",)
         blockers.append("missing_family_market_category")
@@ -556,6 +587,8 @@ def _build_row(
         ),
         "market_category": market_category,
         "market_category_source": market_category_source,
+        "category_source_trusted": category_source_trusted,
+        "category_source_trust_label": category_source_trust_label,
         "category_repeatability_met": category_repeatability_met,
         "category_repeatability_blockers": list(category_blockers),
         "family_category_repeatability_met": family_category_repeatability_met,

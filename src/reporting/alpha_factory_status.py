@@ -45,20 +45,22 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # strategy-family contracts and blocks promotion-review labels when contracts
 # are missing, incomplete, or runtime-scoped; Stage 5.2 makes market-baseline
 # and capped hybrid-delta calibration repairs explicit offline shadow trials
-# with Brier/log-loss/after-cost blockers before any gate relaxation.
+# with Brier/log-loss/after-cost blockers before any gate relaxation; Stage 5.3
+# requires trusted category/source provenance and blocks title/heuristic or
+# missing category-source metadata from category-level promotion.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 43.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 46.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_5_2_forecast_oos_calibration_repair",
+    "last_completed_stage": "stage_5_3_category_and_source_provenance",
     "active_stage": "stage_5_oos_repeatability_segment_stability_and_leaderboard",
-    "active_substage": "stage_5_3_category_and_source_provenance",
-    "next_iteration": "category and source provenance",
+    "active_substage": "stage_5_4_segment_stability_and_anti_middle_diagnostics",
+    "next_iteration": "segment stability and anti-middle diagnostics",
 }
 
 

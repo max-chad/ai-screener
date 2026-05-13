@@ -109,6 +109,8 @@ def test_phase3_governance_allows_advisory_review_only_when_profitability_and_re
         {
             "market_category": "politics",
             "market_category_source": "polymarket_tags",
+            "category_source_trusted": True,
+            "category_source_trust_label": "trusted_category_metadata",
             "min_replay_qualified_rows_met": True,
             "category_repeatability_met": True,
             "category_repeatability_blockers": [],
@@ -124,6 +126,8 @@ def test_phase3_governance_allows_advisory_review_only_when_profitability_and_re
     assert row["family"] == "alpha"
     assert row["market_category"] == "politics"
     assert row["market_category_source"] == "polymarket_tags"
+    assert row["category_source_trusted"] is True
+    assert row["category_source_trust_label"] == "trusted_category_metadata"
     assert row["category_repeatability_met"] is True
     assert row["category_repeatability_blockers"] == []
     assert row["governance_label"] == "advisory_allowlist_review"
@@ -150,6 +154,76 @@ def test_phase3_governance_blocks_category_readiness_from_different_source() -> 
     assert row["category_repeatability_met"] is False
     assert row["category_repeatability_blockers"] == ["category_source_mismatch"]
     assert "category_source_mismatch" in row["governance_gate_failures"]
+
+
+def test_phase3_governance_blocks_title_heuristic_category_source_even_when_rollup_matches() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [
+                _profitability_row(
+                    "alpha",
+                    market_category="politics",
+                    market_category_source="title_heuristic",
+                )
+            ],
+            category_rollups=[_category_rollup("politics", source="title_heuristic")],
+        ),
+        _replay_payload([_replay_row("alpha")]),
+    )
+
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    assert payload["phase3_advisory_watch_families"] == ["alpha"]
+    [category] = payload["phase3_category_readiness_rows"]
+    assert category["category_source_trusted"] is False
+    assert category["category_source_trust_label"] == "untrusted_title_or_heuristic_source"
+    assert category["category_repeatability_blockers"] == ["untrusted_category_source"]
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["category_source_trusted"] is False
+    assert row["category_source_trust_label"] == "untrusted_title_or_heuristic_source"
+    assert row["category_repeatability_blockers"] == ["untrusted_category_source"]
+    assert "category_repeatability_blocked" in row["governance_gate_failures"]
+    assert "untrusted_category_source" in row["governance_gate_failures"]
+
+
+def test_phase3_governance_blocks_missing_category_source_even_when_rollup_matches() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [_profitability_row("alpha", market_category="politics", market_category_source="")],
+            category_rollups=[_category_rollup("politics", source="")],
+        ),
+        _replay_payload([_replay_row("alpha")]),
+    )
+
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    [category] = payload["phase3_category_readiness_rows"]
+    assert category["market_category_source"] == "missing"
+    assert category["category_source_trusted"] is False
+    assert category["category_source_trust_label"] == "missing_category_source"
+    assert category["category_repeatability_blockers"] == ["missing_category_source"]
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["category_source_trusted"] is False
+    assert row["category_source_trust_label"] == "missing_category_source"
+    assert row["governance_label"] == "advisory_positive_watch"
+    assert "missing_category_source" in row["governance_gate_failures"]
+
+
+def test_phase3_governance_blocks_missing_category_source_even_without_category_rollup() -> None:
+    payload = build_phase3_governance_artifacts(
+        _profitability_payload(
+            [_profitability_row("alpha", market_category="politics", market_category_source="")],
+            category_rollups=[],
+        ),
+        _replay_payload([_replay_row("alpha")]),
+    )
+
+    assert payload["phase3_advisory_allowlist_review_families"] == []
+    [row] = payload["phase3_family_governance_rows"]
+    assert row["category_source_trusted"] is False
+    assert row["category_source_trust_label"] == "missing_category_source"
+    assert row["category_repeatability_blockers"] == ["missing_category_readiness"]
+    assert row["governance_label"] == "advisory_positive_watch"
+    assert "missing_category_source" in row["governance_gate_failures"]
+    assert "missing_category_readiness" in row["governance_gate_failures"]
 
 
 def test_phase3_governance_blocks_sparse_positive_category_from_allowlist_review() -> None:
