@@ -148,8 +148,8 @@ Use `ai-screener-observe.timer` for autonomous marketwide evidence collection be
 - `deploy/scripts/observe-only-cycle.sh` hard-overrides `/etc/ai-screener/runner.env` into safe observe mode: `AI_SCREENER_LIVE_ENABLED=false`, `AI_SCREENER_KILL_SWITCH=true`, `AI_SCREENER_EXECUTOR_DRY_RUN=true`, `AI_SCREENER_EXECUTION_MODE=paper`, `AI_SCREENER_EXECUTOR_FORCE_BLOCK=true`.
 - the wrapper drops Polymarket credential/address env vars from the child process; public Gamma/CLOB observation does not need private trading credentials.
 - artifacts are isolated under `/var/lib/ai-screener-observe/artifacts` by default.
-- wide defaults are `AI_SCREENER_OBSERVE_MARKET_LIMIT=500`, `AI_SCREENER_OBSERVE_DISCOVERY_LIMIT=120000`, `AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=500`; override only via `AI_SCREENER_OBSERVE_*`, not the live runner knobs.
-- timer cadence is every 30 minutes with `Persistent=true`; long cycles should be allowed to finish rather than treated as failed smoke tests.
+- wide defaults are `AI_SCREENER_OBSERVE_MARKET_LIMIT=1000`, `AI_SCREENER_OBSERVE_DISCOVERY_LIMIT=240000`, `AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=2000`; override only via `AI_SCREENER_OBSERVE_*`, not the live runner knobs.
+- timer cadence is every 60 minutes with `Persistent=true`; the wrapper uses `.observe-only-cycle.lock` so overlapping triggers exit 0 with `skipped_due_to_active_observe` instead of starting concurrent `src.run_cycle` processes.
 
 Install/verify:
 ```bash

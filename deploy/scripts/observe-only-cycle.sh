@@ -82,6 +82,69 @@ PY
   fi
 }
 
+json_escape() {
+  "$AI_SCREENER_PYTHON_BIN" - "$1" <<'PY'
+from __future__ import annotations
+
+import json
+import sys
+
+print(json.dumps(sys.argv[1]))
+PY
+}
+
+emit_busy_skip() {
+  local lock_dir="$1"
+  local owner_pid="${2:-}"
+  local escaped_lock_dir
+  local escaped_owner_pid
+  escaped_lock_dir="$(json_escape "$lock_dir")"
+  escaped_owner_pid="$(json_escape "$owner_pid")"
+  printf '%s\n' "{\"observe_run_skipped\":true,\"reason\":\"skipped_due_to_active_observe\",\"lock_dir\":${escaped_lock_dir},\"owner_pid\":${escaped_owner_pid}}"
+}
+
+read_lock_owner_pid() {
+  local owner_file="$1.owner"
+  if [[ -f "$owner_file" ]]; then
+    local owner_pid=""
+    IFS= read -r owner_pid <"$owner_file" || true
+    printf '%s\n' "$owner_pid"
+  fi
+}
+
+write_lock_owner() {
+  local lock_path="$1"
+  printf '%s\n' "$$" >"$lock_path.owner"
+  date -u +%Y-%m-%dT%H:%M:%SZ >"$lock_path.created_at"
+}
+
+acquire_observe_lock() {
+  command -v flock >/dev/null 2>&1 || fail "flock not found in PATH"
+  observe_lock_path="${AI_SCREENER_OBSERVE_LOCK_PATH:-${AI_SCREENER_STORAGE_DIR}/.observe-only-cycle.lock}"
+  exec {observe_lock_fd}>"$observe_lock_path"
+  if flock -n "$observe_lock_fd"; then
+    write_lock_owner "$observe_lock_path"
+    return 0
+  fi
+
+  local owner_pid
+  owner_pid="$(read_lock_owner_pid "$observe_lock_path")"
+  emit_busy_skip "$observe_lock_path" "$owner_pid"
+  exit 0
+}
+
+release_observe_lock() {
+  if [[ -n "${observe_lock_path:-}" && -n "${observe_lock_fd:-}" ]]; then
+    local owner_pid
+    owner_pid="$(read_lock_owner_pid "$observe_lock_path")"
+    if [[ "$owner_pid" == "$$" ]]; then
+      rm -f "$observe_lock_path.owner" "$observe_lock_path.created_at"
+    fi
+    flock -u "$observe_lock_fd" 2>/dev/null || true
+    eval "exec ${observe_lock_fd}>&-" || true
+  fi
+}
+
 force_observe_only_env() {
   export AI_SCREENER_PYTHON_BIN="$(choose_python)"
 
@@ -288,10 +351,15 @@ heartbeat_loop() {
   local child_pid="$2"
   local interval_seconds="$AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"
   local start_epoch
+  local sleep_pid=""
   start_epoch="$(date +%s)"
 
+  trap '[[ -n "$sleep_pid" ]] && kill "$sleep_pid" 2>/dev/null || true; exit 0' INT TERM
   while true; do
-    sleep "$interval_seconds"
+    sleep "$interval_seconds" &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null || return 0
+    sleep_pid=""
     if ! kill -0 "$child_pid" 2>/dev/null; then
       return 0
     fi
@@ -304,6 +372,12 @@ heartbeat_loop() {
 stop_heartbeat_loop() {
   local heartbeat_pid="$1"
   if [[ -n "$heartbeat_pid" ]]; then
+    if command -v pgrep >/dev/null 2>&1; then
+      local heartbeat_child
+      for heartbeat_child in $(pgrep -P "$heartbeat_pid" 2>/dev/null || true); do
+        kill "$heartbeat_child" 2>/dev/null || true
+      done
+    fi
     kill "$heartbeat_pid" 2>/dev/null || true
     wait "$heartbeat_pid" 2>/dev/null || true
   fi
@@ -372,6 +446,7 @@ cleanup_run_children() {
 handle_run_signal() {
   local signal_status="${1:-143}"
   cleanup_run_children || true
+  release_observe_lock
   exit "$signal_status"
 }
 
@@ -420,6 +495,8 @@ case "$MODE" in
   run|--run|"")
     force_observe_only_env
     mkdir -p "$AI_SCREENER_STORAGE_DIR" "$AI_SCREENER_ARTIFACTS_DIR"
+    acquire_observe_lock
+    trap 'release_observe_lock' EXIT
     preflight >&2
     cycle_stdout="$(mktemp "${AI_SCREENER_STORAGE_DIR}/observe-cycle-stdout.XXXXXX.json")"
     setsid env PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$AI_SCREENER_PYTHON_BIN" -m src.run_cycle \
@@ -441,10 +518,14 @@ case "$MODE" in
       trap - INT TERM
       summarize_cycle_output "$cycle_stdout"
       rm -f "$cycle_stdout"
+      release_observe_lock
+      trap - EXIT
     else
       status=$?
       trap - INT TERM
       echo "[observe] run_cycle failed with exit status $status; stdout preserved at $cycle_stdout" >&2
+      release_observe_lock
+      trap - EXIT
       exit "$status"
     fi
     ;;
