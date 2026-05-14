@@ -309,6 +309,46 @@ def test_rollup_rejects_completion_marker_with_stale_hash_or_escaped_path(tmp_pa
     assert "incomplete_cycle_artifact:cycle-10.json" in rollup.skipped_artifact_files
     assert "incomplete_cycle_artifact:cycle-11.json" in rollup.skipped_artifact_files
 
+
+def test_rollup_reports_corrupt_and_partial_artifact_reasons(tmp_path: Path) -> None:
+    (tmp_path / "cycle-1.json").write_text('{"cycle_id": 1, "cycle_complete": true', encoding="utf-8")
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(
+            2,
+            cycle_complete=True,
+            cycle_completion_marker_path="cycle-2.complete.json",
+            cycle_completion_marker_schema="cycle_completion_marker_v1",
+        ),
+    )
+    _write_artifact(tmp_path / "cycle-3.json", _complete_artifact(3, discovery_budget_exhausted="false"))
+    _write_artifact(tmp_path / "cycle-4.json", _complete_artifact(4, promoted="NaN"))
+
+    rollup = rollup_cycle_artifacts(tmp_path)
+
+    assert rollup.evidence_complete is False
+    assert rollup.cycle_ids == (3, 4)
+    assert "invalid_cycle_artifact:malformed_json:cycle-1.json" in rollup.skipped_artifact_files
+    assert "incomplete_cycle_artifact:cycle-2.json" in rollup.skipped_artifact_files
+    assert rollup.incomplete_cycle_artifact_skipped_count == 1
+    assert rollup.invalid_fields_by_cycle[3] == ("discovery_budget_exhausted",)
+    assert rollup.invalid_fields_by_cycle[4] == ("promoted",)
+    assert rollup.to_dict()["profitability_gate_dashboard"]["gate_blockers"][0] == "cycle_rollup_evidence_incomplete"
+
+
+def test_rollup_reports_duplicate_cycle_ids_as_incomplete_evidence() -> None:
+    rollup = build_cycle_artifact_rollup(
+        [
+            _complete_artifact(8, promoted=1),
+            _complete_artifact(8, monitored=1),
+        ]
+    )
+
+    assert rollup.evidence_complete is False
+    assert rollup.duplicate_cycle_ids == (8,)
+    assert rollup.to_dict()["profitability_gate_dashboard"]["gate_blockers"][0] == "cycle_rollup_evidence_incomplete"
+
+
 def test_load_canary_evidence_manifests_returns_validated_latest_manifests(tmp_path: Path) -> None:
     valid_old = {
         "schema_version": 1,
@@ -959,9 +999,9 @@ def test_rollup_marks_skipped_or_mismatched_artifact_files_as_incomplete_window(
     assert payload["cycle_ids"] == [1]
     assert payload["evidence_complete"] is False
     assert payload["skipped_artifact_files"] == [
-        "cycle-2.json",
-        "cycle-4.json",
         "cycle-draft.json",
+        "cycle_id_mismatch_artifact:cycle-2.json",
+        "invalid_cycle_artifact:malformed_json:cycle-4.json",
     ]
 
 

@@ -508,6 +508,12 @@ class _CycleArtifactLoadResult:
     incomplete_cycle_artifact_skipped_count: int = 0
 
 
+@dataclass(slots=True, frozen=True)
+class _JsonObjectLoadResult:
+    payload: dict[str, Any] | None
+    error_reason: str | None = None
+
+
 def load_cycle_artifacts(artifacts_dir: str | Path, *, latest_n: int | None = None) -> tuple[CycleArtifact, ...]:
     return _load_cycle_artifacts_with_skips(artifacts_dir, latest_n=latest_n).artifacts
 
@@ -751,14 +757,15 @@ def _load_cycle_artifacts_with_skips(artifacts_dir: str | Path, *, latest_n: int
             skipped_files.append(artifact_path.name)
             continue
 
-        payload = _load_json_object(artifact_path)
+        payload_result = _load_json_object_with_reason(artifact_path)
+        payload = payload_result.payload
         if payload is None:
-            skipped_files.append(artifact_path.name)
+            skipped_files.append(f"invalid_cycle_artifact:{payload_result.error_reason or 'invalid_json'}:{artifact_path.name}")
             continue
 
         payload_cycle_id = _coerce_optional_int(payload.get("cycle_id"))
         if payload_cycle_id is not None and payload_cycle_id != filename_cycle_id:
-            skipped_files.append(artifact_path.name)
+            skipped_files.append(f"cycle_id_mismatch_artifact:{artifact_path.name}")
             continue
         if _cycle_artifact_incomplete(artifact_path, filename_cycle_id, payload):
             skipped_files.append(f"incomplete_cycle_artifact:{artifact_path.name}")
@@ -809,13 +816,23 @@ def _cycle_artifact_incomplete(artifact_path: Path, cycle_id: int, payload: Mapp
 
 
 def _load_json_object(path: Path) -> dict[str, Any] | None:
+    return _load_json_object_with_reason(path).payload
+
+
+def _load_json_object_with_reason(path: Path) -> _JsonObjectLoadResult:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError:
+        return _JsonObjectLoadResult(payload=None, error_reason="read_error")
+    except UnicodeDecodeError:
+        return _JsonObjectLoadResult(payload=None, error_reason="unicode_decode_error")
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError:
+        return _JsonObjectLoadResult(payload=None, error_reason="malformed_json")
     if not isinstance(payload, dict):
-        return None
-    return payload
+        return _JsonObjectLoadResult(payload=None, error_reason="non_object_json")
+    return _JsonObjectLoadResult(payload=payload)
 
 
 def _filename_cycle_id(path: Path) -> int | None:
@@ -1103,7 +1120,7 @@ def _field_evidence_gaps(payload: Mapping[str, Any]) -> tuple[tuple[str, ...], t
         if field in payload and not _is_count_value(payload[field]):
             invalid_fields.append(field)
     for field in _BOOL_FIELDS:
-        if field in payload and not _is_bool_value(payload[field]):
+        if field in payload and not isinstance(payload[field], bool):
             invalid_fields.append(field)
     for field in _ALL_COUNT_MAP_FIELDS:
         if field in payload and not _is_count_mapping(payload[field]):
