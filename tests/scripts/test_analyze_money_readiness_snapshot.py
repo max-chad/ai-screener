@@ -88,3 +88,107 @@ def test_money_readiness_snapshot_surfaces_freshness_and_fill_replay_blockers(tm
         "quote_from_future": 1,
         "quote_stale": 1,
     }
+
+
+def test_money_readiness_snapshot_decision_review_fails_closed_until_all_evidence_ready(tmp_path) -> None:
+    (tmp_path / "cross-venue-outcome-arbitrage-cycle-8.json").write_text(
+        json.dumps(
+            {
+                "exact_pair_count": 0,
+                "blocked_reason_counts": {"non_exact_equivalence": 4},
+                "fee_provenance_ready": False,
+                "fee_provenance_blocked_count": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "cross-venue-ev-cycle-8.json").write_text(
+        json.dumps(
+            {
+                "ev_available_count": 0,
+                "positive_after_cost_count": 0,
+                "coverage_reason_counts": {"no_exact_equivalence": 4},
+                "requires_fee_provenance": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "hyperliquid-probability-cycle-8.json").write_text(
+        json.dumps({"available_count": 0, "probability_provenance_ready_count": 0}),
+        encoding="utf-8",
+    )
+    (tmp_path / "cycle-8.json").write_text(
+        json.dumps(
+            {
+                "quote_book_freshness_ready": False,
+                "quote_book_freshness_row_issue_counts": {"missing_executable_quote_timestamp": 2},
+                "execution_replay_total_count": 3,
+                "execution_replay_fill_qualified_count": 0,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "shadow-execution-replay-cycle-8.json").write_text(
+        json.dumps({"summary": {"execution_replay_quote_freshness_blocked_count": 3}}),
+        encoding="utf-8",
+    )
+
+    review = _load_module().build_summary(tmp_path)["decision_review"]
+
+    assert review["advisory_only"] is True
+    assert review["not_for_runtime_policy"] is True
+    assert review["live_execution_authorized"] is False
+    assert review["status"] == "blocked_before_observe_tuning_review"
+    assert review["can_tune_observe_thresholds"] is False
+    assert review["can_review_for_paper_monetization"] is False
+    assert review["blockers"] == [
+        "no_exact_cross_venue_pairs",
+        "no_trusted_probability_provenance",
+        "fee_provenance_not_ready",
+        "quote_book_freshness_not_ready",
+        "execution_replay_no_fill_qualified_rows",
+        "no_positive_after_cost_ev",
+    ]
+    assert review["recommended_next_action"] == "fix_evidence_blockers_before_threshold_tuning"
+
+
+def test_money_readiness_snapshot_decision_review_allows_observe_tuning_only_when_evidence_ready(tmp_path) -> None:
+    (tmp_path / "cross-venue-outcome-arbitrage-cycle-9.json").write_text(
+        json.dumps({"exact_pair_count": 7, "fee_provenance_ready": True, "fee_provenance_blocked_count": 0}),
+        encoding="utf-8",
+    )
+    (tmp_path / "cross-venue-ev-cycle-9.json").write_text(
+        json.dumps({"ev_available_count": 5, "positive_after_cost_count": 2, "requires_fee_provenance": True}),
+        encoding="utf-8",
+    )
+    (tmp_path / "hyperliquid-probability-cycle-9.json").write_text(
+        json.dumps({"available_count": 5, "probability_provenance_ready_count": 5}),
+        encoding="utf-8",
+    )
+    (tmp_path / "cycle-9.json").write_text(
+        json.dumps(
+            {
+                "quote_book_freshness_ready": True,
+                "execution_replay_total_count": 5,
+                "execution_replay_fill_qualified_count": 5,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "shadow-execution-replay-cycle-9.json").write_text(
+        json.dumps({"summary": {"execution_replay_quote_freshness_blocked_count": 0}}),
+        encoding="utf-8",
+    )
+
+    review = _load_module().build_summary(tmp_path)["decision_review"]
+
+    assert review["status"] == "ready_for_observe_tuning_review"
+    assert review["can_tune_observe_thresholds"] is True
+    assert review["can_review_for_paper_monetization"] is True
+    assert review["live_execution_authorized"] is False
+    assert review["blockers"] == []
+    assert review["recommended_next_action"] == "review_thresholds_in_advisory_mode_only"
