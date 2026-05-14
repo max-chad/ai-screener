@@ -20,6 +20,7 @@ class ObserveCleanupPlan:
     files: tuple[Path, ...]
     delete_bytes: int
     include_logs: bool
+    protected_referenced_artifacts: tuple[Path, ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -29,6 +30,11 @@ class ObserveCleanupPlan:
             "delete_count": len(self.files),
             "delete_bytes": self.delete_bytes,
             "files": [str(path.relative_to(self.storage_dir)) for path in self.files],
+            "retention_policy": "protect_complete_cycle_manifest_references_v1",
+            "protected_referenced_artifact_count": len(self.protected_referenced_artifacts),
+            "protected_referenced_artifacts": [
+                str(path.relative_to(self.storage_dir)) for path in self.protected_referenced_artifacts
+            ],
         }
 
 
@@ -59,18 +65,74 @@ def _iter_cleanup_candidates(storage_dir: Path, *, include_logs: bool) -> tuple[
     return tuple(sorted(candidates.values(), key=lambda path: str(path.relative_to(root))))
 
 
+def _load_json_object(path: Path) -> dict[str, object] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _safe_artifact_child(artifacts_dir: Path, name: object) -> Path | None:
+    if not isinstance(name, str) or not name.strip():
+        return None
+    candidate_name = name.strip()
+    if "/" in candidate_name or "\\" in candidate_name or candidate_name.startswith("."):
+        return None
+    path = (artifacts_dir / candidate_name).resolve()
+    if not _is_inside(path, artifacts_dir):
+        return None
+    return path
+
+
+def _protected_artifacts_from_complete_manifests(storage_dir: Path) -> tuple[Path, ...]:
+    artifacts_dir = (storage_dir / "artifacts").resolve()
+    if not artifacts_dir.is_dir():
+        return ()
+    protected: dict[str, Path] = {}
+    for cycle_path in sorted(artifacts_dir.glob("cycle-*.json")):
+        if cycle_path.name.endswith(".complete.json"):
+            continue
+        payload = _load_json_object(cycle_path)
+        if payload is None or payload.get("cycle_complete") is not True:
+            continue
+        marker_path = _safe_artifact_child(artifacts_dir, payload.get("cycle_completion_marker_path"))
+        marker_payload = _load_json_object(marker_path) if marker_path is not None else None
+        if marker_payload is None or marker_payload.get("cycle_artifact_path") != cycle_path.name:
+            continue
+        protected[str(cycle_path.resolve())] = cycle_path.resolve()
+        protected[str(marker_path.resolve())] = marker_path.resolve()
+        if payload.get("artifact_lineage_ready") is not True:
+            continue
+        rows = payload.get("artifact_lineage_rows")
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            artifact_path = _safe_artifact_child(artifacts_dir, row.get("artifact_path"))
+            if artifact_path is not None and artifact_path.is_file():
+                protected[str(artifact_path.resolve())] = artifact_path.resolve()
+    return tuple(sorted(protected.values(), key=lambda path: str(path.relative_to(storage_dir))))
+
+
 def build_observe_cleanup_plan(storage_dir: str | Path, *, include_logs: bool = False) -> ObserveCleanupPlan:
     root = Path(storage_dir).resolve()
     if not root.exists():
         raise FileNotFoundError(str(root))
     if not root.is_dir():
         raise NotADirectoryError(str(root))
-    files = _iter_cleanup_candidates(root, include_logs=include_logs)
+    protected = _protected_artifacts_from_complete_manifests(root)
+    protected_keys = {str(path.resolve()) for path in protected}
+    files = tuple(
+        path for path in _iter_cleanup_candidates(root, include_logs=include_logs) if str(path.resolve()) not in protected_keys
+    )
     return ObserveCleanupPlan(
         storage_dir=root,
         files=files,
         delete_bytes=sum(path.stat().st_size for path in files),
         include_logs=include_logs,
+        protected_referenced_artifacts=protected,
     )
 
 
@@ -123,8 +185,12 @@ def cleanup_observe_storage(
             "deleted_bytes": deleted_bytes,
             "advisory_only": True,
             "not_for_runtime_policy": True,
+            "cleanup_report_path": "retention_cleanup_report.json",
         }
     )
+    if not dry_run:
+        report_path = plan.storage_dir / "retention_cleanup_report.json"
+        report_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     return payload
 
 

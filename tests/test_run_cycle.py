@@ -109,7 +109,10 @@ def test_artifact_writer_uses_atomic_replace_and_reports_lineage(tmp_path) -> No
     assert summary["artifact_lineage_rows"][0]["artifact_path"] == "observe-sample-quality-cycle-7.json"
     assert summary["artifact_lineage_rows"][0]["artifact_sha256"] == lineage["artifact_sha256"]
     assert summary["artifact_lineage_rows"][0]["artifact_provenance"] == "observed_file_hash"
+    assert summary["artifact_lineage_rows"][0]["artifact_hash_current_cycle"] is True
     assert summary["artifact_lineage_rows"][0]["artifact_atomic_write_verified"] is False
+    assert summary["artifact_writer_manifest_verified"] is True
+    assert summary["artifact_lineage_is_provenance_only"] is True
     assert summary["artifact_lineage_current_cycle_only"] is True
     assert summary["artifact_lineage_current_summary_excluded"] is True
 

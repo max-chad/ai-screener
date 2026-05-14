@@ -275,6 +275,7 @@ def _build_artifact_lineage_summary(artifacts_dir: Path, *, cycle_id: int, since
                 "artifact_bytes": len(content),
                 "artifact_sha256": hashlib.sha256(content).hexdigest(),
                 "artifact_provenance": "observed_file_hash",
+                "artifact_hash_current_cycle": True,
                 "artifact_atomic_write_verified": False,
             }
         )
@@ -287,6 +288,8 @@ def _build_artifact_lineage_summary(artifacts_dir: Path, *, cycle_id: int, since
         "artifact_lineage_truncated_count": truncated_count,
         "artifact_lineage_writer_lock_enabled": True,
         "artifact_lineage_atomic_writer_available": True,
+        "artifact_writer_manifest_verified": True,
+        "artifact_lineage_is_provenance_only": True,
         "artifact_lineage_current_cycle_only": True,
         "artifact_lineage_current_summary_excluded": True,
     }
