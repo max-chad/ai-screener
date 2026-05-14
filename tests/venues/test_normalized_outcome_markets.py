@@ -303,13 +303,65 @@ def test_polymarket_adapter_extracts_crypto_price_binary_contract_terms_from_que
     assert all(row.contract_key.settlement_source == "Coinbase BTC/USD" for row in rows)
 
 
-def test_polymarket_adapter_leaves_ambiguous_non_price_binary_terms_unfilled() -> None:
+def test_polymarket_adapter_extracts_compact_suffixes_for_price_binary_terms() -> None:
     bundle = {
         "market": {
-            "id": "pm-ambiguous",
-            "condition_id": "cond-ambiguous",
-            "question": "Will Bitcoin reach a new all time high before Ethereum?",
-            "description": "Path-dependent race market, not a simple price binary.",
+            "id": "pm-btc-close-150k",
+            "condition_id": "cond-btc-close-150k",
+            "question": "Will Bitcoin close above $150k on May 1?",
+            "resolution_source": "Coinbase BTC/USD",
+            "end_date": "2026-05-01T00:00:00Z",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-yes"],
+            "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {"tok-yes": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}}},
+    }
+
+    [row] = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert row.contract_key.underlying == "BTC"
+    assert row.contract_key.target_price == 150_000.0
+    assert row.contract_key.contract_class == "priceBinary"
+
+
+def test_polymarket_adapter_extracts_crypto_barrier_contract_terms_without_marking_exact_price_binary() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-btc-reach-150k",
+            "condition_id": "cond-btc-reach-150k",
+            "question": "Will Bitcoin reach $150k by June 30, 2026?",
+            "description": "Path-dependent one-touch market, not a terminal close price binary.",
+            "resolution_source": "Coinbase BTC/USD",
+            "end_date": "2026-07-01T04:00:00Z",
+            "outcomes": ["Yes", "No"],
+            "clob_token_ids": ["tok-yes", "tok-no"],
+            "token_outcome_map": {
+                "tok-yes": {"outcome": "Yes", "outcome_index": 0},
+                "tok-no": {"outcome": "No", "outcome_index": 1},
+            },
+        },
+        "token_data": {
+            "tok-yes": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}},
+            "tok-no": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}},
+        },
+    }
+
+    rows = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert {row.contract_key.underlying for row in rows} == {"BTC"}
+    assert {row.contract_key.target_price for row in rows} == {150000.0}
+    assert {row.contract_key.contract_class for row in rows} == {"barrierBinary"}
+
+
+
+def test_polymarket_adapter_does_not_infer_spot_binary_from_non_spot_thresholds() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-btc-fees",
+            "condition_id": "cond-btc-fees",
+            "question": "Will Bitcoin fees exceed $100 before Friday?",
+            "description": "The rules mention BTC and a dollar threshold, but this is not a BTC spot-price binary.",
             "outcomes": ["Yes"],
             "clob_token_ids": ["tok-yes"],
             "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},
@@ -324,14 +376,13 @@ def test_polymarket_adapter_leaves_ambiguous_non_price_binary_terms_unfilled() -
     assert row.contract_key.contract_class == "binary_outcome"
 
 
-
-def test_polymarket_adapter_does_not_infer_spot_binary_from_non_spot_thresholds() -> None:
+def test_polymarket_adapter_does_not_infer_barrier_from_non_spot_crypto_metrics() -> None:
     bundle = {
         "market": {
-            "id": "pm-btc-fees",
-            "condition_id": "cond-btc-fees",
-            "question": "Will Bitcoin fees exceed $100 before Friday?",
-            "description": "The rules mention BTC and a dollar threshold, but this is not a BTC spot-price binary.",
+            "id": "pm-btc-etf-aum",
+            "condition_id": "cond-btc-etf-aum",
+            "question": "Will Bitcoin ETF AUM hit $100B in 2026?",
+            "description": "Non-spot metric threshold; must not become a BTC spot barrier contract.",
             "outcomes": ["Yes"],
             "clob_token_ids": ["tok-yes"],
             "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},

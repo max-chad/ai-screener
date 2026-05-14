@@ -200,7 +200,11 @@ _CRYPTO_ALIASES: tuple[tuple[str, str], ...] = (
     ("DOGE", "doge"),
 )
 _PRICE_BINARY_RE = re.compile(
-    r"\b(?:be|is|settle|close|end)\s+(?:above|over|greater than|below|under|less than)\s+\$?([0-9][0-9,]*(?:\.\d+)?)",
+    r"\b(?:be|is|settle|close|end)\s+(?:above|over|greater than|below|under|less than)\s+\$?([0-9][0-9,]*(?:\.\d+)?)([kKmMbB])?\b",
+    re.IGNORECASE,
+)
+_BARRIER_BINARY_RE = re.compile(
+    r"\b(?:hit|reach|dip to|drop to|fall to)\s+\$?([0-9][0-9,]*(?:\.\d+)?)([kKmMbB])?\b",
     re.IGNORECASE,
 )
 _AMBIGUOUS_PRICE_BINARY_TERMS = (
@@ -209,7 +213,17 @@ _AMBIGUOUS_PRICE_BINARY_TERMS = (
     "before",
     "range",
     "touch",
-    "reach",
+    "fees",
+    "fee",
+    "aum",
+    "etf",
+    "market cap",
+    "volume",
+    "revenue",
+)
+_NON_SPOT_CRYPTO_THRESHOLD_TERMS = (
+    "all time high",
+    "ath",
     "fees",
     "fee",
     "aum",
@@ -236,11 +250,22 @@ def _contract_terms(market: Mapping[str, Any]) -> tuple[str | None, float | None
         if value
     )
     normalized = text.lower()
-    if not normalized or any(term in normalized for term in _AMBIGUOUS_PRICE_BINARY_TERMS):
+    if not normalized:
         return None, None, None
     underlying = _extract_crypto_underlying(normalized)
+    if underlying is None:
+        return None, None, None
+    if any(term in normalized for term in _AMBIGUOUS_PRICE_BINARY_TERMS):
+        target_price = _extract_barrier_binary_target(text)
+        if target_price is not None and not any(term in normalized for term in _NON_SPOT_CRYPTO_THRESHOLD_TERMS):
+            return underlying, target_price, "barrierBinary"
+        return None, None, None
     target_price = _extract_price_binary_target(text)
-    if underlying is None or target_price is None:
+    if target_price is None:
+        target_price = _extract_barrier_binary_target(text)
+        if target_price is not None:
+            return underlying, target_price, "barrierBinary"
+    if target_price is None:
         return None, None, None
     return underlying, target_price, "priceBinary"
 
@@ -256,7 +281,28 @@ def _extract_price_binary_target(text: str) -> float | None:
     match = _PRICE_BINARY_RE.search(text)
     if match is None:
         return None
-    return _optional_float(match.group(1).replace(",", ""))
+    return _scaled_price_target(match.group(1), match.group(2))
+
+
+def _extract_barrier_binary_target(text: str) -> float | None:
+    match = _BARRIER_BINARY_RE.search(text)
+    if match is None:
+        return None
+    return _scaled_price_target(match.group(1), match.group(2))
+
+
+def _scaled_price_target(raw_value: str, raw_suffix: str | None) -> float | None:
+    value = _optional_float(raw_value.replace(",", ""))
+    if value is None:
+        return None
+    suffix = str(raw_suffix or "").lower()
+    if suffix == "k":
+        value *= 1_000.0
+    elif suffix == "m":
+        value *= 1_000_000.0
+    elif suffix == "b":
+        value *= 1_000_000_000.0
+    return value
 
 
 def _expiry_ts_utc(market: Mapping[str, Any]) -> int | None:

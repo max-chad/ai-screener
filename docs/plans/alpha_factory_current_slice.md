@@ -73,3 +73,16 @@ Updated: 2026-05-14
 - First bounded review found a blocking false-positive: Stage 7.4 readiness did not require a non-empty execution PR URL matching the Stage 7.3 boundary PR URL.
 - Fixed with explicit URL-present and URL-match gates plus regression coverage.
 - Narrow second-pass review: PASS; no blocking issues.
+### Slice F.1 progress — Polymarket crypto contract identity
+
+Status: in progress on PR #25.
+
+Observed issue: the current active observe snapshot is dominated by arbitrary Polymarket political rows paired against Hyperliquid crypto outcomes because unknown Polymarket contract terms are allowed through the advisory prefilter for diagnostics. That is correct fail-closed behavior, but it creates structural zeroes for monetization until real crypto contract identity is extracted and separately classified.
+
+Implemented direction:
+- preserve terminal price binaries as `priceBinary` only for close/settle/end/be-above-or-below style questions;
+- classify path-dependent crypto hit/reach/dip markets as `barrierBinary`, not `priceBinary`, so they can be modeled later without becoming false exact cross-venue pairs;
+- parse compact threshold suffixes such as `$150k`, `$1m`, and decimal thresholds;
+- keep ATH/fees/ETF/AUM/volume-style markets unfilled because those are not spot-price contracts.
+
+Live Gamma reconnaissance over the first 10,100 active markets found 216 crypto-related markets; local parser replay after this slice classified 104 as `barrierBinary` and left 112 as `binary_outcome`. This is not profitability proof, but it removes a real structural-zero source for a future barrier-pricing paper segment without weakening exactness gates.
