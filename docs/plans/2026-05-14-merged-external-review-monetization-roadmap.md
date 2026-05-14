@@ -124,6 +124,15 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 
 ---
 
+## Implementation progress
+
+- Progress basis: 43 roadmap implementation tasks counted across Scope Guard, Phases 0-7, and Phase 5 readiness subsections.
+- Complete: 2/43 (`4.7%`).
+- Completed in current implementation slice:
+  - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
+  - Task 1.2 — JSONL writes pre-encode with `allow_nan=False` and fail closed before append/replace.
+- Still advisory-only: no live/canary/deploy authorization changes.
+
 ## Phase S: Scope guard and safety freeze
 
 **Objective:** Keep this roadmap from turning an evidence repair PR into live trading work.

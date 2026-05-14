@@ -352,3 +352,120 @@ def test_jsonl_storage_append_uses_exclusive_lock_and_fsync(tmp_path, monkeypatc
     assert lock_modes == ["exclusive"]
     assert len(fsync_targets) >= 2  # data file and containing directory
     assert os.path.exists(tmp_path / "opportunities.jsonl")
+
+
+
+def _minimal_journal_row(**overrides: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "cycle_id": 1,
+        "hypothesis_id": "h-integrity",
+        "market_id": "m-integrity",
+        "decision": "reject",
+        "decision_reason": "fixture",
+        "validation_score": 0.1,
+        "adjusted_score": 0.1,
+        "regime_state": "ok",
+        "live_allowed": False,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_jsonl_decision_journal_rejects_string_bool_and_nonfinite_numbers(tmp_path) -> None:
+    journal_path = tmp_path / "decision_journal.jsonl"
+    storage = JsonlStorage(root_dir=tmp_path)
+
+    journal_path.write_text('{"cycle_id":1,"hypothesis_id":"h","market_id":"m","decision":"reject","decision_reason":"fixture","validation_score":0.1,"adjusted_score":0.1,"regime_state":"ok","live_allowed":"false"}\n', encoding="utf-8")
+    with pytest.raises(JsonlStorageError, match="jsonl_invalid_bool:decision_journal.jsonl:1:live_allowed"):
+        storage.list_decision_journal()
+
+    journal_path.write_text('{"cycle_id":1,"hypothesis_id":"h","market_id":"m","decision":"reject","decision_reason":"fixture","validation_score":0.1,"adjusted_score":0.1,"regime_state":"ok","live_allowed":false,"ev":NaN}\n', encoding="utf-8")
+    with pytest.raises(JsonlStorageError, match="jsonl_nonfinite_float:decision_journal.jsonl:1:ev"):
+        storage.list_decision_journal()
+
+    journal_path.write_text('{"cycle_id":1,"hypothesis_id":"h","market_id":"m","decision":"reject","decision_reason":"fixture","validation_score":0.1,"adjusted_score":0.1,"regime_state":"ok","live_allowed":false,"capacity_notional":"Infinity"}\n', encoding="utf-8")
+    with pytest.raises(JsonlStorageError, match="jsonl_nonfinite_float:decision_journal.jsonl:1:capacity_notional"):
+        storage.list_decision_journal()
+
+
+def test_jsonl_storage_rejects_nan_writes(tmp_path) -> None:
+    storage = JsonlStorage(root_dir=tmp_path)
+
+    with pytest.raises(JsonlStorageError, match="jsonl_nonfinite_write:decision_journal.jsonl"):
+        storage.save_decision_journal(
+            [
+                DecisionJournalEntry(
+                    cycle_id=1,
+                    hypothesis_id="h-nan",
+                    market_id="m-nan",
+                    decision="reject",
+                    decision_reason="fixture",
+                    validation_score=float("nan"),
+                    adjusted_score=0.1,
+                    regime_state="ok",
+                    live_allowed=False,
+                )
+            ]
+        )
+
+    assert not (tmp_path / "decision_journal.jsonl").exists()
+
+
+
+def test_jsonl_decision_journal_error_location_cannot_be_spoofed(tmp_path) -> None:
+    journal_path = tmp_path / "decision_journal.jsonl"
+    journal_path.write_text('{"__jsonl_path":"spoofed.jsonl","__jsonl_line":999,"cycle_id":1,"hypothesis_id":"h","market_id":"m","decision":"reject","decision_reason":"fixture","validation_score":0.1,"adjusted_score":0.1,"regime_state":"ok","live_allowed":"false"}\n', encoding="utf-8")
+    storage = JsonlStorage(root_dir=tmp_path)
+
+    with pytest.raises(JsonlStorageError, match="jsonl_invalid_bool:decision_journal.jsonl:1:live_allowed"):
+        storage.list_decision_journal()
+
+
+def test_jsonl_decision_journal_uses_legacy_book_depth_only_when_needed(tmp_path) -> None:
+    journal_path = tmp_path / "decision_journal.jsonl"
+    journal_path.write_text('{"cycle_id":1,"hypothesis_id":"h","market_id":"m","decision":"reject","decision_reason":"fixture","validation_score":0.1,"adjusted_score":0.1,"regime_state":"ok","live_allowed":false,"book_depth_notional":12.5,"book_depth":"Infinity"}\n', encoding="utf-8")
+    storage = JsonlStorage(root_dir=tmp_path)
+
+    [entry] = storage.list_decision_journal()
+
+    assert entry.book_depth_notional == 12.5
+
+
+def test_jsonl_storage_rejects_nan_append_without_modifying_existing_file(tmp_path) -> None:
+    storage = JsonlStorage(root_dir=tmp_path)
+    storage.save_decision_journal(
+        [
+            DecisionJournalEntry(
+                cycle_id=1,
+                hypothesis_id="h-ok",
+                market_id="m-ok",
+                decision="reject",
+                decision_reason="fixture",
+                validation_score=0.1,
+                adjusted_score=0.1,
+                regime_state="ok",
+                live_allowed=False,
+            )
+        ]
+    )
+    journal_path = tmp_path / "decision_journal.jsonl"
+    before = journal_path.read_text(encoding="utf-8")
+
+    with pytest.raises(JsonlStorageError, match="jsonl_nonfinite_write:decision_journal.jsonl"):
+        storage.save_decision_journal(
+            [
+                DecisionJournalEntry(
+                    cycle_id=2,
+                    hypothesis_id="h-nan",
+                    market_id="m-nan",
+                    decision="reject",
+                    decision_reason="fixture",
+                    validation_score=0.1,
+                    adjusted_score=float("inf"),
+                    regime_state="ok",
+                    live_allowed=False,
+                )
+            ]
+        )
+
+    assert journal_path.read_text(encoding="utf-8") == before

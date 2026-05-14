@@ -10,13 +10,14 @@ Updated: 2026-05-14
 
 ## Current stage
 
-- Active slice: external review validation + roadmap merge for monetization readiness.
+- Active slice: Phase 1 evidence integrity — strict JSONL readers/writers for Task 1.1/1.2 of the merged monetization roadmap.
 - New source extract: `docs/reviews/2026-05-14-summary-external-review-extract.md` preserves uploaded `Summary.docx` theses.
 - New merged roadmap: `docs/plans/2026-05-14-merged-external-review-monetization-roadmap.md` combines the current monetization evidence-chain plan with verified external-review findings.
 - Existing planning artifact: `docs/plans/2026-05-14-monetization-evidence-chain-repair-plan.md` remains the original scoped evidence-chain plan.
 - Key merge result: external review is credible but partly stale; JSONL strictness, paper validation parity, future timestamp blocking, duplicate-token residuals, and runtime/canary safety blockers were promoted into the merged roadmap while live/canary implementation stays separate.
+- Current implementation progress: 2/43 roadmap implementation tasks complete (`4.7%`) — Task 1.1 and Task 1.2 are implemented in this slice.
 - Completed prior slice: Stage 7.4 — Scale-up execution remains blocked pending separate PR merge and deploy approval.
-- Central-plan progress: 100.0%.
+- Prior central-plan progress: 100.0%.
 
 ## Forecast dataset zero-row/root-cause hardening
 
