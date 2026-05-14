@@ -489,24 +489,24 @@ def _build_duplicate_order_key(*, market_id: str, token_id: str, side: str) -> s
 
 def _int_env(name: str, default: int) -> int:
     raw = os.getenv(name)
-    if raw is None:
+    if raw is None or not raw.strip():
         return default
     try:
         return int(raw)
-    except ValueError:
-        return default
+    except ValueError as exc:
+        raise ValueError(f"config_invalid_int:{name}: got {raw!r}") from exc
 
 
 def _float_env(name: str, default: float) -> float:
     raw = os.getenv(name)
-    if raw is None:
+    if raw is None or not raw.strip():
         return default
     try:
         value = float(raw)
-    except ValueError:
-        return default
+    except ValueError as exc:
+        raise ValueError(f"config_invalid_float:{name}: got {raw!r}") from exc
     if not math.isfinite(value):
-        return default
+        raise ValueError(f"config_invalid_float:{name}: non_finite {raw!r}")
     return value
 
 
@@ -600,7 +600,13 @@ def load_config_from_env() -> CycleRunnerConfig:
     artifacts_dir = Path(os.getenv("AI_SCREENER_ARTIFACTS_DIR", str(storage_dir / "artifacts")))
     runtime_state_dir = Path(os.getenv("AI_SCREENER_RUNTIME_STATE_DIR", str(storage_dir / "runtime")))
     cycle_id_raw = os.getenv("AI_SCREENER_CYCLE_ID")
-    cycle_id = int(cycle_id_raw) if cycle_id_raw and cycle_id_raw.isdigit() else None
+    if cycle_id_raw is None or not cycle_id_raw.strip():
+        cycle_id = None
+    else:
+        try:
+            cycle_id = int(cycle_id_raw)
+        except ValueError as exc:
+            raise ValueError(f"config_invalid_int:AI_SCREENER_CYCLE_ID: got {cycle_id_raw!r}") from exc
 
     signer_address = str((os.getenv("POLY_ADDRESS") or os.getenv("POLYMARKET_ADDRESS") or "").strip())
     funder_address = str((os.getenv("POLY_FUNDER_ADDRESS") or os.getenv("POLYMARKET_FUNDER_ADDRESS") or "").strip())

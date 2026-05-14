@@ -8476,3 +8476,28 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert cycle_payload["cross_venue_outcome_arbitrage_opportunity_count"] == 0
     assert cycle_payload["cross_venue_ev_artifact_path"] == "cross-venue-ev-cycle-89.json"
     assert cycle_payload["cross_venue_ev_positive_after_cost_count"] == 0
+
+
+
+def test_load_config_from_env_rejects_malformed_numeric_values(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_MARKET_LIMIT", "not-an-int")
+
+    with pytest.raises(ValueError, match="config_invalid_int:AI_SCREENER_MARKET_LIMIT"):
+        run_cycle_module.load_config_from_env()
+
+
+def test_load_config_from_env_rejects_nonfinite_float_values(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_FEEDBACK_FEE_BPS", "NaN")
+
+    with pytest.raises(ValueError, match="config_invalid_float:AI_SCREENER_FEEDBACK_FEE_BPS"):
+        run_cycle_module.load_config_from_env()
+
+
+def test_load_config_from_env_rejects_malformed_cycle_id(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_CYCLE_ID", "cycle-seven")
+
+    with pytest.raises(ValueError, match="config_invalid_int:AI_SCREENER_CYCLE_ID"):
+        run_cycle_module.load_config_from_env()

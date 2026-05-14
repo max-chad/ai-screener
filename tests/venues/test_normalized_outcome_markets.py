@@ -269,3 +269,78 @@ def test_polymarket_adapter_blocks_invalid_book_size_without_partial_executable_
     assert row.book is None
     assert row.quote_evidence_status == "blocked"
     assert row.quote_block_reason == "invalid_book_size"
+
+
+
+def test_polymarket_adapter_extracts_crypto_price_binary_contract_terms_from_question() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-btc-100k",
+            "condition_id": "cond-btc-100k",
+            "event_slug": "bitcoin-above-100000-on-december-31",
+            "question": "Will Bitcoin be above $100,000 on December 31, 2026?",
+            "description": "This market resolves Yes if BTC is strictly greater than $100,000 at settlement.",
+            "resolution_source": "Coinbase BTC/USD",
+            "end_date": "2026-12-31T23:59:00Z",
+            "outcomes": ["Yes", "No"],
+            "clob_token_ids": ["tok-yes", "tok-no"],
+            "token_outcome_map": {
+                "tok-yes": {"outcome": "Yes", "outcome_index": 0},
+                "tok-no": {"outcome": "No", "outcome_index": 1},
+            },
+        },
+        "token_data": {
+            "tok-yes": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}},
+            "tok-no": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}},
+        },
+    }
+
+    rows = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert {row.contract_key.underlying for row in rows} == {"BTC"}
+    assert {row.contract_key.target_price for row in rows} == {100000.0}
+    assert {row.contract_key.contract_class for row in rows} == {"priceBinary"}
+    assert all(row.contract_key.settlement_source == "Coinbase BTC/USD" for row in rows)
+
+
+def test_polymarket_adapter_leaves_ambiguous_non_price_binary_terms_unfilled() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-ambiguous",
+            "condition_id": "cond-ambiguous",
+            "question": "Will Bitcoin reach a new all time high before Ethereum?",
+            "description": "Path-dependent race market, not a simple price binary.",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-yes"],
+            "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {"tok-yes": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}}},
+    }
+
+    [row] = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert row.contract_key.underlying is None
+    assert row.contract_key.target_price is None
+    assert row.contract_key.contract_class == "binary_outcome"
+
+
+
+def test_polymarket_adapter_does_not_infer_spot_binary_from_non_spot_thresholds() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-btc-fees",
+            "condition_id": "cond-btc-fees",
+            "question": "Will Bitcoin fees exceed $100 before Friday?",
+            "description": "The rules mention BTC and a dollar threshold, but this is not a BTC spot-price binary.",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-yes"],
+            "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {"tok-yes": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}}},
+    }
+
+    [row] = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert row.contract_key.underlying is None
+    assert row.contract_key.target_price is None
+    assert row.contract_key.contract_class == "binary_outcome"

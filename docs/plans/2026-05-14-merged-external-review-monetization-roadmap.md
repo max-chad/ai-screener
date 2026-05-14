@@ -127,7 +127,7 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 ## Implementation progress
 
 - Progress basis: 43 roadmap implementation tasks counted across Scope Guard, Phases 0-7, and Phase 5 readiness subsections.
-- Complete: 7/43 (`16.3%`).
+- Complete: 9/43 (`20.9%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
@@ -136,6 +136,8 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
   - Task 1.5 — paper-mode execution validates token, side, and limit-price payload shape before returning clean `paper_mode`.
   - Task 1.6 — Polymarket client parser exposes critical schema-miss counters for token IDs, outcomes/prices, accepting-order state, liquidity/volume, and update timestamps.
   - Task 1.7 — retention cleanup preserves artifacts referenced by complete cycle manifests, emits cleanup reports, and surfaces explicit lineage/manifest fields.
+  - Task 1.8 — configured numeric evidence/risk knobs fail closed when present but malformed or non-finite.
+  - Task 2.1 — Polymarket crypto price-binary rows infer canonical underlying/target/class only for narrow spot-threshold questions and leave ambiguous/non-spot markets unfilled.
 - Still advisory-only: no live/canary/deploy authorization changes.
 
 ## Phase S: Scope guard and safety freeze

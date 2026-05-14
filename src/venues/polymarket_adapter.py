@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -33,17 +34,18 @@ def polymarket_bundle_to_outcome_markets(bundle: Mapping[str, Any]) -> list[Norm
             token_id=token_id,
             snapshot_ts_ms=_snapshot_ts_ms(bundle),
         )
+        inferred_underlying, inferred_target_price, inferred_contract_class = _contract_terms(market)
         key = OutcomeContractKey(
             venue="polymarket",
             venue_market_id=_market_id(market),
             venue_token_id=token_id,
             normalized_event_id=_normalized_event_id(market),
             side=_side_for_token(market, token_id),
-            underlying=_optional_text(market.get("underlying")),
+            underlying=_optional_text(market.get("underlying")) or inferred_underlying,
             expiry_ts_utc=_expiry_ts_utc(market),
-            target_price=_optional_float(market.get("target_price")),
+            target_price=_optional_float(market.get("target_price")) or inferred_target_price,
             settlement_source=_optional_text(market.get("resolution_source")),
-            contract_class=_optional_text(market.get("contract_class")) or "binary_outcome",
+            contract_class=_optional_text(market.get("contract_class")) or inferred_contract_class or "binary_outcome",
             asset_id=token_id,
         )
         rows.append(
@@ -164,6 +166,78 @@ def _rules_source(market: Mapping[str, Any]) -> str:
 
 def _snapshot_ts_ms(bundle: Mapping[str, Any]) -> int:
     return _iso_to_epoch_ms(bundle.get("snapshot_ts"))
+
+
+_CRYPTO_ALIASES: tuple[tuple[str, str], ...] = (
+    ("BTC", "bitcoin"),
+    ("BTC", "btc"),
+    ("ETH", "ethereum"),
+    ("ETH", "eth"),
+    ("SOL", "solana"),
+    ("SOL", "sol"),
+    ("HYPE", "hype"),
+    ("XRP", "xrp"),
+    ("DOGE", "dogecoin"),
+    ("DOGE", "doge"),
+)
+_PRICE_BINARY_RE = re.compile(
+    r"\b(?:be|is|settle|close|end)\s+(?:above|over|greater than|below|under|less than)\s+\$?([0-9][0-9,]*(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_PRICE_BINARY_TERMS = (
+    "all time high",
+    "ath",
+    "before",
+    "range",
+    "touch",
+    "reach",
+    "fees",
+    "fee",
+    "aum",
+    "etf",
+    "market cap",
+    "volume",
+    "revenue",
+)
+
+
+def _contract_terms(market: Mapping[str, Any]) -> tuple[str | None, float | None, str | None]:
+    explicit_underlying = _optional_text(market.get("underlying"))
+    explicit_target_price = _optional_float(market.get("target_price"))
+    explicit_contract_class = _optional_text(market.get("contract_class"))
+    if explicit_underlying or explicit_target_price or explicit_contract_class:
+        return explicit_underlying, explicit_target_price, explicit_contract_class
+    text = " ".join(
+        value
+        for value in (
+            _optional_text(market.get("question")),
+            _optional_text(market.get("title")),
+            _optional_text(market.get("slug")),
+        )
+        if value
+    )
+    normalized = text.lower()
+    if not normalized or any(term in normalized for term in _AMBIGUOUS_PRICE_BINARY_TERMS):
+        return None, None, None
+    underlying = _extract_crypto_underlying(normalized)
+    target_price = _extract_price_binary_target(text)
+    if underlying is None or target_price is None:
+        return None, None, None
+    return underlying, target_price, "priceBinary"
+
+
+def _extract_crypto_underlying(normalized_text: str) -> str | None:
+    for symbol, alias in _CRYPTO_ALIASES:
+        if re.search(rf"\b{re.escape(alias)}\b", normalized_text):
+            return symbol
+    return None
+
+
+def _extract_price_binary_target(text: str) -> float | None:
+    match = _PRICE_BINARY_RE.search(text)
+    if match is None:
+        return None
+    return _optional_float(match.group(1).replace(",", ""))
 
 
 def _expiry_ts_utc(market: Mapping[str, Any]) -> int | None:
