@@ -64,7 +64,7 @@ def build_cross_venue_outcome_arbitrage_artifact(
         if missing_book_reason is not None:
             blocked_reason = missing_book_reason
         elif equivalence.match_class is not EquivalenceClass.EXACT:
-            blocked_reason = "non_exact_equivalence"
+            blocked_reason = _non_exact_block_reason(equivalence.reasons)
         else:
             exact_pair_count += 1
             blocked_reason = _pair_block_reason(
@@ -146,6 +146,13 @@ def _missing_book_block_reason(left: NormalizedOutcomeMarket, right: NormalizedO
     if any(book is None or not book.is_two_sided for book in books):
         return "missing_two_sided_book"
     return None
+
+
+def _non_exact_block_reason(reasons: tuple[str, ...]) -> str:
+    for reason in ("side_polarity_unknown", "side_polarity_mismatch"):
+        if reason in reasons:
+            return reason
+    return "non_exact_equivalence"
 
 
 def _pair_has_raw_cross(left: NormalizedOutcomeMarket, right: NormalizedOutcomeMarket) -> bool:

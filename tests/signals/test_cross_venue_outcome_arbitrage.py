@@ -296,5 +296,7 @@ def test_cross_venue_outcome_arbitrage_ignores_same_venue_pairs_and_non_positive
 
     assert artifact["pair_count"] == 2
     assert artifact["opportunity_count"] == 0
-    assert artifact["blocked_count"] == 0
-    assert artifact["rows"] == []
+    assert artifact["blocked_count"] == 1
+    assert artifact["blocked_reason_counts"] == {"side_polarity_mismatch": 1}
+    assert len(artifact["rows"]) == 1
+    assert artifact["rows"][0]["blocked_reason"] == "side_polarity_mismatch"

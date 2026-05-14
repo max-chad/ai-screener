@@ -88,10 +88,15 @@ def classify_venue_equivalence(
     elif _norm(left_key.settlement_source) != _norm(right_key.settlement_source):
         reasons.append("settlement_source_mismatch")
 
+    left_side = _canonical_side(left_key.side)
+    right_side = _canonical_side(right_key.side)
+    if left_side is None or right_side is None:
+        reasons.append("side_polarity_unknown")
+    elif left_side != right_side:
+        reasons.append("side_polarity_mismatch")
+
     if _blank(left.rules_text) or _blank(right.rules_text) or _blank(left.rules_source) or _blank(right.rules_source):
         reasons.append("missing_rules_evidence")
-    elif _norm(left.rules_text) != _norm(right.rules_text) or _norm(left.rules_source) != _norm(right.rules_source):
-        reasons.append("rules_evidence_mismatch")
 
     if not left.executable_evidence or not right.executable_evidence:
         reasons.append("missing_executable_evidence")
@@ -125,6 +130,8 @@ def _class_from_reasons(reasons: list[str]) -> EquivalenceClass:
     reason_set = set(reasons)
     if "settlement_source_mismatch" in reason_set or "missing_settlement_source" in reason_set:
         return EquivalenceClass.SOURCE_MISMATCH
+    if "side_polarity_unknown" in reason_set or "side_polarity_mismatch" in reason_set:
+        return EquivalenceClass.NO_MATCH
     if "expiry_mismatch" in reason_set or "missing_expiry" in reason_set:
         return EquivalenceClass.TIME_MISMATCH
     if "target_price_mismatch" in reason_set or "missing_target_price" in reason_set:
@@ -145,6 +152,7 @@ def _row_identity(row: NormalizedOutcomeMarket) -> dict[str, Any]:
         "asset_id": key.asset_id,
         "normalized_event_id": key.normalized_event_id,
         "side": key.side,
+        "canonical_side": _canonical_side(key.side),
         "underlying": key.underlying,
         "expiry_ts_utc": key.expiry_ts_utc,
         "target_price": key.target_price,
@@ -164,6 +172,7 @@ def _strict_settlement_fields(reasons: tuple[str, ...]) -> dict[str, bool]:
             "expiry": True,
             "target_price": True,
             "settlement_source": True,
+            "side_polarity": True,
             "rules_evidence": True,
             "executable_evidence": True,
         }
@@ -175,7 +184,8 @@ def _strict_settlement_fields(reasons: tuple[str, ...]) -> dict[str, bool]:
         "settlement_source": not bool(
             {"missing_settlement_source", "settlement_source_mismatch"} & reason_set
         ),
-        "rules_evidence": not bool({"missing_rules_evidence", "rules_evidence_mismatch"} & reason_set),
+        "side_polarity": not bool({"side_polarity_unknown", "side_polarity_mismatch"} & reason_set),
+        "rules_evidence": not bool({"missing_rules_evidence"} & reason_set),
         "executable_evidence": "missing_executable_evidence" not in reason_set,
     }
 
@@ -186,6 +196,17 @@ def _blank(value: object) -> bool:
 
 def _norm(value: object) -> str:
     return " ".join(str(value).strip().casefold().split())
+
+
+def _canonical_side(value: object) -> str | None:
+    normalized = _norm(value)
+    yes_aliases = {"yes", "y", "true", "1", "side_0", "outcome_0", "long", "above", "over"}
+    no_aliases = {"no", "n", "false", "0", "side_1", "outcome_1", "short", "below", "under"}
+    if normalized in yes_aliases:
+        return "yes"
+    if normalized in no_aliases:
+        return "no"
+    return None
 
 
 def _norm_contract_class(value: object) -> str:

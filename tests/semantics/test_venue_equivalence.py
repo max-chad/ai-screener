@@ -104,7 +104,7 @@ def test_missing_rules_or_execution_evidence_blocks_exactness() -> None:
 def test_cross_venue_equivalence_artifact_is_advisory_and_only_exact_pairs_are_actionable() -> None:
     polymarket = _market(venue="polymarket", side="yes")
     exact_hl = _market(venue="hyperliquid", side="side_0")
-    source_mismatch_hl = _market(venue="hyperliquid", side="side_1", settlement_source="hyperliquid_outcome_meta")
+    source_mismatch_hl = _market(venue="hyperliquid", side="side_0", settlement_source="hyperliquid_outcome_meta")
 
     artifact = build_cross_venue_equivalence_artifact([polymarket, exact_hl, source_mismatch_hl])
 
@@ -162,3 +162,53 @@ def test_title_similarity_or_shared_event_id_never_creates_exact_equivalence() -
     assert artifact["coverage_blocker_counts"] == {"no_exact_equivalence": 1}
     assert artifact["pairs"][0]["title_similarity_match_used"] is False
     assert artifact["pairs"][0]["exact_settlement_match"] is False
+
+
+
+def test_different_rules_prose_can_be_exact_when_canonical_settlement_terms_match() -> None:
+    left = _market(
+        venue="polymarket",
+        side="yes",
+        rules_text="Resolves Yes if the official exchange mark is above the target at expiry.",
+        rules_source="polymarket_rules",
+        settlement_source="official_exchange_settlement",
+    )
+    right = _market(
+        venue="hyperliquid",
+        side="side_0",
+        rules_text="Outcome 0 wins when the same official exchange settlement price exceeds the threshold.",
+        rules_source="hyperliquid_rules",
+        settlement_source="official_exchange_settlement",
+    )
+
+    result = classify_venue_equivalence(left, right)
+
+    assert result.match_class is EquivalenceClass.EXACT
+    assert result.cross_venue_trade_allowed is True
+    assert result.reasons == ("exact_settlement_equivalence",)
+
+
+def test_opposite_or_unknown_side_polarity_blocks_exactness() -> None:
+    left = _market(venue="polymarket", side="yes")
+    opposite = classify_venue_equivalence(left, _market(venue="hyperliquid", side="side_1"))
+    unknown = classify_venue_equivalence(left, _market(venue="hyperliquid", side="outcome_a"))
+
+    assert opposite.match_class is not EquivalenceClass.EXACT
+    assert opposite.cross_venue_trade_allowed is False
+    assert "side_polarity_mismatch" in opposite.reasons
+    assert unknown.match_class is not EquivalenceClass.EXACT
+    assert unknown.cross_venue_trade_allowed is False
+    assert "side_polarity_unknown" in unknown.reasons
+
+
+def test_side_polarity_is_reported_in_equivalence_artifact_fields() -> None:
+    polymarket = _market(venue="polymarket", side="yes")
+    opposite_hl = _market(venue="hyperliquid", side="side_1")
+
+    artifact = build_cross_venue_equivalence_artifact([polymarket, opposite_hl])
+
+    assert artifact["exact_pair_count"] == 0
+    assert artifact["non_exact_reason_counts"] == {"side_polarity_mismatch": 1}
+    assert artifact["pairs"][0]["strict_settlement_fields"]["side_polarity"] is False
+    assert artifact["pairs"][0]["left"]["canonical_side"] == "yes"
+    assert artifact["pairs"][0]["right"]["canonical_side"] == "no"

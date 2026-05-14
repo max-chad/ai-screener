@@ -127,7 +127,7 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 ## Implementation progress
 
 - Progress basis: 43 roadmap implementation tasks counted across Scope Guard, Phases 0-7, and Phase 5 readiness subsections.
-- Complete: 9/43 (`20.9%`).
+- Complete: 11/43 (`25.6%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
@@ -138,6 +138,8 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
   - Task 1.7 — retention cleanup preserves artifacts referenced by complete cycle manifests, emits cleanup reports, and surfaces explicit lineage/manifest fields.
   - Task 1.8 — configured numeric evidence/risk knobs fail closed when present but malformed or non-finite.
   - Task 2.1 — Polymarket crypto price-binary rows infer canonical underlying/target/class only for narrow spot-threshold questions and leave ambiguous/non-spot markets unfilled.
+  - Task 2.2 — exact settlement equivalence is based on canonical dimensions/source/evidence, not raw rules-prose equality or title/shared-event similarity.
+  - Task 2.3 — side polarity must be known and compatible; unknown/opposite sides fail closed with explicit blockers.
 - Still advisory-only: no live/canary/deploy authorization changes.
 
 ## Phase S: Scope guard and safety freeze
