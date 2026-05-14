@@ -38,6 +38,8 @@ from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
     _build_advisory_forecast_probability_map,
+    _build_advisory_forecast_probability_summary,
+    _advisory_forecast_probability_evidence,
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
     _build_hyperliquid_probability_comparison_summary,
@@ -1639,6 +1641,7 @@ def test_build_candidate_evidence_applies_advisory_forecast_probability_compare_
         "compare_only": True,
         "not_for_runtime_policy": True,
         "source": "accepted_forecast_scorecard_hybrid_model",
+        "unavailable_reason": "",
         "probability": 0.55,
         "horizon": "1",
         "samples": 6,
@@ -1648,6 +1651,118 @@ def test_build_candidate_evidence_applies_advisory_forecast_probability_compare_
         "global_bias": None,
     }
 
+
+
+def test_advisory_forecast_probability_summary_explains_zero_availability() -> None:
+    family = "spread_dislocation_mean_reversion"
+    scorecard = ForecastScorecard(
+        family=family,
+        horizon=1,
+        rows=24,
+        evaluation=ForecastEvalResult(
+            folds=(
+                ForecastFoldMetrics(
+                    train_size=12,
+                    test_size=7,
+                    baseline_brier=0.21,
+                    hybrid_brier=0.22,
+                    baseline_log_loss=0.62,
+                    hybrid_log_loss=0.66,
+                    baseline_calibration_error=0.12,
+                    hybrid_calibration_error=0.19,
+                    baseline_net_pnl_bps=0.0,
+                    hybrid_net_pnl_bps=-2.0,
+                    brier_improvement=-0.01,
+                    log_loss_improvement=-0.04,
+                    calibration_bucket_count=4,
+                ),
+            ),
+            mean_baseline_brier=0.21,
+            mean_hybrid_brier=0.22,
+            mean_baseline_log_loss=0.62,
+            mean_hybrid_log_loss=0.66,
+            mean_baseline_calibration_error=0.12,
+            mean_hybrid_calibration_error=0.19,
+            mean_baseline_net_pnl_bps=0.0,
+            mean_hybrid_net_pnl_bps=-2.0,
+            accepted=False,
+            mean_brier_improvement=-0.01,
+            mean_log_loss_improvement=-0.04,
+            calibration_bucket_count=4,
+        ),
+        market_counts={"m1": 24},
+        recency=ForecastScorecardRecencyDiagnostics(
+            recent_rows=24,
+            legacy_rows=0,
+            recent_row_share=1.0,
+            sufficient_recent_rows=True,
+        ),
+        evidence=ForecastScorecardEvidenceDiagnostics(
+            label_source_counts={"future_journal": 24},
+            primary_label_source="future_journal",
+            primary_label_source_share=1.0,
+            future_journal_rows=24,
+            future_journal_share=1.0,
+            sufficient_future_journal_support=True,
+        ),
+    )
+    summary = _build_advisory_forecast_probability_summary(
+        [
+            {
+                "family": family,
+                "forecast_probability_advisory": _advisory_forecast_probability_evidence(
+                    {
+                        "advisory_forecast_probability_unavailable_reason": "",
+                        "forecast_probability_unavailable_reason": "no_accepted_forecast_scorecard_segments",
+                        "advisory_forecast_probability_advisory_only": "true",
+                        "advisory_forecast_probability_compare_only": "true",
+                        "advisory_forecast_probability_not_for_runtime_policy": "true",
+                    }
+                ),
+            },
+            {
+                "family": "other_family",
+                "forecast_probability_advisory": _advisory_forecast_probability_evidence(
+                    {
+                        "advisory_forecast_probability_unavailable_reason": "no_accepted_forecast_scorecard_segments",
+                        "advisory_forecast_probability_advisory_only": "true",
+                        "advisory_forecast_probability_compare_only": "true",
+                        "advisory_forecast_probability_not_for_runtime_policy": "true",
+                    }
+                ),
+            },
+        ],
+        forecast_scorecard_summary=ForecastScorecardSummary(
+            scorecards=(scorecard,),
+            skipped_slices=(),
+            family_consistency=(),
+            family_leaderboard=(),
+            accepted_segment_keys=(),
+            rejected_segment_keys=(f"{family}@1",),
+        ),
+    )
+
+    assert summary["advisory_forecast_probability_available_count"] == 0
+    assert summary["advisory_forecast_probability_unavailable_reason_counts"] == {
+        "no_accepted_forecast_scorecard_segments": 2,
+    }
+    assert summary["advisory_forecast_probability_accepted_segments"] == []
+    assert summary["advisory_forecast_probability_rejected_segments"] == [f"{family}@1"]
+    assert summary["advisory_forecast_probability_scorecard_sample_counts"] == [
+        {
+            "family": family,
+            "horizon": 1,
+            "segment": f"{family}@1",
+            "rows": 24,
+            "forecast_metric_sample_count": 7,
+            "accepted": False,
+        }
+    ]
+    assert summary["advisory_forecast_probability_missing_by_family"] == {
+        family: 1,
+        "other_family": 1,
+    }
+    assert summary["advisory_forecast_probability_not_for_runtime_policy"] is True
 
 def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence() -> None:
     family = "spread_dislocation_mean_reversion"

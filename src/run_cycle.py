@@ -2171,6 +2171,10 @@ def _advisory_forecast_probability_evidence(metadata: Mapping[str, Any]) -> dict
         ),
         "source": _candidate_evidence_text(metadata.get("advisory_forecast_probability_source", "missing"))
         or "missing",
+        "unavailable_reason": _candidate_evidence_text(
+            metadata.get("advisory_forecast_probability_unavailable_reason", "")
+        )
+        or _candidate_evidence_text(metadata.get("forecast_probability_unavailable_reason", "")),
         "probability": round(probability, 8) if available else None,
         "horizon": _candidate_evidence_text(metadata.get("advisory_forecast_probability_horizon", "")),
         "samples": _safe_count(metadata.get("advisory_forecast_probability_samples", 0), 0),
@@ -2181,17 +2185,49 @@ def _advisory_forecast_probability_evidence(metadata: Mapping[str, Any]) -> dict
     }
 
 
-def _build_advisory_forecast_probability_summary(candidate_evidence: list[dict[str, Any]]) -> dict[str, Any]:
-    advisory_rows = [
-        row.get("forecast_probability_advisory")
+def _build_advisory_forecast_probability_summary(
+    candidate_evidence: list[dict[str, Any]],
+    *,
+    forecast_scorecard_summary: ForecastScorecardSummary | None = None,
+) -> dict[str, Any]:
+    advisory_pairs = [
+        (row, row.get("forecast_probability_advisory"))
         for row in candidate_evidence
         if isinstance(row.get("forecast_probability_advisory"), Mapping)
     ]
-    available_rows = [row for row in advisory_rows if _safe_bool(row.get("available", False), False)]
+    available_rows = [row for _candidate, row in advisory_pairs if _safe_bool(row.get("available", False), False)]
     source_counts: dict[str, int] = {}
+    unavailable_reason_counts: dict[str, int] = {}
+    missing_by_family: dict[str, int] = {}
     for row in available_rows:
         source = _candidate_evidence_text(row.get("source", "missing")) or "missing"
         source_counts[source] = source_counts.get(source, 0) + 1
+    for candidate, row in advisory_pairs:
+        if _safe_bool(row.get("available", False), False):
+            continue
+        reason = _candidate_evidence_text(row.get("unavailable_reason", ""))
+        if not reason:
+            reason = _candidate_evidence_text(row.get("source", "missing")) or "missing"
+        unavailable_reason_counts[reason] = unavailable_reason_counts.get(reason, 0) + 1
+        family = _candidate_evidence_text(candidate.get("family", "")) or "unknown"
+        missing_by_family[family] = missing_by_family.get(family, 0) + 1
+    scorecard_sample_counts = _advisory_forecast_probability_scorecard_sample_counts(forecast_scorecard_summary)
+    accepted_segments: list[str] = []
+    rejected_segments: list[str] = []
+    if forecast_scorecard_summary is not None:
+        advisory_segments = _accepted_advisory_forecast_segments(forecast_scorecard_summary)
+        accepted_segments = [
+            f"{family}@{horizon}"
+            for family, horizons in sorted(advisory_segments.items())
+            for horizon in horizons
+        ]
+        raw_accepted_segments = {
+            str(segment) for segment in tuple(forecast_scorecard_summary.accepted_segment_keys or ())
+        }
+        raw_rejected_segments = {
+            str(segment) for segment in tuple(forecast_scorecard_summary.rejected_segment_keys or ())
+        }
+        rejected_segments = sorted((raw_accepted_segments | raw_rejected_segments) - set(accepted_segments))
     return {
         "advisory_forecast_probability_version": _ADVISORY_FORECAST_PROBABILITY_VERSION,
         "advisory_forecast_probability_advisory_only": True,
@@ -2202,7 +2238,43 @@ def _build_advisory_forecast_probability_summary(candidate_evidence: list[dict[s
         "advisory_forecast_probability_source_counts": {
             source: source_counts[source] for source in sorted(source_counts)
         },
+        "advisory_forecast_probability_unavailable_reason_counts": {
+            reason: unavailable_reason_counts[reason] for reason in sorted(unavailable_reason_counts)
+        },
+        "advisory_forecast_probability_missing_by_family": {
+            family: missing_by_family[family] for family in sorted(missing_by_family)
+        },
+        "advisory_forecast_probability_accepted_segments": accepted_segments,
+        "advisory_forecast_probability_rejected_segments": rejected_segments,
+        "advisory_forecast_probability_scorecard_sample_counts": scorecard_sample_counts,
     }
+
+
+def _advisory_forecast_probability_scorecard_sample_counts(
+    forecast_scorecard_summary: ForecastScorecardSummary | None,
+) -> list[dict[str, Any]]:
+    if forecast_scorecard_summary is None:
+        return []
+    rows: list[dict[str, Any]] = []
+    for scorecard in tuple(forecast_scorecard_summary.scorecards or ()):
+        family = str(getattr(scorecard, "family", "") or "").strip()
+        if not family:
+            continue
+        horizon = int(_safe_float(getattr(scorecard, "horizon", 0), 0.0))
+        evaluation = getattr(scorecard, "evaluation", None)
+        folds = tuple(getattr(evaluation, "folds", ()) or ())
+        metric_samples = sum(_safe_count(getattr(fold, "test_size", 0), 0) for fold in folds)
+        rows.append(
+            {
+                "family": family,
+                "horizon": horizon,
+                "segment": f"{family}@{horizon}",
+                "rows": _safe_count(getattr(scorecard, "rows", 0), 0),
+                "forecast_metric_sample_count": metric_samples,
+                "accepted": bool(getattr(evaluation, "accepted", False)),
+            }
+        )
+    return sorted(rows, key=lambda row: (str(row["family"]), int(row["horizon"])))
 
 
 def _forecast_segment_families(raw_keys: Iterable[Any]) -> set[str]:
@@ -5038,7 +5110,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             "candidate_evidence_count": len(candidate_evidence),
             "candidate_evidence_truncated": False,
             "candidate_evidence": candidate_evidence,
-            **_build_advisory_forecast_probability_summary(candidate_evidence),
+            **_build_advisory_forecast_probability_summary(
+                candidate_evidence,
+                forecast_scorecard_summary=forecast_scorecard_summary,
+            ),
             **_build_rejection_diagnostics_summary(
                 candidate_evidence,
                 regime_reasons=tuple(getattr(record.regime_decision, "reasons", ()) or ()),
