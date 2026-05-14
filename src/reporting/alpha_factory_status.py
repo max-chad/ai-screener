@@ -61,20 +61,22 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # still does not authorize merge/deploy/live execution; Stage 6.4 adds a tiny
 # canary postmortem loop report that blocks scale-up review unless live-vs-
 # shadow divergence, reconciliation, order-state, cap, and degradation evidence
-# are clean while keeping scale-up authorization false.
+# are clean while keeping scale-up authorization false; Stage 7.1 adds a scale-
+# up review evidence package that can become ready for user approval review but
+# still cannot authorize live/canary/scale-up execution.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 67.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 70.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_6_4_tiny_canary_postmortem_loop",
+    "last_completed_stage": "stage_7_1_scale_up_review_evidence_package",
     "active_stage": "stage_7_scale_up_review_blocked_pending_evidence",
-    "active_substage": "stage_7_1_scale_up_review_evidence_package",
-    "next_iteration": "scale-up review evidence package",
+    "active_substage": "stage_7_2_user_scale_up_approval_artifact",
+    "next_iteration": "user scale-up approval artifact",
 }
 
 
@@ -680,6 +682,61 @@ def _tiny_canary_postmortem_loop(
     }
 
 
+def _scale_up_review_evidence_package(
+    report: dict[str, Any],
+    postmortem_loop: dict[str, Any],
+) -> dict[str, Any]:
+    latest_cycle = report.get("latest_cycle") or {}
+    source = _as_mapping(latest_cycle.get("stage7_scale_up_review_evidence"))
+    review_packet_ref = _nonempty_str(source.get("review_packet_ref"))
+    postmortem_review_ref = _nonempty_str(source.get("postmortem_review_ref"))
+    independent_review_ref = _nonempty_str(source.get("independent_review_ref"))
+    risk_limits_ref = _nonempty_str(source.get("risk_limits_ref"))
+    rollback_runbook_ref = _nonempty_str(source.get("rollback_runbook_ref"))
+    no_live_or_canary_auth = source.get("live_authorized") is False and source.get("canary_authorized") is False
+    scale_up_not_authorized = source.get("scale_up_authorized") is False
+    acceptance_gates = {
+        "tiny_canary_postmortem_ready": postmortem_loop.get("ready_for_scale_up_review") is True,
+        "review_packet_present": review_packet_ref is not None,
+        "postmortem_review_present": postmortem_review_ref is not None,
+        "independent_review_present": independent_review_ref is not None,
+        "full_gates_green": source.get("full_gates_green") is True,
+        "risk_limits_present": risk_limits_ref is not None,
+        "rollback_runbook_present": rollback_runbook_ref is not None,
+        "no_live_or_canary_authorization_in_evidence_pr": no_live_or_canary_auth,
+        "scale_up_not_authorized_in_evidence_pr": scale_up_not_authorized,
+    }
+    blocker_by_gate = {
+        "tiny_canary_postmortem_ready": "tiny_canary_postmortem_not_ready",
+        "review_packet_present": "missing_scale_up_review_packet_ref",
+        "postmortem_review_present": "missing_tiny_canary_postmortem_review_ref",
+        "independent_review_present": "missing_independent_scale_up_review_ref",
+        "full_gates_green": "scale_up_review_full_gates_not_green",
+        "risk_limits_present": "missing_scale_up_risk_limits_ref",
+        "rollback_runbook_present": "missing_scale_up_rollback_runbook_ref",
+        "no_live_or_canary_authorization_in_evidence_pr": "live_or_canary_authorization_leaked_into_evidence_pr",
+        "scale_up_not_authorized_in_evidence_pr": "scale_up_authorization_leaked_into_evidence_pr",
+    }
+    blockers = [blocker_by_gate[gate] for gate, met in acceptance_gates.items() if not met]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "scale_up_authorized": False,
+        "user_approval_required": True,
+        "ready_for_user_scale_up_approval": not blockers,
+        "review_packet_ref": review_packet_ref,
+        "postmortem_review_ref": postmortem_review_ref,
+        "independent_review_ref": independent_review_ref,
+        "risk_limits_ref": risk_limits_ref,
+        "rollback_runbook_ref": rollback_runbook_ref,
+        "acceptance_gates": acceptance_gates,
+        "blockers": blockers,
+    }
+
+
+
 def _latest_evidence_summary(observe_storage_dir: Path | None) -> dict[str, Any]:
     if observe_storage_dir is None:
         return {
@@ -756,6 +813,8 @@ def build_alpha_factory_status(
     audit_package = _readiness_audit_package(report or {}, observe_readiness)
     canary_manifest = _canary_manifest_and_controls(report or {}, audit_package)
     separate_boundary = _separate_canary_pr_boundary(report or {}, canary_manifest)
+    postmortem_loop = _tiny_canary_postmortem_loop(report or {}, separate_boundary)
+    scale_up_review = _scale_up_review_evidence_package(report or {}, postmortem_loop)
     return {
         "schema_version": _SCHEMA_VERSION,
         "central_plan": _plan_summary(plan),
@@ -766,7 +825,8 @@ def build_alpha_factory_status(
         "stage_6_1_readiness_audit_package": audit_package,
         "stage_6_2_canary_manifest_and_controls": canary_manifest,
         "stage_6_3_separate_canary_pr_boundary": separate_boundary,
-        "stage_6_4_tiny_canary_postmortem_loop": _tiny_canary_postmortem_loop(report or {}, separate_boundary),
+        "stage_6_4_tiny_canary_postmortem_loop": postmortem_loop,
+        "stage_7_1_scale_up_review_evidence_package": scale_up_review,
     }
 
 
