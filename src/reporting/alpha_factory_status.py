@@ -58,20 +58,23 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # Stage 6.2 adds a separate-PR canary manifest/control checklist while
 # keeping live and canary authorization false; Stage 6.3 adds a separate-PR
 # boundary package that verifies canary work stays outside the evidence PR and
-# still does not authorize merge/deploy/live execution.
+# still does not authorize merge/deploy/live execution; Stage 6.4 adds a tiny
+# canary postmortem loop report that blocks scale-up review unless live-vs-
+# shadow divergence, reconciliation, order-state, cap, and degradation evidence
+# are clean while keeping scale-up authorization false.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 64.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 67.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_6_3_separate_canary_pr_boundary",
-    "active_stage": "stage_6_tiny_canary_readiness_package_separate_approval_pr",
-    "active_substage": "stage_6_4_tiny_canary_postmortem_loop",
-    "next_iteration": "tiny canary postmortem loop",
+    "last_completed_stage": "stage_6_4_tiny_canary_postmortem_loop",
+    "active_stage": "stage_7_scale_up_review_blocked_pending_evidence",
+    "active_substage": "stage_7_1_scale_up_review_evidence_package",
+    "next_iteration": "scale-up review evidence package",
 }
 
 
@@ -418,6 +421,7 @@ def _readiness_audit_package(
 _CANARY_CONTROL_LIMITS = {
     "max_notional_per_order": 5.0,
     "max_daily_loss": 10.0,
+    "max_live_shadow_divergence_bps": 5.0,
 }
 
 
@@ -597,6 +601,85 @@ def _separate_canary_pr_boundary(
     }
 
 
+def _explicit_int_value(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not re.fullmatch(r"[+-]?\d+", stripped):
+            return None
+        return int(stripped)
+    return None
+
+
+def _tiny_canary_postmortem_loop(
+    report: dict[str, Any],
+    separate_boundary: dict[str, Any],
+) -> dict[str, Any]:
+    latest_cycle = report.get("latest_cycle") or {}
+    source = _as_mapping(latest_cycle.get("stage6_tiny_canary_postmortem"))
+    postmortem_ref = _nonempty_str(source.get("postmortem_ref"))
+    divergence_bps = _float_value(source.get("live_shadow_divergence_bps"))
+    duplicate_states = _explicit_int_value(source.get("duplicate_order_state_count"))
+    unknown_states = _explicit_int_value(source.get("unknown_order_state_count"))
+    cap_breaches = _explicit_int_value(source.get("cap_breach_count"))
+    divergence_ok = (
+        divergence_bps is not None
+        and divergence_bps <= _CANARY_CONTROL_LIMITS["max_live_shadow_divergence_bps"]
+    )
+    scale_up_not_authorized = source.get("scale_up_authorized") is False
+    acceptance_gates = {
+        "separate_canary_pr_review_ready": separate_boundary.get("ready_for_user_merge_review") is True,
+        "postmortem_ref_present": postmortem_ref is not None,
+        "live_shadow_divergence_below_threshold": divergence_ok,
+        "reconciliation_clean": source.get("reconciliation_clean") is True,
+        "no_duplicate_order_states": duplicate_states == 0,
+        "no_unknown_order_states": unknown_states == 0,
+        "no_cap_breach": cap_breaches == 0,
+        "evidence_not_degraded": source.get("evidence_degraded") is False,
+        "scale_up_not_authorized_in_evidence_pr": scale_up_not_authorized,
+    }
+    blocker_by_gate = {
+        "separate_canary_pr_review_ready": "separate_canary_pr_boundary_not_ready",
+        "postmortem_ref_present": "missing_tiny_canary_postmortem_ref",
+        "live_shadow_divergence_below_threshold": "live_shadow_divergence_above_threshold",
+        "reconciliation_clean": "reconciliation_not_clean",
+        "no_duplicate_order_states": "duplicate_order_states_present",
+        "no_unknown_order_states": "unknown_order_states_present",
+        "no_cap_breach": "canary_cap_breach_present",
+        "evidence_not_degraded": "canary_evidence_degraded_stop_required",
+        "scale_up_not_authorized_in_evidence_pr": "scale_up_authorization_leaked_into_evidence_pr",
+    }
+    blockers = [blocker_by_gate[gate] for gate, met in acceptance_gates.items() if not met]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "scale_up_authorized": False,
+        "ready_for_scale_up_review": not blockers,
+        "postmortem_ref": postmortem_ref,
+        "acceptance_gates": acceptance_gates,
+        "controls": {
+            "live_shadow_divergence_bps": {
+                "observed": divergence_bps,
+                "required_max": _CANARY_CONTROL_LIMITS["max_live_shadow_divergence_bps"],
+                "met": divergence_ok,
+            },
+            "order_state_counts": {
+                "duplicate": duplicate_states,
+                "unknown": unknown_states,
+            },
+            "cap_breach_count": cap_breaches,
+        },
+        "blockers": blockers,
+    }
+
+
 def _latest_evidence_summary(observe_storage_dir: Path | None) -> dict[str, Any]:
     if observe_storage_dir is None:
         return {
@@ -672,6 +755,7 @@ def build_alpha_factory_status(
     observe_readiness = _observe_window_readiness(report or {})
     audit_package = _readiness_audit_package(report or {}, observe_readiness)
     canary_manifest = _canary_manifest_and_controls(report or {}, audit_package)
+    separate_boundary = _separate_canary_pr_boundary(report or {}, canary_manifest)
     return {
         "schema_version": _SCHEMA_VERSION,
         "central_plan": _plan_summary(plan),
@@ -681,7 +765,8 @@ def build_alpha_factory_status(
         "stage_5_6_observe_window_readiness": observe_readiness,
         "stage_6_1_readiness_audit_package": audit_package,
         "stage_6_2_canary_manifest_and_controls": canary_manifest,
-        "stage_6_3_separate_canary_pr_boundary": _separate_canary_pr_boundary(report or {}, canary_manifest),
+        "stage_6_3_separate_canary_pr_boundary": separate_boundary,
+        "stage_6_4_tiny_canary_postmortem_loop": _tiny_canary_postmortem_loop(report or {}, separate_boundary),
     }
 
 

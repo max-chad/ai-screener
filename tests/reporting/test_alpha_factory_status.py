@@ -71,6 +71,13 @@ def _write_useful_observe_storage(
     include_separate_canary_pr: bool = True,
     separate_canary_pr_approval_before_merge: bool = True,
     separate_canary_pr_from_evidence_pr: bool = True,
+    include_tiny_canary_postmortem: bool = True,
+    live_shadow_divergence_bps: float = 3.0,
+    reconciliation_clean: bool = True,
+    duplicate_order_state_count: int | None = 0,
+    unknown_order_state_count: int | None = 0,
+    cap_breach_count: int | None = 0,
+    evidence_degraded: bool = False,
 ) -> None:
     artifacts = storage / "artifacts"
     artifacts.mkdir(parents=True)
@@ -158,6 +165,20 @@ def _write_useful_observe_storage(
         "separate_from_evidence_pr": separate_canary_pr_from_evidence_pr,
         "live_enablement_in_evidence_pr": False,
     } if include_separate_canary_pr else {}
+    tiny_canary_postmortem = {
+        "postmortem_ref": "reports/tiny-canary-postmortem.md",
+        "live_shadow_divergence_bps": live_shadow_divergence_bps,
+        "reconciliation_clean": reconciliation_clean,
+        "evidence_degraded": evidence_degraded,
+        "scale_up_requested": False,
+        "scale_up_authorized": False,
+    } if include_tiny_canary_postmortem else {}
+    if include_tiny_canary_postmortem and duplicate_order_state_count is not None:
+        tiny_canary_postmortem["duplicate_order_state_count"] = duplicate_order_state_count
+    if include_tiny_canary_postmortem and unknown_order_state_count is not None:
+        tiny_canary_postmortem["unknown_order_state_count"] = unknown_order_state_count
+    if include_tiny_canary_postmortem and cap_breach_count is not None:
+        tiny_canary_postmortem["cap_breach_count"] = cap_breach_count
     _write_jsonl(storage / "decision_journal.jsonl", decision_rows)
     _write_jsonl(storage / "shadow_trade_observations.jsonl", shadow_rows)
     (artifacts / "cycle-100.json").write_text(
@@ -173,6 +194,7 @@ def _write_useful_observe_storage(
                 "artifact_retention_complete": True,
                 "stage6_canary_manifest_controls": canary_controls,
                 "stage6_separate_canary_pr": separate_canary_pr,
+                "stage6_tiny_canary_postmortem": tiny_canary_postmortem,
             }
         ),
         encoding="utf-8",
@@ -191,19 +213,19 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["schema_version"] == 1
     assert status["central_plan"]["path"] == str(plan_path)
     assert status["central_plan"]["baseline_progress_percent"] == 0.0
-    assert status["central_plan"]["current_progress_percent"] == 79.0
+    assert status["central_plan"]["current_progress_percent"] == 82.0
     assert status["central_plan"]["completed_stage_weight_percent"] == 15.0
-    assert status["central_plan"]["completed_substage_progress_percent"] == 64.0
+    assert status["central_plan"]["completed_substage_progress_percent"] == 67.0
     assert status["central_plan"]["remaining_iteration_estimate"] == {
         "low": 12,
         "midpoint": 16,
         "high": 18,
     }
     assert status["stage_status"] == {
-        "last_completed_stage": "stage_6_3_separate_canary_pr_boundary",
-        "active_stage": "stage_6_tiny_canary_readiness_package_separate_approval_pr",
-        "active_substage": "stage_6_4_tiny_canary_postmortem_loop",
-        "next_iteration": "tiny canary postmortem loop",
+        "last_completed_stage": "stage_6_4_tiny_canary_postmortem_loop",
+        "active_stage": "stage_7_scale_up_review_blocked_pending_evidence",
+        "active_substage": "stage_7_1_scale_up_review_evidence_package",
+        "next_iteration": "scale-up review evidence package",
     }
     assert status["safety"] == {
         "advisory_only": True,
@@ -409,6 +431,126 @@ def test_alpha_factory_status_separate_canary_pr_boundary_fails_closed_without_a
     assert "separate_canary_pr_not_proven_separate" in unsafe_boundary["blockers"]
 
 
+def test_alpha_factory_status_reports_tiny_canary_postmortem_loop(tmp_path: Path) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    storage = tmp_path / "observe"
+    _write_useful_observe_storage(storage)
+
+    status = build_alpha_factory_status(observe_storage_dir=storage)
+
+    postmortem = status["stage_6_4_tiny_canary_postmortem_loop"]
+    assert postmortem["advisory_only"] is True
+    assert postmortem["not_for_runtime_policy"] is True
+    assert postmortem["live_authorized"] is False
+    assert postmortem["canary_authorized"] is False
+    assert postmortem["scale_up_authorized"] is False
+    assert postmortem["ready_for_scale_up_review"] is True
+    assert postmortem["postmortem_ref"] == "reports/tiny-canary-postmortem.md"
+    assert postmortem["blockers"] == []
+    assert postmortem["acceptance_gates"] == {
+        "separate_canary_pr_review_ready": True,
+        "postmortem_ref_present": True,
+        "live_shadow_divergence_below_threshold": True,
+        "reconciliation_clean": True,
+        "no_duplicate_order_states": True,
+        "no_unknown_order_states": True,
+        "no_cap_breach": True,
+        "evidence_not_degraded": True,
+        "scale_up_not_authorized_in_evidence_pr": True,
+    }
+    assert postmortem["controls"]["live_shadow_divergence_bps"] == {"observed": 3.0, "required_max": 5.0, "met": True}
+
+
+def test_alpha_factory_status_tiny_canary_postmortem_fails_closed_on_divergence_or_degradation(
+    tmp_path: Path,
+) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    missing_postmortem = tmp_path / "missing-postmortem"
+    _write_useful_observe_storage(missing_postmortem, include_tiny_canary_postmortem=False)
+    missing = build_alpha_factory_status(observe_storage_dir=missing_postmortem)[
+        "stage_6_4_tiny_canary_postmortem_loop"
+    ]
+    assert missing["ready_for_scale_up_review"] is False
+    assert missing["scale_up_authorized"] is False
+    assert "missing_tiny_canary_postmortem_ref" in missing["blockers"]
+    assert "live_shadow_divergence_above_threshold" in missing["blockers"]
+
+    degraded_postmortem = tmp_path / "degraded-postmortem"
+    _write_useful_observe_storage(
+        degraded_postmortem,
+        live_shadow_divergence_bps=9.0,
+        reconciliation_clean=False,
+        duplicate_order_state_count=1,
+        unknown_order_state_count=1,
+        cap_breach_count=1,
+        evidence_degraded=True,
+    )
+    degraded = build_alpha_factory_status(observe_storage_dir=degraded_postmortem)[
+        "stage_6_4_tiny_canary_postmortem_loop"
+    ]
+    assert degraded["ready_for_scale_up_review"] is False
+    assert degraded["scale_up_authorized"] is False
+    assert degraded["blockers"] == [
+        "live_shadow_divergence_above_threshold",
+        "reconciliation_not_clean",
+        "duplicate_order_states_present",
+        "unknown_order_states_present",
+        "canary_cap_breach_present",
+        "canary_evidence_degraded_stop_required",
+    ]
+
+
+def test_alpha_factory_status_tiny_canary_postmortem_fails_closed_on_missing_order_state_counts(
+    tmp_path: Path,
+) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    missing_counts = tmp_path / "missing-counts"
+    _write_useful_observe_storage(
+        missing_counts,
+        duplicate_order_state_count=None,
+        unknown_order_state_count=None,
+        cap_breach_count=None,
+    )
+
+    postmortem = build_alpha_factory_status(observe_storage_dir=missing_counts)[
+        "stage_6_4_tiny_canary_postmortem_loop"
+    ]
+    assert postmortem["ready_for_scale_up_review"] is False
+    assert postmortem["scale_up_authorized"] is False
+    assert postmortem["blockers"] == [
+        "duplicate_order_states_present",
+        "unknown_order_states_present",
+        "canary_cap_breach_present",
+    ]
+
+
+def test_alpha_factory_status_tiny_canary_postmortem_fails_closed_on_fractional_order_state_counts(
+    tmp_path: Path,
+) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    fractional_counts = tmp_path / "fractional-counts"
+    _write_useful_observe_storage(
+        fractional_counts,
+        duplicate_order_state_count=0.5,
+        unknown_order_state_count=0.25,
+        cap_breach_count=0.1,
+    )
+
+    postmortem = build_alpha_factory_status(observe_storage_dir=fractional_counts)[
+        "stage_6_4_tiny_canary_postmortem_loop"
+    ]
+    assert postmortem["ready_for_scale_up_review"] is False
+    assert postmortem["blockers"] == [
+        "duplicate_order_states_present",
+        "unknown_order_states_present",
+        "canary_cap_breach_present",
+    ]
+
+
 def test_alpha_factory_status_audit_package_fails_closed_without_chain_or_review(tmp_path: Path) -> None:
     from src.reporting.alpha_factory_status import build_alpha_factory_status
 
@@ -464,8 +606,8 @@ def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr().out
     payload = json.loads(output)
 
-    assert payload["central_plan"]["current_progress_percent"] == 79.0
-    assert payload["stage_status"]["active_substage"] == "stage_6_4_tiny_canary_postmortem_loop"
+    assert payload["central_plan"]["current_progress_percent"] == 82.0
+    assert payload["stage_status"]["active_substage"] == "stage_7_1_scale_up_review_evidence_package"
     assert payload["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
 
 
@@ -474,7 +616,7 @@ def test_alpha_factory_status_fails_closed_when_observe_storage_is_missing(tmp_p
 
     status = build_alpha_factory_status(observe_storage_dir=tmp_path / "missing-observe")
 
-    assert status["central_plan"]["current_progress_percent"] == 79.0
+    assert status["central_plan"]["current_progress_percent"] == 82.0
     assert status["latest_evidence"] == {
         "available": False,
         "observe_storage_dir": str(tmp_path / "missing-observe"),
