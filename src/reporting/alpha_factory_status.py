@@ -67,20 +67,23 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # scale-up approval artifact that is scoped only to reviewing a later separate
 # scale-up PR and still cannot authorize live/canary/scale-up execution; Stage
 # 7.3 adds a separate scale-up PR boundary package for user merge review while
-# keeping merge/deploy/live/canary/scale-up authorization false.
+# keeping merge/deploy/live/canary/scale-up authorization false; Stage 7.4
+# adds an execution-block report that keeps scale-up execution blocked pending
+# separate PR merge, explicit deploy approval, green production gates, and
+# runtime safety defaults.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 80.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 85.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_7_3_separate_scale_up_pr_boundary",
+    "last_completed_stage": "stage_7_4_scale_up_execution_blocked_pending_separate_pr",
     "active_stage": "stage_7_scale_up_review_blocked_pending_evidence",
-    "active_substage": "stage_7_4_scale_up_execution_blocked_pending_separate_pr",
-    "next_iteration": "scale-up remains blocked pending separate PR merge and deploy approval",
+    "active_substage": "stage_7_closeout_ready_for_final_review",
+    "next_iteration": "final closeout review: evidence PR remains advisory-only and scale-up execution blocked",
 }
 
 
@@ -887,6 +890,70 @@ def _separate_scale_up_pr_boundary(
     }
 
 
+def _scale_up_execution_blocked_pending_separate_pr(
+    report: dict[str, Any],
+    separate_scale_up_boundary: dict[str, Any],
+) -> dict[str, Any]:
+    latest_cycle = report.get("latest_cycle") or {}
+    source = _as_mapping(latest_cycle.get("stage7_scale_up_execution_block"))
+    separate_pr_url = _nonempty_str(source.get("separate_scale_up_pr_url"))
+    deploy_approval_ref = _nonempty_str(source.get("deploy_approval_ref"))
+    deploy_approval_scope = _nonempty_str(source.get("deploy_approval_scope"))
+    no_authorization_leak = (
+        source.get("deploy_authorized") is False
+        and source.get("live_authorized") is False
+        and source.get("canary_authorized") is False
+        and source.get("scale_up_authorized") is False
+    )
+    acceptance_gates = {
+        "separate_scale_up_boundary_ready": separate_scale_up_boundary.get("ready_for_user_merge_review") is True,
+        "separate_scale_up_pr_url_present": separate_pr_url is not None,
+        "separate_scale_up_pr_url_matches_boundary": separate_pr_url is not None
+        and separate_pr_url == separate_scale_up_boundary.get("pr_url"),
+        "separate_scale_up_pr_merged": source.get("separate_scale_up_pr_merged") is True,
+        "deploy_approval_artifact_present": deploy_approval_ref is not None,
+        "deploy_approval_scope_is_review_only": deploy_approval_scope == "separate_scale_up_deploy_review_only",
+        "production_full_gates_green": source.get("production_full_gates_green") is True,
+        "runtime_kill_switch_default_on": source.get("runtime_kill_switch_default_on") is True,
+        "paper_dry_run_default": source.get("paper_dry_run_default") is True,
+        "live_submit_cap_zero_until_deploy": source.get("live_submit_cap_zero_until_deploy") is True,
+        "no_exchange_enablement_in_evidence_pr": source.get("exchange_enablement_in_evidence_pr") is False,
+        "no_runtime_secret_access": source.get("runtime_secret_access") is False,
+        "no_authorization_leak_in_execution_block": no_authorization_leak,
+    }
+    blocker_by_gate = {
+        "separate_scale_up_boundary_ready": "separate_scale_up_pr_boundary_not_ready",
+        "separate_scale_up_pr_url_present": "missing_scale_up_execution_separate_pr_url",
+        "separate_scale_up_pr_url_matches_boundary": "scale_up_execution_pr_url_mismatch",
+        "separate_scale_up_pr_merged": "separate_scale_up_pr_not_merged",
+        "deploy_approval_artifact_present": "missing_scale_up_deploy_approval_artifact",
+        "deploy_approval_scope_is_review_only": "scale_up_deploy_approval_scope_not_review_only",
+        "production_full_gates_green": "scale_up_deploy_full_gates_not_green",
+        "runtime_kill_switch_default_on": "runtime_kill_switch_not_default_on",
+        "paper_dry_run_default": "paper_dry_run_not_default",
+        "live_submit_cap_zero_until_deploy": "live_submit_cap_not_zero_until_deploy",
+        "no_exchange_enablement_in_evidence_pr": "exchange_enablement_leaked_into_evidence_pr",
+        "no_runtime_secret_access": "runtime_secret_access_detected",
+        "no_authorization_leak_in_execution_block": "authorization_leaked_into_scale_up_execution_block",
+    }
+    blockers = [blocker_by_gate[gate] for gate, met in acceptance_gates.items() if not met]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "execution_blocked": True,
+        "deploy_authorized": False,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "scale_up_authorized": False,
+        "ready_for_deploy_review": not blockers,
+        "required_next_action": "merge_separate_scale_up_pr_and_collect_explicit_deploy_approval",
+        "separate_scale_up_pr_url": separate_pr_url,
+        "deploy_approval_ref": deploy_approval_ref,
+        "acceptance_gates": acceptance_gates,
+        "blockers": blockers,
+    }
+
+
 def _latest_evidence_summary(observe_storage_dir: Path | None) -> dict[str, Any]:
     if observe_storage_dir is None:
         return {
@@ -967,6 +1034,7 @@ def build_alpha_factory_status(
     scale_up_review = _scale_up_review_evidence_package(report or {}, postmortem_loop)
     user_scale_up_approval = _user_scale_up_approval_artifact(report or {}, scale_up_review)
     separate_scale_up_boundary = _separate_scale_up_pr_boundary(report or {}, user_scale_up_approval)
+    scale_up_execution_block = _scale_up_execution_blocked_pending_separate_pr(report or {}, separate_scale_up_boundary)
     return {
         "schema_version": _SCHEMA_VERSION,
         "central_plan": _plan_summary(plan),
@@ -981,6 +1049,7 @@ def build_alpha_factory_status(
         "stage_7_1_scale_up_review_evidence_package": scale_up_review,
         "stage_7_2_user_scale_up_approval_artifact": user_scale_up_approval,
         "stage_7_3_separate_scale_up_pr_boundary": separate_scale_up_boundary,
+        "stage_7_4_scale_up_execution_blocked_pending_separate_pr": scale_up_execution_block,
     }
 
 

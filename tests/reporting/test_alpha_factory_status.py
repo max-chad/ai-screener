@@ -92,6 +92,17 @@ def _write_useful_observe_storage(
     separate_scale_up_pr_full_gates_green: bool = True,
     scale_up_enablement_in_evidence_pr: bool = False,
     separate_scale_up_pr_stop_conditions: list[str] | None = None,
+    include_scale_up_execution_block: bool = True,
+    scale_up_execution_pr_merged: bool = False,
+    scale_up_execution_separate_pr_url: str = "https://github.com/max-chad/ai-screener/pull/100",
+    scale_up_execution_deploy_approval_ref: str = "",
+    scale_up_execution_deploy_approval_scope: str = "separate_scale_up_deploy_review_only",
+    scale_up_execution_production_full_gates_green: bool = False,
+    scale_up_execution_runtime_kill_switch_default_on: bool = True,
+    scale_up_execution_paper_dry_run_default: bool = True,
+    scale_up_execution_live_submit_cap_zero_until_deploy: bool = True,
+    scale_up_execution_runtime_secret_access: bool = False,
+    scale_up_execution_authorized: bool = False,
 ) -> None:
     artifacts = storage / "artifacts"
     artifacts.mkdir(parents=True)
@@ -237,6 +248,22 @@ def _write_useful_observe_storage(
         "canary_authorized": False,
         "scale_up_authorized": False,
     } if include_separate_scale_up_pr else {}
+    scale_up_execution_block = {
+        "separate_scale_up_pr_url": scale_up_execution_separate_pr_url,
+        "separate_scale_up_pr_merged": scale_up_execution_pr_merged,
+        "deploy_approval_ref": scale_up_execution_deploy_approval_ref,
+        "deploy_approval_scope": scale_up_execution_deploy_approval_scope,
+        "production_full_gates_green": scale_up_execution_production_full_gates_green,
+        "runtime_kill_switch_default_on": scale_up_execution_runtime_kill_switch_default_on,
+        "paper_dry_run_default": scale_up_execution_paper_dry_run_default,
+        "live_submit_cap_zero_until_deploy": scale_up_execution_live_submit_cap_zero_until_deploy,
+        "exchange_enablement_in_evidence_pr": False,
+        "runtime_secret_access": scale_up_execution_runtime_secret_access,
+        "deploy_authorized": scale_up_execution_authorized,
+        "live_authorized": scale_up_execution_authorized,
+        "canary_authorized": False,
+        "scale_up_authorized": scale_up_execution_authorized,
+    } if include_scale_up_execution_block else {}
     _write_jsonl(storage / "decision_journal.jsonl", decision_rows)
     _write_jsonl(storage / "shadow_trade_observations.jsonl", shadow_rows)
     (artifacts / "cycle-100.json").write_text(
@@ -256,6 +283,7 @@ def _write_useful_observe_storage(
                 "stage7_scale_up_review_evidence": scale_up_review_evidence,
                 "stage7_user_scale_up_approval": user_scale_up_approval,
                 "stage7_separate_scale_up_pr": separate_scale_up_pr,
+                "stage7_scale_up_execution_block": scale_up_execution_block,
             }
         ),
         encoding="utf-8",
@@ -274,19 +302,19 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["schema_version"] == 1
     assert status["central_plan"]["path"] == str(plan_path)
     assert status["central_plan"]["baseline_progress_percent"] == 0.0
-    assert status["central_plan"]["current_progress_percent"] == 95.0
+    assert status["central_plan"]["current_progress_percent"] == 100.0
     assert status["central_plan"]["completed_stage_weight_percent"] == 15.0
-    assert status["central_plan"]["completed_substage_progress_percent"] == 80.0
+    assert status["central_plan"]["completed_substage_progress_percent"] == 85.0
     assert status["central_plan"]["remaining_iteration_estimate"] == {
         "low": 10,
         "midpoint": 14,
         "high": 16,
     }
     assert status["stage_status"] == {
-        "last_completed_stage": "stage_7_3_separate_scale_up_pr_boundary",
+        "last_completed_stage": "stage_7_4_scale_up_execution_blocked_pending_separate_pr",
         "active_stage": "stage_7_scale_up_review_blocked_pending_evidence",
-        "active_substage": "stage_7_4_scale_up_execution_blocked_pending_separate_pr",
-        "next_iteration": "scale-up remains blocked pending separate PR merge and deploy approval",
+        "active_substage": "stage_7_closeout_ready_for_final_review",
+        "next_iteration": "final closeout review: evidence PR remains advisory-only and scale-up execution blocked",
     }
     assert status["safety"] == {
         "advisory_only": True,
@@ -821,6 +849,135 @@ def test_alpha_factory_status_separate_scale_up_pr_boundary_fails_closed_on_miss
     assert "missing_scale_up_immediate_stop_conditions" in stop_boundary["blockers"]
 
 
+def test_alpha_factory_status_reports_scale_up_execution_blocked_pending_separate_pr_merge(
+    tmp_path: Path,
+) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    storage = tmp_path / "observe"
+    _write_useful_observe_storage(storage)
+
+    execution = build_alpha_factory_status(observe_storage_dir=storage)[
+        "stage_7_4_scale_up_execution_blocked_pending_separate_pr"
+    ]
+
+    assert execution["advisory_only"] is True
+    assert execution["not_for_runtime_policy"] is True
+    assert execution["execution_blocked"] is True
+    assert execution["deploy_authorized"] is False
+    assert execution["live_authorized"] is False
+    assert execution["canary_authorized"] is False
+    assert execution["scale_up_authorized"] is False
+    assert execution["ready_for_deploy_review"] is False
+    assert execution["required_next_action"] == "merge_separate_scale_up_pr_and_collect_explicit_deploy_approval"
+    assert execution["separate_scale_up_pr_url"] == "https://github.com/max-chad/ai-screener/pull/100"
+    assert execution["acceptance_gates"] == {
+        "separate_scale_up_boundary_ready": True,
+        "separate_scale_up_pr_url_present": True,
+        "separate_scale_up_pr_url_matches_boundary": True,
+        "separate_scale_up_pr_merged": False,
+        "deploy_approval_artifact_present": False,
+        "deploy_approval_scope_is_review_only": True,
+        "production_full_gates_green": False,
+        "runtime_kill_switch_default_on": True,
+        "paper_dry_run_default": True,
+        "live_submit_cap_zero_until_deploy": True,
+        "no_exchange_enablement_in_evidence_pr": True,
+        "no_runtime_secret_access": True,
+        "no_authorization_leak_in_execution_block": True,
+    }
+    assert execution["blockers"] == [
+        "separate_scale_up_pr_not_merged",
+        "missing_scale_up_deploy_approval_artifact",
+        "scale_up_deploy_full_gates_not_green",
+    ]
+
+
+def test_alpha_factory_status_scale_up_execution_block_can_be_ready_for_review_but_never_authorizes(
+    tmp_path: Path,
+) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    storage = tmp_path / "observe"
+    _write_useful_observe_storage(
+        storage,
+        scale_up_execution_pr_merged=True,
+        scale_up_execution_deploy_approval_ref="approvals/stage-7.4-deploy-review.md",
+        scale_up_execution_production_full_gates_green=True,
+    )
+
+    execution = build_alpha_factory_status(observe_storage_dir=storage)[
+        "stage_7_4_scale_up_execution_blocked_pending_separate_pr"
+    ]
+
+    assert execution["ready_for_deploy_review"] is True
+    assert execution["execution_blocked"] is True
+    assert execution["deploy_authorized"] is False
+    assert execution["live_authorized"] is False
+    assert execution["scale_up_authorized"] is False
+    assert execution["blockers"] == []
+
+
+def test_alpha_factory_status_scale_up_execution_block_fails_closed_on_runtime_or_auth_leakage(
+    tmp_path: Path,
+) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    secret_access = tmp_path / "secret-access"
+    _write_useful_observe_storage(secret_access, scale_up_execution_runtime_secret_access=True)
+    secret_execution = build_alpha_factory_status(observe_storage_dir=secret_access)[
+        "stage_7_4_scale_up_execution_blocked_pending_separate_pr"
+    ]
+    assert secret_execution["ready_for_deploy_review"] is False
+    assert secret_execution["live_authorized"] is False
+    assert "runtime_secret_access_detected" in secret_execution["blockers"]
+
+    leaked_auth = tmp_path / "leaked-auth"
+    _write_useful_observe_storage(leaked_auth, scale_up_execution_authorized=True)
+    leaked_execution = build_alpha_factory_status(observe_storage_dir=leaked_auth)[
+        "stage_7_4_scale_up_execution_blocked_pending_separate_pr"
+    ]
+    assert leaked_execution["ready_for_deploy_review"] is False
+    assert leaked_execution["deploy_authorized"] is False
+    assert leaked_execution["scale_up_authorized"] is False
+    assert "authorization_leaked_into_scale_up_execution_block" in leaked_execution["blockers"]
+
+
+def test_alpha_factory_status_scale_up_execution_block_fails_closed_on_missing_or_mismatched_pr_url(
+    tmp_path: Path,
+) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    missing_url = tmp_path / "missing-url"
+    _write_useful_observe_storage(
+        missing_url,
+        scale_up_execution_pr_merged=True,
+        scale_up_execution_separate_pr_url="",
+        scale_up_execution_deploy_approval_ref="approvals/stage-7.4-deploy-review.md",
+        scale_up_execution_production_full_gates_green=True,
+    )
+    missing_execution = build_alpha_factory_status(observe_storage_dir=missing_url)[
+        "stage_7_4_scale_up_execution_blocked_pending_separate_pr"
+    ]
+    assert missing_execution["ready_for_deploy_review"] is False
+    assert "missing_scale_up_execution_separate_pr_url" in missing_execution["blockers"]
+    assert "scale_up_execution_pr_url_mismatch" in missing_execution["blockers"]
+
+    mismatched_url = tmp_path / "mismatched-url"
+    _write_useful_observe_storage(
+        mismatched_url,
+        scale_up_execution_pr_merged=True,
+        scale_up_execution_separate_pr_url="https://github.com/max-chad/ai-screener/pull/101",
+        scale_up_execution_deploy_approval_ref="approvals/stage-7.4-deploy-review.md",
+        scale_up_execution_production_full_gates_green=True,
+    )
+    mismatched_execution = build_alpha_factory_status(observe_storage_dir=mismatched_url)[
+        "stage_7_4_scale_up_execution_blocked_pending_separate_pr"
+    ]
+    assert mismatched_execution["ready_for_deploy_review"] is False
+    assert "scale_up_execution_pr_url_mismatch" in mismatched_execution["blockers"]
+
+
 def test_alpha_factory_status_audit_package_fails_closed_without_chain_or_review(tmp_path: Path) -> None:
     from src.reporting.alpha_factory_status import build_alpha_factory_status
 
@@ -876,8 +1033,8 @@ def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr().out
     payload = json.loads(output)
 
-    assert payload["central_plan"]["current_progress_percent"] == 95.0
-    assert payload["stage_status"]["active_substage"] == "stage_7_4_scale_up_execution_blocked_pending_separate_pr"
+    assert payload["central_plan"]["current_progress_percent"] == 100.0
+    assert payload["stage_status"]["active_substage"] == "stage_7_closeout_ready_for_final_review"
     assert payload["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
 
 
@@ -886,7 +1043,7 @@ def test_alpha_factory_status_fails_closed_when_observe_storage_is_missing(tmp_p
 
     status = build_alpha_factory_status(observe_storage_dir=tmp_path / "missing-observe")
 
-    assert status["central_plan"]["current_progress_percent"] == 95.0
+    assert status["central_plan"]["current_progress_percent"] == 100.0
     assert status["latest_evidence"] == {
         "available": False,
         "observe_storage_dir": str(tmp_path / "missing-observe"),

@@ -10,27 +10,29 @@ Updated: 2026-05-14
 
 ## Current stage
 
-- Completed slice: Stage 7.3 — Separate scale-up PR boundary package.
-- Next slice: Stage 7.4 — Scale-up remains blocked pending separate PR merge and deploy approval.
-- Central-plan progress: 95.0%.
+- Completed slice: Stage 7.4 — Scale-up execution remains blocked pending separate PR merge and deploy approval.
+- Active substage: Stage 7 closeout ready for final review.
+- Central-plan progress: 100.0%.
 
-## Stage 7.3 implementation
+## Stage 7.4 implementation
 
-- Added `stage_7_3_separate_scale_up_pr_boundary` to `alpha_factory_status`.
-- The boundary package remains advisory-only, not-for-runtime-policy, and never authorizes merge/deploy/live/canary/scale-up execution.
-- It can become `ready_for_user_merge_review` only when all gates are explicit and green:
-  - Stage 7.2 user scale-up approval artifact is ready for a separate scale-up PR;
-  - separate scale-up PR URL is present;
-  - PR is proven separate from the evidence PR;
-  - full gates are green on the separate PR;
-  - safety runbook ref is present;
-  - explicit user approval before merge is present;
-  - risk-limits and rollback runbook refs match the Stage 7.2 approval artifact;
-  - scale-up caps are present and bounded;
-  - immediate stop conditions are present;
-  - no live/scale-up enablement leaked into the evidence PR;
-  - no live/canary/scale-up authorization leaked into the boundary artifact.
-- Missing PR metadata, unproven separation, red gates, missing approval-before-merge, missing safety/runbook/risk refs, unbounded caps, missing stop conditions, or authorization leakage fail closed into explicit blockers.
+- Added `stage_7_4_scale_up_execution_blocked_pending_separate_pr` to `alpha_factory_status`.
+- The execution-block package remains advisory-only, not-for-runtime-policy, and never authorizes deploy/live/canary/scale-up execution.
+- `execution_blocked` remains `true` even when all deploy-review prerequisites are present.
+- It can become `ready_for_deploy_review` only when all gates are explicit and green:
+  - Stage 7.3 separate scale-up PR boundary is ready for user merge review;
+  - scale-up execution artifact has a non-empty separate PR URL matching the Stage 7.3 boundary PR URL;
+  - separate scale-up PR is merged;
+  - deploy approval artifact is present;
+  - deploy approval scope is review-only;
+  - production/full gates are green;
+  - runtime kill switch defaults on;
+  - paper/dry-run defaults remain active;
+  - live submit cap is zero until deploy;
+  - no `/exchange` enablement leaked into the evidence PR;
+  - no runtime secret access is present;
+  - no deploy/live/canary/scale-up authorization leaked into the block artifact.
+- Missing/mismatched PR URL, missing PR merge, missing deploy approval, red gates, unsafe runtime defaults, `/exchange` leakage, secret access, or authorization leakage fail closed into explicit blockers.
 
 ## Safety boundaries
 
@@ -39,13 +41,18 @@ Updated: 2026-05-14
 - No signer/private-key paths.
 - No canary authorization.
 - No scale-up authorization.
-- No merge/deploy authorization.
-- This PR can report readiness for user merge review of a later separate scale-up PR only; it cannot authorize merge/deploy/live/scale-up execution.
+- No deploy authorization.
+- This PR can report deploy-review readiness for a later separate scale-up PR only; it cannot authorize deploy/live/scale-up execution.
 
 ## Verification
 
-- RED targeted status: `5 failed, 15 passed` before implementation.
-- Targeted status after implementation: `20 passed`.
-- Related reporting targeted after review fix: `28 passed`.
-- Full gates: `./scripts/lint.sh && ./scripts/test.sh && ./scripts/build.sh && ./scripts/audit_gates.sh` — 1162 passed; secret scan 0 findings / `secret_scan_passed=true`.
-- Bounded diff-only review: first pass found empty stop-condition list could pass; fixed with non-empty-list regression. Narrow second-pass review: PASS; no blocking issues.
+- RED targeted status for Stage 7.4: `3 failed` before implementation (`KeyError: stage_7_4_scale_up_execution_blocked_pending_separate_pr`).
+- Review-regression RED: missing/mismatched execution PR URL could pass deploy review; added regression before fix.
+- Targeted status after implementation/fix: `24 passed`.
+- Full gates: `./scripts/lint.sh && ./scripts/test.sh && ./scripts/build.sh && ./scripts/audit_gates.sh` — 1166 passed; secret scan 0 findings / `secret_scan_passed=true`.
+
+## Review status
+
+- First bounded review found a blocking false-positive: Stage 7.4 readiness did not require a non-empty execution PR URL matching the Stage 7.3 boundary PR URL.
+- Fixed with explicit URL-present and URL-match gates plus regression coverage.
+- Narrow second-pass review: PASS; no blocking issues.
