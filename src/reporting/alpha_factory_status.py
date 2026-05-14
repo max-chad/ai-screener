@@ -65,27 +65,29 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # up review evidence package that can become ready for user approval review but
 # still cannot authorize live/canary/scale-up execution; Stage 7.2 adds a user
 # scale-up approval artifact that is scoped only to reviewing a later separate
-# scale-up PR and still cannot authorize live/canary/scale-up execution.
+# scale-up PR and still cannot authorize live/canary/scale-up execution; Stage
+# 7.3 adds a separate scale-up PR boundary package for user merge review while
+# keeping merge/deploy/live/canary/scale-up authorization false.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 75.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 80.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_7_2_user_scale_up_approval_artifact",
+    "last_completed_stage": "stage_7_3_separate_scale_up_pr_boundary",
     "active_stage": "stage_7_scale_up_review_blocked_pending_evidence",
-    "active_substage": "stage_7_3_separate_scale_up_pr_boundary",
-    "next_iteration": "separate scale-up PR boundary package",
+    "active_substage": "stage_7_4_scale_up_execution_blocked_pending_separate_pr",
+    "next_iteration": "scale-up remains blocked pending separate PR merge and deploy approval",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 11,
-    "midpoint": 15,
-    "high": 17,
+    "low": 10,
+    "midpoint": 14,
+    "high": 16,
 }
 
 
@@ -794,6 +796,97 @@ def _user_scale_up_approval_artifact(
     }
 
 
+def _separate_scale_up_pr_boundary(
+    report: dict[str, Any],
+    user_scale_up_approval: dict[str, Any],
+) -> dict[str, Any]:
+    latest_cycle = report.get("latest_cycle") or {}
+    source = _as_mapping(latest_cycle.get("stage7_separate_scale_up_pr"))
+    pr_url = _nonempty_str(source.get("pr_url"))
+    branch = _nonempty_str(source.get("branch"))
+    safety_runbook_ref = _nonempty_str(source.get("safety_runbook_ref"))
+    risk_limits_ref = _nonempty_str(source.get("risk_limits_ref"))
+    rollback_runbook_ref = _nonempty_str(source.get("rollback_runbook_ref"))
+    max_notional_per_order = _float_value(source.get("max_notional_per_order"))
+    max_orders_per_cycle = _int_value(source.get("max_orders_per_cycle"))
+    max_daily_loss = _float_value(source.get("max_daily_loss"))
+    stop_conditions = source.get("immediate_stop_conditions")
+    stop_conditions_present = (
+        isinstance(stop_conditions, list)
+        and bool(stop_conditions)
+        and all(_nonempty_str(item) for item in stop_conditions)
+    )
+    caps_ok = (
+        max_notional_per_order is not None
+        and 0 < max_notional_per_order <= 25.0
+        and max_orders_per_cycle == 1
+        and max_daily_loss is not None
+        and 0 < max_daily_loss <= 25.0
+    )
+    no_evidence_pr_enablement = (
+        source.get("live_enablement_in_evidence_pr") is False
+        and source.get("scale_up_enablement_in_evidence_pr") is False
+    )
+    no_boundary_auth = (
+        source.get("live_authorized") is False
+        and source.get("canary_authorized") is False
+        and source.get("scale_up_authorized") is False
+    )
+    acceptance_gates = {
+        "user_scale_up_approval_ready": user_scale_up_approval.get("ready_for_separate_scale_up_pr") is True,
+        "separate_pr_url_present": pr_url is not None,
+        "separate_from_evidence_pr": source.get("separate_from_evidence_pr") is True,
+        "full_gates_green": source.get("full_gates_green") is True,
+        "safety_runbook_present": safety_runbook_ref is not None,
+        "explicit_user_approval_before_merge": source.get("explicit_user_approval_before_merge") is True,
+        "risk_limits_match_user_approval": risk_limits_ref is not None
+        and risk_limits_ref == user_scale_up_approval.get("risk_limits_ref"),
+        "rollback_runbook_match_user_approval": rollback_runbook_ref is not None
+        and rollback_runbook_ref == user_scale_up_approval.get("rollback_runbook_ref"),
+        "scale_up_caps_present_and_bounded": caps_ok,
+        "immediate_stop_conditions_present": stop_conditions_present,
+        "no_live_or_scale_up_enablement_in_evidence_pr": no_evidence_pr_enablement,
+        "no_authorization_leak_in_boundary_artifact": no_boundary_auth,
+    }
+    blocker_by_gate = {
+        "user_scale_up_approval_ready": "user_scale_up_approval_not_ready",
+        "separate_pr_url_present": "missing_separate_scale_up_pr_url",
+        "separate_from_evidence_pr": "separate_scale_up_pr_not_proven_separate",
+        "full_gates_green": "separate_scale_up_pr_full_gates_not_green",
+        "safety_runbook_present": "missing_scale_up_safety_runbook_update",
+        "explicit_user_approval_before_merge": "missing_explicit_user_approval_before_merge",
+        "risk_limits_match_user_approval": "separate_scale_up_pr_risk_limits_mismatch",
+        "rollback_runbook_match_user_approval": "separate_scale_up_pr_rollback_runbook_mismatch",
+        "scale_up_caps_present_and_bounded": "scale_up_caps_missing_or_unbounded",
+        "immediate_stop_conditions_present": "missing_scale_up_immediate_stop_conditions",
+        "no_live_or_scale_up_enablement_in_evidence_pr": "live_or_scale_up_enablement_leaked_into_evidence_pr",
+        "no_authorization_leak_in_boundary_artifact": "authorization_leaked_into_separate_scale_up_pr_boundary",
+    }
+    blockers = [blocker_by_gate[gate] for gate, met in acceptance_gates.items() if not met]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "merge_or_deploy_authorized": False,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "scale_up_authorized": False,
+        "ready_for_user_merge_review": not blockers,
+        "pr_url": pr_url,
+        "branch": branch,
+        "safety_runbook_ref": safety_runbook_ref,
+        "risk_limits_ref": risk_limits_ref,
+        "rollback_runbook_ref": rollback_runbook_ref,
+        "controls": {
+            "max_notional_per_order": max_notional_per_order,
+            "max_orders_per_cycle": max_orders_per_cycle,
+            "max_daily_loss": max_daily_loss,
+            "immediate_stop_conditions": stop_conditions if isinstance(stop_conditions, list) else [],
+        },
+        "acceptance_gates": acceptance_gates,
+        "blockers": blockers,
+    }
+
+
 def _latest_evidence_summary(observe_storage_dir: Path | None) -> dict[str, Any]:
     if observe_storage_dir is None:
         return {
@@ -873,6 +966,7 @@ def build_alpha_factory_status(
     postmortem_loop = _tiny_canary_postmortem_loop(report or {}, separate_boundary)
     scale_up_review = _scale_up_review_evidence_package(report or {}, postmortem_loop)
     user_scale_up_approval = _user_scale_up_approval_artifact(report or {}, scale_up_review)
+    separate_scale_up_boundary = _separate_scale_up_pr_boundary(report or {}, user_scale_up_approval)
     return {
         "schema_version": _SCHEMA_VERSION,
         "central_plan": _plan_summary(plan),
@@ -886,6 +980,7 @@ def build_alpha_factory_status(
         "stage_6_4_tiny_canary_postmortem_loop": postmortem_loop,
         "stage_7_1_scale_up_review_evidence_package": scale_up_review,
         "stage_7_2_user_scale_up_approval_artifact": user_scale_up_approval,
+        "stage_7_3_separate_scale_up_pr_boundary": separate_scale_up_boundary,
     }
 
 

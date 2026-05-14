@@ -86,6 +86,12 @@ def _write_useful_observe_storage(
     include_user_scale_up_approval: bool = True,
     user_scale_up_approval_authorized: bool = False,
     user_scale_up_approval_scope: str = "separate_scale_up_pr_review_only",
+    include_separate_scale_up_pr: bool = True,
+    separate_scale_up_pr_from_evidence_pr: bool = True,
+    separate_scale_up_pr_approval_before_merge: bool = True,
+    separate_scale_up_pr_full_gates_green: bool = True,
+    scale_up_enablement_in_evidence_pr: bool = False,
+    separate_scale_up_pr_stop_conditions: list[str] | None = None,
 ) -> None:
     artifacts = storage / "artifacts"
     artifacts.mkdir(parents=True)
@@ -210,6 +216,27 @@ def _write_useful_observe_storage(
         "canary_authorized": False,
         "scale_up_authorized": user_scale_up_approval_authorized,
     } if include_user_scale_up_approval else {}
+    separate_scale_up_pr = {
+        "pr_url": "https://github.com/max-chad/ai-screener/pull/100",
+        "branch": "bot/20260514-stage-7-3-scale-up-boundary",
+        "separate_from_evidence_pr": separate_scale_up_pr_from_evidence_pr,
+        "full_gates_green": separate_scale_up_pr_full_gates_green,
+        "safety_runbook_ref": "docs/runbooks/scale-up-safety.md",
+        "explicit_user_approval_before_merge": separate_scale_up_pr_approval_before_merge,
+        "risk_limits_ref": "docs/runbooks/scale-up-risk-limits.md",
+        "rollback_runbook_ref": "docs/runbooks/scale-up-rollback.md",
+        "max_notional_per_order": 25.0,
+        "max_orders_per_cycle": 1,
+        "max_daily_loss": 25.0,
+        "immediate_stop_conditions": separate_scale_up_pr_stop_conditions
+        if separate_scale_up_pr_stop_conditions is not None
+        else ["daily_loss_cap", "unknown_order_state", "live_shadow_divergence"],
+        "live_enablement_in_evidence_pr": False,
+        "scale_up_enablement_in_evidence_pr": scale_up_enablement_in_evidence_pr,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "scale_up_authorized": False,
+    } if include_separate_scale_up_pr else {}
     _write_jsonl(storage / "decision_journal.jsonl", decision_rows)
     _write_jsonl(storage / "shadow_trade_observations.jsonl", shadow_rows)
     (artifacts / "cycle-100.json").write_text(
@@ -228,6 +255,7 @@ def _write_useful_observe_storage(
                 "stage6_tiny_canary_postmortem": tiny_canary_postmortem,
                 "stage7_scale_up_review_evidence": scale_up_review_evidence,
                 "stage7_user_scale_up_approval": user_scale_up_approval,
+                "stage7_separate_scale_up_pr": separate_scale_up_pr,
             }
         ),
         encoding="utf-8",
@@ -246,19 +274,19 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["schema_version"] == 1
     assert status["central_plan"]["path"] == str(plan_path)
     assert status["central_plan"]["baseline_progress_percent"] == 0.0
-    assert status["central_plan"]["current_progress_percent"] == 90.0
+    assert status["central_plan"]["current_progress_percent"] == 95.0
     assert status["central_plan"]["completed_stage_weight_percent"] == 15.0
-    assert status["central_plan"]["completed_substage_progress_percent"] == 75.0
+    assert status["central_plan"]["completed_substage_progress_percent"] == 80.0
     assert status["central_plan"]["remaining_iteration_estimate"] == {
-        "low": 11,
-        "midpoint": 15,
-        "high": 17,
+        "low": 10,
+        "midpoint": 14,
+        "high": 16,
     }
     assert status["stage_status"] == {
-        "last_completed_stage": "stage_7_2_user_scale_up_approval_artifact",
+        "last_completed_stage": "stage_7_3_separate_scale_up_pr_boundary",
         "active_stage": "stage_7_scale_up_review_blocked_pending_evidence",
-        "active_substage": "stage_7_3_separate_scale_up_pr_boundary",
-        "next_iteration": "separate scale-up PR boundary package",
+        "active_substage": "stage_7_4_scale_up_execution_blocked_pending_separate_pr",
+        "next_iteration": "scale-up remains blocked pending separate PR merge and deploy approval",
     }
     assert status["safety"] == {
         "advisory_only": True,
@@ -714,6 +742,85 @@ def test_alpha_factory_status_user_scale_up_approval_fails_closed_without_artifa
     assert "user_approval_scope_not_review_only" in scoped["blockers"]
 
 
+def test_alpha_factory_status_reports_separate_scale_up_pr_boundary(tmp_path: Path) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    storage = tmp_path / "observe"
+    _write_useful_observe_storage(storage)
+
+    boundary = build_alpha_factory_status(observe_storage_dir=storage)["stage_7_3_separate_scale_up_pr_boundary"]
+    assert boundary["advisory_only"] is True
+    assert boundary["not_for_runtime_policy"] is True
+    assert boundary["merge_or_deploy_authorized"] is False
+    assert boundary["live_authorized"] is False
+    assert boundary["canary_authorized"] is False
+    assert boundary["scale_up_authorized"] is False
+    assert boundary["ready_for_user_merge_review"] is True
+    assert boundary["pr_url"] == "https://github.com/max-chad/ai-screener/pull/100"
+    assert boundary["branch"] == "bot/20260514-stage-7-3-scale-up-boundary"
+    assert boundary["acceptance_gates"] == {
+        "user_scale_up_approval_ready": True,
+        "separate_pr_url_present": True,
+        "separate_from_evidence_pr": True,
+        "full_gates_green": True,
+        "safety_runbook_present": True,
+        "explicit_user_approval_before_merge": True,
+        "risk_limits_match_user_approval": True,
+        "rollback_runbook_match_user_approval": True,
+        "scale_up_caps_present_and_bounded": True,
+        "immediate_stop_conditions_present": True,
+        "no_live_or_scale_up_enablement_in_evidence_pr": True,
+        "no_authorization_leak_in_boundary_artifact": True,
+    }
+    assert boundary["blockers"] == []
+
+
+def test_alpha_factory_status_separate_scale_up_pr_boundary_fails_closed_on_missing_pr_or_leakage(
+    tmp_path: Path,
+) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    missing_pr = tmp_path / "missing-pr"
+    _write_useful_observe_storage(missing_pr, include_separate_scale_up_pr=False)
+    missing = build_alpha_factory_status(observe_storage_dir=missing_pr)["stage_7_3_separate_scale_up_pr_boundary"]
+    assert missing["ready_for_user_merge_review"] is False
+    assert missing["merge_or_deploy_authorized"] is False
+    assert missing["scale_up_authorized"] is False
+    assert "missing_separate_scale_up_pr_url" in missing["blockers"]
+    assert "missing_scale_up_safety_runbook_update" in missing["blockers"]
+
+    unproven_separation = tmp_path / "unproven-separation"
+    _write_useful_observe_storage(unproven_separation, separate_scale_up_pr_from_evidence_pr=False)
+    unproven = build_alpha_factory_status(observe_storage_dir=unproven_separation)[
+        "stage_7_3_separate_scale_up_pr_boundary"
+    ]
+    assert unproven["ready_for_user_merge_review"] is False
+    assert "separate_scale_up_pr_not_proven_separate" in unproven["blockers"]
+
+    leaked = tmp_path / "leaked"
+    _write_useful_observe_storage(leaked, scale_up_enablement_in_evidence_pr=True)
+    leaked_boundary = build_alpha_factory_status(observe_storage_dir=leaked)["stage_7_3_separate_scale_up_pr_boundary"]
+    assert leaked_boundary["ready_for_user_merge_review"] is False
+    assert leaked_boundary["scale_up_authorized"] is False
+    assert "live_or_scale_up_enablement_leaked_into_evidence_pr" in leaked_boundary["blockers"]
+
+    missing_approval = tmp_path / "missing-approval"
+    _write_useful_observe_storage(missing_approval, separate_scale_up_pr_approval_before_merge=False)
+    approval_boundary = build_alpha_factory_status(observe_storage_dir=missing_approval)[
+        "stage_7_3_separate_scale_up_pr_boundary"
+    ]
+    assert approval_boundary["ready_for_user_merge_review"] is False
+    assert "missing_explicit_user_approval_before_merge" in approval_boundary["blockers"]
+
+    missing_stop_conditions = tmp_path / "missing-stop-conditions"
+    _write_useful_observe_storage(missing_stop_conditions, separate_scale_up_pr_stop_conditions=[])
+    stop_boundary = build_alpha_factory_status(observe_storage_dir=missing_stop_conditions)[
+        "stage_7_3_separate_scale_up_pr_boundary"
+    ]
+    assert stop_boundary["ready_for_user_merge_review"] is False
+    assert "missing_scale_up_immediate_stop_conditions" in stop_boundary["blockers"]
+
+
 def test_alpha_factory_status_audit_package_fails_closed_without_chain_or_review(tmp_path: Path) -> None:
     from src.reporting.alpha_factory_status import build_alpha_factory_status
 
@@ -769,8 +876,8 @@ def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr().out
     payload = json.loads(output)
 
-    assert payload["central_plan"]["current_progress_percent"] == 90.0
-    assert payload["stage_status"]["active_substage"] == "stage_7_3_separate_scale_up_pr_boundary"
+    assert payload["central_plan"]["current_progress_percent"] == 95.0
+    assert payload["stage_status"]["active_substage"] == "stage_7_4_scale_up_execution_blocked_pending_separate_pr"
     assert payload["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
 
 
@@ -779,7 +886,7 @@ def test_alpha_factory_status_fails_closed_when_observe_storage_is_missing(tmp_p
 
     status = build_alpha_factory_status(observe_storage_dir=tmp_path / "missing-observe")
 
-    assert status["central_plan"]["current_progress_percent"] == 90.0
+    assert status["central_plan"]["current_progress_percent"] == 95.0
     assert status["latest_evidence"] == {
         "available": False,
         "observe_storage_dir": str(tmp_path / "missing-observe"),
