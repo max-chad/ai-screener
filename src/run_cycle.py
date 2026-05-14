@@ -4282,6 +4282,7 @@ def _build_cross_venue_outcome_arbitrage_summary(
         max_quote_age_ms=120_000,
         as_of_ts_ms=as_of_ts_ms,
         taker_fee_bps=max(0.0, _safe_float(config.feedback_fee_bps, 0.0)),
+        fee_state="fallback_fee" if _safe_float(config.feedback_fee_bps, 0.0) > 0.0 else "missing_fee",
     )
     _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {
@@ -4300,6 +4301,10 @@ def _build_cross_venue_outcome_arbitrage_summary(
             "cross_venue_outcome_arbitrage_blocked_count": int(artifact_payload.get("blocked_count", 0)),
             "cross_venue_outcome_arbitrage_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
             "cross_venue_outcome_arbitrage_fee_state": str(artifact_payload.get("fee_state", "missing_fee")),
+            "cross_venue_outcome_arbitrage_fee_source": str(artifact_payload.get("fee_source", "missing")),
+            "cross_venue_outcome_arbitrage_fee_provenance_reason": str(
+                artifact_payload.get("fee_provenance_reason", "missing")
+            ),
             "cross_venue_outcome_arbitrage_fee_provenance_ready": bool(
                 artifact_payload.get("fee_provenance_ready", False)
             ),

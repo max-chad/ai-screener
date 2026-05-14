@@ -15,6 +15,22 @@ _ALLOWED_FEE_STATES = {
     "missing_fee",
 }
 _BLOCKING_FEE_STATES = {"fallback_fee", "missing_fee"}
+_REQUIRED_FEE_MECHANICS_FIELDS = (
+    "venue",
+    "fee_schedule_id",
+    "fee_side",
+    "fee_formula",
+    "fee_currency",
+    "fee_rounding_mode",
+    "fee_minimum",
+    "settlement_fee",
+    "redemption_fee",
+    "gas_or_chain_cost_estimate",
+    "withdrawal_or_transfer_cost_if_applicable",
+    "rebate_bps",
+    "fee_source_url_or_artifact",
+    "fee_last_verified_at",
+)
 
 
 def _normalize_fee_state(value: Any) -> str:
@@ -26,8 +42,52 @@ def _fee_provenance_ready(fee_state: str) -> bool:
     return fee_state not in _BLOCKING_FEE_STATES
 
 
+def _fee_mechanics_ready(row: Mapping[str, Any], fee_state: str) -> bool:
+    mechanics = row.get("fee_mechanics")
+    if not isinstance(mechanics, Mapping):
+        return False
+    if any(field not in mechanics for field in _REQUIRED_FEE_MECHANICS_FIELDS):
+        return False
+
+    required_text_fields = (
+        "venue",
+        "fee_schedule_id",
+        "fee_formula",
+        "fee_currency",
+        "fee_rounding_mode",
+        "fee_source_url_or_artifact",
+        "fee_last_verified_at",
+    )
+    for field in required_text_fields:
+        value = str(mechanics.get(field) or "").strip().lower()
+        if value in {"", "missing", "unknown", "fallback_config", "fee_schedule_artifact", "artifact_runtime"}:
+            return False
+
+    fee_side = str(mechanics.get("fee_side") or "").strip().lower()
+    if fee_side not in {"maker", "taker"}:
+        return False
+
+    numeric_fields = (
+        "fee_minimum",
+        "settlement_fee",
+        "redemption_fee",
+        "gas_or_chain_cost_estimate",
+        "withdrawal_or_transfer_cost_if_applicable",
+        "rebate_bps",
+        "taker_fee_bps",
+    )
+    if any(_finite_float(mechanics.get(field)) is None for field in numeric_fields):
+        return False
+    return _fee_provenance_ready(fee_state)
+
+
 def _row_fee_provenance_ready(row: Mapping[str, Any], fee_state: str) -> bool:
-    return row.get("fee_provenance_ready") is True and _fee_provenance_ready(fee_state)
+    return (
+        row.get("fee_provenance_ready") is True
+        and _fee_provenance_ready(fee_state)
+        and _finite_float(row.get("fee_bps")) is not None
+        and _fee_mechanics_ready(row, fee_state)
+    )
 
 
 def _fee_provenance_block_reason(row: Mapping[str, Any], fee_state: str) -> str | None:
@@ -211,9 +271,13 @@ def _ev_row(
         "buy_price": _finite_float(row.get("buy_price")),
         "sell_price": _finite_float(row.get("sell_price")),
         "fee_cost": _finite_float(row.get("fee_cost")),
+        "fee_bps": _finite_float(row.get("fee_bps")),
+        "fee_source": str(row.get("fee_source") or "missing"),
         "fee_model_available": _finite_float(row.get("fee_cost")) is not None,
         "fee_state": fee_state,
         "fee_provenance_ready": fee_provenance_ready,
+        "fee_provenance_reason": str(row.get("fee_provenance_reason") or "missing"),
+        "fee_mechanics": dict(row.get("fee_mechanics") or {}) if isinstance(row.get("fee_mechanics"), Mapping) else {},
         "quote_freshness_ready": quote_freshness_ready,
         "quote_age_seconds": quote_age_seconds,
         "max_quote_age_seconds": max_quote_age_seconds,

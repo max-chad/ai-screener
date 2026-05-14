@@ -127,7 +127,7 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 ## Implementation progress
 
 - Progress basis: 43 roadmap implementation tasks counted across Scope Guard, Phases 0-7, and Phase 5 readiness subsections.
-- Complete: 16/43 (`37.2%`).
+- Complete: 19/43 (`44.2%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
@@ -145,6 +145,9 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
   - Task 3.1 — Hyperliquid probability diagnostics require explicit input provenance for spot, volatility, and clock inputs before becoming available.
   - Task 3.2 — diagnostic probability artifacts remain advisory-only/not-for-runtime and expose an explicit disabled runtime-policy bridge.
   - Task 3.3 — forecast probability zero-availability now reports unavailable reasons, family counts, strict advisory accepted/rejected segments, and scorecard sample counts.
+  - Task 4.1 — cross-venue advisory rows now carry explicit fee bps/source/state/provenance reason and required fee-mechanics fields; configured fallback fees remain blocking.
+  - Task 4.2 — malformed EV/cost inputs such as bool/NaN/Infinity/nonpositive capacity have regression fixtures and block explicitly instead of becoming zero-cost evidence.
+  - Task 4.3 — cross-venue EV rollups preserve fee, freshness, capacity, non-exact, and non-positive after-cost blockers for zero-availability diagnosis.
 - Still advisory-only: no live/canary/deploy authorization changes.
 
 ## Phase S: Scope guard and safety freeze

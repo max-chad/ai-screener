@@ -18,6 +18,22 @@ _ALLOWED_FEE_STATES = {
     "missing_fee",
 }
 _BLOCKING_FEE_STATES = {"fallback_fee", "missing_fee"}
+_REQUIRED_FEE_MECHANICS_FIELDS = (
+    "venue",
+    "fee_schedule_id",
+    "fee_side",
+    "fee_formula",
+    "fee_currency",
+    "fee_rounding_mode",
+    "fee_minimum",
+    "settlement_fee",
+    "redemption_fee",
+    "gas_or_chain_cost_estimate",
+    "withdrawal_or_transfer_cost_if_applicable",
+    "rebate_bps",
+    "fee_source_url_or_artifact",
+    "fee_last_verified_at",
+)
 
 
 def _normalize_fee_state(value: object) -> str:
@@ -29,6 +45,74 @@ def _fee_provenance_ready(fee_state: str) -> bool:
     return fee_state not in _BLOCKING_FEE_STATES
 
 
+def _fee_metadata_ready(*, fee_state: str, fee_source_url_or_artifact: str, fee_last_verified_at: str) -> bool:
+    source = str(fee_source_url_or_artifact or "").strip().lower()
+    verified = str(fee_last_verified_at or "").strip().lower()
+    if not _fee_provenance_ready(fee_state):
+        return False
+    if source in {"", "missing", "unknown", "fallback_config", "fee_schedule_artifact", "artifact_runtime"}:
+        return False
+    if verified in {"", "missing", "unknown", "artifact_runtime"}:
+        return False
+    return True
+
+
+def _fee_provenance_reason(fee_state: str, *, metadata_ready: bool = True) -> str:
+    if fee_state == "fallback_fee":
+        return "fallback_fee_blocks_ev"
+    if fee_state == "missing_fee":
+        return "missing_fee_blocks_ev"
+    if not metadata_ready:
+        return "fee_metadata_missing_or_unverified"
+    return "ready"
+
+
+def _fee_source(fee_state: str) -> str:
+    if fee_state == "known_zero_fee":
+        return "venue_documented_zero_fee"
+    if fee_state in {"market_fee", "category_fee", "token_specific_fee"}:
+        return "fee_schedule_artifact"
+    if fee_state == "fallback_fee":
+        return "fallback_config"
+    return "missing"
+
+
+def _fee_mechanics(
+    *,
+    venue: str,
+    fee_state: str,
+    taker_fee_bps: float,
+    fee_source_url_or_artifact: str = "",
+    fee_last_verified_at: str = "",
+) -> dict[str, object]:
+    source = str(fee_source_url_or_artifact or _fee_source(fee_state)).strip()
+    verified = str(fee_last_verified_at or "").strip()
+    ready = _fee_metadata_ready(
+        fee_state=fee_state,
+        fee_source_url_or_artifact=source,
+        fee_last_verified_at=verified,
+    )
+    mechanics = {
+        "venue": str(venue or "unknown"),
+        "fee_schedule_id": f"{venue}:taker:{fee_state}" if ready else "",
+        "fee_side": "taker" if ready else "unknown",
+        "fee_formula": "taker_fee_bps * matched_notional" if ready else "unknown",
+        "fee_currency": "probability_notional" if ready else "unknown",
+        "fee_rounding_mode": "not_applied_in_probability_diagnostic" if ready else "unknown",
+        "fee_minimum": 0.0 if ready else None,
+        "settlement_fee": 0.0 if ready else None,
+        "redemption_fee": 0.0 if ready else None,
+        "gas_or_chain_cost_estimate": 0.0 if ready else None,
+        "withdrawal_or_transfer_cost_if_applicable": 0.0 if ready else None,
+        "rebate_bps": 0.0,
+        "fee_source_url_or_artifact": source,
+        "fee_last_verified_at": verified if ready else "",
+        "taker_fee_bps": round(float(taker_fee_bps), 6),
+        "fee_provenance_reason": _fee_provenance_reason(fee_state, metadata_ready=ready),
+    }
+    return {field: mechanics[field] for field in (*_REQUIRED_FEE_MECHANICS_FIELDS, "taker_fee_bps", "fee_provenance_reason")}
+
+
 def build_cross_venue_outcome_arbitrage_artifact(
     rows: Iterable[NormalizedOutcomeMarket],
     *,
@@ -38,6 +122,8 @@ def build_cross_venue_outcome_arbitrage_artifact(
     as_of_ts_ms: int,
     taker_fee_bps: float = 0.0,
     fee_state: str = "missing_fee",
+    fee_source_url_or_artifact: str = "",
+    fee_last_verified_at: str = "",
 ) -> dict[str, Any]:
     """Build advisory-only cross-venue executable opportunity diagnostics.
 
@@ -48,7 +134,13 @@ def build_cross_venue_outcome_arbitrage_artifact(
 
     normalized_rows = list(rows)
     normalized_fee_state = _normalize_fee_state(fee_state)
-    fee_provenance_ready = _fee_provenance_ready(normalized_fee_state)
+    fee_source = str(fee_source_url_or_artifact or _fee_source(normalized_fee_state)).strip()
+    fee_verified_at = str(fee_last_verified_at or "").strip()
+    fee_provenance_ready = _fee_metadata_ready(
+        fee_state=normalized_fee_state,
+        fee_source_url_or_artifact=fee_source,
+        fee_last_verified_at=fee_verified_at,
+    )
     cross_venue_pairs = [
         (left, right)
         for left, right in combinations(normalized_rows, 2)
@@ -94,6 +186,9 @@ def build_cross_venue_outcome_arbitrage_artifact(
                     max_quote_age_ms=max_quote_age_ms,
                     as_of_ts_ms=as_of_ts_ms,
                     fee_state=normalized_fee_state,
+                    fee_bps=taker_fee_bps,
+                    fee_source_url_or_artifact=fee_source,
+                    fee_last_verified_at=fee_verified_at,
                     fee_provenance_ready=fee_provenance_ready,
                 )
             )
@@ -107,6 +202,8 @@ def build_cross_venue_outcome_arbitrage_artifact(
                 equivalence_reasons=equivalence.reasons,
                 taker_fee_bps=taker_fee_bps,
                 fee_state=normalized_fee_state,
+                fee_source_url_or_artifact=fee_source,
+                fee_last_verified_at=fee_verified_at,
                 fee_provenance_ready=fee_provenance_ready,
                 max_quote_age_ms=max_quote_age_ms,
                 as_of_ts_ms=as_of_ts_ms,
@@ -133,8 +230,10 @@ def build_cross_venue_outcome_arbitrage_artifact(
         "max_quote_age_ms": int(max_quote_age_ms),
         "as_of_ts_ms": int(as_of_ts_ms),
         "taker_fee_bps": float(taker_fee_bps),
+        "fee_source": fee_source,
         "fee_state": normalized_fee_state,
         "fee_provenance_ready": fee_provenance_ready,
+        "fee_provenance_reason": _fee_provenance_reason(normalized_fee_state, metadata_ready=fee_provenance_ready),
         "fee_state_counts": {normalized_fee_state: len(artifact_rows)} if artifact_rows else {},
         "fee_provenance_blocked_count": sum(1 for row in artifact_rows if row.get("fee_provenance_ready") is False),
         "rows": artifact_rows,
@@ -204,6 +303,8 @@ def _opportunity_rows_for_pair(
     equivalence_reasons: tuple[str, ...],
     taker_fee_bps: float,
     fee_state: str,
+    fee_source_url_or_artifact: str,
+    fee_last_verified_at: str,
     fee_provenance_ready: bool,
     max_quote_age_ms: int,
     as_of_ts_ms: int,
@@ -232,6 +333,9 @@ def _opportunity_rows_for_pair(
                 equivalence_class=equivalence_class,
                 equivalence_reasons=equivalence_reasons,
                 fee_state=fee_state,
+                fee_bps=taker_fee_bps,
+                fee_source_url_or_artifact=fee_source_url_or_artifact,
+                fee_last_verified_at=fee_last_verified_at,
                 fee_provenance_ready=fee_provenance_ready,
                 max_quote_age_ms=max_quote_age_ms,
                 as_of_ts_ms=as_of_ts_ms,
@@ -254,6 +358,9 @@ def _opportunity_rows_for_pair(
                 equivalence_class=equivalence_class,
                 equivalence_reasons=equivalence_reasons,
                 fee_state=fee_state,
+                fee_bps=taker_fee_bps,
+                fee_source_url_or_artifact=fee_source_url_or_artifact,
+                fee_last_verified_at=fee_last_verified_at,
                 fee_provenance_ready=fee_provenance_ready,
                 max_quote_age_ms=max_quote_age_ms,
                 as_of_ts_ms=as_of_ts_ms,
@@ -275,6 +382,9 @@ def _opportunity_row(
     equivalence_class: str,
     equivalence_reasons: tuple[str, ...],
     fee_state: str,
+    fee_bps: float,
+    fee_source_url_or_artifact: str,
+    fee_last_verified_at: str,
     fee_provenance_ready: bool,
     max_quote_age_ms: int,
     as_of_ts_ms: int,
@@ -294,8 +404,18 @@ def _opportunity_row(
             "buy_price": round(buy_price, 12),
             "sell_price": round(sell_price, 12),
             "fee_cost": round(fee_cost, 12),
+            "fee_bps": round(float(fee_bps), 6),
+            "fee_source": str(fee_source_url_or_artifact or _fee_source(fee_state)),
             "fee_state": fee_state,
             "fee_provenance_ready": fee_provenance_ready,
+            "fee_provenance_reason": _fee_provenance_reason(fee_state, metadata_ready=fee_provenance_ready),
+            "fee_mechanics": _fee_mechanics(
+                venue=buy.contract_key.venue,
+                fee_state=fee_state,
+                taker_fee_bps=fee_bps,
+                fee_source_url_or_artifact=fee_source_url_or_artifact,
+                fee_last_verified_at=fee_last_verified_at,
+            ),
             "quote_freshness_ready": _quote_freshness_ready(
                 buy,
                 sell,
@@ -323,6 +443,9 @@ def _blocked_row(
     max_quote_age_ms: int,
     as_of_ts_ms: int,
     fee_state: str,
+    fee_bps: float,
+    fee_source_url_or_artifact: str,
+    fee_last_verified_at: str,
     fee_provenance_ready: bool,
 ) -> dict[str, Any]:
     row = _base_row(left, right)
@@ -351,7 +474,17 @@ def _blocked_row(
                 12,
             ),
             "fee_state": fee_state,
+            "fee_bps": round(float(fee_bps), 6),
+            "fee_source": str(fee_source_url_or_artifact or _fee_source(fee_state)),
             "fee_provenance_ready": fee_provenance_ready,
+            "fee_provenance_reason": _fee_provenance_reason(fee_state, metadata_ready=fee_provenance_ready),
+            "fee_mechanics": _fee_mechanics(
+                venue=left.contract_key.venue,
+                fee_state=fee_state,
+                taker_fee_bps=fee_bps,
+                fee_source_url_or_artifact=fee_source_url_or_artifact,
+                fee_last_verified_at=fee_last_verified_at,
+            ),
             "quote_freshness_ready": _quote_freshness_ready(
                 left,
                 right,

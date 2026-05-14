@@ -56,6 +56,8 @@ def test_cross_venue_outcome_arbitrage_reports_exact_buy_low_sell_high_only() ->
         as_of_ts_ms=1_773_133_110_000,
         taker_fee_bps=25.0,
         fee_state="market_fee",
+        fee_source_url_or_artifact="artifacts/fees/polymarket-market-fees.json",
+        fee_last_verified_at="2026-05-14T00:00:00Z",
     )
 
     assert artifact["schema"] == "cross_venue_outcome_arbitrage_v1"
@@ -81,7 +83,13 @@ def test_cross_venue_outcome_arbitrage_reports_exact_buy_low_sell_high_only() ->
     assert row["equivalence_class"] == "EXACT"
     assert row["price_source"] == "best_bid_ask_depth"
     assert row["fee_state"] == "market_fee"
+    assert row["fee_bps"] == 25.0
+    assert row["fee_source"] == "artifacts/fees/polymarket-market-fees.json"
     assert row["fee_provenance_ready"] is True
+    assert row["fee_provenance_reason"] == "ready"
+    assert row["fee_mechanics"]["fee_side"] == "taker"
+    assert row["fee_mechanics"]["fee_source_url_or_artifact"] == "artifacts/fees/polymarket-market-fees.json"
+    assert row["fee_mechanics"]["fee_last_verified_at"] == "2026-05-14T00:00:00Z"
     assert row["quote_freshness_ready"] is True
     assert row["quote_age_seconds"] == 10.0
     assert row["max_quote_age_seconds"] == 120.0
@@ -109,7 +117,9 @@ def test_cross_venue_outcome_arbitrage_fallback_fee_blocks_opportunity_readiness
     assert row["paper_trade_allowed"] is False
     assert row["blocked_reason"] == "fallback_fee"
     assert row["fee_state"] == "fallback_fee"
+    assert row["fee_source"] == "fallback_config"
     assert row["fee_provenance_ready"] is False
+    assert row["fee_provenance_reason"] == "fallback_fee_blocks_ev"
 
 
 def test_cross_venue_outcome_arbitrage_missing_fee_default_blocks_opportunity_readiness() -> None:
@@ -146,6 +156,8 @@ def test_cross_venue_outcome_arbitrage_price_aware_fee_does_not_charge_on_units_
         as_of_ts_ms=1_773_133_110_000,
         taker_fee_bps=100.0,
         fee_state="market_fee",
+        fee_source_url_or_artifact="artifacts/fees/polymarket-market-fees.json",
+        fee_last_verified_at="2026-05-14T00:00:00Z",
     )
 
     [row] = artifact["rows"]
