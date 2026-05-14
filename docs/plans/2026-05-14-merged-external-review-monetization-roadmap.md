@@ -127,7 +127,7 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 ## Implementation progress
 
 - Progress basis: 43 roadmap implementation tasks counted across Scope Guard, Phases 0-7, and Phase 5 readiness subsections.
-- Complete: 22/43 (`51.2%`).
+- Complete: 24/43 (`55.8%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
@@ -151,6 +151,8 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
   - Task 4.4 — execution replay rollups now classify opportunity lifecycle survival/closeout/resolution states and only count positive closeout/resolution PnL as monetizable.
   - Phase 5 non-zero coverage gates — paper monetization drilldown now requires explicit exact-equivalence, probability, fee, freshness, capacity, fill-qualified, and after-cost EV evidence counts.
   - Phase 5 observe-window blockers — paper drilldown remains blocked until explicit observe cycle/session thresholds and artifact-integrity checks pass.
+  - Phase 5 market regime segmentation — paper monetization review now requires explicit liquidity, volatility, time-to-resolution, event-context, spread, freshness-risk, and venue-overlap segmentation, and blocks positive regimes with incomplete fee/freshness/capacity/fill/after-cost evidence.
+  - Phase 5 alpha leaderboard controls — paper review now requires pre-registered segment definitions, holdout separation, frozen metrics, no post-hoc losing-row removal, all-tested-segment reporting, multiple-hypothesis warning, minimum samples, uncertainty intervals, OOS expiry/refresh, excluded-row notes, and positive holdout complete-evidence proof.
 - Still advisory-only: no live/canary/deploy authorization changes.
 
 ## Phase S: Scope guard and safety freeze

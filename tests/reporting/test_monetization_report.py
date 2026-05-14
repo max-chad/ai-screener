@@ -228,6 +228,53 @@ def _ev_candidate_row(
     }
 
 
+def _phase5_complete_regime_row(**overrides: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "segment_id": "family:momentum_exhaustion_reversal",
+        "liquidity": "high",
+        "volatility": "medium",
+        "time_to_resolution": "near_resolution",
+        "event_context": "major_news_event",
+        "spread": "tight_spread",
+        "freshness_risk": "normal_freshness",
+        "venue_overlap": "direct_cross_venue_overlap",
+        "complete_evidence": True,
+        "positive_after_cost": True,
+        "fee_provenance_ready": True,
+        "quote_freshness_ready": True,
+        "capacity_ready": True,
+        "fill_qualified_replay_count": 3,
+        "after_cost_ev_ready_count": 3,
+        "net_after_cost_ev_bps": 12.5,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+    }
+    row.update(overrides)
+    return row
+
+
+def _phase5_complete_leaderboard_controls(**overrides: object) -> dict[str, object]:
+    controls: dict[str, object] = {
+        "pre_registered_segment_definitions": True,
+        "train_observe_holdout_separation": True,
+        "frozen_metrics_before_evaluation": True,
+        "no_losing_row_removal_after_inspection": True,
+        "all_tested_segments_reported": True,
+        "multiple_hypothesis_warning": True,
+        "minimum_sample_size_per_segment": True,
+        "uncertainty_interval_reported": True,
+        "oos_expiry_or_refresh_policy": True,
+        "excluded_row_notes_complete": True,
+        "holdout_positive_after_cost_complete_evidence": True,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+    }
+    controls.update(overrides)
+    return controls
+
+
 def test_monetization_operator_report_rolls_up_labels_and_safety() -> None:
     report = build_monetization_operator_report(
         [
@@ -5191,6 +5238,8 @@ def test_phase5_requires_observe_window_then_closeout_or_resolution_pnl() -> Non
             "phase5_fill_qualified_replay_count": 2,
             "phase5_after_cost_ev_ready_count": 2,
             "phase5_distinct_market_session_or_event_cycle_count": 2,
+            "phase5_market_regime_segments": [_phase5_complete_regime_row()],
+            "phase5_alpha_leaderboard_controls": _phase5_complete_leaderboard_controls(),
         }
     )
     replay_summary = {
@@ -5419,3 +5468,146 @@ def test_phase5_ignores_legacy_positive_closeout_without_lifecycle_monetizable_e
     assert phase5["phase5_status"] == "blocked_no_positive_closeout_or_resolution_pnl"
     assert phase5["phase5_positive_closeout_after_markout_count"] == 1
     assert phase5["phase5_monetizable_after_closeout_or_resolution_count"] == 0
+
+
+def test_phase5_blocks_ready_status_without_market_regime_and_leaderboard_governance() -> None:
+    cycles = []
+    for cycle_id in range(170, 177):
+        cycle = _artifact(cycle_id, [_segment("family:momentum_exhaustion_reversal", "positive_watch")])
+        cycle.update(
+            {
+                "phase4_ev_trusted_ev_row_count": 1 if cycle_id == 170 else 0,
+                "phase4_ev_untrusted_or_missing_row_count": 0,
+                "phase4_ev_positive_candidates": 1 if cycle_id == 170 else 0,
+                "phase4_ev_blocker_counts": {},
+                "phase4_ev_compare_only_advisory_only": True,
+                "phase4_ev_not_for_runtime_policy": True,
+                "phase4_ev_promotion_policy_changed": False,
+                "phase4_ev_live_execution_authorized": False,
+                "phase4_ev_clob_submission_authorized": False,
+                "phase4_ev_clob_cancellation_authorized": False,
+                "phase5_exact_equivalence_count": 1 if cycle_id == 170 else 0,
+                "phase5_probability_provenance_ready_count": 1 if cycle_id == 170 else 0,
+                "phase5_fee_provenance_ready_count": 1 if cycle_id == 170 else 0,
+                "phase5_fresh_quote_count": 1 if cycle_id == 170 else 0,
+                "phase5_capacity_ready_count": 1 if cycle_id == 170 else 0,
+                "phase5_fill_qualified_replay_count": 1 if cycle_id == 170 else 0,
+                "phase5_after_cost_ev_ready_count": 1 if cycle_id == 170 else 0,
+                "phase5_distinct_market_session_or_event_cycle_count": 3 if cycle_id == 170 else 0,
+            }
+        )
+        cycles.append(cycle)
+    replay_summary = {
+        "execution_replay_oos_cycle_count": 7,
+        "execution_replay_oos_distinct_market_session_or_event_cycle_count": 3,
+        "execution_replay_oos_survival_funnel_counts": {
+            "book_walk_fill_qualified": 3,
+            "positive_closeout_after_markout": 1,
+        },
+        "execution_replay_oos_opportunity_lifecycle_monetizable_after_closeout_or_resolution_count": 1,
+    }
+
+    phase5 = build_monetization_operator_report(cycles, execution_replay_oos_summary=replay_summary).to_dict()[
+        "phase5_paper_monetization_summary"
+    ]
+
+    assert phase5["phase5_status"] == "blocked_phase5_segment_governance"
+    assert "phase5_market_regime_segments_missing" in phase5["phase5_market_regime_blockers"]
+    assert "phase5_alpha_leaderboard_controls_missing" in phase5["phase5_alpha_leaderboard_control_blockers"]
+    assert phase5["phase5_promotion_authorized"] is False
+    assert phase5["phase5_live_execution_authorized"] is False
+
+
+def test_phase5_blocks_positive_regime_when_fees_or_freshness_are_incomplete() -> None:
+    cycle = _artifact(180, [_segment("family:momentum_exhaustion_reversal", "positive_watch")])
+    cycle.update(
+        {
+            "phase4_ev_trusted_ev_row_count": 1,
+            "phase4_ev_untrusted_or_missing_row_count": 0,
+            "phase4_ev_positive_candidates": 1,
+            "phase4_ev_blocker_counts": {},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+            "phase5_exact_equivalence_count": 1,
+            "phase5_probability_provenance_ready_count": 1,
+            "phase5_fee_provenance_ready_count": 1,
+            "phase5_fresh_quote_count": 1,
+            "phase5_capacity_ready_count": 1,
+            "phase5_fill_qualified_replay_count": 1,
+            "phase5_after_cost_ev_ready_count": 1,
+            "phase5_distinct_market_session_or_event_cycle_count": 3,
+            "phase5_market_regime_segments": [
+                _phase5_complete_regime_row(fee_provenance_ready=False, quote_freshness_ready=False)
+            ],
+            "phase5_alpha_leaderboard_controls": _phase5_complete_leaderboard_controls(),
+        }
+    )
+    cycles = [cycle] + [_artifact(cycle_id, []) for cycle_id in range(181, 187)]
+    replay_summary = {
+        "execution_replay_oos_cycle_count": 7,
+        "execution_replay_oos_distinct_market_session_or_event_cycle_count": 3,
+        "execution_replay_oos_survival_funnel_counts": {"book_walk_fill_qualified": 3},
+        "execution_replay_oos_opportunity_lifecycle_monetizable_after_closeout_or_resolution_count": 1,
+    }
+
+    phase5 = build_monetization_operator_report(cycles, execution_replay_oos_summary=replay_summary).to_dict()[
+        "phase5_paper_monetization_summary"
+    ]
+
+    assert phase5["phase5_status"] == "blocked_phase5_segment_governance"
+    assert "positive_regime_fee_provenance_incomplete" in phase5["phase5_market_regime_blockers"]
+    assert "positive_regime_quote_freshness_incomplete" in phase5["phase5_market_regime_blockers"]
+
+
+def test_phase5_requires_holdout_leaderboard_controls_before_review_ready() -> None:
+    cycle = _artifact(190, [_segment("family:momentum_exhaustion_reversal", "positive_watch")])
+    cycle.update(
+        {
+            "phase4_ev_trusted_ev_row_count": 1,
+            "phase4_ev_untrusted_or_missing_row_count": 0,
+            "phase4_ev_positive_candidates": 1,
+            "phase4_ev_blocker_counts": {},
+            "phase4_ev_compare_only_advisory_only": True,
+            "phase4_ev_not_for_runtime_policy": True,
+            "phase4_ev_promotion_policy_changed": False,
+            "phase4_ev_live_execution_authorized": False,
+            "phase4_ev_clob_submission_authorized": False,
+            "phase4_ev_clob_cancellation_authorized": False,
+            "phase5_exact_equivalence_count": 1,
+            "phase5_probability_provenance_ready_count": 1,
+            "phase5_fee_provenance_ready_count": 1,
+            "phase5_fresh_quote_count": 1,
+            "phase5_capacity_ready_count": 1,
+            "phase5_fill_qualified_replay_count": 1,
+            "phase5_after_cost_ev_ready_count": 1,
+            "phase5_distinct_market_session_or_event_cycle_count": 3,
+            "phase5_market_regime_segments": [_phase5_complete_regime_row()],
+            "phase5_alpha_leaderboard_controls": _phase5_complete_leaderboard_controls(
+                holdout_positive_after_cost_complete_evidence=False,
+                all_tested_segments_reported=False,
+            ),
+        }
+    )
+    cycles = [cycle] + [_artifact(cycle_id, []) for cycle_id in range(191, 197)]
+    replay_summary = {
+        "execution_replay_oos_cycle_count": 7,
+        "execution_replay_oos_distinct_market_session_or_event_cycle_count": 3,
+        "execution_replay_oos_survival_funnel_counts": {"book_walk_fill_qualified": 3},
+        "execution_replay_oos_opportunity_lifecycle_monetizable_after_closeout_or_resolution_count": 1,
+    }
+
+    phase5 = build_monetization_operator_report(cycles, execution_replay_oos_summary=replay_summary).to_dict()[
+        "phase5_paper_monetization_summary"
+    ]
+
+    assert phase5["phase5_status"] == "blocked_phase5_segment_governance"
+    assert "holdout_positive_after_cost_complete_evidence" in phase5["phase5_alpha_leaderboard_control_summary"][
+        "missing_or_failed_gates"
+    ]
+    assert "all_tested_segments_reported" in phase5["phase5_alpha_leaderboard_control_summary"][
+        "missing_or_failed_gates"
+    ]
