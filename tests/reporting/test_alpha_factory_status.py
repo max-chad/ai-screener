@@ -83,6 +83,9 @@ def _write_useful_observe_storage(
     scale_up_review_authorized: bool = False,
     scale_up_review_live_authorized: bool = False,
     scale_up_review_canary_authorized: bool = False,
+    include_user_scale_up_approval: bool = True,
+    user_scale_up_approval_authorized: bool = False,
+    user_scale_up_approval_scope: str = "separate_scale_up_pr_review_only",
 ) -> None:
     artifacts = storage / "artifacts"
     artifacts.mkdir(parents=True)
@@ -195,6 +198,18 @@ def _write_useful_observe_storage(
         "canary_authorized": scale_up_review_canary_authorized,
         "scale_up_authorized": scale_up_review_authorized,
     } if include_scale_up_review_evidence else {}
+    user_scale_up_approval = {
+        "approval_artifact_ref": "approvals/stage-7.2-user-scale-up-approval.md",
+        "approver": "user",
+        "approval_scope": user_scale_up_approval_scope,
+        "review_packet_ref": "reports/scale-up-review-evidence.md",
+        "risk_limits_ref": "docs/runbooks/scale-up-risk-limits.md",
+        "rollback_runbook_ref": "docs/runbooks/scale-up-rollback.md",
+        "separate_scale_up_pr_required": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "scale_up_authorized": user_scale_up_approval_authorized,
+    } if include_user_scale_up_approval else {}
     _write_jsonl(storage / "decision_journal.jsonl", decision_rows)
     _write_jsonl(storage / "shadow_trade_observations.jsonl", shadow_rows)
     (artifacts / "cycle-100.json").write_text(
@@ -212,6 +227,7 @@ def _write_useful_observe_storage(
                 "stage6_separate_canary_pr": separate_canary_pr,
                 "stage6_tiny_canary_postmortem": tiny_canary_postmortem,
                 "stage7_scale_up_review_evidence": scale_up_review_evidence,
+                "stage7_user_scale_up_approval": user_scale_up_approval,
             }
         ),
         encoding="utf-8",
@@ -230,19 +246,19 @@ def test_alpha_factory_status_reports_central_plan_progress_and_next_stage(tmp_p
     assert status["schema_version"] == 1
     assert status["central_plan"]["path"] == str(plan_path)
     assert status["central_plan"]["baseline_progress_percent"] == 0.0
-    assert status["central_plan"]["current_progress_percent"] == 85.0
+    assert status["central_plan"]["current_progress_percent"] == 90.0
     assert status["central_plan"]["completed_stage_weight_percent"] == 15.0
-    assert status["central_plan"]["completed_substage_progress_percent"] == 70.0
+    assert status["central_plan"]["completed_substage_progress_percent"] == 75.0
     assert status["central_plan"]["remaining_iteration_estimate"] == {
-        "low": 12,
-        "midpoint": 16,
-        "high": 18,
+        "low": 11,
+        "midpoint": 15,
+        "high": 17,
     }
     assert status["stage_status"] == {
-        "last_completed_stage": "stage_7_1_scale_up_review_evidence_package",
+        "last_completed_stage": "stage_7_2_user_scale_up_approval_artifact",
         "active_stage": "stage_7_scale_up_review_blocked_pending_evidence",
-        "active_substage": "stage_7_2_user_scale_up_approval_artifact",
-        "next_iteration": "user scale-up approval artifact",
+        "active_substage": "stage_7_3_separate_scale_up_pr_boundary",
+        "next_iteration": "separate scale-up PR boundary package",
     }
     assert status["safety"] == {
         "advisory_only": True,
@@ -643,6 +659,61 @@ def test_alpha_factory_status_scale_up_review_evidence_fails_closed_without_pack
     assert "live_or_canary_authorization_leaked_into_evidence_pr" in leaked_live_canary["blockers"]
 
 
+def test_alpha_factory_status_reports_user_scale_up_approval_artifact(tmp_path: Path) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    storage = tmp_path / "observe"
+    _write_useful_observe_storage(storage)
+
+    approval = build_alpha_factory_status(observe_storage_dir=storage)["stage_7_2_user_scale_up_approval_artifact"]
+    assert approval["advisory_only"] is True
+    assert approval["not_for_runtime_policy"] is True
+    assert approval["live_authorized"] is False
+    assert approval["canary_authorized"] is False
+    assert approval["scale_up_authorized"] is False
+    assert approval["ready_for_separate_scale_up_pr"] is True
+    assert approval["approval_artifact_ref"] == "approvals/stage-7.2-user-scale-up-approval.md"
+    assert approval["approval_scope"] == "separate_scale_up_pr_review_only"
+    assert approval["acceptance_gates"] == {
+        "scale_up_review_ready_for_user_approval": True,
+        "approval_artifact_present": True,
+        "approval_scope_is_review_only": True,
+        "review_packet_matches_scale_up_review": True,
+        "risk_limits_match_scale_up_review": True,
+        "rollback_runbook_matches_scale_up_review": True,
+        "separate_scale_up_pr_required": True,
+        "no_live_or_canary_authorization_in_approval_artifact": True,
+        "scale_up_not_authorized_in_evidence_pr": True,
+    }
+    assert approval["blockers"] == []
+
+
+def test_alpha_factory_status_user_scale_up_approval_fails_closed_without_artifact_or_on_authorization_leak(
+    tmp_path: Path,
+) -> None:
+    from src.reporting.alpha_factory_status import build_alpha_factory_status
+
+    missing_artifact = tmp_path / "missing-artifact"
+    _write_useful_observe_storage(missing_artifact, include_user_scale_up_approval=False)
+    missing = build_alpha_factory_status(observe_storage_dir=missing_artifact)["stage_7_2_user_scale_up_approval_artifact"]
+    assert missing["ready_for_separate_scale_up_pr"] is False
+    assert missing["scale_up_authorized"] is False
+    assert "missing_user_scale_up_approval_artifact_ref" in missing["blockers"]
+
+    leaked_auth = tmp_path / "leaked-auth"
+    _write_useful_observe_storage(leaked_auth, user_scale_up_approval_authorized=True)
+    leaked = build_alpha_factory_status(observe_storage_dir=leaked_auth)["stage_7_2_user_scale_up_approval_artifact"]
+    assert leaked["ready_for_separate_scale_up_pr"] is False
+    assert leaked["scale_up_authorized"] is False
+    assert "scale_up_authorization_leaked_into_evidence_pr" in leaked["blockers"]
+
+    broad_scope = tmp_path / "broad-scope"
+    _write_useful_observe_storage(broad_scope, user_scale_up_approval_scope="approve_live_scale_up")
+    scoped = build_alpha_factory_status(observe_storage_dir=broad_scope)["stage_7_2_user_scale_up_approval_artifact"]
+    assert scoped["ready_for_separate_scale_up_pr"] is False
+    assert "user_approval_scope_not_review_only" in scoped["blockers"]
+
+
 def test_alpha_factory_status_audit_package_fails_closed_without_chain_or_review(tmp_path: Path) -> None:
     from src.reporting.alpha_factory_status import build_alpha_factory_status
 
@@ -698,8 +769,8 @@ def test_alpha_factory_status_cli_outputs_json(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr().out
     payload = json.loads(output)
 
-    assert payload["central_plan"]["current_progress_percent"] == 85.0
-    assert payload["stage_status"]["active_substage"] == "stage_7_2_user_scale_up_approval_artifact"
+    assert payload["central_plan"]["current_progress_percent"] == 90.0
+    assert payload["stage_status"]["active_substage"] == "stage_7_3_separate_scale_up_pr_boundary"
     assert payload["latest_evidence"]["main_blocker"] == "no_forecast_scorecard_segments"
 
 
@@ -708,7 +779,7 @@ def test_alpha_factory_status_fails_closed_when_observe_storage_is_missing(tmp_p
 
     status = build_alpha_factory_status(observe_storage_dir=tmp_path / "missing-observe")
 
-    assert status["central_plan"]["current_progress_percent"] == 85.0
+    assert status["central_plan"]["current_progress_percent"] == 90.0
     assert status["latest_evidence"] == {
         "available": False,
         "observe_storage_dir": str(tmp_path / "missing-observe"),

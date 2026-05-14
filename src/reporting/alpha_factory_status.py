@@ -63,27 +63,29 @@ _DEFAULT_OBSERVE_STORAGE_DIR = Path("data/observe")
 # shadow divergence, reconciliation, order-state, cap, and degradation evidence
 # are clean while keeping scale-up authorization false; Stage 7.1 adds a scale-
 # up review evidence package that can become ready for user approval review but
-# still cannot authorize live/canary/scale-up execution.
+# still cannot authorize live/canary/scale-up execution; Stage 7.2 adds a user
+# scale-up approval artifact that is scoped only to reviewing a later separate
+# scale-up PR and still cannot authorize live/canary/scale-up execution.
 _COMPLETED_STAGE_KEYS = (
     "stage_0_plan_consolidation_and_baseline_control",
     "stage_1_clean_observe_loop_and_data_retention_baseline",
 )
-_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 70.0
+_COMPLETED_SUBSTAGE_PROGRESS_PERCENT = 75.0
 _BASELINE_PROGRESS_PERCENT = 0.0
 
 
 _STAGE_STATUS = {
-    "last_completed_stage": "stage_7_1_scale_up_review_evidence_package",
+    "last_completed_stage": "stage_7_2_user_scale_up_approval_artifact",
     "active_stage": "stage_7_scale_up_review_blocked_pending_evidence",
-    "active_substage": "stage_7_2_user_scale_up_approval_artifact",
-    "next_iteration": "user scale-up approval artifact",
+    "active_substage": "stage_7_3_separate_scale_up_pr_boundary",
+    "next_iteration": "separate scale-up PR boundary package",
 }
 
 
 _REMAINING_ITERATION_ESTIMATE = {
-    "low": 12,
-    "midpoint": 16,
-    "high": 18,
+    "low": 11,
+    "midpoint": 15,
+    "high": 17,
 }
 
 
@@ -736,6 +738,61 @@ def _scale_up_review_evidence_package(
     }
 
 
+def _user_scale_up_approval_artifact(
+    report: dict[str, Any],
+    scale_up_review: dict[str, Any],
+) -> dict[str, Any]:
+    latest_cycle = report.get("latest_cycle") or {}
+    source = _as_mapping(latest_cycle.get("stage7_user_scale_up_approval"))
+    approval_artifact_ref = _nonempty_str(source.get("approval_artifact_ref"))
+    approval_scope = _nonempty_str(source.get("approval_scope"))
+    review_packet_ref = _nonempty_str(source.get("review_packet_ref"))
+    risk_limits_ref = _nonempty_str(source.get("risk_limits_ref"))
+    rollback_runbook_ref = _nonempty_str(source.get("rollback_runbook_ref"))
+    no_live_or_canary_auth = source.get("live_authorized") is False and source.get("canary_authorized") is False
+    scale_up_not_authorized = source.get("scale_up_authorized") is False
+    acceptance_gates = {
+        "scale_up_review_ready_for_user_approval": scale_up_review.get("ready_for_user_scale_up_approval") is True,
+        "approval_artifact_present": approval_artifact_ref is not None,
+        "approval_scope_is_review_only": approval_scope == "separate_scale_up_pr_review_only",
+        "review_packet_matches_scale_up_review": review_packet_ref is not None
+        and review_packet_ref == scale_up_review.get("review_packet_ref"),
+        "risk_limits_match_scale_up_review": risk_limits_ref is not None
+        and risk_limits_ref == scale_up_review.get("risk_limits_ref"),
+        "rollback_runbook_matches_scale_up_review": rollback_runbook_ref is not None
+        and rollback_runbook_ref == scale_up_review.get("rollback_runbook_ref"),
+        "separate_scale_up_pr_required": source.get("separate_scale_up_pr_required") is True,
+        "no_live_or_canary_authorization_in_approval_artifact": no_live_or_canary_auth,
+        "scale_up_not_authorized_in_evidence_pr": scale_up_not_authorized,
+    }
+    blocker_by_gate = {
+        "scale_up_review_ready_for_user_approval": "scale_up_review_not_ready_for_user_approval",
+        "approval_artifact_present": "missing_user_scale_up_approval_artifact_ref",
+        "approval_scope_is_review_only": "user_approval_scope_not_review_only",
+        "review_packet_matches_scale_up_review": "user_approval_review_packet_mismatch",
+        "risk_limits_match_scale_up_review": "user_approval_risk_limits_mismatch",
+        "rollback_runbook_matches_scale_up_review": "user_approval_rollback_runbook_mismatch",
+        "separate_scale_up_pr_required": "separate_scale_up_pr_not_required",
+        "no_live_or_canary_authorization_in_approval_artifact": "live_or_canary_authorization_leaked_into_approval_artifact",
+        "scale_up_not_authorized_in_evidence_pr": "scale_up_authorization_leaked_into_evidence_pr",
+    }
+    blockers = [blocker_by_gate[gate] for gate, met in acceptance_gates.items() if not met]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_authorized": False,
+        "canary_authorized": False,
+        "scale_up_authorized": False,
+        "ready_for_separate_scale_up_pr": not blockers,
+        "approval_artifact_ref": approval_artifact_ref,
+        "approval_scope": approval_scope,
+        "review_packet_ref": review_packet_ref,
+        "risk_limits_ref": risk_limits_ref,
+        "rollback_runbook_ref": rollback_runbook_ref,
+        "acceptance_gates": acceptance_gates,
+        "blockers": blockers,
+    }
+
 
 def _latest_evidence_summary(observe_storage_dir: Path | None) -> dict[str, Any]:
     if observe_storage_dir is None:
@@ -815,6 +872,7 @@ def build_alpha_factory_status(
     separate_boundary = _separate_canary_pr_boundary(report or {}, canary_manifest)
     postmortem_loop = _tiny_canary_postmortem_loop(report or {}, separate_boundary)
     scale_up_review = _scale_up_review_evidence_package(report or {}, postmortem_loop)
+    user_scale_up_approval = _user_scale_up_approval_artifact(report or {}, scale_up_review)
     return {
         "schema_version": _SCHEMA_VERSION,
         "central_plan": _plan_summary(plan),
@@ -827,6 +885,7 @@ def build_alpha_factory_status(
         "stage_6_3_separate_canary_pr_boundary": separate_boundary,
         "stage_6_4_tiny_canary_postmortem_loop": postmortem_loop,
         "stage_7_1_scale_up_review_evidence_package": scale_up_review,
+        "stage_7_2_user_scale_up_approval_artifact": user_scale_up_approval,
     }
 
 
