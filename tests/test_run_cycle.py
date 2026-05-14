@@ -43,6 +43,7 @@ from src.run_cycle import (
     _build_candidate_evidence,
     _build_forecast_gate_relaxation_summary,
     _build_hyperliquid_probability_comparison_summary,
+    _build_hyperliquid_probability_summary,
     _build_hypotheses,
     _build_phase4_ev_operator_closeout_summary,
     _build_monetization_candidate_distribution_summary,
@@ -7887,6 +7888,13 @@ def test_run_single_cycle_writes_advisory_hyperliquid_probability_artifact_when_
     assert summary["hyperliquid_probability_not_for_runtime_policy"] is True
     assert summary["hyperliquid_probability_available_count"] == 1
     assert summary["hyperliquid_probability_unavailable_count"] == 0
+    assert summary["hyperliquid_probability_provenance_ready_count"] == 1
+    assert summary["hyperliquid_probability_runtime_policy_probability_bridge_enabled"] is False
+    assert summary["hyperliquid_probability_input_source_counts"] == {
+        "annualized_volatility_source:explicit_input": 1,
+        "now_ts_utc_source:explicit_input": 1,
+        "spot_price_source:explicit_input": 1,
+    }
     assert summary["hyperliquid_probability_generates_signals"] is False
 
     payload = json.loads((config.artifacts_dir / "hyperliquid-probability-cycle-841.json").read_text(encoding="utf-8"))
@@ -7907,6 +7915,70 @@ def test_run_single_cycle_writes_advisory_hyperliquid_probability_artifact_when_
     cycle_payload = json.loads((config.artifacts_dir / "cycle-841.json").read_text(encoding="utf-8"))
     assert cycle_payload["hyperliquid_probability_artifact_path"] == "hyperliquid-probability-cycle-841.json"
     assert cycle_payload["hyperliquid_probability_available_count"] == 1
+
+
+def test_hyperliquid_probability_summary_defaults_clock_to_cycle_started_at(tmp_path, monkeypatch) -> None:
+    key = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=42,
+        side=0,
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[HyperliquidOutcomeRow(contract_key=key, book=None, executable_evidence=True)],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=1,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+    monkeypatch.setattr(run_cycle_module, "_utc_now", lambda: dt.datetime.fromtimestamp(1773046800.0, tz=dt.timezone.utc))
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        hyperliquid_probability_enabled=True,
+        hyperliquid_probability_spot_price={"HYPE": 35.0},
+        hyperliquid_probability_spot_price_source={"HYPE": "oracle_snapshot:hype"},
+        hyperliquid_probability_annualized_volatility={"HYPE": 0.8},
+        hyperliquid_probability_annualized_volatility_source={"HYPE": "realized_volatility:hype:7d"},
+    )
+
+    summary = _build_hyperliquid_probability_summary(config, cycle_id=843, report=report)
+
+    assert summary["hyperliquid_probability_available_count"] == 1
+    assert summary["hyperliquid_probability_provenance_ready_count"] == 1
+    assert summary["hyperliquid_probability_input_source_counts"] == {
+        "annualized_volatility_source:realized_volatility:hype:7d": 1,
+        "now_ts_utc_source:cycle_started_at": 1,
+        "spot_price_source:oracle_snapshot:hype": 1,
+    }
+    payload = json.loads((config.artifacts_dir / "hyperliquid-probability-cycle-843.json").read_text(encoding="utf-8"))
+    assert payload["rows"][0]["probability_input_provenance"]["now_ts_utc_source"] == "cycle_started_at"
+
+
+def test_load_config_from_env_parses_hyperliquid_probability_maps_and_sources(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE", '{"hype": 35.0, "btc": 100000}')
+    monkeypatch.setenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE_SOURCE", '{"hype": "oracle_snapshot:hype"}')
+    monkeypatch.setenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY", '{"hype": 0.8}')
+    monkeypatch.setenv(
+        "AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY_SOURCE",
+        '{"hype": "realized_volatility:hype:7d"}',
+    )
+
+    config = load_config_from_env()
+
+    assert config.hyperliquid_probability_spot_price == {"HYPE": 35.0, "BTC": 100000.0}
+    assert config.hyperliquid_probability_spot_price_source == {"HYPE": "oracle_snapshot:hype"}
+    assert config.hyperliquid_probability_annualized_volatility == {"HYPE": 0.8}
+    assert config.hyperliquid_probability_annualized_volatility_source == {"HYPE": "realized_volatility:hype:7d"}
 
 
 def test_run_single_cycle_keeps_hyperliquid_probability_disabled_by_default(tmp_path, monkeypatch) -> None:

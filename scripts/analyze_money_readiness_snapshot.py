@@ -79,7 +79,8 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "hyperliquid_probability": {
             "available_count": _as_int(probability, "available_count"),
             "unavailable_reason_counts": _as_dict(probability, "unavailable_reason_counts"),
-            "provenance_ready_count": _as_int(probability, "provenance_ready_count"),
+            "probability_provenance_ready_count": _as_int(probability, "probability_provenance_ready_count"),
+            "probability_input_source_counts": _as_dict(probability, "probability_input_source_counts"),
             "runtime_policy_probability_bridge_enabled": bool(
                 probability.get("runtime_policy_probability_bridge_enabled", False)
             ),

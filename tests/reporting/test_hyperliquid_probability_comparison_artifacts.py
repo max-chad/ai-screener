@@ -6,14 +6,24 @@ from src.reporting.hyperliquid_probability_comparison_artifacts import build_hyp
 from src.venues.models import NormalizedOrderBook, OutcomeContractKey
 
 
-def _row(*, side: int = 0, bids=None, asks=None, executable: bool = True) -> HyperliquidOutcomeRow:
+def _row(
+    *,
+    side: int = 0,
+    bids=None,
+    asks=None,
+    executable: bool = True,
+    outcome_id: int = 42,
+    normalized_event_id: str = "hyperliquid:HYPE:20260310-1100:34.5:3m",
+    underlying: str = "HYPE",
+    target_price: float = 34.5,
+) -> HyperliquidOutcomeRow:
     key = OutcomeContractKey.for_hyperliquid_outcome(
-        outcome_id=42,
+        outcome_id=outcome_id,
         side=side,
-        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
-        underlying="HYPE",
+        normalized_event_id=normalized_event_id,
+        underlying=underlying,
         expiry_ts_utc=1773133200,
-        target_price=34.5,
+        target_price=target_price,
         settlement_source="hyperliquid_outcome_meta",
         contract_class="priceBinary",
     )
@@ -192,3 +202,40 @@ def test_hyperliquid_probability_artifact_summarizes_provenance_and_runtime_guar
         "drift_source": "default_zero_drift",
     }
     assert row["forecast_probability_not_for_runtime_policy"] is True
+
+
+def test_hyperliquid_probability_artifact_resolves_per_underlying_inputs_fail_closed() -> None:
+    hype = _row(bids=[{"px": "0.49", "sz": "100"}], asks=[{"px": "0.51", "sz": "100"}])
+    btc = _row(
+        bids=[{"px": "0.48", "sz": "100"}],
+        asks=[{"px": "0.52", "sz": "100"}],
+        outcome_id=43,
+        normalized_event_id="hyperliquid:BTC:20260310-1100:100000:3m",
+        underlying="BTC",
+        target_price=100000.0,
+    )
+    report = _report([hype, btc])
+
+    artifact = build_hyperliquid_probability_artifact(
+        report,
+        spot_price={"HYPE": 35.0},
+        spot_price_source={"HYPE": "oracle_snapshot:hype"},
+        annualized_volatility={"HYPE": 0.8, "BTC": 0.55},
+        annualized_volatility_source={"HYPE": "realized_volatility:hype:7d", "BTC": "realized_volatility:btc:7d"},
+        now_ts_utc=1773046800.0,
+        now_ts_utc_source="cycle_started_at",
+    )
+
+    assert artifact["available_count"] == 1
+    assert artifact["unavailable_count"] == 1
+    assert artifact["unavailable_reason_counts"] == {"invalid_spot_price": 1}
+    assert artifact["probability_input_source_counts"] == {
+        "annualized_volatility_source:realized_volatility:hype:7d": 1,
+        "now_ts_utc_source:cycle_started_at": 1,
+        "spot_price_source:oracle_snapshot:hype": 1,
+    }
+    hype_row, btc_row = artifact["rows"]
+    assert hype_row["probability_provenance_ready"] is True
+    assert hype_row["probability_input_provenance"]["spot_price_source"] == "oracle_snapshot:hype"
+    assert btc_row["probability_provenance_ready"] is False
+    assert btc_row["probability_diagnostic"]["unavailable_reasons"] == ["invalid_spot_price"]

@@ -94,6 +94,7 @@ def _row_payload(
 ) -> dict[str, object]:
     key = row.contract_key
     side = _probability_side(key.venue_token_id)
+    underlying_lookup = str(key.underlying or "").strip().upper()
     diagnostic = build_hyperliquid_binary_price_probability(
         {
             "contract_class": key.contract_class,
@@ -101,14 +102,14 @@ def _row_payload(
             "expiry_ts_utc": key.expiry_ts_utc,
             "target_price": key.target_price,
         },
-        spot_price=spot_price,
-        annualized_volatility=annualized_volatility,
+        spot_price=_resolve_underlying_value(spot_price, underlying_lookup),
+        annualized_volatility=_resolve_underlying_value(annualized_volatility, underlying_lookup),
         now_ts_utc=now_ts_utc,
         drift=drift,
-        spot_price_source=spot_price_source,
-        annualized_volatility_source=annualized_volatility_source,
-        now_ts_utc_source=now_ts_utc_source,
-        drift_source=drift_source,
+        spot_price_source=_resolve_underlying_value(spot_price_source, underlying_lookup),
+        annualized_volatility_source=_resolve_underlying_value(annualized_volatility_source, underlying_lookup),
+        now_ts_utc_source=_resolve_underlying_value(now_ts_utc_source, underlying_lookup),
+        drift_source=_resolve_underlying_value(drift_source, underlying_lookup),
         side=side,
     )
     return {
@@ -148,6 +149,15 @@ def _input_provenance(diagnostic: Mapping[str, object]) -> dict[str, str]:
         "now_ts_utc_source": str(raw.get("now_ts_utc_source") or "").strip(),
         "drift_source": str(raw.get("drift_source") or "").strip(),
     }
+
+
+def _resolve_underlying_value(value: object, underlying: str) -> object:
+    if not isinstance(value, Mapping):
+        return value
+    for key in (underlying, underlying.upper(), underlying.lower()):
+        if key in value:
+            return value[key]
+    return None
 
 
 def _probability_side(venue_token_id: str) -> str:

@@ -363,10 +363,14 @@ class CycleRunnerConfig:
     hyperliquid_probability_enabled: bool = False
     hyperliquid_probability_comparison_enabled: bool = False
     hyperliquid_probability_comparison_uncertainty_margin_bps: float = 0.0
-    hyperliquid_probability_spot_price: float | None = None
-    hyperliquid_probability_annualized_volatility: float | None = None
+    hyperliquid_probability_spot_price: object = None
+    hyperliquid_probability_spot_price_source: object = "explicit_input"
+    hyperliquid_probability_annualized_volatility: object = None
+    hyperliquid_probability_annualized_volatility_source: object = "explicit_input"
     hyperliquid_probability_now_ts_utc: float | None = None
+    hyperliquid_probability_now_ts_utc_source: object = "explicit_input"
     hyperliquid_probability_drift: float = 0.0
+    hyperliquid_probability_drift_source: object = "default_zero_drift"
 
 
 @dataclass(slots=True, frozen=True)
@@ -550,6 +554,54 @@ def _optional_float_env(name: str) -> float | None:
     return value
 
 
+def _optional_float_or_map_env(name: str) -> object:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{name} must be a finite float or JSON object, got {raw!r}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"{name} JSON value must be an object, got {raw!r}")
+        result: dict[str, float] = {}
+        for key, value in parsed.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError(f"{name} JSON keys must be non-empty strings")
+            try:
+                number = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name}[{key!r}] must be a finite float, got {value!r}") from exc
+            if not math.isfinite(number):
+                raise ValueError(f"{name}[{key!r}] must be finite, got {value!r}")
+            result[key.strip().upper()] = number
+        return result
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a finite float or JSON object, got {raw!r}") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be finite, got {raw!r}")
+    return value
+
+
+def _optional_text_or_map_env(name: str, default: str) -> object:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    text = raw.strip()
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{name} must be text or JSON object, got {raw!r}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"{name} JSON value must be an object, got {raw!r}")
+        return {str(key).strip().upper(): str(value or "").strip() for key, value in parsed.items() if str(key).strip()}
+    return text
+
 def _optional_positive_float_env(name: str) -> float | None:
     value = _optional_float_env(name)
     if value is None:
@@ -726,12 +778,28 @@ def load_config_from_env() -> CycleRunnerConfig:
             0.0,
             _float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS", 0.0),
         ),
-        hyperliquid_probability_spot_price=_optional_float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE"),
-        hyperliquid_probability_annualized_volatility=_optional_float_env(
+        hyperliquid_probability_spot_price=_optional_float_or_map_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE"),
+        hyperliquid_probability_spot_price_source=_optional_text_or_map_env(
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE_SOURCE",
+            "explicit_input",
+        ),
+        hyperliquid_probability_annualized_volatility=_optional_float_or_map_env(
             "AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY"
         ),
+        hyperliquid_probability_annualized_volatility_source=_optional_text_or_map_env(
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY_SOURCE",
+            "explicit_input",
+        ),
         hyperliquid_probability_now_ts_utc=_optional_float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC"),
+        hyperliquid_probability_now_ts_utc_source=_optional_text_or_map_env(
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC_SOURCE",
+            "explicit_input",
+        ),
         hyperliquid_probability_drift=_float_env("AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT", 0.0),
+        hyperliquid_probability_drift_source=_optional_text_or_map_env(
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT_SOURCE",
+            "default_zero_drift",
+        ),
     )
 
 
@@ -3991,6 +4059,9 @@ def _hyperliquid_probability_disabled_summary() -> dict[str, Any]:
         "hyperliquid_probability_row_count": 0,
         "hyperliquid_probability_available_count": 0,
         "hyperliquid_probability_unavailable_count": 0,
+        "hyperliquid_probability_provenance_ready_count": 0,
+        "hyperliquid_probability_input_source_counts": {},
+        "hyperliquid_probability_runtime_policy_probability_bridge_enabled": False,
         "hyperliquid_probability_unavailable_reason_counts": {},
     }
 
@@ -4005,12 +4076,21 @@ def _build_hyperliquid_probability_summary(
         return _hyperliquid_probability_disabled_summary()
 
     artifact_name = f"hyperliquid-probability-cycle-{cycle_id}.json"
+    now_ts_utc = config.hyperliquid_probability_now_ts_utc
+    now_ts_utc_source = config.hyperliquid_probability_now_ts_utc_source
+    if now_ts_utc is None:
+        now_ts_utc = _utc_now().timestamp()
+        now_ts_utc_source = "cycle_started_at"
     artifact_payload = build_hyperliquid_probability_artifact(
         report,
         spot_price=config.hyperliquid_probability_spot_price,
+        spot_price_source=config.hyperliquid_probability_spot_price_source,
         annualized_volatility=config.hyperliquid_probability_annualized_volatility,
-        now_ts_utc=config.hyperliquid_probability_now_ts_utc,
+        annualized_volatility_source=config.hyperliquid_probability_annualized_volatility_source,
+        now_ts_utc=now_ts_utc,
+        now_ts_utc_source=now_ts_utc_source,
         drift=config.hyperliquid_probability_drift,
+        drift_source=config.hyperliquid_probability_drift_source,
     )
     _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {
@@ -4024,6 +4104,13 @@ def _build_hyperliquid_probability_summary(
         "hyperliquid_probability_row_count": int(artifact_payload.get("row_count", 0)),
         "hyperliquid_probability_available_count": int(artifact_payload.get("available_count", 0)),
         "hyperliquid_probability_unavailable_count": int(artifact_payload.get("unavailable_count", 0)),
+        "hyperliquid_probability_provenance_ready_count": int(
+            artifact_payload.get("probability_provenance_ready_count", 0)
+        ),
+        "hyperliquid_probability_input_source_counts": dict(artifact_payload.get("probability_input_source_counts", {})),
+        "hyperliquid_probability_runtime_policy_probability_bridge_enabled": bool(
+            artifact_payload.get("runtime_policy_probability_bridge_enabled") is True
+        ),
         "hyperliquid_probability_unavailable_reason_counts": dict(artifact_payload.get("unavailable_reason_counts", {})),
     }
 
