@@ -4,15 +4,26 @@ Updated: 2026-05-14
 
 ## Active PR
 
-- PR: https://github.com/max-chad/ai-screener/pull/24
-- Branch: `bot/20260509-alpha-factory-data-coverage-foundation`
+- PR: pending.
+- Branch: `bot/20260514-forecast-dataset-zero-row-root-cause`
 - Mode: advisory-only evidence/reporting; no live/canary/scale-up authorization.
 
 ## Current stage
 
-- Completed slice: Stage 7.4 — Scale-up execution remains blocked pending separate PR merge and deploy approval.
-- Active substage: Stage 7 closeout ready for final review.
+- Active slice: Forecast dataset zero-row/root-cause hardening.
+- Completed prior slice: Stage 7.4 — Scale-up execution remains blocked pending separate PR merge and deploy approval.
 - Central-plan progress: 100.0%.
+
+## Forecast dataset zero-row/root-cause hardening
+
+- Fixed forecast labels so same-cycle repeated journal rows can never masquerade as future horizon labels.
+- Added post-cycle forecast dataset diagnostics to cycle artifacts:
+  - `forecast_dataset_after_cycle_rows`;
+  - `forecast_dataset_after_cycle_input_summary`;
+  - after-cycle family/horizon/label-source counts;
+  - explicit `post_cycle_diagnostics_not_for_runtime_policy` phase marker.
+- `observe_analytics` now distinguishes true no-scorecard cases from first-cycle label lag via `awaiting_future_cycle_labels` when journal rows exist but future labels do not yet.
+- Current production corpus analysis after the reset showed that the old artifact had pre-cycle `journal_entry_count=0`, while storage already had journal rows; after applying the strict future-cycle rule, available historical labels are derived only from cross-cycle evidence, not same-cycle ordering artifacts.
 
 ## Stage 7.4 implementation
 

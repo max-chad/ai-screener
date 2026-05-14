@@ -4768,6 +4768,17 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         save_guard_state(guard_path, guard_state)
 
         current_cycle_journal_entries = storage.list_decision_journal(cycle_id=record.cycle_id)
+        post_cycle_journal_entries = storage.list_decision_journal(max_rows=config.decision_journal_history_limit)
+        post_cycle_forecast_training_input_summary = summarize_forecast_training_input_coverage(
+            post_cycle_journal_entries,
+            horizons=historical_forecast_horizons,
+        )
+        post_cycle_forecast_samples = build_forecast_training_samples(
+            post_cycle_journal_entries,
+            current_scan_rows=[],
+            horizons=historical_forecast_horizons,
+            include_current_scan_fallback=False,
+        )
         report = build_daily_operator_report(
             metrics=[],
             decision_journal_entries=current_cycle_journal_entries,
@@ -5568,19 +5579,35 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             },
             "calibration_report": asdict(record.calibration_report) if record.calibration_report is not None else None,
             "forecast_dataset_rows": len(historical_forecast_samples),
+            "forecast_dataset_phase": "pre_cycle_runtime_evidence",
+            "forecast_dataset_after_cycle_rows": len(post_cycle_forecast_samples),
+            "forecast_dataset_after_cycle_phase": "post_cycle_diagnostics_not_for_runtime_policy",
             "forecast_dataset_family_counts": {
                 family: sum(1 for sample in historical_forecast_samples if sample.feature_vector.family == family)
                 for family in sorted({sample.feature_vector.family for sample in historical_forecast_samples})
+            },
+            "forecast_dataset_after_cycle_family_counts": {
+                family: sum(1 for sample in post_cycle_forecast_samples if sample.feature_vector.family == family)
+                for family in sorted({sample.feature_vector.family for sample in post_cycle_forecast_samples})
             },
             "forecast_dataset_horizon_counts": {
                 str(horizon): sum(1 for sample in historical_forecast_samples if sample.horizon == horizon)
                 for horizon in sorted({sample.horizon for sample in historical_forecast_samples})
             },
+            "forecast_dataset_after_cycle_horizon_counts": {
+                str(horizon): sum(1 for sample in post_cycle_forecast_samples if sample.horizon == horizon)
+                for horizon in sorted({sample.horizon for sample in post_cycle_forecast_samples})
+            },
             "forecast_dataset_label_source_counts": {
                 source: sum(1 for sample in historical_forecast_samples if sample.label_source == source)
                 for source in sorted({sample.label_source for sample in historical_forecast_samples})
             },
+            "forecast_dataset_after_cycle_label_source_counts": {
+                source: sum(1 for sample in post_cycle_forecast_samples if sample.label_source == source)
+                for source in sorted({sample.label_source for sample in post_cycle_forecast_samples})
+            },
             "forecast_dataset_input_summary": asdict(forecast_training_input_summary),
+            "forecast_dataset_after_cycle_input_summary": asdict(post_cycle_forecast_training_input_summary),
             "forecast_coverage_family_horizon_counts": {
                 family: dict(counts)
                 for family, counts in forecast_coverage_summary.family_horizon_counts.items()

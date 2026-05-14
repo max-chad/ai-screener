@@ -155,6 +155,32 @@ def test_forecast_repair_shadow_experiment_fails_closed_without_after_cost_evide
     assert recommended["beats_market_baseline"] is False
 
 
+
+
+def test_forecast_scorecard_summary_distinguishes_first_cycle_label_lag() -> None:
+    from src.reporting.observe_analytics import _forecast_scorecard_summary
+
+    summary = _forecast_scorecard_summary(
+        {
+            "forecast_dataset_rows": 0,
+            "forecast_dataset_input_summary": {
+                "journal_entry_count": 0,
+                "warning_codes": ["journal_empty"],
+            },
+            "forecast_dataset_after_cycle_rows": 0,
+            "forecast_dataset_after_cycle_input_summary": {
+                "journal_entry_count": 3349,
+                "price_eligible_entry_count": 3349,
+                "potential_future_label_count": 0,
+                "warning_codes": ["no_future_horizon_labels"],
+            },
+        }
+    )
+
+    assert summary["availability_blocker"] == "awaiting_future_cycle_labels"
+    assert summary["post_cycle_dataset_input_summary"]["journal_entry_count"] == 3349
+
+
 def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifact(tmp_path: Path) -> None:
     from src.reporting.observe_analytics import build_observe_analytics_report
 
@@ -450,6 +476,8 @@ def test_observe_analytics_report_summarizes_decisions_shadow_and_latest_artifac
             "horizon_counts": {"1": 30, "2": 12},
             "warning_codes": ["sparse_history_overlap"],
         },
+        "post_cycle_dataset_rows": 0,
+        "post_cycle_dataset_input_summary": {},
         "coverage_warning_codes": ["sparse_family_horizon"],
         "forecast_oos_calibration_report": {
             "advisory_only": True,

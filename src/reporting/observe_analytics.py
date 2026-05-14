@@ -1026,6 +1026,7 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
     harmful_segments = list(latest_cycle.get("forecast_scorecard_harmful_segments") or ())
     probability_available_count = int(_finite_float(latest_cycle.get("advisory_forecast_probability_available_count")) or 0)
     dataset_rows = int(_finite_float(latest_cycle.get("forecast_dataset_rows")) or 0)
+    post_cycle_dataset_rows = int(_finite_float(latest_cycle.get("forecast_dataset_after_cycle_rows")) or 0)
     scorecard_metrics: dict[str, dict[str, Any]] = {}
     scorecard_details: dict[str, dict[str, Any]] = {}
     raw_scorecards = latest_cycle.get("forecast_scorecards") or ()
@@ -1039,6 +1040,10 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
                 scorecard_details[segment_key] = raw_scorecard
     raw_dataset_input_summary = latest_cycle.get("forecast_dataset_input_summary") or {}
     dataset_input_summary = dict(raw_dataset_input_summary) if isinstance(raw_dataset_input_summary, dict) else {}
+    raw_post_cycle_dataset_input_summary = latest_cycle.get("forecast_dataset_after_cycle_input_summary") or {}
+    post_cycle_dataset_input_summary = (
+        dict(raw_post_cycle_dataset_input_summary) if isinstance(raw_post_cycle_dataset_input_summary, dict) else {}
+    )
     raw_warning_codes = latest_cycle.get("forecast_coverage_warning_codes") or ()
     coverage_warning_codes = [str(code) for code in raw_warning_codes if str(code)] if isinstance(raw_warning_codes, Iterable) and not isinstance(raw_warning_codes, (str, bytes)) else []
 
@@ -1078,7 +1083,18 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
         if not accepted_segments and rejected_segments:
             availability_blocker = "no_accepted_forecast_scorecard_segments"
         elif not rejected_segments:
-            availability_blocker = "no_forecast_scorecard_segments"
+            post_cycle_journal_count = int(_finite_float(post_cycle_dataset_input_summary.get("journal_entry_count")) or 0)
+            post_cycle_warning_codes = {
+                str(code)
+                for code in (post_cycle_dataset_input_summary.get("warning_codes") or ())
+                if str(code)
+            }
+            if dataset_rows <= 0 and post_cycle_journal_count > 0 and "no_future_horizon_labels" in post_cycle_warning_codes:
+                availability_blocker = "awaiting_future_cycle_labels"
+            elif dataset_rows <= 0 and post_cycle_journal_count > 0:
+                availability_blocker = "post_cycle_dataset_not_scorecard_ready"
+            else:
+                availability_blocker = "no_forecast_scorecard_segments"
         else:
             availability_blocker = "no_advisory_forecast_probability_rows"
 
@@ -1093,6 +1109,8 @@ def _forecast_scorecard_summary(latest_cycle: dict[str, Any]) -> dict[str, Any]:
         "rejection_reason_counts": _counter_dict(reason_counts),
         "dataset_rows": dataset_rows,
         "dataset_input_summary": dataset_input_summary,
+        "post_cycle_dataset_rows": post_cycle_dataset_rows,
+        "post_cycle_dataset_input_summary": post_cycle_dataset_input_summary,
         "coverage_warning_codes": coverage_warning_codes,
         "forecast_oos_calibration_report": forecast_oos_calibration_report,
         "top_rejected_segments": top_rejected_segments,

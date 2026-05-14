@@ -87,6 +87,8 @@ def build_horizon_label_map(
                 if future_index >= len(ordered):
                     continue
                 future_entry = ordered[future_index]
+                if int(future_entry.cycle_id) <= int(entry.cycle_id):
+                    continue
                 future_probability = _valid_probability(future_entry.reference_price)
                 if future_probability is None:
                     continue
