@@ -126,8 +126,8 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 
 ## Implementation progress
 
-- Progress basis: 43 roadmap implementation tasks counted across Scope Guard, Phases 0-7, and Phase 5 readiness subsections.
-- Complete: 28/43 (`65.1%`).
+- Progress basis: 44 roadmap implementation tasks counted across Scope Guard, Phases 0-7, Python 3.14 compatibility governance, and Phase 5 readiness subsections.
+- Complete: 29/44 (`65.9%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
@@ -157,6 +157,7 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
   - Task 7.2 — secret scanning now detects provider keys, Bearer/JWT tokens, Polymarket credential JSON, and high-entropy secret assignments, with generated-output scan metadata.
   - Task 7.3 — operator docs now carry an explicit canary/live blocked-by-default banner.
   - Task 7.4 — live credential handling is split into a restricted appendix with redacted placeholders and preconditions.
+  - Task 7.5 — Python 3.14 migration guardrails now keep 3.11 as baseline, add 3.12/3.13/3.14 CI coverage, and document no-artifact-deletion/no-schema-rewrite rollout rules.
 - Still advisory-only: no live/canary/deploy authorization changes.
 
 ## Phase S: Scope guard and safety freeze
@@ -610,6 +611,10 @@ Generated-output secret scan must run before artifact archival and before sharin
 ### Task 7.4: Split live credential docs into restricted appendix
 
 **Acceptance:** Default MVP ops docs remain observe/paper-first; credential instructions are segregated and carry blocked status.
+
+### Task 7.5: Python 3.14 compatibility migration guardrails
+
+**Acceptance:** CI runs the full local audit gates across Python 3.11, 3.12, 3.13, and 3.14 without allowed failures; migration docs require preserving Python 3.11 as baseline until operational rollout is proven, forbid artifact deletion/schema rewrite, and define rollback by interpreter pointer rather than data mutation.
 
 ---
 
