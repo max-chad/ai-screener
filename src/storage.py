@@ -70,6 +70,8 @@ class DecisionJournalEntry:
     forecast_model_version: str = ""
     forecast_gate_reason: str = ""
     forecast_accepted: bool = False
+    forecast_probability_available: bool = False
+    forecast_probability_unavailable_reason: str = ""
     ev: float = 0.0
     edge_bps: float = 0.0
     fees_bps: float = 0.0
@@ -390,6 +392,8 @@ class JsonlStorage:
                 forecast_model_version=str(row.get("forecast_model_version", "")),
                 forecast_gate_reason=str(row.get("forecast_gate_reason", "")),
                 forecast_accepted=bool(row.get("forecast_accepted", False)),
+                forecast_probability_available=bool(row.get("forecast_probability_available", False)),
+                forecast_probability_unavailable_reason=str(row.get("forecast_probability_unavailable_reason", "")),
                 ev=float(row.get("ev", 0.0) or 0.0),
                 edge_bps=float(row.get("edge_bps", 0.0) or 0.0),
                 fees_bps=float(row.get("fees_bps", 0.0) or 0.0),

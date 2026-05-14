@@ -29,6 +29,7 @@ class ForecastScorecard:
     market_rollups: tuple[ForecastScorecardMarketRollup, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
     forecast_calibration: ForecastCalibrationReport | None = None
+    forecast_oos_calibration_evidence: ForecastScorecardOOSCalibrationEvidence | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "market_counts", MappingProxyType(dict(self.market_counts)))
@@ -96,6 +97,42 @@ class ForecastScorecardCalibrationAggregate:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "label_counts", dict(self.label_counts))
+
+
+@dataclass(slots=True, frozen=True)
+class ForecastScorecardOOSCalibrationEvidence:
+    family: str
+    horizon: int
+    fold_count: int
+    oos_test_rows: int
+    independent_day_count: int
+    distinct_market_count: int
+    brier_improvement: float
+    log_loss_improvement: float
+    net_pnl_delta_bps: float
+    readiness_label: str
+    readiness_blockers: tuple[str, ...]
+    advisory_only: bool = True
+    not_for_runtime_policy: bool = True
+    live_authorized: bool = False
+    canary_authorized: bool = False
+
+
+@dataclass(slots=True, frozen=True)
+class ForecastOOSCalibrationAggregate:
+    candidate_segment_count: int
+    blocked_segment_count: int
+    label_counts: Mapping[str, int]
+    blocker_counts: Mapping[str, int]
+    top_candidate_segments: tuple[str, ...]
+    advisory_only: bool = True
+    not_for_runtime_policy: bool = True
+    live_authorized: bool = False
+    canary_authorized: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "label_counts", dict(self.label_counts))
+        object.__setattr__(self, "blocker_counts", dict(self.blocker_counts))
 
 
 @dataclass(slots=True, frozen=True)
@@ -344,6 +381,8 @@ class ForecastScorecardSummary:
     family_leaderboard: tuple[ForecastFamilyLeaderboardRow, ...]
     accepted_segment_keys: tuple[str, ...]
     rejected_segment_keys: tuple[str, ...]
+    rejection_reason_counts: Mapping[str, int] = MappingProxyType({})
+    rejection_reasons_by_segment: Mapping[str, tuple[str, ...]] = MappingProxyType({})
     dominance_warning_segments: tuple[str, ...] = ()
     market_rollup_segments: tuple[str, ...] = ()
     recent_support_segments: tuple[str, ...] = ()
@@ -392,6 +431,7 @@ class ForecastScorecardSummary:
     top_mild_recurring_handoff_pairs: tuple[str, ...] = ()
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
     forecast_calibration_report: ForecastScorecardCalibrationAggregate | None = None
+    forecast_oos_calibration_report: ForecastOOSCalibrationAggregate | None = None
     forecast_alpha_positive_segments: tuple[str, ...] = ()
     forecast_harmful_segments: tuple[str, ...] = ()
     forecast_insufficient_recent_segments: tuple[str, ...] = ()
@@ -563,6 +603,116 @@ def _build_forecast_calibration_aggregate(
         tuple(alpha_segments),
         tuple(harmful_segments),
         tuple(insufficient_recent_segments),
+    )
+
+
+def _scorecard_timestamp_day(timestamp: object) -> int:
+    return math.floor(_scorecard_float(timestamp, 0.0) / 86_400.0)
+
+
+def _evaluation_oos_test_rows(evaluation: ForecastEvalResult) -> int:
+    return sum(max(0, _scorecard_safe_int(getattr(fold, "test_size", 0))) for fold in evaluation.folds)
+
+
+def _build_forecast_oos_calibration_evidence(
+    *,
+    family: str,
+    horizon: int,
+    ordered_samples: list[ForecastTrainingSample],
+    evaluation: ForecastEvalResult,
+    min_oos_independent_days: int,
+    min_oos_distinct_markets: int,
+) -> ForecastScorecardOOSCalibrationEvidence:
+    fold_count = len(evaluation.folds)
+    oos_test_rows = min(len(ordered_samples), _evaluation_oos_test_rows(evaluation))
+    oos_samples = tuple(ordered_samples[-oos_test_rows:]) if oos_test_rows > 0 else ()
+    independent_day_count = len({_scorecard_timestamp_day(sample.timestamp) for sample in oos_samples})
+    distinct_market_count = len({str(sample.feature_vector.market_id or "unknown") for sample in oos_samples})
+    brier_improvement = _evaluation_brier_improvement(evaluation)
+    log_loss_improvement = _evaluation_log_loss_improvement(evaluation)
+    net_pnl_delta_bps = _scorecard_float(evaluation.mean_hybrid_net_pnl_bps) - _scorecard_float(
+        evaluation.mean_baseline_net_pnl_bps
+    )
+
+    support_blockers: list[str] = []
+    if fold_count <= 0 or oos_test_rows <= 0:
+        support_blockers.append("no_oos_folds")
+    if independent_day_count < max(1, min_oos_independent_days):
+        support_blockers.append("insufficient_independent_days")
+    if distinct_market_count < max(1, min_oos_distinct_markets):
+        support_blockers.append("insufficient_distinct_markets")
+
+    metric_blockers: list[str] = []
+    if brier_improvement <= 0.0:
+        metric_blockers.append("non_positive_brier_improvement")
+    if log_loss_improvement <= 0.0:
+        metric_blockers.append("non_positive_log_loss_improvement")
+    if net_pnl_delta_bps <= 0.0:
+        metric_blockers.append("non_positive_after_cost_net_pnl_delta")
+
+    readiness_blockers = tuple([*support_blockers, *metric_blockers])
+    if not readiness_blockers:
+        readiness_label = "oos_calibration_candidate"
+    elif metric_blockers:
+        readiness_label = "blocked_negative_oos_evidence"
+    else:
+        readiness_label = "blocked_insufficient_oos_support"
+
+    return ForecastScorecardOOSCalibrationEvidence(
+        family=family,
+        horizon=horizon,
+        fold_count=fold_count,
+        oos_test_rows=oos_test_rows,
+        independent_day_count=independent_day_count,
+        distinct_market_count=distinct_market_count,
+        brier_improvement=brier_improvement,
+        log_loss_improvement=log_loss_improvement,
+        net_pnl_delta_bps=net_pnl_delta_bps,
+        readiness_label=readiness_label,
+        readiness_blockers=readiness_blockers,
+    )
+
+
+def _build_forecast_oos_calibration_aggregate(
+    scorecards: Iterable[ForecastScorecard],
+) -> ForecastOOSCalibrationAggregate:
+    label_counts: dict[str, int] = {}
+    blocker_counts: dict[str, int] = {}
+    candidate_rows: list[tuple[str, float, float, float]] = []
+    blocked_segment_count = 0
+    for scorecard in scorecards:
+        evidence = scorecard.forecast_oos_calibration_evidence
+        if evidence is None:
+            continue
+        label_counts[evidence.readiness_label] = label_counts.get(evidence.readiness_label, 0) + 1
+        segment = _segment_key(scorecard.family, scorecard.horizon)
+        if evidence.readiness_label == "oos_calibration_candidate":
+            candidate_rows.append(
+                (
+                    segment,
+                    evidence.net_pnl_delta_bps,
+                    evidence.brier_improvement,
+                    evidence.log_loss_improvement,
+                )
+            )
+        else:
+            blocked_segment_count += 1
+        for blocker in evidence.readiness_blockers:
+            blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
+
+    top_candidate_segments = tuple(
+        segment
+        for segment, _, _, _ in sorted(
+            candidate_rows,
+            key=lambda row: (-row[1], -row[2], -row[3], row[0]),
+        )[:5]
+    )
+    return ForecastOOSCalibrationAggregate(
+        candidate_segment_count=len(candidate_rows),
+        blocked_segment_count=blocked_segment_count,
+        label_counts=dict(sorted(label_counts.items())),
+        blocker_counts=dict(sorted(blocker_counts.items())),
+        top_candidate_segments=top_candidate_segments,
     )
 
 
@@ -1918,6 +2068,8 @@ def build_forecast_scorecards(
     min_future_journal_rows: int = 3,
     min_future_journal_share: float = 0.6,
     min_robust_horizons: int = 2,
+    min_oos_independent_days: int = 3,
+    min_oos_distinct_markets: int = 20,
     trend_recent_window_rows: int | None = None,
     include_family_trends: bool = True,
 ) -> ForecastScorecardSummary:
@@ -1932,6 +2084,8 @@ def build_forecast_scorecards(
     skipped_slices: list[ForecastScorecardSkippedSlice] = []
     accepted_segment_keys: list[str] = []
     rejected_segment_keys: list[str] = []
+    rejection_reason_counts: dict[str, int] = {}
+    rejection_reasons_by_segment: dict[str, tuple[str, ...]] = {}
     dominance_warning_segments: list[str] = []
     market_rollup_segments: list[str] = []
     recent_support_segments: list[str] = []
@@ -1947,6 +2101,8 @@ def build_forecast_scorecards(
     required_future_journal_rows = max(1, int(min_future_journal_rows))
     required_future_journal_share = min(1.0, max(0.0, float(min_future_journal_share)))
     required_robust_horizons = max(2, int(min_robust_horizons))
+    required_oos_independent_days = max(1, int(min_oos_independent_days))
+    required_oos_distinct_markets = max(1, int(min_oos_distinct_markets))
     trend_recent_window_size = recent_window_size if trend_recent_window_rows is None else max(1, int(trend_recent_window_rows))
 
     for (family, horizon), grouped_samples in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1])):
@@ -2055,6 +2211,14 @@ def build_forecast_scorecards(
             min_recent_rows=required_recent_rows,
             cost_bps=max(0.0, float(cost_bps)),
         )
+        forecast_oos_calibration_evidence = _build_forecast_oos_calibration_evidence(
+            family=family,
+            horizon=horizon,
+            ordered_samples=ordered_samples,
+            evaluation=evaluation,
+            min_oos_independent_days=required_oos_independent_days,
+            min_oos_distinct_markets=required_oos_distinct_markets,
+        )
         scorecards.append(
             ForecastScorecard(
                 family=family,
@@ -2070,6 +2234,7 @@ def build_forecast_scorecards(
                 market_rollups=tuple(scorecard_market_rollups),
                 skipped_market_slices=tuple(scorecard_skipped_market_slices),
                 forecast_calibration=forecast_calibration,
+                forecast_oos_calibration_evidence=forecast_oos_calibration_evidence,
             )
         )
         key = _segment_key(family, horizon)
@@ -2087,6 +2252,10 @@ def build_forecast_scorecards(
                 evidence_warning_segments.append(key)
         else:
             rejected_segment_keys.append(key)
+            rejection_reasons = tuple(getattr(evaluation, "rejection_reasons", ()) or ("rejected_unknown_reason",))
+            rejection_reasons_by_segment[key] = rejection_reasons
+            for reason in rejection_reasons:
+                rejection_reason_counts[reason] = rejection_reason_counts.get(reason, 0) + 1
         if dominance_warning is not None:
             dominance_warning_segments.append(key)
 
@@ -2155,6 +2324,8 @@ def build_forecast_scorecards(
             min_future_journal_rows=min_future_journal_rows,
             min_future_journal_share=min_future_journal_share,
             min_robust_horizons=min_robust_horizons,
+            min_oos_independent_days=min_oos_independent_days,
+            min_oos_distinct_markets=min_oos_distinct_markets,
             trend_recent_window_rows=trend_recent_window_size,
             include_family_trends=False,
         )
@@ -2258,6 +2429,7 @@ def build_forecast_scorecards(
         forecast_harmful_segments,
         forecast_insufficient_recent_segments,
     ) = _build_forecast_calibration_aggregate(scorecards)
+    forecast_oos_calibration_report = _build_forecast_oos_calibration_aggregate(scorecards)
 
     return ForecastScorecardSummary(
         scorecards=tuple(scorecards),
@@ -2266,6 +2438,8 @@ def build_forecast_scorecards(
         family_leaderboard=family_leaderboard,
         accepted_segment_keys=tuple(accepted_segment_keys),
         rejected_segment_keys=tuple(rejected_segment_keys),
+        rejection_reason_counts=MappingProxyType(dict(sorted(rejection_reason_counts.items()))),
+        rejection_reasons_by_segment=MappingProxyType(dict(sorted(rejection_reasons_by_segment.items()))),
         dominance_warning_segments=tuple(dominance_warning_segments),
         market_rollup_segments=tuple(market_rollup_segments),
         recent_support_segments=tuple(recent_support_segments),
@@ -2314,6 +2488,7 @@ def build_forecast_scorecards(
         top_mild_recurring_handoff_pairs=top_mild_recurring_handoff_pairs,
         skipped_market_slices=tuple(skipped_market_slices),
         forecast_calibration_report=forecast_calibration_report,
+        forecast_oos_calibration_report=forecast_oos_calibration_report,
         forecast_alpha_positive_segments=forecast_alpha_positive_segments,
         forecast_harmful_segments=forecast_harmful_segments,
         forecast_insufficient_recent_segments=forecast_insufficient_recent_segments,

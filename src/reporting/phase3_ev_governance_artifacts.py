@@ -28,6 +28,7 @@ _BLOCKER_GROUPS = (
     "oos_leakage",
     "semantic_resolution",
     "phase3_readiness",
+    "strategy_contract",
     "safety_flags",
     "other",
 )
@@ -58,6 +59,10 @@ _BLOCKER_GROUP_BY_EXACT = {
     "forecast_metrics_not_for_runtime_policy": "safety_flags",
     "ev_diagnostics_not_advisory_only": "safety_flags",
     "ev_diagnostics_not_for_runtime_policy": "safety_flags",
+    "missing_strategy_family_contract": "strategy_contract",
+    "incomplete_strategy_family_contract": "strategy_contract",
+    "strategy_family_contract_not_advisory_only": "safety_flags",
+    "strategy_family_contract_not_for_runtime_policy": "safety_flags",
     "phase3_status_not_allowlist_for_candidate": "phase3_readiness",
     "missing_phase3_governance_status": "phase3_readiness",
 }
@@ -69,7 +74,8 @@ _BLOCKER_GROUP_REPORT_PRIORITY = {
     "forecast_quality": 3,
     "ev": 4,
     "phase3_readiness": 5,
-    "other": 6,
+    "strategy_contract": 6,
+    "other": 7,
 }
 _EVIDENCE_CHECKLIST_KEYS = (
     "net_ev_after_costs_positive",
@@ -82,7 +88,20 @@ _EVIDENCE_CHECKLIST_KEYS = (
     "forecast_leakage_clear",
     "semantic_resolution_risk_clear",
     "phase3_allowlist_ready",
+    "strategy_family_contract_complete",
     "advisory_only_not_runtime_policy",
+)
+_STRATEGY_CONTRACT_REQUIRED_KEYS = (
+    "family_id",
+    "signal_definition",
+    "data_requirements",
+    "entry_rule",
+    "exit_or_markout_rule",
+    "cost_model",
+    "capacity_model",
+    "known_failure_modes",
+    "oos_test",
+    "promotion_gate",
 )
 _REVIEW_SCOPE = {
     "advisory_only": True,
@@ -314,9 +333,14 @@ def _reviewer_decision_row(row: Mapping[str, object]) -> dict[str, object]:
     blocker_groups = _group_blockers(raw_blockers)
     status = _reviewer_status(label, blocker_groups)
     semantic_clear = _safe_bool(row.get("semantic_resolution_risk_clear")) is True
+    contract_required = _string(row.get("phase3_status")) == "advisory_allowlist_review"
+    contract_complete = (not contract_required) or _safe_bool(row.get("strategy_family_contract_complete")) is True
     return {
         "family": _string(row.get("family"), default="unknown"),
         "ev_governance_label": label,
+        "strategy_family_contract_required": contract_required,
+        "strategy_family_contract_complete": contract_complete,
+        "strategy_family_contract": dict(_mapping(row.get("strategy_family_contract"))),
         "reviewer_status": status,
         "reviewer_next_action": _reviewer_next_action(status),
         "blocker_groups": blocker_groups,
@@ -335,6 +359,7 @@ def _reviewer_decision_row(row: Mapping[str, object]) -> dict[str, object]:
             "forecast_leakage_clear": _safe_bool(row.get("forecast_leakage_passed")) is True,
             "semantic_resolution_risk_clear": semantic_clear,
             "phase3_allowlist_ready": _string(row.get("phase3_status")) == "advisory_allowlist_review",
+            "strategy_family_contract_complete": contract_complete,
             "advisory_only_not_runtime_policy": not blocker_groups["safety_flags"],
         },
     }
@@ -404,6 +429,67 @@ def _phase3_family_status(
     status_by_family.update(allowlist_families)
     status_by_family.update(watch_families)
     return status_by_family
+
+
+def _contract_field_present(value: object) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, Mapping):
+        return bool(value)
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        return bool(value)
+    return value is not None and not isinstance(value, bool)
+
+
+def _strategy_family_contracts(
+    phase3_governance_summary: Mapping[str, object] | None,
+) -> dict[str, dict[str, object]]:
+    if not isinstance(phase3_governance_summary, Mapping):
+        return {}
+
+    rows: list[Mapping[str, object]] = list(
+        _as_mapping_rows(phase3_governance_summary.get("phase3_strategy_family_contract_rows"))
+    )
+    rows.extend(_as_mapping_rows(phase3_governance_summary.get("strategy_family_contract_rows")))
+    contracts_mapping = phase3_governance_summary.get("phase3_strategy_family_contracts")
+    if isinstance(contracts_mapping, Mapping):
+        for family, raw_contract in contracts_mapping.items():
+            contract = dict(_mapping(raw_contract))
+            contract.setdefault("family", family)
+            rows.append(contract)
+
+    contracts_by_family: dict[str, dict[str, object]] = {}
+    for row in rows:
+        family = _normalize_family(row.get("family") or row.get("family_id"))
+        if family and family != "unknown":
+            contracts_by_family[family] = dict(row)
+    return contracts_by_family
+
+
+def _strategy_contract_diagnostics(contract: Mapping[str, object] | None) -> tuple[bool, tuple[str, ...], dict[str, object]]:
+    if not contract:
+        return False, ("missing_strategy_family_contract",), {}
+
+    gaps: list[str] = []
+    missing_fields = tuple(
+        key for key in _STRATEGY_CONTRACT_REQUIRED_KEYS if not _contract_field_present(contract.get(key))
+    )
+    if missing_fields:
+        gaps.append("incomplete_strategy_family_contract")
+    if contract.get("advisory_only") is not True:
+        gaps.append("strategy_family_contract_not_advisory_only")
+    if contract.get("not_for_runtime_policy") is not True:
+        gaps.append("strategy_family_contract_not_for_runtime_policy")
+
+    compact_contract = {
+        "family_id": _string(contract.get("family_id")),
+        "required_fields_present": not missing_fields,
+        "missing_fields": missing_fields,
+        "advisory_only": contract.get("advisory_only") is True,
+        "not_for_runtime_policy": contract.get("not_for_runtime_policy") is True,
+        "promotion_gate": _string(contract.get("promotion_gate")),
+    }
+    return not gaps, tuple(gaps), compact_contract
 
 
 def _forecast_quality_label(
@@ -479,8 +565,9 @@ def build_phase3_ev_governance_artifacts(
     train_cycle_ids, holdout_cycle_ids = _train_holdout_cycle_ids(cycle_ids)
 
     family_status = _phase3_family_status(phase3_governance_summary)
+    strategy_contracts = _strategy_family_contracts(phase3_governance_summary)
     rows_by_family: dict[str, list[dict[str, object]]] = {}
-    families_seen: set[str] = set(family_status)
+    families_seen: set[str] = set(family_status) | set(strategy_contracts)
     skipped_by_reason: dict[str, int] = {}
     skipped_by_family: dict[str, list[str]] = {}
     seen_rows = 0
@@ -519,6 +606,9 @@ def build_phase3_ev_governance_artifacts(
                 continue
             if ev_diagnostics.get("economics_evidence_complete") is not True:
                 _record_family_skip(family, "missing_economic_input_evidence")
+                continue
+            if ev_diagnostics.get("quote_freshness_ready") is not True:
+                _record_family_skip(family, "missing_quote_freshness")
                 continue
 
             net_ev_bps = _safe_float(ev_diagnostics.get("net_ev_bps"))
@@ -795,10 +885,14 @@ def build_phase3_ev_governance_artifacts(
         family_skipped_reasons = tuple(skipped_by_family.get(family, ()))
         if "ev_diagnostics_not_advisory_only" in family_skipped_reasons:
             blockers.append("ev_diagnostics_not_advisory_only")
+        if "ev_diagnostics_not_compare_only" in family_skipped_reasons:
+            blockers.append("ev_diagnostics_not_compare_only")
         if "ev_diagnostics_not_for_runtime_policy" in family_skipped_reasons:
             blockers.append("ev_diagnostics_not_for_runtime_policy")
         if "missing_economic_input_evidence" in family_skipped_reasons:
             blockers.append("missing_economic_input_evidence")
+        if "missing_quote_freshness" in family_skipped_reasons:
+            blockers.append("missing_quote_freshness")
         if ev_sample_count == 0:
             blockers.append("missing_valid_ev_evidence")
         if ev_sample_count < min_total_samples:
@@ -819,6 +913,9 @@ def build_phase3_ev_governance_artifacts(
             blockers.append("forecast_quality_harmful")
 
         phase3_status = family_status.get(family)
+        contract_complete, contract_gaps, strategy_contract = _strategy_contract_diagnostics(
+            strategy_contracts.get(family)
+        )
         metrics_positive = (
             mean_net_ev_bps is not None
             and median_net_ev_bps is not None
@@ -833,6 +930,9 @@ def build_phase3_ev_governance_artifacts(
             and not forecast_harmful
         )
 
+        if phase3_status == "advisory_allowlist_review" and contract_gaps:
+            blockers.extend(contract_gaps)
+
         if (
             phase3_status == "advisory_allowlist_review"
             and metrics_positive
@@ -841,6 +941,7 @@ def build_phase3_ev_governance_artifacts(
             and forecast_metrics_ok
             and forecast_time_split_ok
             and leakage_passed is True
+            and contract_complete
             and not semantic_risk_issues
             and not blockers
         ):
@@ -919,6 +1020,8 @@ def build_phase3_ev_governance_artifacts(
             {
                 "family": family,
                 "phase3_status": phase3_status,
+                "strategy_family_contract_complete": contract_complete,
+                "strategy_family_contract": strategy_contract,
                 "ev_sample_count": ev_sample_count,
                 "train_sample_count": train_sample_count,
                 "holdout_sample_count": holdout_sample_count,
@@ -972,6 +1075,19 @@ def build_phase3_ev_governance_artifacts(
         label = _string(row.get("ev_governance_label"), default="insufficient_ev_evidence")
         if label in ev_label_counts:
             ev_label_counts[label] += 1
+
+    strategy_contract_gap_counts: Counter[str] = Counter()
+    strategy_contract_blockers = {
+        "missing_strategy_family_contract",
+        "incomplete_strategy_family_contract",
+        "strategy_family_contract_not_advisory_only",
+        "strategy_family_contract_not_for_runtime_policy",
+    }
+    for row in sorted_rows:
+        for blocker in _as_sequence(row.get("ev_governance_blockers")):
+            blocker_text = _string(blocker)
+            if blocker_text in strategy_contract_blockers:
+                strategy_contract_gap_counts[blocker_text] += 1
 
     reviewer_rows = tuple(_reviewer_decision_row(row) for row in sorted_rows)
     reviewer_status_counts = Counter(_string(row["reviewer_status"]) for row in reviewer_rows)
@@ -1053,6 +1169,7 @@ def build_phase3_ev_governance_artifacts(
         "phase3_ev_ev_negative_or_decaying_families": _bucket("ev_negative_or_decaying"),
         "phase3_ev_insufficient_ev_evidence_families": _bucket("insufficient_ev_evidence"),
         "phase3_ev_governance_label_counts": ev_label_counts,
+        "phase3_ev_strategy_contract_gap_counts": dict(sorted(strategy_contract_gap_counts.items())),
         "phase3_ev_reviewer_decision_rows": reviewer_rows,
         "phase3_ev_reviewer_status_counts": dict(sorted(reviewer_status_counts.items())),
         "phase3_ev_reviewer_blocker_group_counts": dict(sorted(reviewer_blocker_group_counts.items())),

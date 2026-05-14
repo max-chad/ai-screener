@@ -143,6 +143,18 @@ def test_build_forecast_scorecards_reports_strong_weak_and_skipped_segments() ->
     ]
     assert summary.accepted_segment_keys == ("strong_family@1",)
     assert summary.rejected_segment_keys == ("weak_family@1",)
+    assert summary.rejection_reason_counts == {
+        "non_positive_brier_improvement": 1,
+        "non_positive_log_loss_improvement": 1,
+        "non_positive_net_pnl_delta": 1,
+    }
+    assert summary.rejection_reasons_by_segment == {
+        "weak_family@1": (
+            "non_positive_brier_improvement",
+            "non_positive_log_loss_improvement",
+            "non_positive_net_pnl_delta",
+        )
+    }
     assert [
         {
             "family": card.family,
@@ -2147,11 +2159,12 @@ def _phase5_fake_eval_result(
     log_loss_improvement: float,
     hybrid_net_pnl_bps: float,
     calibration_bucket_count: int = 4,
+    folds: tuple[SimpleNamespace, ...] = (),
 ) -> SimpleNamespace:
     market_brier = 0.18125
     market_log_loss = 0.5543313122608056
     return SimpleNamespace(
-        folds=(),
+        folds=folds,
         mean_baseline_brier=market_brier,
         mean_hybrid_brier=market_brier - brier_improvement,
         mean_brier_improvement=brier_improvement,
@@ -2327,3 +2340,145 @@ def test_build_forecast_scorecards_uses_recent_calibration_metrics_for_recent_la
     assert card.forecast_calibration.family_horizon_calibration_label == "forecast_harmful"
     assert card.forecast_calibration.recent_brier_improvement < 0.0
     assert card.forecast_calibration.recent_log_loss_improvement < 0.0
+
+
+def test_build_forecast_scorecards_adds_report_only_oos_calibration_promotion_gates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_evaluate_forecast_model(samples: list[ForecastTrainingSample], **kwargs: object) -> SimpleNamespace:
+        family = str(samples[0].feature_vector.family)
+        if family == "candidate_family":
+            return _phase5_fake_eval_result(
+                accepted=True,
+                brier_improvement=0.07,
+                log_loss_improvement=0.11,
+                hybrid_net_pnl_bps=18.0,
+                folds=(SimpleNamespace(test_size=2), SimpleNamespace(test_size=2), SimpleNamespace(test_size=2)),
+            )
+        if family == "support_thin_family":
+            return _phase5_fake_eval_result(
+                accepted=True,
+                brier_improvement=0.05,
+                log_loss_improvement=0.08,
+                hybrid_net_pnl_bps=12.0,
+                folds=(SimpleNamespace(test_size=2),),
+            )
+        return _phase5_fake_eval_result(
+            accepted=False,
+            brier_improvement=-0.03,
+            log_loss_improvement=-0.04,
+            hybrid_net_pnl_bps=-9.0,
+            folds=(SimpleNamespace(test_size=3),),
+        )
+
+    monkeypatch.setattr("src.forecast.scorecards.evaluate_forecast_model", fake_evaluate_forecast_model)
+    monkeypatch.setattr(
+        "src.forecast.scorecards.fit_hybrid_model",
+        lambda samples: _Phase5ResidualOnlyModel(),
+    )
+
+    candidate_rows = [
+        _sample(
+            index * 86_400,
+            family="candidate_family",
+            horizon=1,
+            prior=0.50,
+            realized=1.0 if index % 2 else 0.0,
+            signal_edge=0.25 if index % 2 else -0.25,
+            feedback_edge=0.0,
+            structural_edge=0.0,
+            market_id=f"candidate-market-{index}",
+        )
+        for index in range(9)
+    ]
+    rejected_rows = [
+        _sample(
+            index * 86_400,
+            family="rejected_family",
+            horizon=1,
+            prior=0.50,
+            realized=1.0 if index % 2 else 0.0,
+            signal_edge=-0.25 if index % 2 else 0.25,
+            feedback_edge=0.0,
+            structural_edge=0.0,
+            market_id=f"rejected-market-{index}",
+        )
+        for index in range(6)
+    ]
+    support_thin_rows = [
+        _sample(
+            index,
+            family="support_thin_family",
+            horizon=1,
+            prior=0.50,
+            realized=1.0 if index % 2 else 0.0,
+            signal_edge=0.25 if index % 2 else -0.25,
+            feedback_edge=0.0,
+            structural_edge=0.0,
+            market_id="support-thin-market",
+        )
+        for index in range(6)
+    ]
+
+    summary = build_forecast_scorecards(
+        [*candidate_rows, *rejected_rows, *support_thin_rows],
+        min_rows_per_slice=4,
+        min_train_size=2,
+        n_splits=3,
+        cost_bps=0.0,
+        min_oos_independent_days=3,
+        min_oos_distinct_markets=3,
+        include_family_trends=False,
+    )
+
+    candidate = next(card for card in summary.scorecards if card.family == "candidate_family")
+    evidence = candidate.forecast_oos_calibration_evidence
+    assert evidence is not None
+    assert evidence.oos_test_rows == 6
+    assert evidence.independent_day_count == 6
+    assert evidence.distinct_market_count == 6
+    assert evidence.net_pnl_delta_bps == pytest.approx(18.0)
+    assert evidence.readiness_label == "oos_calibration_candidate"
+    assert evidence.readiness_blockers == ()
+    assert evidence.advisory_only is True
+    assert evidence.not_for_runtime_policy is True
+    assert evidence.live_authorized is False
+    assert evidence.canary_authorized is False
+
+    rejected = next(card for card in summary.scorecards if card.family == "rejected_family")
+    rejected_evidence = rejected.forecast_oos_calibration_evidence
+    assert rejected_evidence is not None
+    assert rejected_evidence.readiness_label == "blocked_negative_oos_evidence"
+    assert rejected_evidence.readiness_blockers == (
+        "non_positive_brier_improvement",
+        "non_positive_log_loss_improvement",
+        "non_positive_after_cost_net_pnl_delta",
+    )
+
+    support_thin = next(card for card in summary.scorecards if card.family == "support_thin_family")
+    support_thin_evidence = support_thin.forecast_oos_calibration_evidence
+    assert support_thin_evidence is not None
+    assert support_thin_evidence.readiness_label == "blocked_insufficient_oos_support"
+    assert support_thin_evidence.readiness_blockers == (
+        "insufficient_independent_days",
+        "insufficient_distinct_markets",
+    )
+
+    aggregate = summary.forecast_oos_calibration_report
+    assert aggregate is not None
+    assert aggregate.candidate_segment_count == 1
+    assert aggregate.blocked_segment_count == 2
+    assert aggregate.top_candidate_segments == ("candidate_family@1",)
+    assert aggregate.label_counts == {
+        "blocked_insufficient_oos_support": 1,
+        "blocked_negative_oos_evidence": 1,
+        "oos_calibration_candidate": 1,
+    }
+    assert aggregate.blocker_counts == {
+        "insufficient_distinct_markets": 1,
+        "insufficient_independent_days": 1,
+        "non_positive_after_cost_net_pnl_delta": 1,
+        "non_positive_brier_improvement": 1,
+        "non_positive_log_loss_improvement": 1,
+    }
+    assert json.loads(json.dumps(asdict(aggregate), allow_nan=False))["live_authorized"] is False

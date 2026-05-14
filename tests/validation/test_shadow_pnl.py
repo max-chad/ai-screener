@@ -411,8 +411,11 @@ def test_observation_serialization_is_deterministic_and_json_safe() -> None:
         "capacity_notional",
         "entry_ts",
         "markout_5m_bps",
+        "markout_15m_bps",
         "markout_30m_bps",
+        "markout_1h_bps",
         "markout_2h_bps",
+        "markout_4h_bps",
         "markout_24h_bps",
         "markout_status_by_horizon",
         "resolution_status",
@@ -561,17 +564,27 @@ def test_markout_horizons_are_direction_aware_for_buy_candidates() -> None:
         [
             ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=1290.0, price=0.99),
             ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=1300.0, price=0.44),
+            ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=1900.0, price=0.46),
             ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=2800.0, price=0.36),
+            ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=4600.0, price=0.48),
+            ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=8200.0, price=0.32),
+            ShadowPriceObservation(market_id="market-1", token_id="token-1", observed_ts=15400.0, price=0.52),
         ],
     )
 
     assert updated.markout_5m_bps == pytest.approx(1000.0)
+    assert updated.markout_15m_bps == pytest.approx(1500.0)
     assert updated.markout_30m_bps == pytest.approx(-1000.0)
-    assert updated.markout_2h_bps is None
+    assert updated.markout_1h_bps == pytest.approx(2000.0)
+    assert updated.markout_2h_bps == pytest.approx(-2000.0)
+    assert updated.markout_4h_bps == pytest.approx(3000.0)
     assert dict(updated.markout_status_by_horizon) == {
         "5m": "observed",
+        "15m": "observed",
         "30m": "observed",
-        "2h": "pending",
+        "1h": "observed",
+        "2h": "observed",
+        "4h": "observed",
         "24h": "pending",
     }
 
@@ -625,8 +638,11 @@ def test_old_shadow_observation_rows_load_with_pending_phase2_fields() -> None:
 
     assert loaded.entry_ts == pytest.approx(0.0)
     assert loaded.markout_5m_bps is None
+    assert loaded.markout_15m_bps is None
     assert loaded.markout_30m_bps is None
+    assert loaded.markout_1h_bps is None
     assert loaded.markout_2h_bps is None
+    assert loaded.markout_4h_bps is None
     assert loaded.markout_24h_bps is None
     assert dict(loaded.markout_status_by_horizon) == {}
     assert loaded.resolution_status == ""

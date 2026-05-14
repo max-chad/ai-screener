@@ -1223,6 +1223,25 @@ def _candidate_distribution_row_identity(
     )
 
 
+def _strategy_family_contract_rows(cycles: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, object], ...]:
+    rows: list[Mapping[str, object]] = []
+    seen_families: set[str] = set()
+    for payload in cycles:
+        for key in ("phase3_strategy_family_contract_rows", "strategy_family_contract_rows"):
+            raw_rows = payload.get(key, [])
+            if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
+                continue
+            for raw_row in raw_rows:
+                if not isinstance(raw_row, Mapping):
+                    continue
+                family = str(raw_row.get("family") or raw_row.get("family_id") or "").strip()
+                if not family or family in seen_families:
+                    continue
+                seen_families.add(family)
+                rows.append(raw_row)
+    return tuple(rows)
+
+
 def _candidate_evidence_rows(cycles: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, object], ...]:
     rows: list[Mapping[str, object]] = []
     seen_distribution_rows: set[tuple[object, ...]] = set()
@@ -2369,6 +2388,7 @@ def _empty_phase3_ev_governance_summary() -> dict[str, object]:
             "ev_negative_or_decaying": 0,
             "insufficient_ev_evidence": 0,
         },
+        "phase3_ev_strategy_contract_gap_counts": {},
         "phase3_ev_reviewer_decision_rows": [],
         "phase3_ev_reviewer_status_counts": {},
         "phase3_ev_reviewer_blocker_group_counts": {
@@ -2377,6 +2397,7 @@ def _empty_phase3_ev_governance_summary() -> dict[str, object]:
             "oos_leakage": 0,
             "semantic_resolution": 0,
             "phase3_readiness": 0,
+            "strategy_contract": 0,
             "safety_flags": 0,
             "other": 0,
         },
@@ -2401,6 +2422,7 @@ def _empty_phase3_ev_governance_summary() -> dict[str, object]:
             "forecast_leakage_clear": 0,
             "semantic_resolution_risk_clear": 0,
             "phase3_allowlist_ready": 0,
+            "strategy_family_contract_complete": 0,
             "advisory_only_not_runtime_policy": 0,
         },
         "phase3_ev_reviewer_ready_family_count": 0,
@@ -2441,6 +2463,27 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_resolution_profitability_label_counts": {},
         "execution_replay_oos_segment_scorecard_label_counts": {},
         "execution_replay_oos_family_suppression_label_counts": {},
+        "execution_replay_oos_survival_label_counts": {},
+        "execution_replay_oos_survival_blocker_counts": {},
+        "execution_replay_oos_survival_funnel_counts": {
+            "raw_candidate_rows": 0,
+            "observed_quote_or_replay_evidence": 0,
+            "quote_checked": 0,
+            "book_walk_fill_qualified": 0,
+            "markout_observed": 0,
+            "positive_markout_after_cost": 0,
+            "closeout_resolved_after_markout": 0,
+            "positive_closeout_after_markout": 0,
+        },
+        "execution_replay_oos_survival_funnel_rates": {},
+        "execution_replay_oos_survival_stage_skip_blocker_counts": {},
+        "execution_replay_oos_survival_label_rollups": [],
+        "execution_replay_oos_survival_label_advisory_only": True,
+        "execution_replay_oos_survival_label_not_for_runtime_policy": True,
+        "execution_replay_oos_survival_blocker_advisory_only": True,
+        "execution_replay_oos_survival_blocker_not_for_runtime_policy": True,
+        "execution_replay_oos_survival_funnel_advisory_only": True,
+        "execution_replay_oos_survival_funnel_not_for_runtime_policy": True,
         "execution_replay_oos_phase2_closeout_label": "phase2_closeout_blocked",
         "execution_replay_oos_phase2_closeout_blockers": ["missing_execution_replay_artifacts"],
         "execution_replay_oos_phase2_closeout_advisory_only": True,
@@ -2612,6 +2655,34 @@ def _build_execution_replay_oos_summary_from_payload(
         "execution_replay_oos_family_suppression_label_counts": dict(
             payload.get("family_suppression_label_counts", {})
         ),
+        "execution_replay_oos_survival_label_counts": dict(payload.get("survival_label_counts", {})),
+        "execution_replay_oos_survival_blocker_counts": dict(payload.get("survival_blocker_counts", {})),
+        "execution_replay_oos_survival_funnel_counts": dict(payload.get("survival_funnel_counts", {})),
+        "execution_replay_oos_survival_funnel_rates": dict(payload.get("survival_funnel_rates", {})),
+        "execution_replay_oos_survival_stage_skip_blocker_counts": dict(
+            payload.get("survival_stage_skip_blocker_counts", {})
+        ),
+        "execution_replay_oos_survival_label_rollups": tuple(
+            dict(row)
+            for row in payload.get("survival_label_rollups", [])
+            if isinstance(row, Mapping)
+        ),
+        "execution_replay_oos_survival_label_advisory_only": payload.get("survival_label_advisory_only") is True,
+        "execution_replay_oos_survival_label_not_for_runtime_policy": payload.get(
+            "survival_label_not_for_runtime_policy"
+        )
+        is True,
+        "execution_replay_oos_survival_blocker_advisory_only": payload.get("survival_blocker_advisory_only") is True,
+        "execution_replay_oos_survival_blocker_not_for_runtime_policy": payload.get(
+            "survival_blocker_not_for_runtime_policy"
+        )
+        is True,
+        "execution_replay_oos_survival_funnel_advisory_only": payload.get("survival_funnel_advisory_only")
+        is True,
+        "execution_replay_oos_survival_funnel_not_for_runtime_policy": payload.get(
+            "survival_funnel_not_for_runtime_policy"
+        )
+        is True,
         "execution_replay_oos_phase2_closeout_label": str(payload.get("phase2_closeout_label", "")),
         "execution_replay_oos_phase2_closeout_blockers": list(
             _string_list(payload.get("phase2_closeout_blockers"))
@@ -3407,9 +3478,13 @@ def _build_phase3_governance_summaries(
         phase3_governance_summary = _empty_phase3_governance_summary()
 
     try:
+        phase3_ev_governance_input = dict(phase3_governance_summary)
+        contract_rows = _strategy_family_contract_rows(normalized_cycles)
+        if contract_rows:
+            phase3_ev_governance_input["phase3_strategy_family_contract_rows"] = contract_rows
         phase3_ev_governance_summary = build_phase3_ev_governance_artifacts(
             normalized_cycles,
-            phase3_governance_summary,
+            phase3_ev_governance_input,
         )
     except Exception:
         phase3_ev_governance_summary = _empty_phase3_ev_governance_summary()
@@ -3968,6 +4043,32 @@ def render_monetization_operator_report_markdown(report: MonetizationOperatorRep
             "- latest_manifest_matches_latest_cycle: "
             f"{str(payload['canary_evidence_manifest_diagnostics']['latest_manifest_matches_latest_cycle']).lower()}",
             "- advisory-only; not runtime policy",
+        ]
+    )
+    survival_funnel_counts = _mapping(payload.get("execution_replay_oos_survival_funnel_counts"))
+    survival_stage_skip_blockers = _mapping(
+        payload.get("execution_replay_oos_survival_stage_skip_blocker_counts")
+    )
+    lines.extend(["", "Execution replay OOS survival funnel:"])
+    if survival_funnel_counts:
+        for key in (
+            "raw_candidate_rows",
+            "observed_quote_or_replay_evidence",
+            "quote_checked",
+            "book_walk_fill_qualified",
+            "markout_observed",
+            "positive_markout_after_cost",
+            "closeout_resolved_after_markout",
+            "positive_closeout_after_markout",
+        ):
+            lines.append(f"- {key}: {_safe_int(survival_funnel_counts.get(key))}")
+    else:
+        lines.append("- none")
+    lines.extend(
+        [
+            f"- survival_blockers: {_positive_count_tokens(_mapping(payload.get('execution_replay_oos_survival_blocker_counts')))}",
+            f"- stage_skip_blockers: {_positive_count_tokens(survival_stage_skip_blockers)}",
+            "- scope: advisory-only; not runtime policy; no canary/live authorization",
         ]
     )
     lines.extend(

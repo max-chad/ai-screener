@@ -13,14 +13,20 @@ from src.storage import DecisionJournalEntry
 DEFAULT_SHADOW_DECISIONS = frozenset({"promote", "monitor"})
 SHADOW_MARKOUT_HORIZONS_SECONDS: dict[str, float] = {
     "5m": 300.0,
+    "15m": 900.0,
     "30m": 1_800.0,
+    "1h": 3_600.0,
     "2h": 7_200.0,
+    "4h": 14_400.0,
     "24h": 86_400.0,
 }
 _MARKOUT_FIELD_BY_HORIZON = {
     "5m": "markout_5m_bps",
+    "15m": "markout_15m_bps",
     "30m": "markout_30m_bps",
+    "1h": "markout_1h_bps",
     "2h": "markout_2h_bps",
+    "4h": "markout_4h_bps",
     "24h": "markout_24h_bps",
 }
 _INVALID_IDENTIFIER_TEXTS = frozenset({"nan", "none", "null", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"})
@@ -156,8 +162,11 @@ class ShadowTradeObservation:
     capacity_notional: float = 0.0
     entry_ts: float = 0.0
     markout_5m_bps: float | None = None
+    markout_15m_bps: float | None = None
     markout_30m_bps: float | None = None
+    markout_1h_bps: float | None = None
     markout_2h_bps: float | None = None
+    markout_4h_bps: float | None = None
     markout_24h_bps: float | None = None
     markout_status_by_horizon: Mapping[str, str] | tuple[tuple[str, str], ...] = ()
     resolution_status: str = ""
@@ -623,8 +632,11 @@ def shadow_trade_observation_to_dict(row: ShadowTradeObservation) -> dict[str, o
         "capacity_notional": _json_float(row.capacity_notional),
         "entry_ts": _json_float(row.entry_ts),
         "markout_5m_bps": _json_optional_float(row.markout_5m_bps),
+        "markout_15m_bps": _json_optional_float(row.markout_15m_bps),
         "markout_30m_bps": _json_optional_float(row.markout_30m_bps),
+        "markout_1h_bps": _json_optional_float(row.markout_1h_bps),
         "markout_2h_bps": _json_optional_float(row.markout_2h_bps),
+        "markout_4h_bps": _json_optional_float(row.markout_4h_bps),
         "markout_24h_bps": _json_optional_float(row.markout_24h_bps),
         "markout_status_by_horizon": _status_dict(row.markout_status_by_horizon),
         "resolution_status": _text(row.resolution_status),
@@ -725,8 +737,11 @@ def shadow_trade_observation_from_dict(row: Mapping[str, object]) -> ShadowTrade
         capacity_notional=_non_negative_float(row.get("capacity_notional", 0.0)),
         entry_ts=_non_negative_float(row.get("entry_ts", 0.0)),
         markout_5m_bps=_optional_finite_float(row.get("markout_5m_bps")),
+        markout_15m_bps=_optional_finite_float(row.get("markout_15m_bps")),
         markout_30m_bps=_optional_finite_float(row.get("markout_30m_bps")),
+        markout_1h_bps=_optional_finite_float(row.get("markout_1h_bps")),
         markout_2h_bps=_optional_finite_float(row.get("markout_2h_bps")),
+        markout_4h_bps=_optional_finite_float(row.get("markout_4h_bps")),
         markout_24h_bps=_optional_finite_float(row.get("markout_24h_bps")),
         markout_status_by_horizon=_status_items(row.get("markout_status_by_horizon", ())),
         resolution_status=_text(row.get("resolution_status", "")),
@@ -935,8 +950,11 @@ def apply_markouts_to_shadow_observation(
         event_version=max(1, _safe_int(observation.event_version)) + 1,
         observation_version=max(1, _safe_int(observation.observation_version)) + 1,
         markout_5m_bps=values_by_horizon.get("5m"),
+        markout_15m_bps=values_by_horizon.get("15m"),
         markout_30m_bps=values_by_horizon.get("30m"),
+        markout_1h_bps=values_by_horizon.get("1h"),
         markout_2h_bps=values_by_horizon.get("2h"),
+        markout_4h_bps=values_by_horizon.get("4h"),
         markout_24h_bps=values_by_horizon.get("24h"),
         markout_status_by_horizon=_status_items(status_by_horizon),
     )

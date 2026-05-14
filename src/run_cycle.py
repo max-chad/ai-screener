@@ -52,7 +52,7 @@ from src.signals.cross_venue_matching import build_cross_venue_equivalence_artif
 from src.signals.cross_venue_outcome_arbitrage import build_cross_venue_outcome_arbitrage_artifact
 from src.signals.hyperliquid_parity import build_hyperliquid_parity_artifact
 from src.forecast.coverage import summarize_forecast_coverage
-from src.forecast.dataset import build_forecast_training_samples
+from src.forecast.dataset import build_forecast_training_samples, summarize_forecast_training_input_coverage
 from src.forecast.features import build_forecast_feature_vector
 from src.forecast.hybrid_model import ForecastTrainingSample, fit_hybrid_model
 from src.forecast.scorecards import ForecastScorecardSummary, build_forecast_scorecards
@@ -260,7 +260,11 @@ def _build_artifact_lineage_summary(artifacts_dir: Path, *, cycle_id: int, since
             continue
         try:
             stat = path.stat()
-            if since_ts is not None and stat.st_mtime < since_ts:
+            # Files written at the start of a fast cycle can have a filesystem
+            # mtime rounded a few micro/milliseconds before the Python timestamp
+            # captured at lock acquisition. Keep this tolerance tiny so genuinely
+            # stale same-cycle files remain excluded.
+            if since_ts is not None and stat.st_mtime + 0.01 < since_ts:
                 continue
             content = path.read_bytes()
         except OSError:
@@ -417,8 +421,11 @@ _BATCH_LIVE_INELIGIBLE_FAMILIES = (
 _AUTO_CALIBRATION_TIMESTAMP_FLOOR = 1_000_000_000
 _SHADOW_MARKOUT_FIELDS_BY_HORIZON = (
     ("5m", "markout_5m_bps"),
+    ("15m", "markout_15m_bps"),
     ("30m", "markout_30m_bps"),
+    ("1h", "markout_1h_bps"),
     ("2h", "markout_2h_bps"),
+    ("4h", "markout_4h_bps"),
     ("24h", "markout_24h_bps"),
 )
 _MONETIZATION_CANDIDATE_DISTRIBUTION_MAX_ROWS = 5_000
@@ -1031,6 +1038,13 @@ def _build_observe_sample_quality_scorecard(
     )
     cross_venue_ev_rows = _safe_count(cross_venue_ev_summary.get("cross_venue_ev_row_count", 0))
     cross_venue_ev_available = _safe_count(cross_venue_ev_summary.get("cross_venue_ev_available_count", 0))
+    cross_venue_coverage_reason_counts = _build_cross_venue_coverage_reason_counts(
+        hyperliquid_rows=hyperliquid_rows,
+        hyperliquid_degraded=hyperliquid_degraded,
+        cross_venue_ev_rows=cross_venue_ev_rows,
+        cross_venue_ev_available=cross_venue_ev_available,
+        cross_venue_ev_summary=cross_venue_ev_summary,
+    )
     quote_book_freshness_row_issue_counts = _coerce_count_mapping(
         scan_volume_summary.get("quote_book_freshness_row_issue_counts", {})
     )
@@ -1048,6 +1062,8 @@ def _build_observe_sample_quality_scorecard(
         blockers["hyperliquid_degraded_or_missing"] = 1
     if cross_venue_ev_rows <= 0:
         blockers["cross_venue_ev_missing"] = 1
+    elif cross_venue_ev_available <= 0:
+        blockers["cross_venue_ev_unavailable"] = 1
     if shadow_replay_rows <= 0:
         blockers["shadow_replay_missing"] = 1
     if not quote_book_freshness_ready and (
@@ -1097,6 +1113,7 @@ def _build_observe_sample_quality_scorecard(
         "observe_sample_quality_hyperliquid_degraded": hyperliquid_degraded,
         "observe_sample_quality_cross_venue_ev_rows": cross_venue_ev_rows,
         "observe_sample_quality_cross_venue_ev_available": cross_venue_ev_available,
+        "observe_sample_quality_cross_venue_coverage_reason_counts": cross_venue_coverage_reason_counts,
         "observe_sample_quality_shadow_replay_rows": shadow_replay_rows,
         "observe_sample_quality_quote_book_freshness_row_count": _safe_count(
             scan_volume_summary.get("quote_book_freshness_row_count", 0)
@@ -1130,7 +1147,37 @@ def _build_observe_sample_quality_scorecard(
         "observe_profitability_calibration_min_shadow_replay_rows": min_calibration_shadow_replay_rows,
         "observe_profitability_calibration_min_cross_venue_ev_rows": min_calibration_cross_venue_ev_rows,
         "observe_profitability_calibration_cross_venue_ev_available": cross_venue_ev_available,
+        "observe_profitability_calibration_cross_venue_coverage_reason_counts": cross_venue_coverage_reason_counts,
     }
+
+
+def _build_cross_venue_coverage_reason_counts(
+    *,
+    hyperliquid_rows: int,
+    hyperliquid_degraded: bool,
+    cross_venue_ev_rows: int,
+    cross_venue_ev_available: int,
+    cross_venue_ev_summary: Mapping[str, Any],
+) -> dict[str, int]:
+    explicit_counts = _coerce_count_mapping(cross_venue_ev_summary.get("coverage_reason_counts", {}))
+    if explicit_counts:
+        return explicit_counts
+    if hyperliquid_rows <= 0 or hyperliquid_degraded:
+        return {"no_hyperliquid_rows": 1}
+    if cross_venue_ev_rows <= 0:
+        source_pairs = _safe_count(cross_venue_ev_summary.get("source_pair_count", 0))
+        source_exact_pairs = _safe_count(cross_venue_ev_summary.get("source_exact_pair_count", 0))
+        if source_pairs <= 0:
+            return {"no_cross_venue_pairs": 1}
+        if source_exact_pairs <= 0:
+            return {"no_exact_equivalence": 1}
+        return {"no_cross_venue_ev_rows": 1}
+    if cross_venue_ev_available <= 0:
+        blocked_counts = _coerce_count_mapping(cross_venue_ev_summary.get("blocked_reason_counts", {}))
+        if blocked_counts:
+            return {key: blocked_counts[key] for key in sorted(blocked_counts)}
+        return {"no_positive_after_cost_edge": 1}
+    return {}
 
 
 def _normalized_blockers(values: Iterable[str]) -> tuple[str, ...]:
@@ -1204,7 +1251,7 @@ def _build_monetization_scorecard_summary(
 
 def _open_unit_probability(raw: Any) -> float | None:
     value = _safe_float(raw, math.nan)
-    if math.isfinite(value) and 0.0 < value <= 1.0:
+    if math.isfinite(value) and 0.0 < value < 1.0:
         return value
     return None
 
@@ -1320,6 +1367,12 @@ def _shadow_distribution_expected_value_diagnostics(
     if (fee_bps is None or fee_bps <= 0.0) and row.executable_notional > 0.0 and row.fee_notional > 0.0:
         fee_bps = (row.fee_notional / row.executable_notional) * 10_000.0
     adverse_selection_bps = _optional_shadow_float(getattr(row, "adverse_selection_bps", None))
+    quote_age_seconds = _optional_shadow_float(getattr(row, "quote_age_seconds", None))
+    max_quote_age_seconds = _optional_shadow_float(getattr(row, "max_quote_age_seconds", None))
+    quote_freshness_ready = quote_age_seconds is not None and quote_age_seconds >= 0.0 and (
+        max_quote_age_seconds is None or max_quote_age_seconds <= 0.0 or quote_age_seconds <= max_quote_age_seconds
+    )
+    quote_freshness_blocker = "missing_quote_freshness" if quote_age_seconds is None else "stale_quote_freshness"
 
     economic_input_blockers: list[str] = []
     if fee_bps is None or fee_bps < 0.0:
@@ -1330,6 +1383,8 @@ def _shadow_distribution_expected_value_diagnostics(
         economic_input_blockers.append("missing_adverse_selection_evidence")
     if capacity_notional is None or capacity_notional <= 0.0:
         economic_input_blockers.append("missing_capacity_notional")
+    if not quote_freshness_ready:
+        economic_input_blockers.append(quote_freshness_blocker)
     economics_evidence_complete = not economic_input_blockers
 
     fee_cost_bps = (
@@ -1410,6 +1465,9 @@ def _shadow_distribution_expected_value_diagnostics(
         "adverse_selection_cost_bps": adverse_selection_cost_bps,
         "capacity_notional": round(capacity_notional, 6) if capacity_notional is not None else None,
         "capacity_source": "shadow_observation_depth" if capacity_notional is not None and capacity_notional > 0.0 else "missing",
+        "quote_freshness_ready": quote_freshness_ready,
+        "quote_freshness_source": "quote_age_seconds" if quote_age_seconds is not None else "missing",
+        "quote_age_seconds": round(quote_age_seconds, 6) if quote_age_seconds is not None else None,
         "total_probability_cost_bps": total_probability_cost_bps,
         "break_even_probability": break_even_probability,
         "probability_margin_bps": probability_margin_bps,
@@ -1910,6 +1968,29 @@ def _has_explicit_probability_metadata(metadata: Mapping[str, Any]) -> bool:
     return any(_unit_probability_present(metadata.get(field)) for field in _PROBABILITY_METADATA_FIELDS)
 
 
+def _unavailable_advisory_forecast_probability_map(
+    hypotheses: tuple[Hypothesis, ...], reason: str
+) -> dict[str, dict[str, str]]:
+    unavailable_by_id: dict[str, dict[str, str]] = {}
+    for hypothesis in hypotheses:
+        hypothesis_id = str(hypothesis.hypothesis_id).strip()
+        if not hypothesis_id:
+            continue
+        metadata = hypothesis.metadata if isinstance(hypothesis.metadata, Mapping) else {}
+        if _has_explicit_probability_metadata(metadata):
+            continue
+        unavailable_by_id[hypothesis_id] = {
+            "forecast_probability_unavailable_reason": reason,
+            "advisory_forecast_probability_unavailable_reason": reason,
+            "forecast_gate_reason": reason,
+            "forecast_accepted": "false",
+            "advisory_forecast_probability_advisory_only": "true",
+            "advisory_forecast_probability_compare_only": "true",
+            "advisory_forecast_probability_not_for_runtime_policy": "true",
+        }
+    return unavailable_by_id
+
+
 def _parse_forecast_segment_key(raw_key: Any) -> tuple[str, int] | None:
     text = str(raw_key or "").strip()
     if "@" not in text:
@@ -1963,8 +2044,12 @@ def _build_advisory_forecast_probability_map(
     feedback_summary: FeedbackSummary | None = None,
 ) -> dict[str, dict[str, str]]:
     accepted_segments = _accepted_advisory_forecast_segments(forecast_scorecard_summary)
-    if not accepted_segments or not historical_forecast_samples:
-        return {}
+    if not accepted_segments:
+        rejected_segments = tuple(getattr(forecast_scorecard_summary, "rejected_segment_keys", ()) or ())
+        reason = "no_accepted_forecast_scorecard_segments" if rejected_segments else "no_forecast_scorecard_segments"
+        return _unavailable_advisory_forecast_probability_map(hypotheses, reason)
+    if not historical_forecast_samples:
+        return _unavailable_advisory_forecast_probability_map(hypotheses, "no_historical_forecast_samples")
 
     samples_by_segment: dict[tuple[str, int], list[ForecastTrainingSample]] = {}
     for sample in historical_forecast_samples:
@@ -1984,7 +2069,7 @@ def _build_advisory_forecast_probability_map(
         if str(scorecard.family).strip()
     }
     if not model_by_segment:
-        return {}
+        return _unavailable_advisory_forecast_probability_map(hypotheses, "insufficient_forecast_training_samples")
 
     advisory_by_id: dict[str, dict[str, str]] = {}
     for hypothesis in hypotheses:
@@ -2030,6 +2115,9 @@ def _build_advisory_forecast_probability_map(
             probability = max(0.0, min(1.0, _safe_float(prediction.predicted_probability, 0.5)))
             advisory_by_id[hypothesis_id] = {
                 "forecast_probability": _format_advisory_probability(probability),
+                "forecast_model_version": f"advisory_forecast_probability_v{_ADVISORY_FORECAST_PROBABILITY_VERSION}",
+                "forecast_gate_reason": "accepted_forecast_scorecard_hybrid_model",
+                "forecast_accepted": "true",
                 "advisory_forecast_probability": _format_advisory_probability(probability),
                 "advisory_forecast_probability_version": str(_ADVISORY_FORECAST_PROBABILITY_VERSION),
                 "advisory_forecast_probability_source": "accepted_forecast_scorecard_hybrid_model",
@@ -2830,6 +2918,92 @@ def _build_phase4_ev_operator_closeout_summary(
         "phase4_ev_operator_closeout_live_execution_authorized": False,
         "phase4_ev_operator_closeout_clob_submission_authorized": False,
         "phase4_ev_operator_closeout_clob_cancellation_authorized": False,
+    }
+
+
+def _build_polymarket_candidate_probe_quality_manifest(
+    *,
+    cycle_id: int,
+    scan_volume_summary: Mapping[str, Any],
+) -> dict[str, Any]:
+    drop_reason_counts = _coerce_count_mapping(scan_volume_summary.get("discovery_drop_reason_counts", {}))
+    probe_status_counts = _coerce_count_mapping(scan_volume_summary.get("probe_manifest_status_counts", {}))
+    discovery_status_counts = _coerce_count_mapping(scan_volume_summary.get("discovery_manifest_status_counts", {}))
+    candidate_budget = _safe_count(scan_volume_summary.get("discovery_candidate_budget", 0))
+    candidate_rows_seen = _safe_count(scan_volume_summary.get("discovery_candidate_rows_seen", 0))
+    discovered_total = _safe_count(scan_volume_summary.get("discovery_discovered_total", 0))
+    prefilter_passed = _safe_count(scan_volume_summary.get("discovery_prefilter_passed_count", 0))
+    book_probe_attempts = _safe_count(scan_volume_summary.get("discovery_book_probe_attempts", 0))
+    usable_bundle_total = _safe_count(scan_volume_summary.get("discovery_usable_bundle_total", 0))
+    unprobed_prefiltered = _safe_count(scan_volume_summary.get("discovery_coverage_unprobed_prefiltered_count", 0))
+    quote_shortlist_count = book_probe_attempts + max(0, unprobed_prefiltered)
+    market_limit_role = str(scan_volume_summary.get("discovery_market_limit_role", "") or "").strip()
+    universe_blockers = _coerce_text_list(scan_volume_summary.get("discovery_universe_blockers", ()))
+    coverage_gap_reason_counts = _coerce_count_mapping(scan_volume_summary.get("discovery_coverage_gap_reason_counts", {}))
+    low_quality_batch_quote_count = drop_reason_counts.get("low_quality_batch_quote", 0)
+    no_batch_quote_count = drop_reason_counts.get("no_batch_quote", 0)
+    manifest_ready = _safe_bool(scan_volume_summary.get("discovery_manifest_ready", False)) and _safe_bool(
+        scan_volume_summary.get("probe_manifest_ready", False)
+    )
+    market_limit_is_universe_cap = bool(market_limit_role and market_limit_role != "usable_bundle_target_not_universe_cap")
+    blockers: list[str] = []
+    if not manifest_ready:
+        blockers.append("candidate_probe_manifest_not_ready")
+    if candidate_rows_seen <= 0:
+        blockers.append("no_candidate_rows_seen")
+    if prefilter_passed <= 0:
+        blockers.append("no_prefilter_passed_candidates")
+    if quote_shortlist_count <= 0:
+        blockers.append("no_quote_shortlist_candidates")
+    if book_probe_attempts <= 0:
+        blockers.append("no_book_probe_attempts")
+    if market_limit_is_universe_cap:
+        blockers.append("market_limit_is_universe_cap")
+    for blocker in universe_blockers:
+        blockers.append(f"universe:{blocker}")
+    for reason, count in coverage_gap_reason_counts.items():
+        if count > 0:
+            blockers.append(f"coverage_gap:{reason}")
+
+    unique_blockers = sorted(set(blockers))
+    quality_ready = bool(
+        manifest_ready
+        and candidate_rows_seen > 0
+        and prefilter_passed > 0
+        and quote_shortlist_count > 0
+        and book_probe_attempts > 0
+    )
+    no_edge_interpretation_allowed = bool(
+        quality_ready and not unique_blockers and _safe_bool(scan_volume_summary.get("discovery_universe_complete", False))
+    )
+
+    return {
+        "polymarket_candidate_probe_quality_manifest_version": 1,
+        "polymarket_candidate_probe_quality_advisory_only": True,
+        "polymarket_candidate_probe_quality_not_for_runtime_policy": True,
+        "polymarket_candidate_probe_quality_cycle_id": int(cycle_id),
+        "polymarket_candidate_probe_quality_ready": quality_ready,
+        "polymarket_candidate_probe_quality_blockers": unique_blockers,
+        "polymarket_candidate_probe_quality_no_edge_interpretation_allowed": no_edge_interpretation_allowed,
+        "polymarket_candidate_probe_quality_low_quality_batch_quotes_executable_evidence": False,
+        "polymarket_candidate_probe_quality_market_limit_is_universe_cap": market_limit_is_universe_cap,
+        "polymarket_candidate_probe_quality_market_limit_role": market_limit_role,
+        "polymarket_candidate_probe_quality_lifecycle_counts": {
+            "universe_candidate_budget": candidate_budget,
+            "universe_candidate_rows_seen": candidate_rows_seen,
+            "deduped_discovered_markets": discovered_total,
+            "prefilter_passed_candidates": prefilter_passed,
+            "quote_shortlist_candidates": quote_shortlist_count,
+            "book_probe_attempts": book_probe_attempts,
+            "executable_evidence_bundles": usable_bundle_total,
+        },
+        "polymarket_candidate_probe_quality_drop_reason_counts": drop_reason_counts,
+        "polymarket_candidate_probe_quality_coverage_gap_reason_counts": coverage_gap_reason_counts,
+        "polymarket_candidate_probe_quality_discovery_manifest_status_counts": discovery_status_counts,
+        "polymarket_candidate_probe_quality_probe_manifest_status_counts": probe_status_counts,
+        "polymarket_candidate_probe_quality_low_quality_batch_quote_count": low_quality_batch_quote_count,
+        "polymarket_candidate_probe_quality_no_batch_quote_count": no_batch_quote_count,
+        "polymarket_candidate_probe_quality_unprobed_prefiltered_count": unprobed_prefiltered,
     }
 
 
@@ -3706,7 +3880,10 @@ def _hyperliquid_observe_disabled_summary() -> dict[str, Any]:
         "hyperliquid_outcomes_parse_failed": 0,
         "hyperliquid_books_valid": 0,
         "hyperliquid_books_one_sided": 0,
+        "hyperliquid_books_crossed": 0,
+        "hyperliquid_books_stale": 0,
         "hyperliquid_books_schema_miss": 0,
+        "hyperliquid_book_block_reason_counts": {},
         "hyperliquid_endpoint_error_counts": {},
         "hyperliquid_schema_miss_counts": {},
         "hyperliquid_degraded": False,
@@ -3908,6 +4085,9 @@ def _build_hyperliquid_observe_summary(
         "rows": rows,
         "endpoint_error_counts": dict(report.endpoint_error_counts),
         "schema_miss_counts": dict(report.schema_miss_counts),
+        "book_block_reason_counts": dict(report.hyperliquid_book_block_reason_counts),
+        "hyperliquid_books_crossed": report.hyperliquid_books_crossed,
+        "hyperliquid_books_stale": report.hyperliquid_books_stale,
         "degraded": report.hyperliquid_degraded,
         "degradation_reasons": list(report.hyperliquid_degradation_reasons),
     }
@@ -3925,7 +4105,10 @@ def _build_hyperliquid_observe_summary(
         "hyperliquid_outcomes_parse_failed": report.hyperliquid_outcomes_parse_failed,
         "hyperliquid_books_valid": report.hyperliquid_books_valid,
         "hyperliquid_books_one_sided": report.hyperliquid_books_one_sided,
+        "hyperliquid_books_crossed": report.hyperliquid_books_crossed,
+        "hyperliquid_books_stale": report.hyperliquid_books_stale,
         "hyperliquid_books_schema_miss": report.hyperliquid_books_schema_miss,
+        "hyperliquid_book_block_reason_counts": dict(report.hyperliquid_book_block_reason_counts),
         "hyperliquid_endpoint_error_counts": dict(report.endpoint_error_counts),
         "hyperliquid_schema_miss_counts": dict(report.schema_miss_counts),
         "hyperliquid_degraded": report.hyperliquid_degraded,
@@ -3983,6 +4166,18 @@ def _build_cross_venue_equivalence_summary(
         "cross_venue_equivalence_exact_pair_count": int(artifact_payload.get("exact_pair_count", 0)),
         "cross_venue_equivalence_actionable_pair_count": int(artifact_payload.get("actionable_pair_count", 0)),
         "cross_venue_equivalence_class_counts": dict(artifact_payload.get("class_counts", {})),
+        "cross_venue_equivalence_strict_settlement_match_required": bool(
+            artifact_payload.get("strict_settlement_match_required", True)
+        ),
+        "cross_venue_equivalence_title_similarity_match_allowed": bool(
+            artifact_payload.get("title_similarity_match_allowed", False)
+        ),
+        "cross_venue_equivalence_non_exact_reason_counts": dict(
+            artifact_payload.get("non_exact_reason_counts", {})
+        ),
+        "cross_venue_equivalence_coverage_blocker_counts": dict(
+            artifact_payload.get("coverage_blocker_counts", {})
+        ),
     }
 
 
@@ -4023,6 +4218,14 @@ def _build_cross_venue_outcome_arbitrage_summary(
             "cross_venue_outcome_arbitrage_opportunity_count": int(artifact_payload.get("opportunity_count", 0)),
             "cross_venue_outcome_arbitrage_blocked_count": int(artifact_payload.get("blocked_count", 0)),
             "cross_venue_outcome_arbitrage_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+            "cross_venue_outcome_arbitrage_fee_state": str(artifact_payload.get("fee_state", "missing_fee")),
+            "cross_venue_outcome_arbitrage_fee_provenance_ready": bool(
+                artifact_payload.get("fee_provenance_ready", False)
+            ),
+            "cross_venue_outcome_arbitrage_fee_state_counts": dict(artifact_payload.get("fee_state_counts", {})),
+            "cross_venue_outcome_arbitrage_fee_provenance_blocked_count": int(
+                artifact_payload.get("fee_provenance_blocked_count", 0)
+            ),
         },
     }
 
@@ -4036,6 +4239,9 @@ def _build_cross_venue_ev_summary(
     artifact_name = f"cross-venue-ev-cycle-{cycle_id}.json"
     artifact_payload = build_cross_venue_ev_artifact(cross_venue_arbitrage_artifact, min_after_cost_edge_bps=0.0)
     _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    source_blocked_reason_counts = dict(artifact_payload.get("source_blocked_reason_counts", {}))
+    coverage_reason_counts = dict(artifact_payload.get("coverage_reason_counts", {}))
+    fee_state_counts = dict(artifact_payload.get("fee_state_counts", {}))
     return {
         "cross_venue_ev_artifact_path": artifact_name,
         "cross_venue_ev_advisory_only": True,
@@ -4049,6 +4255,22 @@ def _build_cross_venue_ev_summary(
         "cross_venue_ev_positive_after_cost_count": int(artifact_payload.get("positive_after_cost_count", 0)),
         "cross_venue_ev_blocked_count": int(artifact_payload.get("blocked_count", 0)),
         "cross_venue_ev_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+        "cross_venue_ev_source_pair_count": int(artifact_payload.get("source_pair_count", 0)),
+        "cross_venue_ev_source_exact_pair_count": int(artifact_payload.get("source_exact_pair_count", 0)),
+        "cross_venue_ev_source_opportunity_count": int(artifact_payload.get("source_opportunity_count", 0)),
+        "cross_venue_ev_source_blocked_reason_counts": source_blocked_reason_counts,
+        "cross_venue_ev_coverage_reason_counts": coverage_reason_counts,
+        "cross_venue_ev_fee_state_counts": fee_state_counts,
+        "cross_venue_ev_fee_provenance_blocked_count": int(artifact_payload.get("fee_provenance_blocked_count", 0)),
+        "cross_venue_ev_requires_fee_provenance": bool(artifact_payload.get("requires_fee_provenance", False)),
+        # Unprefixed aliases keep downstream scorecard helpers source-artifact-agnostic.
+        "source_pair_count": int(artifact_payload.get("source_pair_count", 0)),
+        "source_exact_pair_count": int(artifact_payload.get("source_exact_pair_count", 0)),
+        "source_opportunity_count": int(artifact_payload.get("source_opportunity_count", 0)),
+        "source_blocked_reason_counts": source_blocked_reason_counts,
+        "coverage_reason_counts": coverage_reason_counts,
+        "fee_state_counts": fee_state_counts,
+        "fee_provenance_blocked_count": int(artifact_payload.get("fee_provenance_blocked_count", 0)),
     }
 
 
@@ -4131,6 +4353,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             horizons=historical_forecast_horizons,
             include_current_scan_fallback=False,
         )
+        forecast_training_input_summary = summarize_forecast_training_input_coverage(
+            journal_entries_before_cycle,
+            horizons=historical_forecast_horizons,
+        )
         forecast_coverage_summary = summarize_forecast_coverage(
             historical_forecast_samples,
             min_rows_per_family_horizon=3,
@@ -4175,6 +4401,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             forecast_scorecard_summary=forecast_scorecard_summary,
             forecast_eval=forecast_eval,
         )
+        advisory_forecast_probability_by_id = _build_advisory_forecast_probability_map(
+            tuple(hypotheses),
+            historical_forecast_samples=tuple(historical_forecast_samples),
+            forecast_scorecard_summary=forecast_scorecard_summary,
+            feedback_summary=feedback_summary,
+        )
         effective_allowed_markets, dynamic_allowed_markets, dynamic_allowlist_fail_closed = _resolve_allowed_markets(config, feedback_summary)
         live_safety_allowed_markets = effective_allowed_markets
         if config.enable_live and dynamic_allowlist_fail_closed:
@@ -4182,6 +4414,19 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
         runtime_regime_metrics = _build_runtime_regime_metrics(hypotheses, feedback_summary)
         runtime_drift_metrics = _build_runtime_drift_metrics(hypotheses, feedback_summary)
         cycle_id = _resolve_cycle_id(config, storage)
+        polymarket_candidate_probe_quality_summary = _build_polymarket_candidate_probe_quality_manifest(
+            cycle_id=cycle_id,
+            scan_volume_summary=scan_volume_summary,
+        )
+        polymarket_candidate_probe_quality_artifact_name = f"polymarket-probe-quality-cycle-{cycle_id}.json"
+        _write_json_artifact_atomic(
+            config.artifacts_dir / polymarket_candidate_probe_quality_artifact_name,
+            polymarket_candidate_probe_quality_summary,
+        )
+        polymarket_candidate_probe_quality_summary = {
+            **polymarket_candidate_probe_quality_summary,
+            "polymarket_candidate_probe_quality_artifact_path": polymarket_candidate_probe_quality_artifact_name,
+        }
 
         promote_threshold = max(0.0, min(1.0, config.promote_threshold))
         monitor_threshold = max(0.0, min(1.0, config.monitor_threshold))
@@ -4218,6 +4463,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             auto_calibration_config=calibration_config,
             auto_calibration_every_n_cycles=auto_calibration_every_n_cycles,
             auto_calibration_window_cycles=auto_calibration_window_cycles,
+            decision_journal_metadata_by_hypothesis_id=advisory_forecast_probability_by_id,
         )
 
         record = coordinator.run_cycle(cycle_id=cycle_id, regime_metrics=runtime_regime_metrics, drift_metrics=runtime_drift_metrics)
@@ -4604,12 +4850,6 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 active_promote_threshold,
             ),
         )
-        advisory_forecast_probability_by_id = _build_advisory_forecast_probability_map(
-            tuple(record.proposed),
-            historical_forecast_samples=tuple(historical_forecast_samples),
-            forecast_scorecard_summary=forecast_scorecard_summary,
-            feedback_summary=feedback_summary,
-        )
         candidate_evidence = _build_candidate_evidence(
             record,
             advisory_forecast_probability_by_id=advisory_forecast_probability_by_id,
@@ -4793,6 +5033,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **build_ev_counterfactual_summary(candidate_evidence),
             **phase4_ev_promotion_diagnostics,
             **_build_phase4_ev_operator_closeout_summary(phase4_ev_promotion_diagnostics),
+            **polymarket_candidate_probe_quality_summary,
             **shadow_pnl_summary,
             **shadow_execution_replay_summary,
             **shadow_markout_enrichment_summary,
@@ -5339,6 +5580,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                 source: sum(1 for sample in historical_forecast_samples if sample.label_source == source)
                 for source in sorted({sample.label_source for sample in historical_forecast_samples})
             },
+            "forecast_dataset_input_summary": asdict(forecast_training_input_summary),
             "forecast_coverage_family_horizon_counts": {
                 family: dict(counts)
                 for family, counts in forecast_coverage_summary.family_horizon_counts.items()
@@ -5400,17 +5642,28 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
                         if scorecard.forecast_calibration is not None
                         else None
                     ),
+                    "forecast_oos_calibration_evidence": (
+                        asdict(scorecard.forecast_oos_calibration_evidence)
+                        if scorecard.forecast_oos_calibration_evidence is not None
+                        else None
+                    ),
                     "mean_baseline_brier": scorecard.evaluation.mean_baseline_brier,
                     "mean_hybrid_brier": scorecard.evaluation.mean_hybrid_brier,
                     "mean_baseline_log_loss": scorecard.evaluation.mean_baseline_log_loss,
                     "mean_hybrid_log_loss": scorecard.evaluation.mean_hybrid_log_loss,
                     "mean_baseline_net_pnl_bps": scorecard.evaluation.mean_baseline_net_pnl_bps,
                     "mean_hybrid_net_pnl_bps": scorecard.evaluation.mean_hybrid_net_pnl_bps,
+                    "rejection_reasons": list(scorecard.evaluation.rejection_reasons),
                 }
                 for scorecard in forecast_scorecard_summary.scorecards
             ],
             "forecast_scorecard_accepted_segments": list(forecast_scorecard_summary.accepted_segment_keys),
             "forecast_scorecard_rejected_segments": list(forecast_scorecard_summary.rejected_segment_keys),
+            "forecast_scorecard_rejection_reason_counts": dict(forecast_scorecard_summary.rejection_reason_counts),
+            "forecast_scorecard_rejection_reasons_by_segment": {
+                segment: list(reasons)
+                for segment, reasons in forecast_scorecard_summary.rejection_reasons_by_segment.items()
+            },
             "forecast_scorecard_dominance_warning_segments": list(forecast_scorecard_summary.dominance_warning_segments),
             "forecast_scorecard_market_rollup_segments": list(forecast_scorecard_summary.market_rollup_segments),
             "forecast_scorecard_recent_support_segments": list(forecast_scorecard_summary.recent_support_segments),
@@ -5420,6 +5673,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             "forecast_scorecard_calibration_report": (
                 asdict(forecast_scorecard_summary.forecast_calibration_report)
                 if forecast_scorecard_summary.forecast_calibration_report is not None
+                else None
+            ),
+            "forecast_oos_calibration_report": (
+                asdict(forecast_scorecard_summary.forecast_oos_calibration_report)
+                if forecast_scorecard_summary.forecast_oos_calibration_report is not None
                 else None
             ),
             "forecast_scorecard_alpha_positive_segments": list(forecast_scorecard_summary.forecast_alpha_positive_segments),

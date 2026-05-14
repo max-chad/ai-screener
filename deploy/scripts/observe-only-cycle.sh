@@ -333,6 +333,7 @@ kill_observe_process_group() {
     kill -- "-$pgid" 2>/dev/null || true
     if ! wait_for_process_group_exit "$pgid" 20 0.1; then
       kill -KILL -- "-$pgid" 2>/dev/null || true
+      wait_for_process_group_exit "$pgid" 50 0.1 || true
     fi
   fi
 }

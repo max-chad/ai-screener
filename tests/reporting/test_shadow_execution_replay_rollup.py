@@ -44,6 +44,16 @@ def _replay_row(
         trade_side="buy",
         source_event_type="observation",
         source_observation_status="observed",
+        order_identity=f"shadow-replay:case-{cycle_id}",
+        run_id="test-run",
+        quote_timestamp=100.0,
+        receive_timestamp=101.0,
+        bid_levels_used=(),
+        ask_levels_used=((0.5, executable / 0.5),) if executable > 0.0 else (),
+        intended_notional=requested_notional,
+        fee_source="explicit_fee_bps",
+        capacity_source="ask_book_levels",
+        adverse_selection_source="quote_timestamp_vs_receive_timestamp",
         requested_notional=requested_notional,
         executable_notional=executable,
         unfilled_notional=requested_notional - executable,
@@ -100,6 +110,7 @@ def _resolved_payload(
     row["markout_status_by_horizon"] = {"5m": "observed"}
     row["observed_markout_horizon_count"] = 1
     row["resolution_status"] = "resolved"
+    row["resolution_price"] = 1.0 if net_pnl > 0 else 0.0
     row["resolved_win_loss"] = "win" if net_pnl > 0 else "loss"
     row["net_resolution_pnl"] = net_pnl
     row["gross_resolution_pnl"] = net_pnl + 0.05
@@ -122,6 +133,186 @@ def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         capture_output=True,
     )
+
+
+def test_rollup_emits_survival_labels_by_family_category_and_source(tmp_path: Path) -> None:
+    positive_payload = _resolved_payload(20, family="forecast", net_pnl=1.5, markout_bps=8.0)
+    positive_payload["rows"][0]["market_category"] = "politics"
+    positive_payload["rows"][0]["source"] = "polymarket_shadow"
+    negative_payload = _resolved_payload(21, family="forecast", net_pnl=-0.25, markout_bps=-3.0)
+    negative_payload["rows"][0]["market_category"] = "politics"
+    negative_payload["rows"][0]["source"] = "polymarket_shadow"
+    fill_payload = _artifact(
+        22,
+        [_replay_row(cycle_id=22, family="cross_venue", fill_ratio=1.0, requested_notional=10.0)],
+    )
+    fill_payload["rows"][0]["market_category"] = "crypto"
+    fill_payload["rows"][0]["source"] = "hyperliquid_parity"
+    missing_payload = _artifact(
+        23,
+        [
+            _replay_row(
+                cycle_id=23,
+                family="cross_venue",
+                fill_ratio=0.0,
+                requested_notional=10.0,
+                markout_eligible=False,
+            )
+        ],
+    )
+    missing_payload["rows"][0]["source_observation_status"] = "pending"
+    missing_payload["rows"][0]["market_category"] = "crypto"
+    missing_payload["rows"][0]["source"] = "hyperliquid_parity"
+
+    for cycle_id, payload in {
+        20: positive_payload,
+        21: negative_payload,
+        22: fill_payload,
+        23: missing_payload,
+    }.items():
+        _write(tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json", payload)
+
+    payload = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+
+    assert payload["survival_label_counts"] == {
+        "blocked_missing_evidence": 1,
+        "blocked_negative_after_cost": 1,
+        "book_walk_fill_qualified": 1,
+        "closeout_positive": 1,
+    }
+    assert payload["survival_label_advisory_only"] is True
+    assert payload["survival_label_not_for_runtime_policy"] is True
+    assert payload["survival_blocker_counts"] == {
+        "missing_observed_quote_or_replay_evidence": 1,
+        "negative_after_cost_evidence": 1,
+    }
+    assert payload["survival_blocker_advisory_only"] is True
+    assert payload["survival_blocker_not_for_runtime_policy"] is True
+    assert payload["survival_funnel_counts"] == {
+        "raw_candidate_rows": 4,
+        "observed_quote_or_replay_evidence": 3,
+        "quote_checked": 3,
+        "book_walk_fill_qualified": 3,
+        "markout_observed": 2,
+        "positive_markout_after_cost": 1,
+        "closeout_resolved_after_markout": 2,
+        "positive_closeout_after_markout": 1,
+    }
+    assert payload["survival_funnel_rates"] == {
+        "observed_quote_or_replay_evidence_rate": 0.75,
+        "quote_checked_rate": 1.0,
+        "book_walk_fill_qualified_rate": 1.0,
+        "markout_observed_rate": 0.666667,
+        "positive_markout_after_cost_rate": 0.5,
+        "closeout_resolved_after_markout_rate": 1.0,
+        "positive_closeout_after_markout_rate": 0.5,
+    }
+    assert payload["survival_stage_skip_blocker_counts"] == {}
+    assert payload["survival_funnel_advisory_only"] is True
+    assert payload["survival_funnel_not_for_runtime_policy"] is True
+    assert payload["survival_label_rollups"] == [
+        {
+            "family": "cross_venue",
+            "category": "crypto",
+            "source": "hyperliquid_parity",
+            "row_count": 2,
+            "label_counts": {
+                "blocked_missing_evidence": 1,
+                "book_walk_fill_qualified": 1,
+            },
+            "blocker_counts": {"missing_observed_quote_or_replay_evidence": 1},
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        },
+        {
+            "family": "forecast",
+            "category": "politics",
+            "source": "polymarket_shadow",
+            "row_count": 2,
+            "label_counts": {
+                "blocked_negative_after_cost": 1,
+                "closeout_positive": 1,
+            },
+            "blocker_counts": {"negative_after_cost_evidence": 1},
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        },
+    ]
+
+
+def test_rollup_survival_funnel_blocks_closeout_stage_skips(tmp_path: Path) -> None:
+    raw_positive_payload = _artifact(
+        24,
+        [_replay_row(cycle_id=24, family="forecast", fill_ratio=1.0, requested_notional=10.0)],
+    )
+    raw_positive_payload["rows"][0]["resolution_status"] = "resolved"
+    raw_positive_payload["rows"][0]["resolution_price"] = 1.0
+    raw_positive_payload["rows"][0]["resolved_win_loss"] = "win"
+    raw_positive_payload["rows"][0]["net_resolution_pnl"] = 1.5
+    raw_positive_payload["rows"][0]["gross_resolution_pnl"] = 1.55
+    raw_positive_payload["rows"][0]["outcome_source"] = "fixture-outcome-feed"
+    raw_positive_payload["rows"][0]["outcome_checked_ts"] = 1024.0
+    _write(tmp_path / "shadow-execution-replay-cycle-24.json", raw_positive_payload)
+
+    payload = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+
+    assert payload["survival_label_counts"] == {"closeout_positive": 1}
+    assert payload["survival_funnel_counts"] == {
+        "raw_candidate_rows": 1,
+        "observed_quote_or_replay_evidence": 1,
+        "quote_checked": 1,
+        "book_walk_fill_qualified": 1,
+        "markout_observed": 0,
+        "positive_markout_after_cost": 0,
+        "closeout_resolved_after_markout": 0,
+        "positive_closeout_after_markout": 0,
+    }
+    assert payload["survival_stage_skip_blocker_counts"] == {
+        "closeout_without_markout_evidence": 1,
+        "positive_closeout_without_markout_evidence": 1,
+    }
+
+
+def test_rollup_survival_funnel_blocks_stale_markout_closeout_stage_skips(tmp_path: Path) -> None:
+    stale_markout_payload = _artifact(
+        25,
+        [_replay_row(cycle_id=25, family="forecast", fill_ratio=1.0, requested_notional=10.0)],
+    )
+    row = stale_markout_payload["rows"][0]
+    row["markout_status_by_horizon"] = {"5m": "stale"}
+    row["observed_markout_bps_by_horizon"] = {}
+    row["net_markout_after_entry_cost_bps_by_horizon"] = {}
+    row["observed_markout_horizon_count"] = 0
+    row["resolution_status"] = "resolved"
+    row["resolution_price"] = 1.0
+    row["resolved_win_loss"] = "win"
+    row["net_resolution_pnl"] = 1.5
+    row["gross_resolution_pnl"] = 1.55
+    row["outcome_source"] = "fixture-outcome-feed"
+    row["outcome_checked_ts"] = 1025.0
+    _write(tmp_path / "shadow-execution-replay-cycle-25.json", stale_markout_payload)
+
+    payload = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+
+    assert payload["survival_funnel_counts"]["markout_observed"] == 0
+    assert payload["survival_funnel_counts"]["positive_closeout_after_markout"] == 0
+    assert payload["survival_stage_skip_blocker_counts"] == {
+        "closeout_without_markout_evidence": 1,
+        "positive_closeout_without_markout_evidence": 1,
+    }
+
+
+def test_shadow_execution_replay_rollup_markdown_renders_survival_labels(tmp_path: Path) -> None:
+    payload = _resolved_payload(24, family="forecast", net_pnl=1.0, markout_bps=5.0)
+    payload["rows"][0]["market_category"] = "politics"
+    payload["rows"][0]["source"] = "polymarket_shadow"
+    _write(tmp_path / "shadow-execution-replay-cycle-24.json", payload)
+
+    result = _run_cli(tmp_path, "--format", "markdown")
+
+    assert "## Survival labels" in result.stdout
+    assert "- closeout_positive: `1`" in result.stdout
+    assert "forecast / politics / polymarket_shadow labels=closeout_positive:1 rows=1" in result.stdout
 
 
 def test_rollup_classifies_stable_family_quality(tmp_path: Path) -> None:
@@ -341,13 +532,11 @@ def test_rollup_ignores_unobserved_cost_adjusted_markout_proxy(tmp_path: Path) -
     _write(tmp_path / "shadow-execution-replay-cycle-92.json", payload)
 
     rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
-    [family] = rollup.to_dict()["family_rollups"]
+    payload_dict = rollup.to_dict()
 
-    assert family["observed_markout_count_by_horizon"] == {}
-    assert family["mean_net_markout_after_entry_cost_bps_by_horizon"] == {}
-    assert family["best_net_markout_after_entry_cost_bps"] is None
-    assert family["best_net_markout_horizon"] == ""
-    assert rollup.to_dict()["cost_adjusted_markout_family_count"] == 0
+    assert payload_dict["family_rollups"] == []
+    assert payload_dict["shadow_execution_replay_artifact_skipped_row_count"] == 1
+    assert payload_dict["cost_adjusted_markout_family_count"] == 0
 
 
 def test_rollup_summarizes_resolved_outcome_pnl_by_family(tmp_path: Path) -> None:
@@ -409,18 +598,11 @@ def test_rollup_ignores_unresolved_outcome_pnl_proxy(tmp_path: Path) -> None:
     _write(tmp_path / "shadow-execution-replay-cycle-95.json", payload)
 
     rollup = rollup_shadow_execution_replay_artifacts(tmp_path)
-    [family] = rollup.to_dict()["family_rollups"]
+    payload_dict = rollup.to_dict()
 
-    assert family["resolved_outcome_sample_count"] == 0
-    assert family["total_net_resolution_pnl"] is None
-    assert family["mean_net_resolution_pnl"] is None
-    assert family["median_net_resolution_pnl"] is None
-    assert family["resolved_outcome_win_rate"] is None
-    assert family["resolved_outcome_loss_rate"] is None
-    assert family["max_resolution_drawdown_pnl"] is None
-    assert family["resolution_profitability_label"] == "insufficient_resolved_evidence"
-    assert family["outcome_sources"] == []
-    assert rollup.to_dict()["resolved_outcome_family_count"] == 0
+    assert payload_dict["family_rollups"] == []
+    assert payload_dict["shadow_execution_replay_artifact_skipped_row_count"] == 4
+    assert payload_dict["resolved_outcome_family_count"] == 0
 
 
 
@@ -428,9 +610,12 @@ def test_rollup_labels_negative_resolution_profitability(tmp_path: Path) -> None
     for cycle_id, net_pnl, win_loss in ((96, -0.75, "loss"), (97, 0.25, "win"), (98, -0.50, "loss")):
         payload = _artifact(cycle_id, [_replay_row(cycle_id=cycle_id, family="fam-negative", fill_ratio=1.0)])
         payload["rows"][0]["resolution_status"] = "resolved"
+        payload["rows"][0]["resolution_price"] = 1.0 if win_loss == "win" else 0.0
         payload["rows"][0]["resolved_win_loss"] = win_loss
+        payload["rows"][0]["gross_resolution_pnl"] = net_pnl + 0.05
         payload["rows"][0]["net_resolution_pnl"] = net_pnl
         payload["rows"][0]["outcome_source"] = "fixture-outcome-feed"
+        payload["rows"][0]["outcome_checked_ts"] = 1000.0 + cycle_id
         _write(tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json", payload)
 
     rollup = rollup_shadow_execution_replay_artifacts(tmp_path)

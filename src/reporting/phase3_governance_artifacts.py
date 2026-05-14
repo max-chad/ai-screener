@@ -9,6 +9,15 @@ DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS = 3
 DEFAULT_MIN_CATEGORY_INDEPENDENT_CYCLES = 3
 DEFAULT_MIN_CATEGORY_INDEPENDENT_DAYS = 1
 DEFAULT_MIN_CATEGORY_MARKET_FAMILIES = 1
+_TRUSTED_CATEGORY_SOURCES = frozenset(
+    {
+        "polymarket_tags",
+        "polymarket_api_metadata",
+        "venue_metadata",
+        "manual_verified_metadata",
+    }
+)
+_UNTRUSTED_CATEGORY_SOURCE_HINTS = ("title", "heuristic", "guess", "inferred")
 
 _LABEL_ORDER = {
     "advisory_allowlist_review": 0,
@@ -196,6 +205,17 @@ def _category_source_key(value: object) -> str:
     return _string(value, "missing")
 
 
+def _category_source_trust(source: str) -> tuple[bool, str]:
+    if source == "missing":
+        return False, "missing_category_source"
+    lowered = source.lower()
+    if lowered in _TRUSTED_CATEGORY_SOURCES:
+        return True, "trusted_category_metadata"
+    if any(hint in lowered for hint in _UNTRUSTED_CATEGORY_SOURCE_HINTS):
+        return False, "untrusted_title_or_heuristic_source"
+    return False, "untrusted_category_source"
+
+
 def _category_readiness_rows(
     payload: Mapping[str, object],
     *,
@@ -217,12 +237,15 @@ def _category_readiness_rows(
     for row in source_rows:
         category = _category_key(row.get("market_category"))
         source = _category_source_key(row.get("market_category_source"))
+        source_trusted, source_trust_label = _category_source_trust(source)
         replay_fill_qualified_count = _int_field(row, "replay_fill_qualified_count")
         independent_cycle_count = _int_field(row, "independent_cycle_count")
         independent_day_count = _int_field(row, "independent_day_count")
         market_family_count = _int_field(row, "market_family_count")
         min_replay_rows_met = replay_fill_qualified_count >= DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS
         blockers: list[str] = []
+        if not source_trusted:
+            blockers.append("missing_category_source" if source_trust_label == "missing_category_source" else "untrusted_category_source")
         if row.get("advisory_only") is not True:
             blockers.append("category_source_not_advisory_only")
         if row.get("not_for_runtime_policy") is not True:
@@ -239,6 +262,8 @@ def _category_readiness_rows(
         readiness[(category, source)] = {
             "market_category": category,
             "market_category_source": source,
+            "category_source_trusted": source_trusted,
+            "category_source_trust_label": source_trust_label,
             "min_replay_qualified_rows_met": min_replay_rows_met,
             "category_repeatability_met": category_repeatability_met,
             "category_repeatability_blockers": blockers,
@@ -300,23 +325,58 @@ def _row_mapping(row: Mapping[str, object] | None, key: str) -> Mapping[str, obj
     return value if isinstance(value, Mapping) else {}
 
 
-def _family_category_repeatability(
+def _family_segment_stability(
     *,
     market_category: str,
     strategy_taxonomy_row: Mapping[str, object] | None,
-) -> tuple[bool, tuple[str, ...]]:
-    if strategy_taxonomy_row is None:
-        return True, ()
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    qualified_rows_by_category = dict(_row_mapping(strategy_taxonomy_row, "qualified_rows_by_category"))
+    lcb_by_category = _float_mapping(strategy_taxonomy_row, "lower_confidence_bound_net_ev_bps_by_category")
+    if not lcb_by_category:
+        lcb_by_category = _float_mapping(strategy_taxonomy_row, "category_lcb_net_ev_bps_by_category")
+    category_entropy = _optional_float_field(strategy_taxonomy_row, "category_entropy")
     blockers: list[str] = []
-    qualified_rows_by_category = _row_mapping(strategy_taxonomy_row, "qualified_rows_by_category")
     if qualified_rows_by_category:
         family_category_replay_rows = _int_field(qualified_rows_by_category, market_category)
         if family_category_replay_rows < DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS:
             blockers.append("family_min_replay_qualified_rows")
+    if market_category != "unknown" and market_category in lcb_by_category and lcb_by_category[market_category] <= 0.0:
+        blockers.append("family_category_lcb_not_positive")
+    if len(lcb_by_category) > 1 and any(
+        category != market_category and lcb <= 0.0 for category, lcb in lcb_by_category.items()
+    ):
+        blockers.append("unstable_category_subsegment_lcb")
+    if len(qualified_rows_by_category) > 1 and any(
+        _int_field(qualified_rows_by_category, category) < DEFAULT_MIN_CATEGORY_REPLAY_QUALIFIED_ROWS
+        for category in qualified_rows_by_category
+    ):
+        blockers.append("sparse_category_subsegment_rows")
+    evidence = {
+        "category_entropy": category_entropy,
+        "qualified_rows_by_category": qualified_rows_by_category,
+        "category_lcb_net_ev_bps_by_category": lcb_by_category,
+        "segment_stability_blockers": list(_dedup(blockers)),
+    }
+    return evidence, _dedup(blockers)
+
+
+def _family_category_repeatability(
+    *,
+    market_category: str,
+    strategy_taxonomy_row: Mapping[str, object] | None,
+) -> tuple[bool, tuple[str, ...], dict[str, object]]:
+    evidence, blockers = _family_segment_stability(
+        market_category=market_category,
+        strategy_taxonomy_row=strategy_taxonomy_row,
+    )
+    if strategy_taxonomy_row is None:
+        return True, (), evidence
+    blocker_list = list(blockers)
     dominant_category = _category_key(strategy_taxonomy_row.get("dominant_category"))
     if dominant_category != "unknown" and market_category != "unknown" and dominant_category != market_category:
-        blockers.append("family_dominant_category_mismatch")
-    return not blockers, tuple(blockers)
+        blocker_list.append("family_dominant_category_mismatch")
+    final_blockers = _dedup(blocker_list)
+    return not final_blockers, final_blockers, evidence
 
 
 def _float_field(row: Mapping[str, object] | None, key: str, default: float = 0.0) -> float:
@@ -335,7 +395,48 @@ def _float_field(row: Mapping[str, object] | None, key: str, default: float = 0.
     return default
 
 
-def _operator_caution_notes(strategy_taxonomy_row: Mapping[str, object] | None) -> tuple[str, ...]:
+def _optional_float_field(row: Mapping[str, object] | None, key: str) -> float | None:
+    if row is None:
+        return None
+    value = row.get(key)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _float_mapping(row: Mapping[str, object] | None, key: str) -> dict[str, float]:
+    if row is None:
+        return {}
+    value = row.get(key)
+    if not isinstance(value, Mapping):
+        return {}
+    out: dict[str, float] = {}
+    for raw_key, raw_value in value.items():
+        if isinstance(raw_value, bool):
+            continue
+        if isinstance(raw_value, (int, float)):
+            out[_category_key(raw_key)] = float(raw_value)
+            continue
+        if isinstance(raw_value, str):
+            try:
+                out[_category_key(raw_key)] = float(raw_value.strip())
+            except ValueError:
+                pass
+    return out
+
+
+def _operator_caution_notes(
+    strategy_taxonomy_row: Mapping[str, object] | None,
+    *,
+    segment_stability_blockers: Sequence[str] = (),
+) -> tuple[str, ...]:
     if strategy_taxonomy_row is None:
         return ()
     label = _row_string(
@@ -352,7 +453,8 @@ def _operator_caution_notes(strategy_taxonomy_row: Mapping[str, object] | None) 
         notes.append("positive_result_dominated_by_single_category")
     notes.extend(
         f"segment_stability_blocker:{blocker}"
-        for blocker in _row_list(strategy_taxonomy_row, "segment_stability_blockers")
+        for blocker in tuple(_row_list(strategy_taxonomy_row, "segment_stability_blockers"))
+        + tuple(segment_stability_blockers)
     )
     return _dedup(notes)
 
@@ -373,6 +475,9 @@ def _gate_results(*, blockers: Sequence[str]) -> dict[str, bool]:
         "replay_oos_evidence_complete": "replay_oos_evidence_incomplete" not in blocker_set,
         "category_readiness_met": "category_repeatability_blocked" not in blocker_set
         and "missing_family_market_category" not in blocker_set
+        and "missing_category_source" not in blocker_set
+        and "untrusted_category_source" not in blocker_set
+        and "untrusted_title_or_heuristic_source" not in blocker_set
         and "missing_category_readiness" not in blocker_set
         and "category_source_mismatch" not in blocker_set
         and "family_category_repeatability_blocked" not in blocker_set,
@@ -505,10 +610,13 @@ def _build_row(
         or _row_string(replay_row, "market_category_source")
     )
     category_readiness = category_readiness_by_category.get((market_category, market_category_source))
+    category_source_trusted, category_source_trust_label = _category_source_trust(market_category_source)
     has_other_source_readiness = any(
         category == market_category and source != market_category_source
         for category, source in category_readiness_by_category
     )
+    if not category_source_trusted:
+        blockers.append("missing_category_source" if category_source_trust_label == "missing_category_source" else "untrusted_category_source")
     if market_category == "unknown":
         category_blockers = ("missing_family_market_category",)
         blockers.append("missing_family_market_category")
@@ -524,7 +632,7 @@ def _build_row(
             blockers.append("category_repeatability_blocked")
         blockers.extend(category_blockers)
     category_repeatability_met = category_readiness is not None and category_readiness.get("category_repeatability_met") is True
-    family_category_repeatability_met, family_category_blockers = _family_category_repeatability(
+    family_category_repeatability_met, family_category_blockers, segment_stability_evidence = _family_category_repeatability(
         market_category=market_category,
         strategy_taxonomy_row=strategy_taxonomy_row,
     )
@@ -556,10 +664,28 @@ def _build_row(
         ),
         "market_category": market_category,
         "market_category_source": market_category_source,
+        "category_source_trusted": category_source_trusted,
+        "category_source_trust_label": category_source_trust_label,
         "category_repeatability_met": category_repeatability_met,
         "category_repeatability_blockers": list(category_blockers),
         "family_category_repeatability_met": family_category_repeatability_met,
         "family_category_repeatability_blockers": list(family_category_blockers),
+        "candidate_count": _int_field(profitability_row, "candidate_count"),
+        "fill_qualified_count": _int_field(replay_row, "fill_qualified_count"),
+        "resolved_count": _int_field(replay_row, "resolved_count"),
+        "mean_net_ev_bps": _optional_float_field(profitability_row, "mean_net_ev_bps"),
+        "median_net_ev_bps": _optional_float_field(profitability_row, "median_net_ev_bps"),
+        "lcb_net_ev_bps": _optional_float_field(profitability_row, "lcb_net_ev_bps"),
+        "capacity_at_size": _optional_float_field(profitability_row, "capacity_at_size"),
+        "stale_rate": _optional_float_field(replay_row, "stale_rate"),
+        "missing_cost_rate": _optional_float_field(replay_row, "missing_cost_rate"),
+        "oos_win_rate": _optional_float_field(replay_row, "oos_win_rate"),
+        "category_entropy": segment_stability_evidence["category_entropy"],
+        "qualified_rows_by_category": segment_stability_evidence["qualified_rows_by_category"],
+        "category_lcb_net_ev_bps_by_category": segment_stability_evidence[
+            "category_lcb_net_ev_bps_by_category"
+        ],
+        "segment_stability_blockers": segment_stability_evidence["segment_stability_blockers"],
         "strategy_taxonomy_label": _row_string(
             strategy_taxonomy_row,
             "strategy_taxonomy_label",
@@ -574,7 +700,12 @@ def _build_row(
         "strategy_taxonomy_segment_stability_blockers": list(
             _row_list(strategy_taxonomy_row, "segment_stability_blockers")
         ),
-        "operator_caution_notes": list(_operator_caution_notes(strategy_taxonomy_row)),
+        "operator_caution_notes": list(
+            _operator_caution_notes(
+                strategy_taxonomy_row,
+                segment_stability_blockers=segment_stability_evidence["segment_stability_blockers"],
+            )
+        ),
         "governance_label": governance_label,
         "governance_action": governance_action,
         "governance_gate_results": _gate_results(blockers=gate_failures),
@@ -592,6 +723,54 @@ def _sort_rows(rows: Sequence[dict[str, object]]) -> list[dict[str, object]]:
             _string(row.get("family")),
         ),
     )
+
+
+def _candidate_leaderboard_rows(rows: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+    rank = 0
+    out: list[dict[str, object]] = []
+    for row in rows:
+        governance_label = _string(row.get("governance_label"), "insufficient_evidence")
+        gate_clear = governance_label == "advisory_allowlist_review" and not _string_list(
+            row.get("governance_gate_failures")
+        )
+        if gate_clear:
+            rank += 1
+            leaderboard_rank: int | None = rank
+            leaderboard_bucket = "candidate_clear_for_advisory_review"
+        else:
+            leaderboard_rank = None
+            leaderboard_bucket = f"excluded_{governance_label}"
+        out.append(
+            {
+                "family": _string(row.get("family"), "unknown"),
+                "leaderboard_rank": leaderboard_rank,
+                "leaderboard_bucket": leaderboard_bucket,
+                "governance_label": governance_label,
+                "governance_action": _string(row.get("governance_action"), "missing"),
+                "market_category": _string(row.get("market_category"), "unknown"),
+                "market_category_source": _string(row.get("market_category_source"), "missing"),
+                "category_source_trusted": row.get("category_source_trusted") is True,
+                "category_repeatability_met": row.get("category_repeatability_met") is True,
+                "family_category_repeatability_met": row.get("family_category_repeatability_met") is True,
+                "candidate_count": _int_field(row, "candidate_count"),
+                "fill_qualified_count": _int_field(row, "fill_qualified_count"),
+                "resolved_count": _int_field(row, "resolved_count"),
+                "mean_net_ev_bps": row.get("mean_net_ev_bps"),
+                "median_net_ev_bps": row.get("median_net_ev_bps"),
+                "lcb_net_ev_bps": row.get("lcb_net_ev_bps"),
+                "capacity_at_size": row.get("capacity_at_size"),
+                "stale_rate": row.get("stale_rate"),
+                "missing_cost_rate": row.get("missing_cost_rate"),
+                "oos_win_rate": row.get("oos_win_rate"),
+                "readiness_label": governance_label,
+                "readiness_blockers": list(_string_list(row.get("governance_gate_failures"))),
+                "gate_clear": gate_clear,
+                "review_or_block_reasons": list(_string_list(row.get("governance_gate_failures"))),
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+            }
+        )
+    return out
 
 
 def build_phase3_governance_artifacts(
@@ -631,6 +810,8 @@ def build_phase3_governance_artifacts(
         ]
     )
 
+    leaderboard_rows = _candidate_leaderboard_rows(rows)
+
     def bucket(label: str) -> list[str]:
         return [_string(row["family"]) for row in rows if row.get("governance_label") == label]
 
@@ -644,9 +825,17 @@ def build_phase3_governance_artifacts(
         "phase3_generated_artifact_row_counts": {
             "phase3_category_readiness_rows": len(category_readiness_by_category),
             "phase3_family_governance_rows": len(rows),
+            "phase3_candidate_leaderboard_rows": len(leaderboard_rows),
         },
         "phase3_category_readiness_rows": [category_readiness_by_category[key] for key in sorted(category_readiness_by_category)],
         "phase3_family_governance_rows": rows,
+        "phase3_candidate_leaderboard_advisory_only": True,
+        "phase3_candidate_leaderboard_not_for_runtime_policy": True,
+        "phase3_candidate_leaderboard_row_count": len(leaderboard_rows),
+        "phase3_candidate_leaderboard_candidate_count": sum(
+            1 for row in leaderboard_rows if row["gate_clear"] is True
+        ),
+        "phase3_candidate_leaderboard_rows": leaderboard_rows,
         "phase3_advisory_allowlist_review_families": bucket("advisory_allowlist_review"),
         "phase3_advisory_kill_review_families": bucket("advisory_kill_review"),
         "phase3_advisory_suppressed_families": bucket("advisory_suppressed"),

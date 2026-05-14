@@ -13,6 +13,7 @@ def _expected_value_diagnostic(
     not_for_runtime_policy: bool = True,
     probability_ev_available: bool = True,
     economics_evidence_complete: object | None = True,
+    quote_freshness_ready: object | None = True,
     forecast_quality_label: object | None = None,
     forecast_brier_score: object | None = 0.35,
     forecast_baseline_brier_score: object | None = 0.45,
@@ -45,6 +46,7 @@ def _expected_value_diagnostic(
         "not_for_runtime_policy": not_for_runtime_policy,
         "probability_ev_available": probability_ev_available,
         "economics_evidence_complete": economics_evidence_complete,
+        "quote_freshness_ready": quote_freshness_ready,
         "net_ev_bps": value,
         "positive_after_cost": isinstance(value, (int, float)) and value > 0,
         "forecast_brier_score": forecast_brier_score,
@@ -86,6 +88,7 @@ def _candidate_row(
     not_for_runtime_policy: bool = True,
     probability_ev_available: bool = True,
     economics_evidence_complete: object | None = True,
+    quote_freshness_ready: object | None = True,
     forecast_quality_label: object | None = None,
     forecast_brier_score: object | None = 0.35,
     forecast_baseline_brier_score: object | None = 0.45,
@@ -121,6 +124,7 @@ def _candidate_row(
             not_for_runtime_policy=not_for_runtime_policy,
             probability_ev_available=probability_ev_available,
             economics_evidence_complete=economics_evidence_complete,
+            quote_freshness_ready=quote_freshness_ready,
             forecast_quality_label=forecast_quality_label,
             forecast_brier_score=forecast_brier_score,
             forecast_baseline_brier_score=forecast_baseline_brier_score,
@@ -154,12 +158,35 @@ def _cycle(cycle_id: int, rows: list[dict[str, object]]) -> dict[str, object]:
     return {"cycle_id": cycle_id, "candidate_evidence": rows}
 
 
+def _strategy_family_contract(family: str, **overrides: object) -> dict[str, object]:
+    contract: dict[str, object] = {
+        "family": family,
+        "family_id": f"family:{family}",
+        "signal_definition": "positive after-cost EV from complete advisory evidence",
+        "data_requirements": ("trusted_probability", "fresh_quote", "cost_capacity", "oos_forecast"),
+        "entry_rule": "candidate only after allowlist review and complete evidence gates",
+        "exit_or_markout_rule": "deprioritize when EV decays, forecast is harmful, or resolution risk rises",
+        "cost_model": "spread + fee + slippage/capacity model",
+        "capacity_model": "book-depth bounded simulated notional only",
+        "known_failure_modes": ("stale_quotes", "forecast_leakage", "resolution_ambiguity", "thin_book"),
+        "oos_test": "time-ordered holdout with leakage checks",
+        "promotion_gate": "human review required before any policy/runtime change",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+    contract.update(overrides)
+    return contract
+
+
 def _phase3_allowlist_summary(*families: str) -> dict[str, object]:
     return {
         "phase3_family_governance_rows": [
             {"family": family, "governance_label": "advisory_allowlist_review"}
             for family in families
-        ]
+        ],
+        "phase3_strategy_family_contract_rows": [
+            _strategy_family_contract(family) for family in families
+        ],
     }
 
 
@@ -209,6 +236,9 @@ def test_phase3_ev_governance_builds_candidate_label_with_allowlist_and_positive
     [review_row] = payload["phase3_ev_reviewer_decision_rows"]
     assert review_row["family"] == "alpha"
     assert review_row["reviewer_status"] == "ready_for_phase3_ev_review"
+    assert review_row["strategy_family_contract_complete"] is True
+    assert review_row["evidence_checklist"]["strategy_family_contract_complete"] is True
+    assert review_row["strategy_family_contract"]["family_id"] == "family:alpha"
     assert review_row["reviewer_next_action"] == "review_candidate_ev_evidence_before_any_policy_change"
     assert review_row["evidence_checklist"] == {
         "net_ev_after_costs_positive": True,
@@ -221,6 +251,7 @@ def test_phase3_ev_governance_builds_candidate_label_with_allowlist_and_positive
         "forecast_leakage_clear": True,
         "semantic_resolution_risk_clear": True,
         "phase3_allowlist_ready": True,
+        "strategy_family_contract_complete": True,
         "advisory_only_not_runtime_policy": True,
     }
     assert review_row["blocker_groups"] == {
@@ -229,8 +260,61 @@ def test_phase3_ev_governance_builds_candidate_label_with_allowlist_and_positive
         "oos_leakage": [],
         "semantic_resolution": [],
         "phase3_readiness": [],
+        "strategy_contract": [],
         "safety_flags": [],
         "other": [],
+    }
+
+
+def test_phase3_ev_governance_blocks_candidate_without_strategy_family_contract() -> None:
+    summary_without_contracts = {
+        "phase3_family_governance_rows": [
+            {"family": "alpha", "governance_label": "advisory_allowlist_review"}
+        ]
+    }
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(10, [_candidate_row("alpha", 15.0), _candidate_row("alpha", 24.0), _candidate_row("alpha", 18.0)]),
+            _cycle(11, [_candidate_row("alpha", 12.0), _candidate_row("alpha", 8.0)]),
+        ],
+        summary_without_contracts,
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert row["strategy_family_contract_complete"] is False
+    assert "missing_strategy_family_contract" in row["ev_governance_blockers"]
+    assert payload["phase3_ev_candidate_ev_governance_families"] == ()
+    assert payload["phase3_ev_strategy_contract_gap_counts"]["missing_strategy_family_contract"] == 1
+    [review_row] = payload["phase3_ev_reviewer_decision_rows"]
+    assert review_row["reviewer_status"] == "blocked_before_review"
+    assert "missing_strategy_family_contract" in review_row["blocker_groups"]["strategy_contract"]
+    assert review_row["evidence_checklist"]["strategy_family_contract_complete"] is False
+    assert payload["phase3_ev_reviewer_evidence_gap_counts"]["strategy_family_contract_complete"] == 1
+
+
+def test_phase3_ev_governance_blocks_candidate_with_incomplete_strategy_family_contract() -> None:
+    incomplete_summary = _phase3_allowlist_summary("alpha")
+    incomplete_summary["phase3_strategy_family_contract_rows"] = [
+        _strategy_family_contract("alpha", entry_rule="", advisory_only=False)
+    ]
+
+    payload = build_phase3_ev_governance_artifacts(
+        [
+            _cycle(10, [_candidate_row("alpha", 15.0), _candidate_row("alpha", 24.0), _candidate_row("alpha", 18.0)]),
+            _cycle(11, [_candidate_row("alpha", 12.0), _candidate_row("alpha", 8.0)]),
+        ],
+        incomplete_summary,
+    )
+
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert row["strategy_family_contract_complete"] is False
+    assert "incomplete_strategy_family_contract" in row["ev_governance_blockers"]
+    assert "strategy_family_contract_not_advisory_only" in row["ev_governance_blockers"]
+    assert payload["phase3_ev_strategy_contract_gap_counts"] == {
+        "incomplete_strategy_family_contract": 1,
+        "strategy_family_contract_not_advisory_only": 1,
     }
 
 
@@ -298,6 +382,20 @@ def test_phase3_ev_governance_blocks_rows_with_missing_economic_inputs() -> None
     assert "missing_economic_input_evidence" in review_row["blocker_groups"]["ev"]
     assert review_row["evidence_checklist"]["economic_inputs_complete"] is False
     assert payload["phase3_ev_reviewer_evidence_gap_counts"]["economic_inputs_complete"] == 1
+
+
+def test_phase3_ev_governance_blocks_stale_or_missing_quote_freshness() -> None:
+    payload = build_phase3_ev_governance_artifacts(
+        [_cycle(10, [_candidate_row("alpha", 15.0, quote_freshness_ready=False)])],
+        _phase3_allowlist_summary("alpha"),
+    )
+
+    assert payload["phase3_ev_rows_examined"] == 1
+    assert payload["phase3_ev_rows_valid"] == 0
+    assert payload["phase3_ev_rows_skipped_by_reason"]["missing_quote_freshness"] == 1
+    [row] = payload["phase3_ev_family_governance_rows"]
+    assert row["ev_governance_label"] == "insufficient_ev_evidence"
+    assert "missing_quote_freshness" in row["ev_governance_blockers"]
 
 
 def test_phase3_ev_governance_marks_harmful_forecast_or_negative_holdout_as_negative_or_decaying() -> None:
@@ -1214,6 +1312,7 @@ def test_phase3_ev_reviewer_queue_builds_blocker_and_action_rollups() -> None:
         "oos_leakage": 1,
         "semantic_resolution": 1,
         "phase3_readiness": 0,
+        "strategy_contract": 0,
         "safety_flags": 1,
         "other": 0,
     }
@@ -1287,6 +1386,7 @@ def test_phase3_ev_reviewer_queue_emits_fail_closed_evidence_gap_matrix() -> Non
         "forecast_leakage_clear": 0,
         "semantic_resolution_risk_clear": 1,
         "phase3_allowlist_ready": 2,
+        "strategy_family_contract_complete": 0,
         "advisory_only_not_runtime_policy": 1,
     }
     assert payload["phase3_ev_reviewer_ready_family_count"] == 0
@@ -1353,6 +1453,7 @@ def test_phase3_ev_reviewer_evidence_gap_matrix_fails_closed_for_skipped_only_fa
         "forecast_leakage_clear": 1,
         "semantic_resolution_risk_clear": 1,
         "phase3_allowlist_ready": 1,
+        "strategy_family_contract_complete": 1,
         "advisory_only_not_runtime_policy": 1,
     }
     assert payload["phase3_ev_reviewer_evidence_gap_matrix"] == (
@@ -1370,6 +1471,7 @@ def test_phase3_ev_reviewer_evidence_gap_matrix_fails_closed_for_skipped_only_fa
                 "forecast_leakage_clear",
                 "semantic_resolution_risk_clear",
                 "phase3_allowlist_ready",
+                "strategy_family_contract_complete",
                 "advisory_only_not_runtime_policy",
             ),
         },

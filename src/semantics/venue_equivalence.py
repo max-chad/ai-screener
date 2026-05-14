@@ -29,12 +29,17 @@ class VenueEquivalenceResult:
     not_for_runtime_policy: bool = True
 
     def to_artifact_dict(self) -> dict[str, Any]:
+        strict_fields = _strict_settlement_fields(self.reasons)
         return {
             "advisory_only": self.advisory_only,
             "not_for_runtime_policy": self.not_for_runtime_policy,
             "cross_venue_trade_allowed": self.cross_venue_trade_allowed,
             "match_class": self.match_class.value,
+            "exact_settlement_match": self.match_class is EquivalenceClass.EXACT,
+            "strict_settlement_match_required": True,
+            "title_similarity_match_used": False,
             "reasons": list(self.reasons),
+            "strict_settlement_fields": strict_fields,
             "left": _row_identity(self.left),
             "right": _row_identity(self.right),
         }
@@ -147,6 +152,31 @@ def _row_identity(row: NormalizedOutcomeMarket) -> dict[str, Any]:
         "contract_class": key.contract_class,
         "rules_source": row.rules_source,
         "executable_evidence": row.executable_evidence,
+    }
+
+
+def _strict_settlement_fields(reasons: tuple[str, ...]) -> dict[str, bool]:
+    reason_set = set(reasons)
+    if "exact_settlement_equivalence" in reason_set:
+        return {
+            "underlying": True,
+            "contract_class": True,
+            "expiry": True,
+            "target_price": True,
+            "settlement_source": True,
+            "rules_evidence": True,
+            "executable_evidence": True,
+        }
+    return {
+        "underlying": not bool({"missing_underlying", "underlying_mismatch"} & reason_set),
+        "contract_class": not bool({"missing_contract_class", "contract_class_mismatch"} & reason_set),
+        "expiry": not bool({"missing_expiry", "expiry_mismatch"} & reason_set),
+        "target_price": not bool({"missing_target_price", "target_price_mismatch"} & reason_set),
+        "settlement_source": not bool(
+            {"missing_settlement_source", "settlement_source_mismatch"} & reason_set
+        ),
+        "rules_evidence": not bool({"missing_rules_evidence", "rules_evidence_mismatch"} & reason_set),
+        "executable_evidence": "missing_executable_evidence" not in reason_set,
     }
 
 

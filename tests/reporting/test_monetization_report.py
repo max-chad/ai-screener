@@ -110,6 +110,16 @@ def _execution_replay_row(
         "trade_side": "buy",
         "source_event_type": "observation",
         "source_observation_status": "observed",
+        "order_identity": f"shadow-replay:case-{cycle_id}",
+        "run_id": "test-run",
+        "quote_timestamp": 100.0,
+        "receive_timestamp": 101.0,
+        "bid_levels_used": [],
+        "ask_levels_used": [[0.5, executable_notional / 0.5]] if executable_notional > 0.0 else [],
+        "intended_notional": requested_notional,
+        "fee_source": "explicit_fee_bps",
+        "capacity_source": "ask_book_levels",
+        "adverse_selection_source": "quote_timestamp_vs_receive_timestamp",
         "requested_notional": requested_notional,
         "executable_notional": executable_notional,
         "unfilled_notional": requested_notional - executable_notional,
@@ -157,6 +167,25 @@ def _execution_replay_artifact(cycle_id: int, rows: list[dict[str, object]]) -> 
     }
 
 
+def _strategy_family_contract(family: str) -> dict[str, object]:
+    normalized = family.removeprefix("family:")
+    return {
+        "family": family,
+        "family_id": f"family:{normalized}",
+        "signal_definition": "positive after-cost EV from complete advisory evidence",
+        "data_requirements": ("trusted_probability", "fresh_quote", "cost_capacity", "oos_forecast"),
+        "entry_rule": "candidate only after allowlist review and complete evidence gates",
+        "exit_or_markout_rule": "deprioritize when EV decays, forecast is harmful, or resolution risk rises",
+        "cost_model": "spread + fee + slippage/capacity model",
+        "capacity_model": "book-depth bounded simulated notional only",
+        "known_failure_modes": ("stale_quotes", "forecast_leakage", "resolution_ambiguity", "thin_book"),
+        "oos_test": "time-ordered holdout with leakage checks",
+        "promotion_gate": "human review required before any policy/runtime change",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+    }
+
+
 def _ev_candidate_row(
     family: str,
     net_ev_bps: float,
@@ -169,6 +198,7 @@ def _ev_candidate_row(
             "not_for_runtime_policy": True,
             "probability_ev_available": True,
             "economics_evidence_complete": True,
+            "quote_freshness_ready": True,
             "net_ev_bps": net_ev_bps,
             "positive_after_cost": net_ev_bps > 0,
             "forecast_brier_score": 0.35,
@@ -953,6 +983,49 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_resolution_profitability_label_counts"] == {"positive_resolution_watch": 1}
     assert payload["execution_replay_oos_segment_scorecard_label_counts"] == {"blocked_or_insufficient_segment_evidence": 1}
     assert payload["execution_replay_oos_family_suppression_label_counts"] == {"monitor_only_pending_clean_replay": 1}
+    assert payload["execution_replay_oos_survival_label_counts"] == {
+        "blocked_negative_after_cost": 1,
+        "closeout_positive": 1,
+    }
+    assert payload["execution_replay_oos_survival_blocker_counts"] == {"negative_after_cost_evidence": 1}
+    assert payload["execution_replay_oos_survival_blocker_advisory_only"] is True
+    assert payload["execution_replay_oos_survival_blocker_not_for_runtime_policy"] is True
+    assert payload["execution_replay_oos_survival_funnel_counts"] == {
+        "raw_candidate_rows": 2,
+        "observed_quote_or_replay_evidence": 2,
+        "quote_checked": 2,
+        "book_walk_fill_qualified": 2,
+        "markout_observed": 2,
+        "positive_markout_after_cost": 2,
+        "closeout_resolved_after_markout": 2,
+        "positive_closeout_after_markout": 1,
+    }
+    assert payload["execution_replay_oos_survival_funnel_rates"] == {
+        "observed_quote_or_replay_evidence_rate": 1.0,
+        "quote_checked_rate": 1.0,
+        "book_walk_fill_qualified_rate": 1.0,
+        "markout_observed_rate": 1.0,
+        "positive_markout_after_cost_rate": 1.0,
+        "closeout_resolved_after_markout_rate": 1.0,
+        "positive_closeout_after_markout_rate": 0.5,
+    }
+    assert payload["execution_replay_oos_survival_stage_skip_blocker_counts"] == {}
+    assert payload["execution_replay_oos_survival_funnel_advisory_only"] is True
+    assert payload["execution_replay_oos_survival_funnel_not_for_runtime_policy"] is True
+    assert payload["execution_replay_oos_survival_label_rollups"] == [
+        {
+            "family": "family:cli",
+            "category": "unknown",
+            "source": "observation",
+            "row_count": 2,
+            "label_counts": {"blocked_negative_after_cost": 1, "closeout_positive": 1},
+            "blocker_counts": {"negative_after_cost_evidence": 1},
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        }
+    ]
+    assert payload["execution_replay_oos_survival_label_advisory_only"] is True
+    assert payload["execution_replay_oos_survival_label_not_for_runtime_policy"] is True
     assert payload["execution_replay_oos_phase2_closeout_label"] == "phase2_closeout_blocked"
     assert payload["execution_replay_oos_phase2_closeout_blockers"] == ["no_candidate_phase3_governance_family"]
     assert payload["execution_replay_oos_phase2_closeout_advisory_only"] is True
@@ -990,6 +1063,95 @@ def test_monetization_report_cli_loads_execution_replay_oos_summary(tmp_path, ca
     assert payload["execution_replay_oos_top_family_rollups"][0]["outcome_sources"] == ["fixture-outcome-feed"]
 
 
+def test_monetization_report_markdown_renders_execution_replay_survival_dashboard(tmp_path, capsys) -> None:
+    (tmp_path / "cycle-60.json").write_text(
+        json.dumps(_artifact(60, [_segment("family:cli", "positive_watch")])),
+        encoding="utf-8",
+    )
+    raw_only = _execution_replay_row(
+        cycle_id=60,
+        family="family:raw-only",
+        fill_ratio=0.0,
+        requested_notional=0.0,
+        net_markout_by_horizon={},
+    )
+    raw_only.update(
+        {
+            "resolution_status": "unresolved",
+            "resolution_price": None,
+            "resolved_win_loss": "",
+            "gross_resolution_pnl": None,
+            "net_resolution_pnl": None,
+            "outcome_source": "",
+            "outcome_checked_ts": None,
+        }
+    )
+    replay_payload = _execution_replay_artifact(
+        60,
+        [
+            _execution_replay_row(
+                cycle_id=60,
+                family="family:cli",
+                fill_ratio=1.0,
+                net_markout_by_horizon={"5m": 4.0},
+                net_resolution_pnl=1.0,
+                resolved_win_loss="win",
+            ),
+            raw_only,
+        ],
+    )
+    (tmp_path / "shadow-execution-replay-cycle-60.json").write_text(
+        json.dumps(replay_payload),
+        encoding="utf-8",
+    )
+
+    assert main([str(tmp_path), "--latest-n", "1", "--format", "markdown"]) == 0
+
+    markdown = capsys.readouterr().out
+    assert "Execution replay OOS survival funnel:" in markdown
+    assert "- raw_candidate_rows: 2" in markdown
+    assert "- quote_checked: 1" in markdown
+    assert "- markout_observed: 1" in markdown
+    assert "- positive_closeout_after_markout: 1" in markdown
+    assert "- stage_skip_blockers: none" in markdown
+    assert "- scope: advisory-only; not runtime policy; no canary/live authorization" in markdown
+
+
+def test_monetization_report_survival_dashboard_blocks_stage_skips(tmp_path, capsys) -> None:
+    (tmp_path / "cycle-61.json").write_text(
+        json.dumps(_artifact(61, [_segment("family:cli", "positive_watch")])),
+        encoding="utf-8",
+    )
+    raw_closeout = _execution_replay_row(
+        cycle_id=61,
+        family="family:cli",
+        fill_ratio=1.0,
+        net_markout_by_horizon={},
+    )
+    raw_closeout["resolution_status"] = "resolved"
+    raw_closeout["resolution_price"] = 1.0
+    raw_closeout["resolved_win_loss"] = "win"
+    raw_closeout["net_resolution_pnl"] = 1.0
+    raw_closeout["gross_resolution_pnl"] = 1.05
+    raw_closeout["outcome_source"] = "fixture-outcome-feed"
+    raw_closeout["outcome_checked_ts"] = 1061.0
+    (tmp_path / "shadow-execution-replay-cycle-61.json").write_text(
+        json.dumps(_execution_replay_artifact(61, [raw_closeout])),
+        encoding="utf-8",
+    )
+
+    assert main([str(tmp_path), "--latest-n", "1", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["execution_replay_oos_survival_label_counts"] == {"closeout_positive": 1}
+    assert payload["execution_replay_oos_survival_funnel_counts"]["closeout_resolved_after_markout"] == 0
+    assert payload["execution_replay_oos_survival_funnel_counts"]["positive_closeout_after_markout"] == 0
+    assert payload["execution_replay_oos_survival_stage_skip_blocker_counts"] == {
+        "closeout_without_markout_evidence": 1,
+        "positive_closeout_without_markout_evidence": 1,
+    }
+
+
 def test_monetization_report_cli_builds_phase3_governance_summaries(tmp_path, capsys) -> None:
     cycle_ids = (50, 51, 52, 53)
 
@@ -1004,6 +1166,7 @@ def test_monetization_report_cli_builds_phase3_governance_summaries(tmp_path, ca
                 _ev_candidate_row("family:alpha", 12.0 + cycle_id * 0.1),
             ],
         )
+        cycle["phase3_strategy_family_contract_rows"] = [_strategy_family_contract("family:alpha")]
         cycle["monetization_live_readiness_blockers"] = []
         (tmp_path / f"cycle-{cycle_id}.json").write_text(json.dumps(cycle), encoding="utf-8")
         (tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json").write_text(
@@ -1103,6 +1266,7 @@ def test_monetization_report_cli_fails_closed_when_phase3_source_flags_missing(t
                 _ev_candidate_row("family:alpha", 12.0 + cycle_id * 0.1),
             ],
         )
+        cycle["phase3_strategy_family_contract_rows"] = [_strategy_family_contract("family:alpha")]
         cycle["monetization_live_readiness_blockers"] = []
         cycle.pop("monetization_advisory_only")
         cycle.pop("monetization_not_for_runtime_policy")
@@ -1152,6 +1316,7 @@ def test_monetization_report_cli_renders_phase3_ev_governance_section_from_artif
                 _ev_candidate_row("family:alpha", 12.0 + cycle_id * 0.1),
             ],
         )
+        cycle["phase3_strategy_family_contract_rows"] = [_strategy_family_contract("family:alpha")]
         cycle["monetization_live_readiness_blockers"] = []
         (tmp_path / f"cycle-{cycle_id}.json").write_text(json.dumps(cycle), encoding="utf-8")
         (tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json").write_text(

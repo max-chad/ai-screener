@@ -9,6 +9,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,18 @@ _NUMERIC_TOTAL_FIELDS = (
     "shadow_counterfactual_recovered_promotions",
 )
 _OPTIONAL_NUMERIC_TOTAL_FIELDS = (
+    "hyperliquid_observe_row_count",
+    "observe_sample_quality_hyperliquid_rows",
+    "observe_sample_quality_cross_venue_ev_rows",
+    "observe_sample_quality_cross_venue_ev_available",
+    "cross_venue_ev_row_count",
+    "cross_venue_ev_available_count",
+    "cross_venue_ev_unavailable_count",
+    "cross_venue_ev_positive_after_cost_count",
+    "cross_venue_ev_blocked_count",
+    "cross_venue_ev_source_pair_count",
+    "cross_venue_ev_source_exact_pair_count",
+    "cross_venue_ev_source_opportunity_count",
     "ev_counterfactual_current_promotes",
     "ev_counterfactual_ev_positive_candidates",
     "ev_counterfactual_overlap_count",
@@ -85,6 +98,12 @@ _COUNT_MAP_FIELDS = (
     "shadow_counterfactual_still_blocked_reason_counts",
 )
 _OPTIONAL_COUNT_MAP_FIELDS = (
+    "cross_venue_ev_blocked_reason_counts",
+    "cross_venue_ev_source_blocked_reason_counts",
+    "cross_venue_ev_coverage_reason_counts",
+    "observe_sample_quality_cross_venue_coverage_reason_counts",
+    "observe_sample_quality_blocker_counts",
+    "observe_profitability_calibration_blocker_counts",
     "ev_counterfactual_family_counts",
     "phase4_ev_blocker_counts",
     "phase4_ev_positive_family_counts",
@@ -165,6 +184,18 @@ class CycleArtifactRollup:
     shadow_counterfactual_current_promotes: int
     shadow_counterfactual_no_global_gate_promotes: int
     shadow_counterfactual_recovered_promotions: int
+    hyperliquid_observe_row_count: int
+    observe_sample_quality_hyperliquid_rows: int
+    observe_sample_quality_cross_venue_ev_rows: int
+    observe_sample_quality_cross_venue_ev_available: int
+    cross_venue_ev_row_count: int
+    cross_venue_ev_available_count: int
+    cross_venue_ev_unavailable_count: int
+    cross_venue_ev_positive_after_cost_count: int
+    cross_venue_ev_blocked_count: int
+    cross_venue_ev_source_pair_count: int
+    cross_venue_ev_source_exact_pair_count: int
+    cross_venue_ev_source_opportunity_count: int
     ev_counterfactual_current_promotes: int
     ev_counterfactual_ev_positive_candidates: int
     ev_counterfactual_overlap_count: int
@@ -185,6 +216,12 @@ class CycleArtifactRollup:
     runtime_shadow_promotion_block_reason_counts: Mapping[str, int]
     shadow_counterfactual_recovered_family_counts: Mapping[str, int]
     shadow_counterfactual_still_blocked_reason_counts: Mapping[str, int]
+    cross_venue_ev_blocked_reason_counts: Mapping[str, int]
+    cross_venue_ev_source_blocked_reason_counts: Mapping[str, int]
+    cross_venue_ev_coverage_reason_counts: Mapping[str, int]
+    observe_sample_quality_cross_venue_coverage_reason_counts: Mapping[str, int]
+    observe_sample_quality_blocker_counts: Mapping[str, int]
+    observe_profitability_calibration_blocker_counts: Mapping[str, int]
     ev_counterfactual_family_counts: Mapping[str, int]
     phase4_ev_blocker_counts: Mapping[str, int]
     phase4_ev_positive_family_counts: Mapping[str, int]
@@ -228,6 +265,20 @@ class CycleArtifactRollup:
             "shadow_counterfactual_current_promotes": self.shadow_counterfactual_current_promotes,
             "shadow_counterfactual_no_global_gate_promotes": self.shadow_counterfactual_no_global_gate_promotes,
             "shadow_counterfactual_recovered_promotions": self.shadow_counterfactual_recovered_promotions,
+            "hyperliquid_observe_row_count": self.hyperliquid_observe_row_count,
+            "observe_sample_quality_hyperliquid_rows": self.observe_sample_quality_hyperliquid_rows,
+            "observe_sample_quality_cross_venue_ev_rows": self.observe_sample_quality_cross_venue_ev_rows,
+            "observe_sample_quality_cross_venue_ev_available": (
+                self.observe_sample_quality_cross_venue_ev_available
+            ),
+            "cross_venue_ev_row_count": self.cross_venue_ev_row_count,
+            "cross_venue_ev_available_count": self.cross_venue_ev_available_count,
+            "cross_venue_ev_unavailable_count": self.cross_venue_ev_unavailable_count,
+            "cross_venue_ev_positive_after_cost_count": self.cross_venue_ev_positive_after_cost_count,
+            "cross_venue_ev_blocked_count": self.cross_venue_ev_blocked_count,
+            "cross_venue_ev_source_pair_count": self.cross_venue_ev_source_pair_count,
+            "cross_venue_ev_source_exact_pair_count": self.cross_venue_ev_source_exact_pair_count,
+            "cross_venue_ev_source_opportunity_count": self.cross_venue_ev_source_opportunity_count,
             "ev_counterfactual_current_promotes": self.ev_counterfactual_current_promotes,
             "ev_counterfactual_ev_positive_candidates": self.ev_counterfactual_ev_positive_candidates,
             "ev_counterfactual_overlap_count": self.ev_counterfactual_overlap_count,
@@ -256,6 +307,18 @@ class CycleArtifactRollup:
             "shadow_counterfactual_still_blocked_reason_counts": dict(
                 self.shadow_counterfactual_still_blocked_reason_counts
             ),
+            "cross_venue_ev_blocked_reason_counts": dict(self.cross_venue_ev_blocked_reason_counts),
+            "cross_venue_ev_source_blocked_reason_counts": dict(
+                self.cross_venue_ev_source_blocked_reason_counts
+            ),
+            "cross_venue_ev_coverage_reason_counts": dict(self.cross_venue_ev_coverage_reason_counts),
+            "observe_sample_quality_cross_venue_coverage_reason_counts": dict(
+                self.observe_sample_quality_cross_venue_coverage_reason_counts
+            ),
+            "observe_sample_quality_blocker_counts": dict(self.observe_sample_quality_blocker_counts),
+            "observe_profitability_calibration_blocker_counts": dict(
+                self.observe_profitability_calibration_blocker_counts
+            ),
             "ev_counterfactual_family_counts": dict(self.ev_counterfactual_family_counts),
             "phase4_ev_blocker_counts": dict(self.phase4_ev_blocker_counts),
             "phase4_ev_positive_family_counts": dict(self.phase4_ev_positive_family_counts),
@@ -265,7 +328,177 @@ class CycleArtifactRollup:
             "quiet_cycle_driver_counts": dict(self.quiet_cycle_driver_counts),
             "candidate_degradation_drilldown": dict(self.candidate_degradation_drilldown),
             "phase4_ev_artifact_rollup_summary": dict(self.phase4_ev_artifact_rollup_summary),
+            "profitability_gate_dashboard": _build_profitability_gate_dashboard(self),
         }
+
+
+def _rate(numerator: int, denominator: int) -> float:
+    if denominator <= 0:
+        return 0.0
+    return numerator / denominator
+
+
+def _build_production_quality_requirements(rollup: CycleArtifactRollup, *, hyperliquid_rows: int) -> dict[str, dict[str, object]]:
+    independent_day_count = _independent_utc_day_count(rollup.cycle_ids)
+    return {
+        "hyperliquid_rows": {
+            "observed": hyperliquid_rows,
+            "required": 500,
+            "ready": hyperliquid_rows >= 500,
+        },
+        "exact_equivalence_candidates": {
+            "observed": rollup.cross_venue_ev_source_exact_pair_count,
+            "required": 100,
+            "ready": rollup.cross_venue_ev_source_exact_pair_count >= 100,
+        },
+        "ev_complete_opportunities": {
+            "observed": rollup.cross_venue_ev_available_count,
+            "required": 20,
+            "ready": rollup.cross_venue_ev_available_count >= 20,
+        },
+        "independent_days": {
+            "observed": independent_day_count,
+            "required": 3,
+            "ready": independent_day_count >= 3,
+        },
+    }
+
+
+def _independent_utc_day_count(cycle_ids: Iterable[int]) -> int:
+    days: set[str] = set()
+    for cycle_id in cycle_ids:
+        try:
+            timestamp = int(cycle_id)
+            day = datetime.fromtimestamp(timestamp, tz=timezone.utc).date().isoformat()
+        except (OSError, OverflowError, ValueError):
+            continue
+        days.add(day)
+    return len(days)
+
+
+def _build_profitability_gate_dashboard(rollup: CycleArtifactRollup) -> dict[str, object]:
+    hyperliquid_rows = max(rollup.hyperliquid_observe_row_count, rollup.observe_sample_quality_hyperliquid_rows)
+    production_quality_requirements = _build_production_quality_requirements(
+        rollup,
+        hyperliquid_rows=hyperliquid_rows,
+    )
+    minimum_coverage_gate = {
+        "hyperliquid_rows_nonzero": hyperliquid_rows > 0,
+        "exact_equivalence_nonzero": rollup.cross_venue_ev_source_exact_pair_count > 0,
+        "cross_venue_opportunities_nonzero": rollup.cross_venue_ev_source_opportunity_count > 0,
+        "cross_venue_ev_rows_nonzero": rollup.cross_venue_ev_row_count > 0,
+        "positive_after_cost_nonzero": rollup.cross_venue_ev_positive_after_cost_count > 0,
+    }
+    production_quality_targets = {
+        "hyperliquid_rows_gte_500": bool(production_quality_requirements["hyperliquid_rows"]["ready"]),
+        "exact_equivalence_candidates_gte_100": bool(
+            production_quality_requirements["exact_equivalence_candidates"]["ready"]
+        ),
+        "ev_complete_opportunities_gte_20": bool(production_quality_requirements["ev_complete_opportunities"]["ready"]),
+        "independent_days_gte_3": bool(production_quality_requirements["independent_days"]["ready"]),
+    }
+
+    blocker_counts: Counter[str] = Counter()
+    for reason_counts in (
+        rollup.cross_venue_ev_blocked_reason_counts,
+        rollup.cross_venue_ev_source_blocked_reason_counts,
+        rollup.cross_venue_ev_coverage_reason_counts,
+        rollup.observe_sample_quality_cross_venue_coverage_reason_counts,
+        rollup.observe_sample_quality_blocker_counts,
+        rollup.observe_profitability_calibration_blocker_counts,
+    ):
+        blocker_counts.update({str(reason): int(count) for reason, count in reason_counts.items() if int(count) > 0})
+
+    gate_blockers: list[str] = []
+    if not rollup.evidence_complete:
+        gate_blockers.append("cycle_rollup_evidence_incomplete")
+    if not minimum_coverage_gate["hyperliquid_rows_nonzero"]:
+        gate_blockers.append("no_hyperliquid_rows")
+    if rollup.cross_venue_ev_source_pair_count <= 0:
+        gate_blockers.append("no_source_pairs")
+    if not minimum_coverage_gate["exact_equivalence_nonzero"]:
+        gate_blockers.append("no_exact_equivalence")
+    if not minimum_coverage_gate["cross_venue_opportunities_nonzero"]:
+        gate_blockers.append("no_cross_venue_opportunities")
+    if not minimum_coverage_gate["cross_venue_ev_rows_nonzero"]:
+        gate_blockers.append("no_cross_venue_ev_rows")
+    if rollup.cross_venue_ev_available_count <= 0:
+        gate_blockers.append("no_ev_available_evidence")
+    if not minimum_coverage_gate["positive_after_cost_nonzero"]:
+        gate_blockers.append("no_positive_after_cost_evidence")
+
+    if not gate_blockers and not all(production_quality_targets.values()):
+        if not production_quality_targets["hyperliquid_rows_gte_500"]:
+            gate_blockers.append("production_hyperliquid_rows_below_target")
+        if not production_quality_targets["exact_equivalence_candidates_gte_100"]:
+            gate_blockers.append("production_exact_equivalence_below_target")
+        if not production_quality_targets["ev_complete_opportunities_gte_20"]:
+            gate_blockers.append("production_ev_complete_below_target")
+        if not production_quality_targets["independent_days_gte_3"]:
+            gate_blockers.append("production_independent_days_below_target")
+
+    if "cycle_rollup_evidence_incomplete" in gate_blockers:
+        status = "blocked_cycle_rollup_evidence_incomplete"
+        next_action = "repair_cycle_artifact_evidence_before_profitability_interpretation"
+    elif "no_hyperliquid_rows" in gate_blockers:
+        status = "blocked_no_hyperliquid_rows"
+        next_action = "repair_hyperliquid_observe_coverage_before_ev_interpretation"
+    elif "no_exact_equivalence" in gate_blockers:
+        status = "blocked_no_exact_equivalence"
+        next_action = "repair_exact_equivalence_matching_before_ev_interpretation"
+    elif "no_cross_venue_ev_rows" in gate_blockers:
+        status = "blocked_no_cross_venue_ev_rows"
+        next_action = "repair_cross_venue_ev_generation_before_profitability_interpretation"
+    elif "no_ev_available_evidence" in gate_blockers:
+        status = "blocked_no_ev_available_evidence"
+        next_action = "repair_economics_or_coverage_blockers_before_positive_ev_review"
+    elif "no_positive_after_cost_evidence" in gate_blockers:
+        status = "blocked_no_positive_after_cost_evidence"
+        next_action = "collect_or_repair_positive_after_cost_evidence_before_canary_discussion"
+    elif any(blocker.startswith("production_") for blocker in gate_blockers):
+        status = "blocked_production_quality_targets"
+        next_action = "collect_statistically_useful_observe_window_before_oos_or_canary_discussion"
+    else:
+        status = "advisory_positive_after_cost_evidence_present"
+        next_action = "continue_oos_repeatability_and_survival_gates_before_canary_discussion"
+
+    return {
+        "version": 1,
+        "stage": "stage_0_observe_research",
+        "readiness_label": "not_ready_for_canary",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_execution_authorized": False,
+        "canary_authorized": False,
+        "status": status,
+        "next_action": next_action,
+        "gate_blockers": gate_blockers,
+        "minimum_coverage_gate": minimum_coverage_gate,
+        "production_quality_targets": production_quality_targets,
+        "production_quality_requirements": production_quality_requirements,
+        "funnel": {
+            "cycles": rollup.cycle_count,
+            "hyperliquid_rows": hyperliquid_rows,
+            "source_pairs": rollup.cross_venue_ev_source_pair_count,
+            "source_exact_pairs": rollup.cross_venue_ev_source_exact_pair_count,
+            "source_opportunities": rollup.cross_venue_ev_source_opportunity_count,
+            "cross_venue_ev_rows": rollup.cross_venue_ev_row_count,
+            "cross_venue_ev_available": rollup.cross_venue_ev_available_count,
+            "cross_venue_ev_positive_after_cost": rollup.cross_venue_ev_positive_after_cost_count,
+        },
+        "funnel_rates": {
+            "exact_pair_rate": _rate(
+                rollup.cross_venue_ev_source_exact_pair_count,
+                rollup.cross_venue_ev_source_pair_count,
+            ),
+            "ev_available_rate": _rate(rollup.cross_venue_ev_available_count, rollup.cross_venue_ev_row_count),
+            "positive_after_cost_rate": _rate(
+                rollup.cross_venue_ev_positive_after_cost_count,
+                rollup.cross_venue_ev_available_count,
+            ),
+        },
+        "top_blockers": _sorted_positive_counts(blocker_counts),
+    }
 
 
 @dataclass(slots=True, frozen=True)
@@ -429,6 +662,20 @@ def build_cycle_artifact_rollup(
         shadow_counterfactual_current_promotes=totals["shadow_counterfactual_current_promotes"],
         shadow_counterfactual_no_global_gate_promotes=totals["shadow_counterfactual_no_global_gate_promotes"],
         shadow_counterfactual_recovered_promotions=totals["shadow_counterfactual_recovered_promotions"],
+        hyperliquid_observe_row_count=totals["hyperliquid_observe_row_count"],
+        observe_sample_quality_hyperliquid_rows=totals["observe_sample_quality_hyperliquid_rows"],
+        observe_sample_quality_cross_venue_ev_rows=totals["observe_sample_quality_cross_venue_ev_rows"],
+        observe_sample_quality_cross_venue_ev_available=totals[
+            "observe_sample_quality_cross_venue_ev_available"
+        ],
+        cross_venue_ev_row_count=totals["cross_venue_ev_row_count"],
+        cross_venue_ev_available_count=totals["cross_venue_ev_available_count"],
+        cross_venue_ev_unavailable_count=totals["cross_venue_ev_unavailable_count"],
+        cross_venue_ev_positive_after_cost_count=totals["cross_venue_ev_positive_after_cost_count"],
+        cross_venue_ev_blocked_count=totals["cross_venue_ev_blocked_count"],
+        cross_venue_ev_source_pair_count=totals["cross_venue_ev_source_pair_count"],
+        cross_venue_ev_source_exact_pair_count=totals["cross_venue_ev_source_exact_pair_count"],
+        cross_venue_ev_source_opportunity_count=totals["cross_venue_ev_source_opportunity_count"],
         ev_counterfactual_current_promotes=totals["ev_counterfactual_current_promotes"],
         ev_counterfactual_ev_positive_candidates=totals["ev_counterfactual_ev_positive_candidates"],
         ev_counterfactual_overlap_count=totals["ev_counterfactual_overlap_count"],
@@ -456,6 +703,18 @@ def build_cycle_artifact_rollup(
         ],
         shadow_counterfactual_still_blocked_reason_counts=merged_maps[
             "shadow_counterfactual_still_blocked_reason_counts"
+        ],
+        cross_venue_ev_blocked_reason_counts=merged_maps["cross_venue_ev_blocked_reason_counts"],
+        cross_venue_ev_source_blocked_reason_counts=merged_maps[
+            "cross_venue_ev_source_blocked_reason_counts"
+        ],
+        cross_venue_ev_coverage_reason_counts=merged_maps["cross_venue_ev_coverage_reason_counts"],
+        observe_sample_quality_cross_venue_coverage_reason_counts=merged_maps[
+            "observe_sample_quality_cross_venue_coverage_reason_counts"
+        ],
+        observe_sample_quality_blocker_counts=merged_maps["observe_sample_quality_blocker_counts"],
+        observe_profitability_calibration_blocker_counts=merged_maps[
+            "observe_profitability_calibration_blocker_counts"
         ],
         ev_counterfactual_family_counts=merged_maps["ev_counterfactual_family_counts"],
         phase4_ev_blocker_counts=merged_maps["phase4_ev_blocker_counts"],
@@ -1648,6 +1907,54 @@ def _sorted_positive_counts(counter: Counter[str]) -> dict[str, int]:
     return {key: counter[key] for key in sorted(counter) if counter[key] > 0}
 
 
+def _format_bool(value: object) -> str:
+    return "true" if value is True else "false" if value is False else str(value)
+
+
+def _render_profitability_gate_dashboard_markdown(payload: Mapping[str, object]) -> str:
+    dashboard = _mapping(payload.get("profitability_gate_dashboard"))
+    funnel = _mapping(dashboard.get("funnel"))
+    top_blockers = _mapping(dashboard.get("top_blockers"))
+    production_requirements = _mapping(dashboard.get("production_quality_requirements"))
+    gate_blockers = dashboard.get("gate_blockers", [])
+    if not isinstance(gate_blockers, Sequence) or isinstance(gate_blockers, (str, bytes, bytearray)):
+        gate_blockers = []
+
+    lines = [
+        "## Profitability Gate Dashboard",
+        f"Status: {dashboard.get('status', 'missing')}",
+        f"Stage: {dashboard.get('stage', 'missing')}",
+        f"Readiness label: {dashboard.get('readiness_label', 'missing')}",
+        f"Live execution authorized: {_format_bool(dashboard.get('live_execution_authorized'))}",
+        f"Canary authorized: {_format_bool(dashboard.get('canary_authorized'))}",
+        f"Next action: {dashboard.get('next_action', 'missing')}",
+        "",
+        "### Funnel",
+    ]
+    for key in sorted(funnel):
+        lines.append(f"- {key}: {funnel[key]}")
+    lines.extend(["", "### Production quality requirements"])
+    for key in sorted(production_requirements):
+        requirement = _mapping(production_requirements.get(key))
+        lines.append(
+            f"- {key}: {requirement.get('observed', 'missing')}/{requirement.get('required', 'missing')} "
+            f"ready={_format_bool(requirement.get('ready'))}"
+        )
+    if not production_requirements:
+        lines.append("- none")
+    lines.extend(["", "### Gate blockers"])
+    for blocker in gate_blockers:
+        lines.append(f"- {blocker}")
+    if not gate_blockers:
+        lines.append("- none")
+    lines.extend(["", "### Top blockers"])
+    for key in sorted(top_blockers):
+        lines.append(f"- {key}: {top_blockers[key]}")
+    if not top_blockers:
+        lines.append("- none")
+    return "\n".join(lines) + "\n"
+
+
 def _classify_quiet_cycle(
     payload: Mapping[str, Any],
     *,
@@ -1696,6 +2003,13 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--latest-n", type=int, default=None, dest="latest_n")
     parser.add_argument("--indent", type=int, default=2, help="JSON indentation level for stdout output.")
     parser.add_argument(
+        "--format",
+        choices=("json", "markdown"),
+        default="json",
+        dest="output_format",
+        help="Output format for stdout.",
+    )
+    parser.add_argument(
         "--strict-evidence",
         action="store_true",
         help="Return a non-zero exit code when selected artifact evidence is incomplete.",
@@ -1706,7 +2020,11 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     rollup = rollup_cycle_artifacts(args.artifacts_dir, latest_n=args.latest_n)
-    print(json.dumps(rollup.to_dict(), indent=args.indent, sort_keys=True))
+    payload = rollup.to_dict()
+    if args.output_format == "markdown":
+        print(_render_profitability_gate_dashboard_markdown(payload), end="")
+    else:
+        print(json.dumps(payload, indent=args.indent, sort_keys=True))
     if args.strict_evidence and not rollup.evidence_complete:
         print("incomplete cycle artifact evidence", file=sys.stderr)
         return 2

@@ -57,7 +57,7 @@ def test_ingestor_builds_outcome_keys_and_normalized_books_from_outcome_meta() -
         books_by_coin=_live_outcome_books(),
     )
 
-    report = HyperliquidOutcomeIngestor(client=client).ingest()
+    report = HyperliquidOutcomeIngestor(client=client, now_ms=1710000060001).ingest()
 
     assert report.hyperliquid_outcomes_seen == 1
     assert report.hyperliquid_outcomes_parse_failed == 0
@@ -113,7 +113,7 @@ def test_ingestor_accepts_live_outcome_meta_outcome_id_field() -> None:
         books_by_coin=_live_outcome_books(),
     )
 
-    report = HyperliquidOutcomeIngestor(client=client).ingest()
+    report = HyperliquidOutcomeIngestor(client=client, now_ms=1710000060001).ingest()
 
     assert report.hyperliquid_outcomes_seen == 1
     assert report.hyperliquid_outcomes_parse_failed == 0
@@ -127,10 +127,13 @@ def test_ingestor_blocks_one_sided_books_and_reports_counter() -> None:
         books_by_coin=_live_outcome_books(two_sided=False),
     )
 
-    report = HyperliquidOutcomeIngestor(client=client).ingest()
+    report = HyperliquidOutcomeIngestor(client=client, now_ms=1710000060001).ingest()
 
     assert report.hyperliquid_books_valid == 0
     assert report.hyperliquid_books_one_sided == 2
+    assert report.hyperliquid_books_crossed == 0
+    assert report.hyperliquid_books_stale == 0
+    assert report.hyperliquid_book_block_reason_counts == {"one_sided_or_empty_book": 2}
     assert report.hyperliquid_degraded is True
     assert report.hyperliquid_degradation_reasons == ("one_sided_or_empty_book",)
     blocked = [row for row in report.rows if row.block_reason == "one_sided_or_empty_book"]
@@ -138,6 +141,48 @@ def test_ingestor_blocks_one_sided_books_and_reports_counter() -> None:
     assert blocked[0].executable_evidence is False
     assert blocked[0].book is not None
     assert blocked[0].book.mid_executable is None
+
+
+def test_ingestor_blocks_crossed_books_with_typed_counter() -> None:
+    crossed = {"levels": [[{"px": "0.60", "sz": "10"}], [{"px": "0.40", "sz": "10"}]], "time": 1710000000001}
+    client = FakeHyperliquidClient(
+        outcome_meta_payload=_fixture("outcome_meta.json"),
+        books_by_coin={"#420": crossed, "#421": crossed},
+    )
+
+    report = HyperliquidOutcomeIngestor(client=client, now_ms=1710000060001).ingest()
+
+    assert report.hyperliquid_books_valid == 0
+    assert report.hyperliquid_books_one_sided == 0
+    assert report.hyperliquid_books_crossed == 2
+    assert report.hyperliquid_books_stale == 0
+    assert report.hyperliquid_book_block_reason_counts == {"crossed_book": 2}
+    assert report.hyperliquid_degradation_reasons == ("crossed_book",)
+    assert {row.block_reason for row in report.rows} == {"crossed_book"}
+    assert all(row.executable_evidence is False for row in report.rows)
+
+
+def test_ingestor_blocks_stale_books_with_typed_counter() -> None:
+    stale = {"levels": [[{"px": "0.44", "sz": "10"}], [{"px": "0.46", "sz": "10"}]], "time": 1710000000001}
+    client = FakeHyperliquidClient(
+        outcome_meta_payload=_fixture("outcome_meta.json"),
+        books_by_coin={"#420": stale, "#421": stale},
+    )
+
+    report = HyperliquidOutcomeIngestor(
+        client=client,
+        now_ms=1710000200001,
+        max_book_age_ms=120_000,
+    ).ingest()
+
+    assert report.hyperliquid_books_valid == 0
+    assert report.hyperliquid_books_one_sided == 0
+    assert report.hyperliquid_books_crossed == 0
+    assert report.hyperliquid_books_stale == 2
+    assert report.hyperliquid_book_block_reason_counts == {"stale_book_timestamp": 2}
+    assert report.hyperliquid_degradation_reasons == ("stale_book_timestamp",)
+    assert {row.block_reason for row in report.rows} == {"stale_book_timestamp"}
+    assert all(row.executable_evidence is False for row in report.rows)
 
 
 def test_ingestor_fail_closed_on_invalid_descriptions_without_fetching_books() -> None:
@@ -149,7 +194,7 @@ def test_ingestor_fail_closed_on_invalid_descriptions_without_fetching_books() -
     }
     client = FakeHyperliquidClient(outcome_meta_payload=payload, books_by_coin={})
 
-    report = HyperliquidOutcomeIngestor(client=client).ingest()
+    report = HyperliquidOutcomeIngestor(client=client, now_ms=1710000060001).ingest()
 
     assert report.rows == []
     assert client.l2_book_calls == []
@@ -188,7 +233,7 @@ def test_ingestor_counts_l2_book_schema_miss_without_fake_executable_book() -> N
         books_by_coin={},
     )
 
-    report = HyperliquidOutcomeIngestor(client=client).ingest()
+    report = HyperliquidOutcomeIngestor(client=client, now_ms=1710000060001).ingest()
 
     assert len(report.rows) == 2
     assert report.hyperliquid_books_valid == 0
