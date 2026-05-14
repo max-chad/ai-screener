@@ -661,6 +661,7 @@ def _sorted_counts(counts: dict[str, int]) -> dict[str, int]:
 def summarize_shadow_execution_replay(rows: Sequence[ShadowExecutionReplayRow]) -> dict[str, Any]:
     status_counts: dict[str, int] = {}
     reason_counts: dict[str, int] = {}
+    quote_freshness_reasons = {"quote_stale", "quote_age_missing", "quote_from_future"}
     for row in rows:
         status = _text(row.status) or "unknown"
         status_counts[status] = status_counts.get(status, 0) + 1
@@ -677,8 +678,15 @@ def summarize_shadow_execution_replay(rows: Sequence[ShadowExecutionReplayRow]) 
         "execution_replay_fill_qualified_count": sum(1 for row in rows if row.fill_qualified),
         "execution_replay_markout_eligible_count": sum(1 for row in rows if row.markout_eligible),
         "execution_replay_blocked_count": sum(1 for row in rows if row.status == "blocked"),
+        "execution_replay_quote_freshness_blocked_count": sum(
+            1 for row in rows if any(reason in quote_freshness_reasons for reason in row.reasons)
+        ),
+        "execution_replay_quote_from_future_count": sum(1 for row in rows if "quote_from_future" in row.reasons),
         "execution_replay_quote_stale_count": sum(1 for row in rows if "quote_stale" in row.reasons),
         "execution_replay_quote_age_missing_count": sum(1 for row in rows if "quote_age_missing" in row.reasons),
+        "execution_replay_quote_freshness_reason_counts": _sorted_counts(
+            {reason: reason_counts.get(reason, 0) for reason in quote_freshness_reasons}
+        ),
         "execution_replay_status_counts": _sorted_counts(status_counts),
         "execution_replay_reason_counts": _sorted_counts(reason_counts),
     }

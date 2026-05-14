@@ -126,7 +126,7 @@ def test_quote_book_timestamp_health_handles_ns_mixed_keys_and_receive_boundary(
         {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.44", "size": "5"}], "received_at": as_of},
         as_of_timestamp=as_of,
     )
-    assert issues == set()
+    assert issues == {"missing_executable_quote_timestamp"}
     assert age == 0.0
 
 
@@ -431,9 +431,9 @@ def test_full_ingest_annotates_books_with_collection_timestamps_when_venue_times
 
     report = PolymarketIngestor(client=PolymarketClient(requester=requester)).ingest_with_report(limit=1)
 
-    assert report.quote_book_freshness_row_issue_counts == {}
-    assert report.quote_book_freshness_bundle_issue_counts == {}
-    assert report.quote_book_freshness_ready is True
+    assert report.quote_book_freshness_row_issue_counts == {"missing_executable_quote_timestamp": 1}
+    assert report.quote_book_freshness_bundle_issue_counts == {"missing_executable_quote_timestamp": 1}
+    assert report.quote_book_freshness_ready is False
     assert 0.0 <= report.quote_book_freshness_max_age_seconds <= 2.0
     assert report.bundles[0]["book"].get("request_ts")
     assert report.bundles[0]["book"].get("received_at")
@@ -1834,8 +1834,8 @@ def test_wide_discovery_filters_low_quality_batch_quotes_before_book_probes(monk
     }
     assert report.quote_book_freshness_row_count == 2
     assert report.quote_book_freshness_bundle_count == 2
-    assert report.quote_book_freshness_row_issue_counts == {}
-    assert report.quote_book_freshness_ready is True
+    assert report.quote_book_freshness_row_issue_counts == {"missing_executable_quote_timestamp": 2}
+    assert report.quote_book_freshness_ready is False
     assert all(bundle["book"].get("received_at") for bundle in report.bundles)
 
 

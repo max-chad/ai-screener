@@ -109,6 +109,29 @@ def test_replay_blocks_future_quote_age() -> None:
     assert replay.markout_eligible is False
 
 
+def test_shadow_execution_replay_summary_surfaces_quote_freshness_blockers() -> None:
+    rows = [
+        replay_shadow_trade_input(_input(candidate_key="future", ask_book_levels="[[0.43, 20.0]]", book_ts="200", entry_ts=100.0)),
+        replay_shadow_trade_input(_input(candidate_key="missing", ask_book_levels="[[0.43, 20.0]]", book_ts="", entry_ts=100.0)),
+        replay_shadow_trade_input(
+            _input(candidate_key="stale", ask_book_levels="[[0.43, 20.0]]", book_ts="1", entry_ts=500.0),
+            max_quote_age_seconds=60.0,
+        ),
+    ]
+
+    summary = summarize_shadow_execution_replay(rows)
+
+    assert summary["execution_replay_quote_freshness_blocked_count"] == 3
+    assert summary["execution_replay_quote_from_future_count"] == 1
+    assert summary["execution_replay_quote_stale_count"] == 1
+    assert summary["execution_replay_quote_age_missing_count"] == 1
+    assert summary["execution_replay_quote_freshness_reason_counts"] == {
+        "quote_age_missing": 1,
+        "quote_from_future": 1,
+        "quote_stale": 1,
+    }
+
+
 def test_replay_input_blocks_missing_fee_evidence_instead_of_using_zero_cost() -> None:
     replay = replay_shadow_trade_input(
         _input(ask_book_levels="[[0.43, 20.0]]", fees_bps=None)  # type: ignore[arg-type]
@@ -364,8 +387,11 @@ def test_execution_replay_summary_is_deterministic() -> None:
         "execution_replay_fill_qualified_count": 1,
         "execution_replay_markout_eligible_count": 1,
         "execution_replay_blocked_count": 2,
+        "execution_replay_quote_freshness_blocked_count": 1,
+        "execution_replay_quote_from_future_count": 0,
         "execution_replay_quote_stale_count": 1,
         "execution_replay_quote_age_missing_count": 0,
+        "execution_replay_quote_freshness_reason_counts": {"quote_stale": 1},
         "execution_replay_status_counts": {"blocked": 2, "full": 1},
         "execution_replay_reason_counts": {"book_levels_missing": 1, "quote_stale": 1},
     }

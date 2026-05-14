@@ -40,12 +40,15 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     outcome_path = _latest(artifacts_dir, "cross-venue-outcome-arbitrage-cycle-*.json")
     ev_path = _latest(artifacts_dir, "cross-venue-ev-cycle-*.json")
     probability_path = _latest(artifacts_dir, "hyperliquid-probability-cycle-*.json")
+    shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
     cycle_path = _latest(artifacts_dir, "cycle-*.json")
 
     outcome = _read_json(outcome_path)
     ev = _read_json(ev_path)
     probability = _read_json(probability_path)
+    shadow_replay = _read_json(shadow_replay_path)
     cycle = _read_json(cycle_path)
+    shadow_replay_summary = _as_dict(shadow_replay, "summary")
 
     return {
         "artifacts_dir": str(artifacts_dir),
@@ -54,6 +57,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "cross_venue_outcome_arbitrage": outcome_path.name if outcome_path else None,
             "cross_venue_ev": ev_path.name if ev_path else None,
             "hyperliquid_probability": probability_path.name if probability_path else None,
+            "shadow_execution_replay": shadow_replay_path.name if shadow_replay_path else None,
         },
         "cross_venue_outcome_arbitrage": {
             "candidate_pair_count": _as_int(outcome, "candidate_pair_count"),
@@ -100,6 +104,22 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "shadow_pnl_observation_count": _as_int(cycle, "shadow_pnl_observation_count"),
             "live_submit_attempts_in_cycle": _as_int(cycle, "live_submit_attempts_in_cycle"),
             "executions_submitted": _as_int(cycle, "executions_submitted"),
+        },
+        "shadow_execution_replay": {
+            "quote_freshness_blocked_count": _as_int(
+                shadow_replay_summary,
+                "execution_replay_quote_freshness_blocked_count",
+            ),
+            "quote_from_future_count": _as_int(shadow_replay_summary, "execution_replay_quote_from_future_count"),
+            "quote_stale_count": _as_int(shadow_replay_summary, "execution_replay_quote_stale_count"),
+            "quote_age_missing_count": _as_int(
+                shadow_replay_summary,
+                "execution_replay_quote_age_missing_count",
+            ),
+            "quote_freshness_reason_counts": _as_dict(
+                shadow_replay_summary,
+                "execution_replay_quote_freshness_reason_counts",
+            ),
         },
         "safety": {
             "advisory_only": True,

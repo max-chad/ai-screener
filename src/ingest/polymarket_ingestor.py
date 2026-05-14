@@ -43,6 +43,7 @@ _QUOTE_BOOK_FRESHNESS_ISSUE_MISSING = "missing_quote_book_timestamp"
 _QUOTE_BOOK_FRESHNESS_ISSUE_FUTURE = "future_quote_book_timestamp"
 _QUOTE_BOOK_FRESHNESS_ISSUE_STALE = "stale_quote_book_timestamp"
 _QUOTE_BOOK_FRESHNESS_ISSUE_INVALID = "invalid_quote_book_timestamp"
+_QUOTE_BOOK_FRESHNESS_ISSUE_MISSING_EXECUTABLE = "missing_executable_quote_timestamp"
 _QUOTE_BOOK_BLOCKING_GENERIC_ISSUES = {
     _QUOTE_BOOK_FRESHNESS_ISSUE_FUTURE,
 }
@@ -696,6 +697,14 @@ def _assess_quote_book_timestamp_health(
     ]
     if not collector_timestamps and not provider_timestamps and not level_timestamps:
         issues.add(_QUOTE_BOOK_FRESHNESS_ISSUE_MISSING)
+    elif (
+        collector_timestamps
+        and not provider_timestamps
+        and not level_timestamps
+        and provider_invalid_count <= 0
+        and level_invalid_count <= 0
+    ):
+        issues.add(_QUOTE_BOOK_FRESHNESS_ISSUE_MISSING_EXECUTABLE)
     return issues, max(max_ages, default=0.0)
 
 
