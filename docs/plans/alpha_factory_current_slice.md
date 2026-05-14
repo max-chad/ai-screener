@@ -11,6 +11,7 @@ Updated: 2026-05-14
 ## Current stage
 
 - Active slice: Forecast dataset zero-row/root-cause hardening.
+- New planning artifact: `docs/plans/2026-05-14-monetization-evidence-chain-repair-plan.md` captures the researched repair plan for exact-equivalence, probability, fee, freshness, and observe reliability blockers before any monetization/live-canary discussion.
 - Completed prior slice: Stage 7.4 — Scale-up execution remains blocked pending separate PR merge and deploy approval.
 - Central-plan progress: 100.0%.
 
