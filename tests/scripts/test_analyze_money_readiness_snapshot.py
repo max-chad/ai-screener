@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 
@@ -47,6 +48,11 @@ def test_money_readiness_snapshot_surfaces_fee_provenance_blockers(tmp_path) -> 
 
 
 def test_money_readiness_snapshot_surfaces_freshness_and_fill_replay_blockers(tmp_path) -> None:
+    marker_path = tmp_path / "cycle-7.complete.json"
+    marker_path.write_text(
+        json.dumps({"cycle_complete": True, "cycle_artifact_path": "cycle-7.json"}),
+        encoding="utf-8",
+    )
     (tmp_path / "cycle-7.json").write_text(
         json.dumps(
             {
@@ -58,6 +64,7 @@ def test_money_readiness_snapshot_surfaces_freshness_and_fill_replay_blockers(tm
         ),
         encoding="utf-8",
     )
+    os.utime(marker_path, (2_000_000_000, 2_000_000_000))
     (tmp_path / "shadow-execution-replay-cycle-7.json").write_text(
         json.dumps(
             {

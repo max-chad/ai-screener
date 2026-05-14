@@ -15,6 +15,17 @@ def _latest(root: Path, pattern: str) -> Path | None:
     return max(candidates, key=lambda path: (path.stat().st_mtime_ns, path.name))
 
 
+def _latest_cycle_artifact(root: Path) -> Path | None:
+    candidates = [
+        path
+        for path in root.glob("cycle-*.json")
+        if path.is_file() and not path.name.endswith(".complete.json")
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: (path.stat().st_mtime_ns, path.name))
+
+
 def _read_json(path: Path | None) -> Mapping[str, Any]:
     if path is None:
         return {}
@@ -102,7 +113,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     ev_path = _latest(artifacts_dir, "cross-venue-ev-cycle-*.json")
     probability_path = _latest(artifacts_dir, "hyperliquid-probability-cycle-*.json")
     shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
-    cycle_path = _latest(artifacts_dir, "cycle-*.json")
+    cycle_path = _latest_cycle_artifact(artifacts_dir)
 
     outcome = _read_json(outcome_path)
     ev = _read_json(ev_path)
