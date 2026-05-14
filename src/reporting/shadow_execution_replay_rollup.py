@@ -305,6 +305,108 @@ def _survival_label_rollups(
     return tuple(rollups)
 
 
+_REQUIRED_OPPORTUNITY_LIFECYCLE_STATUSES = (
+    "entry_not_executable",
+    "entry_executable_but_ev_evaporated",
+    "survived_to_markout",
+    "closeout_available",
+    "closeout_unavailable",
+    "resolved_positive_after_cost",
+    "resolved_nonpositive_after_cost",
+)
+
+
+def _row_closeout_net_pnl(row: Mapping[str, object]) -> float | None:
+    for key in ("net_closeout_pnl", "estimated_closeout_pnl_after_fees", "closeout_net_pnl_after_fees"):
+        value = _strict_optional_float(row.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _row_closeout_available(row: Mapping[str, object]) -> bool:
+    if _row_closeout_net_pnl(row) is not None:
+        return True
+    status = str(row.get("closeout_status", "")).strip().lower()
+    if status in {"available", "closeout_available"}:
+        return True
+    if row.get("closeout_quote_available") is True:
+        return True
+    return False
+
+
+def _row_closeout_unavailable(row: Mapping[str, object]) -> bool:
+    status = str(row.get("closeout_status", "")).strip().lower()
+    if status in {"unavailable", "closeout_unavailable"}:
+        return True
+    if row.get("closeout_quote_available") is False:
+        return True
+    return False
+
+
+def _row_opportunity_lifecycle_status(row: Mapping[str, object]) -> str:
+    observed = str(row.get("source_observation_status", "")).strip().lower() == "observed"
+    if not observed or _safe_float(row.get("executable_notional")) <= 0.0 or not (bool(row.get("fill_qualified")) or _safe_float(row.get("fill_ratio")) > 0.0):
+        return "entry_not_executable"
+
+    net_resolution_pnl = _strict_optional_float(row.get("net_resolution_pnl"))
+    if str(row.get("resolution_status", "")).strip().lower() == "resolved" and net_resolution_pnl is not None:
+        return "resolved_positive_after_cost" if net_resolution_pnl > 0.0 else "resolved_nonpositive_after_cost"
+
+    closeout_pnl = _row_closeout_net_pnl(row)
+    if _row_closeout_available(row):
+        if closeout_pnl is not None and closeout_pnl > 0.0:
+            return "closeout_available"
+        return "entry_executable_but_ev_evaporated" if closeout_pnl is not None else "closeout_unavailable"
+
+    eligible_markouts = _eligible_net_markout_mapping(row)
+    if eligible_markouts and max(eligible_markouts.values()) > 0.0:
+        return "closeout_unavailable" if _row_closeout_unavailable(row) else "survived_to_markout"
+    return "entry_executable_but_ev_evaporated"
+
+
+def _opportunity_lifecycle_status_counts(rows: Sequence[Mapping[str, object]]) -> dict[str, int]:
+    counts = Counter(_row_opportunity_lifecycle_status(row) for row in rows)
+    return {status: counts.get(status, 0) for status in _REQUIRED_OPPORTUNITY_LIFECYCLE_STATUSES if counts.get(status, 0) > 0}
+
+
+def _opportunity_lifecycle_blocker_counts(rows: Sequence[Mapping[str, object]]) -> dict[str, int]:
+    blocker_by_status = {
+        "entry_not_executable": "entry_not_executable",
+        "entry_executable_but_ev_evaporated": "entry_executable_but_ev_evaporated",
+        "closeout_unavailable": "closeout_unavailable",
+        "resolved_nonpositive_after_cost": "resolved_nonpositive_after_cost",
+    }
+    counts: Counter[str] = Counter()
+    for row in rows:
+        blocker = blocker_by_status.get(_row_opportunity_lifecycle_status(row))
+        if blocker:
+            counts[blocker] += 1
+    return dict(sorted(counts.items()))
+
+
+def _opportunity_lifecycle_rollups(rows: Sequence[Mapping[str, object]]) -> tuple[dict[str, object], ...]:
+    grouped: dict[tuple[str, str, str], Counter[str]] = {}
+    for row in rows:
+        key = (_text_or_unknown(row.get("family")), _row_category(row), _row_source(row))
+        grouped.setdefault(key, Counter())[_row_opportunity_lifecycle_status(row)] += 1
+    out: list[dict[str, object]] = []
+    for (family, category, source), counter in sorted(grouped.items()):
+        monetizable_count = counter.get("resolved_positive_after_cost", 0) + counter.get("closeout_available", 0)
+        out.append({
+            "family": family,
+            "category": category,
+            "source": source,
+            "row_count": sum(counter.values()),
+            "status_counts": dict(sorted(counter.items())),
+            "monetizable_after_closeout_or_resolution_count": monetizable_count,
+            "monetizable_requires_positive_closeout_or_resolution_pnl": True,
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        })
+    return tuple(out)
+
+
 def _normal_lower_confidence_bound_optional(values: Sequence[float]) -> float | None:
     finite = [float(value) for value in values if math.isfinite(value)]
     if len(finite) < 2:
@@ -698,6 +800,10 @@ class ShadowExecutionReplayRollup:
     survival_funnel_rates: Mapping[str, float]
     survival_stage_skip_blocker_counts: Mapping[str, int]
     survival_label_rollups: tuple[dict[str, object], ...]
+    opportunity_lifecycle_status_counts: Mapping[str, int]
+    opportunity_lifecycle_blocker_counts: Mapping[str, int]
+    opportunity_lifecycle_rollups: tuple[dict[str, object], ...]
+    opportunity_lifecycle_monetizable_after_closeout_or_resolution_count: int
     phase2_closeout_label: str
     phase2_closeout_blockers: tuple[str, ...]
 
@@ -743,6 +849,14 @@ class ShadowExecutionReplayRollup:
             "survival_funnel_rates": dict(self.survival_funnel_rates),
             "survival_stage_skip_blocker_counts": dict(self.survival_stage_skip_blocker_counts),
             "survival_label_rollups": [dict(row) for row in self.survival_label_rollups],
+            "opportunity_lifecycle_status_counts": dict(self.opportunity_lifecycle_status_counts),
+            "opportunity_lifecycle_blocker_counts": dict(self.opportunity_lifecycle_blocker_counts),
+            "opportunity_lifecycle_rollups": [dict(row) for row in self.opportunity_lifecycle_rollups],
+            "opportunity_lifecycle_monetizable_after_closeout_or_resolution_count": self.opportunity_lifecycle_monetizable_after_closeout_or_resolution_count,
+            "opportunity_lifecycle_required_statuses": list(_REQUIRED_OPPORTUNITY_LIFECYCLE_STATUSES),
+            "opportunity_lifecycle_monetizable_requires_positive_closeout_or_resolution_pnl": True,
+            "opportunity_lifecycle_advisory_only": True,
+            "opportunity_lifecycle_not_for_runtime_policy": True,
             "survival_label_advisory_only": True,
             "survival_label_not_for_runtime_policy": True,
             "survival_blocker_advisory_only": True,
@@ -798,6 +912,13 @@ def build_shadow_execution_replay_rollup(
     survival_blocker_counter = _survival_blocker_counts(all_rows)
     survival_funnel = _survival_funnel_dashboard(all_rows)
     survival_rollups = _survival_label_rollups(all_rows)
+    opportunity_lifecycle_status_counts = _opportunity_lifecycle_status_counts(all_rows)
+    opportunity_lifecycle_blocker_counts = _opportunity_lifecycle_blocker_counts(all_rows)
+    opportunity_lifecycle_rollups = _opportunity_lifecycle_rollups(all_rows)
+    opportunity_lifecycle_monetizable_count = sum(
+        int(row.get("monetizable_after_closeout_or_resolution_count", 0))
+        for row in opportunity_lifecycle_rollups
+    )
     label_counter: Counter[str] = Counter()
     paper_gate_counter: Counter[str] = Counter()
     resolution_profitability_counter: Counter[str] = Counter()
@@ -998,6 +1119,10 @@ def build_shadow_execution_replay_rollup(
         survival_funnel_rates=dict(survival_funnel["rates"]),
         survival_stage_skip_blocker_counts=dict(survival_funnel["stage_skip_blocker_counts"]),
         survival_label_rollups=survival_rollups,
+        opportunity_lifecycle_status_counts=opportunity_lifecycle_status_counts,
+        opportunity_lifecycle_blocker_counts=opportunity_lifecycle_blocker_counts,
+        opportunity_lifecycle_rollups=opportunity_lifecycle_rollups,
+        opportunity_lifecycle_monetizable_after_closeout_or_resolution_count=opportunity_lifecycle_monetizable_count,
         phase2_closeout_label=phase2_closeout_label,
         phase2_closeout_blockers=phase2_closeout_blockers,
     )
@@ -1039,6 +1164,14 @@ def format_shadow_execution_replay_rollup_markdown(rollup: ShadowExecutionReplay
     survival_label_counts = payload.get("survival_label_counts", {})
     if isinstance(survival_label_counts, Mapping) and survival_label_counts:
         for label, count in sorted(survival_label_counts.items()):
+            lines.append(f"- {label}: `{count}`")
+    else:
+        lines.append("- none")
+
+    lines.extend(["", "## Opportunity lifecycle statuses"])
+    lifecycle_counts = payload.get("opportunity_lifecycle_status_counts", {})
+    if isinstance(lifecycle_counts, Mapping) and lifecycle_counts:
+        for label, count in sorted(lifecycle_counts.items()):
             lines.append(f"- {label}: `{count}`")
     else:
         lines.append("- none")

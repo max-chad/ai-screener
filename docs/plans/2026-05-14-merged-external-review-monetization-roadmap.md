@@ -127,7 +127,7 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 ## Implementation progress
 
 - Progress basis: 43 roadmap implementation tasks counted across Scope Guard, Phases 0-7, and Phase 5 readiness subsections.
-- Complete: 19/43 (`44.2%`).
+- Complete: 22/43 (`51.2%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
@@ -148,6 +148,9 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
   - Task 4.1 — cross-venue advisory rows now carry explicit fee bps/source/state/provenance reason and required fee-mechanics fields; configured fallback fees remain blocking.
   - Task 4.2 — malformed EV/cost inputs such as bool/NaN/Infinity/nonpositive capacity have regression fixtures and block explicitly instead of becoming zero-cost evidence.
   - Task 4.3 — cross-venue EV rollups preserve fee, freshness, capacity, non-exact, and non-positive after-cost blockers for zero-availability diagnosis.
+  - Task 4.4 — execution replay rollups now classify opportunity lifecycle survival/closeout/resolution states and only count positive closeout/resolution PnL as monetizable.
+  - Phase 5 non-zero coverage gates — paper monetization drilldown now requires explicit exact-equivalence, probability, fee, freshness, capacity, fill-qualified, and after-cost EV evidence counts.
+  - Phase 5 observe-window blockers — paper drilldown remains blocked until explicit observe cycle/session thresholds and artifact-integrity checks pass.
 - Still advisory-only: no live/canary/deploy authorization changes.
 
 ## Phase S: Scope guard and safety freeze
