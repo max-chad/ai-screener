@@ -4,7 +4,7 @@ Updated: 2026-05-14
 
 ## Active PR
 
-- PR: pending.
+- PR: https://github.com/max-chad/ai-screener/pull/25
 - Branch: `bot/20260514-forecast-dataset-zero-row-root-cause`
 - Mode: advisory-only evidence/reporting; no live/canary/scale-up authorization.
 
