@@ -1,5 +1,7 @@
 # MVP Operations Runbook
 
+> **Canary/live blocked by default:** this runbook is observe/paper-first. Real submit remains blocked until a separate runtime/canary safety PR, explicit human authorization, runtime control plane, recovery ledger, idempotency, economics, and CI gates pass. Keep `AI_SCREENER_EXECUTOR_DRY_RUN=true`, `AI_SCREENER_KILL_SWITCH=true`, and `deploy_authorized=false` unless that separate approval exists. Credential handling lives in `docs/runbooks/live-credential-restricted-appendix.md`, not in this default runbook.
+
 ## Single command simulation run
 Use this command exactly (kept in sync with tests/e2e/test_pipeline_e2e.py):
 
@@ -117,13 +119,7 @@ Systemd unit names and log paths are deployment-specific examples.
    - `AI_SCREENER_SUBMIT_BACKOFF_SECONDS=0.1`
    - `AI_SCREENER_RECONCILE_MAX_ATTEMPTS=3`
    - `AI_SCREENER_RECONCILE_BACKOFF_SECONDS=0.1`
-   - `POLYMARKET_API_KEY=***`
-   - `POLYMARKET_PRIVATE_KEY=***`
-   - `POLYMARKET_PASSPHRASE=***`
-   - `POLYMARKET_L1_PRIVATE_KEY=***` (or `POLYMARKET_TRADER_PRIVATE_KEY=***`)
-   - `POLY_ADDRESS=0x...` (must match the L1 private key signer)
-   - `POLY_FUNDER_ADDRESS=0x...` (optional; required for proxy/funder split setups)
-   - `POLYMARKET_SIGNATURE_TYPE=2` when signer != funder (keep `0` for pure EOA)
+   - live credential variables are intentionally omitted from this default runbook; use `docs/runbooks/live-credential-restricted-appendix.md` only after a separate approved runtime/canary safety PR.
 
 4. Reload and enable timer:
    - `sudo systemctl daemon-reload`
