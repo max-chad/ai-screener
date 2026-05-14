@@ -50,6 +50,7 @@ class ScanReport:
     collection_mode: str = ""
     endpoint_call_counts: dict[str, int] = field(default_factory=dict)
     endpoint_error_counts: dict[str, int] = field(default_factory=dict)
+    endpoint_error_samples: dict[str, tuple[dict[str, str], ...]] = field(default_factory=dict)
     schema_miss_counts: dict[str, int] = field(default_factory=dict)
     degraded: bool = False
     degradation_reasons: tuple[str, ...] = field(default_factory=tuple)
@@ -385,6 +386,7 @@ class InefficiencyScanner:
             endpoint_error_counts=_coerce_count_mapping(
                 getattr(ingest_report, "endpoint_error_counts", {})
             ),
+            endpoint_error_samples=getattr(ingest_report, "endpoint_error_samples", {}) or {},
             schema_miss_counts=_coerce_count_mapping(
                 getattr(ingest_report, "schema_miss_counts", {})
             ),

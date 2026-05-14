@@ -265,6 +265,39 @@ def test_normal_ingest_reports_full_collection_endpoint_counts() -> None:
     assert any(url.startswith("https://clob.polymarket.com/spread") for url in calls)
 
 
+def test_ingest_reports_redacted_endpoint_error_samples_with_aggregate_counts() -> None:
+    def requester(url: str, _timeout: float):
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            raise RuntimeError(
+                "HTTP 403 Bearer sk-live-secret api_key=poly-secret token_id=tok-secret https://example.test/path?token=abc"
+            )
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        return {}
+
+    report = PolymarketIngestor(client=PolymarketClient(requester=requester)).ingest_with_report(limit=1)
+
+    assert report.endpoint_error_counts == {"gamma_markets": 1}
+    assert report.degradation_reasons == ("endpoint_error:gamma_markets",)
+    assert set(report.endpoint_error_samples) == {"gamma_markets"}
+    samples = report.endpoint_error_samples["gamma_markets"]
+    assert len(samples) == 1
+    assert samples[0]["endpoint"] == "gamma_markets"
+    assert samples[0]["error_type"] == "RuntimeError"
+    assert "[REDACTED]" in samples[0]["message"]
+    assert "sk-live-secret" not in samples[0]["message"]
+    assert "poly-secret" not in samples[0]["message"]
+    assert "tok-secret" not in samples[0]["message"]
+    assert "json-secret" not in samples[0]["message"]
+    assert "pw-secret" not in samples[0]["message"]
+    assert "camel-secret" not in samples[0]["message"]
+    assert "pass-secret" not in samples[0]["message"]
+    assert "repr-secret" not in samples[0]["message"]
+    assert "repr-pass" not in samples[0]["message"]
+    assert "token=***" not in samples[0]["message"]
+
+
+
 def test_full_ingest_reports_quote_book_freshness_as_ready_for_fresh_timestamps() -> None:
     now = dt.datetime.now(tz=dt.timezone.utc)
     fresh_ts_ms = int(now.timestamp() * 1000)
@@ -930,7 +963,7 @@ def test_wide_base_ingest_reports_api_errors_and_schema_misses_as_degraded_telem
 
         def get_book(self, token_id: str):
             if token_id == "tok-timeout":
-                raise TimeoutError("book timed out")
+                raise TimeoutError("book timed out token_id=tok-timeout api_key=book-secret")
             if token_id == "tok-schema":
                 return []
             return {"bids": [{"price": "0.60", "size": "5"}], "asks": [{"price": "0.62", "size": "5"}]}
@@ -946,6 +979,11 @@ def test_wide_base_ingest_reports_api_errors_and_schema_misses_as_degraded_telem
     assert report.schema_miss_counts == {"get_book": 1}
     assert report.degraded is True
     assert report.degradation_reasons == ("endpoint_error:get_book", "schema_miss:get_book")
+    assert report.endpoint_error_samples["get_book"][0]["endpoint"] == "get_book"
+    assert report.endpoint_error_samples["get_book"][0]["error_type"] == "TimeoutError"
+    assert "[REDACTED]" in report.endpoint_error_samples["get_book"][0]["message"]
+    assert "tok-timeout" not in report.endpoint_error_samples["get_book"][0]["message"]
+    assert "book-secret" not in report.endpoint_error_samples["get_book"][0]["message"]
     assert report.discovery_drop_reason_counts == {"no_usable_book": 2}
 
 

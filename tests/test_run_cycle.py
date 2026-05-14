@@ -2640,6 +2640,7 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
                 "get_trades": 2,
             },
             endpoint_error_counts={"get_book": 1},
+            endpoint_error_samples={"get_book": ({"endpoint": "get_book", "error_type": "TimeoutError", "message": "book timed out [REDACTED]"},)},
             schema_miss_counts={"get_clob_market_info": 1},
             degraded=True,
             degradation_reasons=("endpoint_error:get_book", "schema_miss:get_clob_market_info"),
@@ -2727,6 +2728,9 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
         "get_trades": 2,
     }
     assert summary["endpoint_error_counts"] == {"get_book": 1}
+    assert summary["endpoint_error_samples"] == {
+        "get_book": ({"endpoint": "get_book", "error_type": "TimeoutError", "message": "book timed out [REDACTED]"},)
+    }
     assert summary["schema_miss_counts"] == {"get_clob_market_info": 1}
     assert summary["degraded"] is True
     assert summary["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
@@ -2795,6 +2799,9 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
         "get_trades": 2,
     }
     assert payload["endpoint_error_counts"] == {"get_book": 1}
+    assert payload["endpoint_error_samples"] == {
+        "get_book": [{"endpoint": "get_book", "error_type": "TimeoutError", "message": "book timed out [REDACTED]"}]
+    }
     assert payload["schema_miss_counts"] == {"get_clob_market_info": 1}
     assert payload["degraded"] is True
     assert payload["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]

@@ -239,6 +239,7 @@ def test_scanner_propagates_ingest_degradation_telemetry() -> None:
         collection_mode="book_only",
         endpoint_call_counts={"get_book": 2},
         endpoint_error_counts={"get_book": 1},
+        endpoint_error_samples={"get_book": ({"endpoint": "get_book", "error_type": "TimeoutError", "message": "book timed out [REDACTED]"},)},
         schema_miss_counts={"get_book": 1},
         degraded=True,
         degradation_reasons=("endpoint_error:get_book", "schema_miss:get_book"),
@@ -250,6 +251,9 @@ def test_scanner_propagates_ingest_degradation_telemetry() -> None:
     assert rows == []
     assert scanner.last_scan_report is not None
     assert scanner.last_scan_report.endpoint_error_counts == {"get_book": 1}
+    assert scanner.last_scan_report.endpoint_error_samples == {
+        "get_book": ({"endpoint": "get_book", "error_type": "TimeoutError", "message": "book timed out [REDACTED]"},)
+    }
     assert scanner.last_scan_report.schema_miss_counts == {"get_book": 1}
     assert scanner.last_scan_report.degraded is True
     assert scanner.last_scan_report.degradation_reasons == ("endpoint_error:get_book", "schema_miss:get_book")

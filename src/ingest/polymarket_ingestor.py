@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -45,6 +46,64 @@ _QUOTE_BOOK_FRESHNESS_ISSUE_INVALID = "invalid_quote_book_timestamp"
 _QUOTE_BOOK_BLOCKING_GENERIC_ISSUES = {
     _QUOTE_BOOK_FRESHNESS_ISSUE_FUTURE,
 }
+_ENDPOINT_ERROR_SAMPLE_LIMIT_PER_ENDPOINT = 3
+_ENDPOINT_ERROR_MESSAGE_MAX_CHARS = 240
+_SECRET_VALUE_RE = re.compile(
+    r"(?i)(bearer\s+)[^\s,;]+|"
+    r"((?:api[_-]?key|api[_-]?passphrase|passphrase|secret|token|token[_-]?id|tokenId|signature|private[_-]?key|password)\s*[=:]\s*)[^\s,;&]+|"
+    r"((?:api[_-]?key|api[_-]?passphrase|passphrase|secret|token|token[_-]?id|tokenId|signature|private[_-]?key|password)=)[^\s,;&]+"
+)
+_SECRET_QUOTED_VALUE_RE = re.compile(
+    r"(?i)([\"\']?(?:api[_-]?key|api[_-]?passphrase|passphrase|secret|token|token[_-]?id|tokenId|signature|private[_-]?key|password)[\"\']?\s*:\s*[\"\'])"
+    r"[^\"\']*"
+    r"([\"\'])"
+)
+
+
+def _redact_endpoint_error_message(message: object) -> str:
+    text = str(message or "").replace("\n", " ").replace("\r", " ").strip()
+    if not text:
+        return ""
+
+    def _replacement(match: re.Match[str]) -> str:
+        return next((group for group in match.groups() if group), "") + "[REDACTED]"
+
+    redacted = _SECRET_QUOTED_VALUE_RE.sub(lambda match: match.group(1) + "[REDACTED]" + match.group(2), text)
+    redacted = _SECRET_VALUE_RE.sub(_replacement, redacted)
+    if len(redacted) > _ENDPOINT_ERROR_MESSAGE_MAX_CHARS:
+        return redacted[: _ENDPOINT_ERROR_MESSAGE_MAX_CHARS - 3].rstrip() + "..."
+    return redacted
+
+
+def _record_endpoint_error_sample(
+    endpoint_error_samples: dict[str, list[dict[str, str]]] | None,
+    endpoint: str,
+    exc: BaseException,
+) -> None:
+    if endpoint_error_samples is None or not endpoint:
+        return
+    samples = endpoint_error_samples.setdefault(endpoint, [])
+    if len(samples) >= _ENDPOINT_ERROR_SAMPLE_LIMIT_PER_ENDPOINT:
+        return
+    samples.append(
+        {
+            "endpoint": endpoint,
+            "error_type": type(exc).__name__,
+            "message": _redact_endpoint_error_message(exc),
+        }
+    )
+
+
+def _freeze_endpoint_error_samples(
+    endpoint_error_samples: dict[str, list[dict[str, str]]] | None,
+) -> dict[str, tuple[dict[str, str], ...]]:
+    if not endpoint_error_samples:
+        return {}
+    return {
+        endpoint: tuple(dict(sample) for sample in samples[:_ENDPOINT_ERROR_SAMPLE_LIMIT_PER_ENDPOINT])
+        for endpoint, samples in sorted(endpoint_error_samples.items())
+        if samples
+    }
 
 
 @dataclass(slots=True, frozen=True)
@@ -125,6 +184,7 @@ class IngestReport:
     collection_mode: str = ""
     endpoint_call_counts: dict[str, int] = field(default_factory=dict)
     endpoint_error_counts: dict[str, int] = field(default_factory=dict)
+    endpoint_error_samples: dict[str, tuple[dict[str, str], ...]] = field(default_factory=dict)
     schema_miss_counts: dict[str, int] = field(default_factory=dict)
     degraded: bool = False
     degradation_reasons: tuple[str, ...] = field(default_factory=tuple)
@@ -820,12 +880,14 @@ class PolymarketIngestor:
         *,
         endpoint: str = "",
         endpoint_error_counts: Counter[str] | None = None,
+        endpoint_error_samples: dict[str, list[dict[str, str]]] | None = None,
     ):
         try:
             return fn()
-        except Exception:
+        except Exception as exc:
             if endpoint and endpoint_error_counts is not None:
                 endpoint_error_counts[endpoint] += 1
+            _record_endpoint_error_sample(endpoint_error_samples, endpoint, exc)
             return default
 
     def _call_gamma_page(self, getter: Any, *, limit: int, offset: int) -> Any:
@@ -860,6 +922,7 @@ class PolymarketIngestor:
         limit: int,
         state: _GammaPaginationState,
         endpoint_error_counts: Counter[str] | None = None,
+        endpoint_error_samples: dict[str, list[dict[str, str]]] | None = None,
         schema_miss_counts: Counter[str] | None = None,
     ):
         source_limit = _usable_target(limit)
@@ -889,6 +952,7 @@ class PolymarketIngestor:
                     None,
                     endpoint=endpoint,
                     endpoint_error_counts=endpoint_error_counts,
+                    endpoint_error_samples=endpoint_error_samples,
                 )
                 if not isinstance(payload, tuple) or len(payload) != 2:
                     if payload is not None:
@@ -929,6 +993,7 @@ class PolymarketIngestor:
                 None,
                 endpoint=endpoint,
                 endpoint_error_counts=endpoint_error_counts,
+                endpoint_error_samples=endpoint_error_samples,
             )
             if not isinstance(page, list):
                 if page is not None:
@@ -1015,6 +1080,7 @@ class PolymarketIngestor:
         *,
         endpoint_call_counts: Counter[str],
         endpoint_error_counts: Counter[str],
+        endpoint_error_samples: dict[str, list[dict[str, str]]],
         schema_miss_counts: Counter[str],
     ) -> tuple[list[dict[str, Any]], Counter[str], dict[str, str]]:
         if not markets:
@@ -1038,7 +1104,13 @@ class PolymarketIngestor:
             for start in range(0, len(token_ids), chunk_size):
                 chunk = token_ids[start : start + chunk_size]
                 self._record_endpoint_call(endpoint_call_counts, endpoint)
-                payload = self._safe_call(lambda chunk=chunk: fn(chunk), {}, endpoint=endpoint, endpoint_error_counts=endpoint_error_counts)
+                payload = self._safe_call(
+                    lambda chunk=chunk: fn(chunk),
+                    {},
+                    endpoint=endpoint,
+                    endpoint_error_counts=endpoint_error_counts,
+                    endpoint_error_samples=endpoint_error_samples,
+                )
                 if not isinstance(payload, dict):
                     self._record_schema_miss(schema_miss_counts, endpoint)
                     continue
@@ -1138,6 +1210,7 @@ class PolymarketIngestor:
         quote_book_freshness_stats: _QuoteBookFreshnessStats | None = None,
         endpoint_call_counts: Counter[str] | None = None,
         endpoint_error_counts: Counter[str] | None = None,
+        endpoint_error_samples: dict[str, list[dict[str, str]]] | None = None,
         schema_miss_counts: Counter[str] | None = None,
     ) -> dict[str, Any]:
         raw_tokens = market.get("clob_token_ids", [])
@@ -1156,6 +1229,7 @@ class PolymarketIngestor:
                 [],
                 endpoint="get_trades",
                 endpoint_error_counts=endpoint_error_counts,
+                endpoint_error_samples=endpoint_error_samples,
             )
         market_info = {}
         if condition_id:
@@ -1165,6 +1239,7 @@ class PolymarketIngestor:
                 {},
                 endpoint="get_clob_market_info",
                 endpoint_error_counts=endpoint_error_counts,
+                endpoint_error_samples=endpoint_error_samples,
             )
         if not isinstance(market_info, dict):
             self._record_schema_miss(schema_miss_counts, "get_clob_market_info")
@@ -1182,6 +1257,7 @@ class PolymarketIngestor:
                 default,
                 endpoint=endpoint,
                 endpoint_error_counts=endpoint_error_counts,
+                endpoint_error_samples=endpoint_error_samples,
             )
             after = endpoint_error_counts.get(endpoint, 0) if endpoint_error_counts is not None else before
             if after > before:
@@ -1276,6 +1352,7 @@ class PolymarketIngestor:
         quote_book_freshness_stats: _QuoteBookFreshnessStats | None = None,
         endpoint_call_counts: Counter[str] | None = None,
         endpoint_error_counts: Counter[str] | None = None,
+        endpoint_error_samples: dict[str, list[dict[str, str]]] | None = None,
         schema_miss_counts: Counter[str] | None = None,
     ) -> dict[str, Any]:
         raw_tokens = market.get("clob_token_ids", [])
@@ -1297,6 +1374,7 @@ class PolymarketIngestor:
                 None,
                 endpoint="get_book",
                 endpoint_error_counts=endpoint_error_counts,
+                endpoint_error_samples=endpoint_error_samples,
             )
             received_timestamp = dt.datetime.now(tz=dt.timezone.utc).timestamp()
             if not isinstance(book, dict):
@@ -1365,6 +1443,7 @@ class PolymarketIngestor:
         quote_book_freshness_stats: _QuoteBookFreshnessStats | None = None,
         endpoint_call_counts: Counter[str],
         endpoint_error_counts: Counter[str],
+        endpoint_error_samples: dict[str, list[dict[str, str]]],
         schema_miss_counts: Counter[str],
     ) -> dict[str, Any]:
         if type(self).collect_market_bundle is not PolymarketIngestor.collect_market_bundle:
@@ -1375,6 +1454,7 @@ class PolymarketIngestor:
                 quote_book_freshness_stats=quote_book_freshness_stats,
                 endpoint_call_counts=endpoint_call_counts,
                 endpoint_error_counts=endpoint_error_counts,
+                endpoint_error_samples=endpoint_error_samples,
                 schema_miss_counts=schema_miss_counts,
             )
         return self._collect_market_bundle_full(
@@ -1382,6 +1462,7 @@ class PolymarketIngestor:
             quote_book_freshness_stats=quote_book_freshness_stats,
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
+            endpoint_error_samples=endpoint_error_samples,
             schema_miss_counts=schema_miss_counts,
         )
 
@@ -1417,6 +1498,7 @@ class PolymarketIngestor:
         gamma_pagination = _new_gamma_pagination_state(source_budget, client=self.client)
         endpoint_call_counts: Counter[str] = Counter()
         endpoint_error_counts: Counter[str] = Counter()
+        endpoint_error_samples: dict[str, list[dict[str, str]]] = {}
         schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=False)
         quote_book_freshness_stats = _QuoteBookFreshnessStats()
@@ -1433,6 +1515,7 @@ class PolymarketIngestor:
                 discovery_candidate_budget=0,
                 collection_mode=collection_mode,
                 endpoint_call_counts={},
+                endpoint_error_samples={},
                 **_gamma_telemetry_from_state(gamma_pagination),
             )
 
@@ -1486,6 +1569,7 @@ class PolymarketIngestor:
                     quote_book_freshness_stats=quote_book_freshness_stats,
                     endpoint_call_counts=endpoint_call_counts,
                     endpoint_error_counts=endpoint_error_counts,
+                    endpoint_error_samples=endpoint_error_samples,
                     schema_miss_counts=schema_miss_counts,
                 )
             except Exception:
@@ -1503,6 +1587,7 @@ class PolymarketIngestor:
             limit=source_budget,
             state=gamma_pagination,
             endpoint_error_counts=endpoint_error_counts,
+            endpoint_error_samples=endpoint_error_samples,
             schema_miss_counts=schema_miss_counts,
         ):
             for market in market_page:
@@ -1521,6 +1606,7 @@ class PolymarketIngestor:
                 limit=source_budget,
                 state=gamma_pagination,
                 endpoint_error_counts=endpoint_error_counts,
+                endpoint_error_samples=endpoint_error_samples,
                 schema_miss_counts=schema_miss_counts,
             ):
                 for event in event_page:
@@ -1555,6 +1641,7 @@ class PolymarketIngestor:
             collection_mode=collection_mode,
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
+            endpoint_error_samples=endpoint_error_samples,
             schema_miss_counts=schema_miss_counts,
             quote_book_freshness_stats=quote_book_freshness_stats,
         )
@@ -1578,6 +1665,7 @@ class PolymarketIngestor:
         gamma_pagination = _new_gamma_pagination_state(discovery_budget, client=self.client)
         endpoint_call_counts: Counter[str] = Counter()
         endpoint_error_counts: Counter[str] = Counter()
+        endpoint_error_samples: dict[str, list[dict[str, str]]] = {}
         schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=True)
         if target <= 0:
@@ -1595,6 +1683,7 @@ class PolymarketIngestor:
                 discovery_book_probe_budget=book_probe_budget,
                 collection_mode=collection_mode,
                 endpoint_call_counts={},
+                endpoint_error_samples={},
                 **_gamma_telemetry_from_state(gamma_pagination),
             )
 
@@ -1656,6 +1745,7 @@ class PolymarketIngestor:
             limit=discovery_budget,
             state=gamma_pagination,
             endpoint_error_counts=endpoint_error_counts,
+            endpoint_error_samples=endpoint_error_samples,
             schema_miss_counts=schema_miss_counts,
         ):
             for market in market_page:
@@ -1674,6 +1764,7 @@ class PolymarketIngestor:
                 limit=discovery_budget,
                 state=gamma_pagination,
                 endpoint_error_counts=endpoint_error_counts,
+                endpoint_error_samples=endpoint_error_samples,
                 schema_miss_counts=schema_miss_counts,
             ):
                 for event in event_page:
@@ -1724,6 +1815,7 @@ class PolymarketIngestor:
             prefiltered,
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
+            endpoint_error_samples=endpoint_error_samples,
             schema_miss_counts=schema_miss_counts,
         )
         drop_reason_counts.update(batch_quote_drop_reason_counts)
@@ -1757,6 +1849,7 @@ class PolymarketIngestor:
                     quote_book_freshness_stats=quote_book_freshness_stats,
                     endpoint_call_counts=endpoint_call_counts,
                     endpoint_error_counts=endpoint_error_counts,
+                    endpoint_error_samples=endpoint_error_samples,
                     schema_miss_counts=schema_miss_counts,
                 )
             except Exception:
@@ -1811,6 +1904,7 @@ class PolymarketIngestor:
             collection_mode=collection_mode,
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
+            endpoint_error_samples=endpoint_error_samples,
             schema_miss_counts=schema_miss_counts,
             quote_book_freshness_stats=quote_book_freshness_stats,
             sampling_mode="coverage_aware_budgeted",
@@ -1832,6 +1926,7 @@ class PolymarketIngestor:
         drop_reason_counts: Counter[str] = Counter()
         endpoint_call_counts: Counter[str] = Counter()
         endpoint_error_counts: Counter[str] = Counter()
+        endpoint_error_samples: dict[str, list[dict[str, str]]] = {}
         schema_miss_counts: Counter[str] = Counter()
         collection_mode = self._collection_mode_for_ingest(wide_mode=False)
         quote_book_freshness_stats = _QuoteBookFreshnessStats()
@@ -1856,6 +1951,7 @@ class PolymarketIngestor:
                     quote_book_freshness_stats=quote_book_freshness_stats,
                     endpoint_call_counts=endpoint_call_counts,
                     endpoint_error_counts=endpoint_error_counts,
+                    endpoint_error_samples=endpoint_error_samples,
                     schema_miss_counts=schema_miss_counts,
                 )
             except Exception:
@@ -1882,6 +1978,7 @@ class PolymarketIngestor:
             collection_mode=collection_mode,
             endpoint_call_counts=endpoint_call_counts,
             endpoint_error_counts=endpoint_error_counts,
+            endpoint_error_samples=endpoint_error_samples,
             schema_miss_counts=schema_miss_counts,
             quote_book_freshness_stats=quote_book_freshness_stats,
         )
@@ -1911,6 +2008,7 @@ class PolymarketIngestor:
         collection_mode: str = "",
         endpoint_call_counts: Counter[str] | dict[str, int] | None = None,
         endpoint_error_counts: Counter[str] | dict[str, int] | None = None,
+        endpoint_error_samples: dict[str, list[dict[str, str]]] | None = None,
         schema_miss_counts: Counter[str] | dict[str, int] | None = None,
         sampling_mode: str = "",
         market_limit_role: str = "",
@@ -1982,6 +2080,7 @@ class PolymarketIngestor:
             collection_mode=str(collection_mode or "").strip(),
             endpoint_call_counts=_positive_count_mapping(endpoint_call_counts),
             endpoint_error_counts=endpoint_errors,
+            endpoint_error_samples=_freeze_endpoint_error_samples(endpoint_error_samples),
             schema_miss_counts=schema_misses,
             degraded=bool(degradation_reasons),
             degradation_reasons=degradation_reasons,

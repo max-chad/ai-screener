@@ -3187,6 +3187,7 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         ),
         "endpoint_call_counts": _coerce_count_mapping(getattr(scan_report, "endpoint_call_counts", {})),
         "endpoint_error_counts": _coerce_count_mapping(getattr(scan_report, "endpoint_error_counts", {})),
+        "endpoint_error_samples": getattr(scan_report, "endpoint_error_samples", {}) or {},
         "schema_miss_counts": _coerce_count_mapping(getattr(scan_report, "schema_miss_counts", {})),
         "degraded": _safe_bool(getattr(scan_report, "degraded", False)),
         "degradation_reasons": _coerce_text_list(getattr(scan_report, "degradation_reasons", ())),
