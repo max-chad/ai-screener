@@ -47,6 +47,100 @@ def _as_dict(payload: Mapping[str, Any], key: str) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def _non_exact_reason_samples(payload: Mapping[str, Any]) -> dict[str, Any]:
+    explicit = _as_dict(payload, "non_exact_reason_samples")
+    if explicit:
+        return explicit
+    samples: dict[str, list[dict[str, Any]]] = {}
+    rows = payload.get("rows")
+    if not isinstance(rows, list):
+        return {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        reasons = row.get("equivalence_reasons")
+        if not isinstance(reasons, list | tuple):
+            continue
+        for reason in reasons:
+            reason_text = str(reason)
+            if len(samples.get(reason_text, [])) >= 3:
+                continue
+            samples.setdefault(reason_text, []).append(
+                {
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "reason": reason_text,
+                    "left": row.get("left") if isinstance(row.get("left"), Mapping) else {},
+                    "right": row.get("right") if isinstance(row.get("right"), Mapping) else {},
+                }
+            )
+    return {reason: rows for reason, rows in sorted(samples.items())}
+
+
+def _build_edge_funnel(
+    *,
+    cross_venue_outcome_arbitrage: Mapping[str, Any],
+    cross_venue_ev: Mapping[str, Any],
+    hyperliquid_probability: Mapping[str, Any],
+    cycle_summary: Mapping[str, Any],
+) -> dict[str, Any]:
+    fee_blocked_rows = max(
+        _as_int(cross_venue_outcome_arbitrage, "fee_provenance_blocked_count"),
+        _as_int(cross_venue_ev, "fee_provenance_blocked_count"),
+    )
+    fee_ready_rows = 0
+    if bool(cross_venue_outcome_arbitrage.get("fee_provenance_ready", False)) and fee_blocked_rows <= 0:
+        fee_ready_rows = _as_int(cross_venue_outcome_arbitrage, "row_count")
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "scanned_hypotheses": _as_int(cycle_summary, "scanned_hypotheses"),
+        "proposed_candidates": _as_int(cycle_summary, "proposed_candidates"),
+        "rejected_candidates": _as_int(cycle_summary, "rejected_candidates"),
+        "cross_venue_candidate_pairs": _as_int(cross_venue_outcome_arbitrage, "candidate_pair_count"),
+        "cross_venue_pairs_after_prefilter": _as_int(cross_venue_outcome_arbitrage, "pair_count"),
+        "cross_venue_prefiltered_pairs": _as_int(cross_venue_outcome_arbitrage, "prefiltered_pair_count"),
+        "exact_cross_venue_pairs": _as_int(cross_venue_outcome_arbitrage, "exact_pair_count"),
+        "probability_available_rows": _as_int(hyperliquid_probability, "available_count"),
+        "probability_provenance_ready_rows": _as_int(hyperliquid_probability, "probability_provenance_ready_count"),
+        "fee_ready_rows": fee_ready_rows,
+        "fee_blocked_rows": fee_blocked_rows,
+        "quote_book_freshness_ready": bool(cycle_summary.get("quote_book_freshness_ready", False)),
+        "execution_replay_total_rows": _as_int(cycle_summary, "execution_replay_total_count"),
+        "execution_replay_fill_qualified_rows": _as_int(cycle_summary, "execution_replay_fill_qualified_count"),
+        "ev_available_rows": _as_int(cross_venue_ev, "ev_available_count"),
+        "positive_after_cost_rows": _as_int(cross_venue_ev, "positive_after_cost_count"),
+    }
+
+
+def _build_overcaution_audit_candidates(
+    *,
+    blockers: list[str],
+    cross_venue_outcome_arbitrage: Mapping[str, Any],
+    hyperliquid_probability: Mapping[str, Any],
+    cycle_summary: Mapping[str, Any],
+) -> list[str]:
+    candidates: list[str] = []
+    non_exact_reasons = _as_dict(cross_venue_outcome_arbitrage, "non_exact_reason_counts")
+    if "no_exact_cross_venue_pairs" in blockers and any(
+        int(non_exact_reasons.get(reason, 0) or 0) > 0
+        for reason in ("missing_target_price", "missing_underlying", "missing_expiry", "missing_settlement_source")
+    ):
+        candidates.append("would_pass_if_exactness_parser_repaired")
+    if "no_trusted_probability_provenance" in blockers and _as_dict(
+        hyperliquid_probability, "unavailable_reason_counts"
+    ):
+        candidates.append("would_pass_if_probability_provenance_available")
+    if "fee_provenance_not_ready" in blockers:
+        candidates.append("would_pass_if_fee_verified")
+    if "quote_book_freshness_not_ready" in blockers and _as_dict(cycle_summary, "quote_book_freshness_row_issue_counts"):
+        candidates.append("would_pass_if_fresh_reprobe_available")
+    if "execution_replay_no_fill_qualified_rows" in blockers:
+        candidates.append("would_pass_if_fill_replay_available")
+    return candidates
+
+
 
 def _build_decision_review(
     *,
@@ -91,6 +185,12 @@ def _build_decision_review(
         blockers.append("unexpected_live_execution_activity")
 
     status = "blocked_before_observe_tuning_review" if blockers else "ready_for_observe_tuning_review"
+    overcaution_audit_candidates = _build_overcaution_audit_candidates(
+        blockers=blockers,
+        cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
+        hyperliquid_probability=hyperliquid_probability,
+        cycle_summary=cycle_summary,
+    )
     return {
         "version": 1,
         "advisory_only": True,
@@ -101,6 +201,8 @@ def _build_decision_review(
         "can_tune_observe_thresholds": not blockers,
         "can_review_for_paper_monetization": not blockers,
         "blockers": blockers,
+        "overcaution_audit_candidates": overcaution_audit_candidates,
+        "counterfactuals_not_for_runtime_policy": True,
         "recommended_next_action": (
             "fix_evidence_blockers_before_threshold_tuning"
             if blockers
@@ -129,8 +231,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "prefilter_blocker_counts": _as_dict(outcome, "prefilter_blocker_counts"),
         "exact_pair_count": _as_int(outcome, "exact_pair_count"),
         "opportunity_count": _as_int(outcome, "opportunity_count"),
+        "row_count": _as_int(outcome, "row_count"),
         "blocked_reason_counts": _as_dict(outcome, "blocked_reason_counts"),
         "non_exact_reason_counts": _as_dict(outcome, "non_exact_reason_counts"),
+        "non_exact_reason_samples": _non_exact_reason_samples(outcome),
         "fee_state_counts": _as_dict(outcome, "fee_state_counts"),
         "fee_provenance_ready": bool(outcome.get("fee_provenance_ready", False)),
         "fee_provenance_blocked_count": _as_int(outcome, "fee_provenance_blocked_count"),
@@ -156,6 +260,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
     }
     cycle_summary = {
+        "scanned_hypotheses": _as_int(cycle, "scanned_hypotheses"),
+        "proposed_candidates": _as_int(cycle, "proposed"),
+        "rejected_candidates": _as_int(cycle, "rejected"),
         "quote_book_freshness_ready": bool(cycle.get("quote_book_freshness_ready", False)),
         "quote_book_freshness_row_issue_counts": _as_dict(cycle, "quote_book_freshness_row_issue_counts"),
         "forecast_probability_available_count": _as_int(cycle, "advisory_forecast_probability_available_count"),
@@ -191,6 +298,12 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         cycle_summary=cycle_summary,
         shadow_execution_replay=shadow_execution_replay,
     )
+    edge_funnel = _build_edge_funnel(
+        cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
+        cross_venue_ev=cross_venue_ev,
+        hyperliquid_probability=hyperliquid_probability,
+        cycle_summary=cycle_summary,
+    )
 
     return {
         "artifacts_dir": str(artifacts_dir),
@@ -206,6 +319,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "hyperliquid_probability": hyperliquid_probability,
         "cycle_summary": cycle_summary,
         "shadow_execution_replay": shadow_execution_replay,
+        "edge_funnel": edge_funnel,
         "decision_review": decision_review,
         "safety": {
             "advisory_only": True,

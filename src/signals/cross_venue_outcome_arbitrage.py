@@ -179,6 +179,7 @@ def build_cross_venue_outcome_arbitrage_artifact(
     artifact_rows: list[dict[str, Any]] = []
     blocked_reasons: Counter[str] = Counter()
     non_exact_reason_counts: Counter[str] = Counter()
+    non_exact_reason_samples: dict[str, list[dict[str, Any]]] = {}
     exact_pair_count = 0
 
     for left, right in cross_venue_pairs:
@@ -189,6 +190,8 @@ def build_cross_venue_outcome_arbitrage_artifact(
         elif equivalence.match_class is not EquivalenceClass.EXACT:
             for reason in equivalence.reasons:
                 non_exact_reason_counts[reason] += 1
+                if len(non_exact_reason_samples.get(reason, [])) < 3:
+                    non_exact_reason_samples.setdefault(reason, []).append(_non_exact_reason_sample(left, right, reason))
             blocked_reason = _non_exact_block_reason(equivalence.reasons)
         else:
             exact_pair_count += 1
@@ -264,6 +267,7 @@ def build_cross_venue_outcome_arbitrage_artifact(
         "blocked_count": sum(blocked_reasons.values()),
         "blocked_reason_counts": dict(sorted(blocked_reasons.items())),
         "non_exact_reason_counts": dict(sorted(non_exact_reason_counts.items())),
+        "non_exact_reason_samples": {reason: rows for reason, rows in sorted(non_exact_reason_samples.items())},
         "min_notional": float(min_notional),
         "max_spread_bps": float(max_spread_bps),
         "max_quote_age_ms": int(max_quote_age_ms),
@@ -284,6 +288,20 @@ def _missing_book_block_reason(left: NormalizedOutcomeMarket, right: NormalizedO
     if any(book is None or not book.is_two_sided for book in books):
         return "missing_two_sided_book"
     return None
+
+
+def _non_exact_reason_sample(
+    left: NormalizedOutcomeMarket,
+    right: NormalizedOutcomeMarket,
+    reason: str,
+) -> dict[str, Any]:
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "reason": reason,
+        "left": _identity(left),
+        "right": _identity(right),
+    }
 
 
 def _non_exact_block_reason(reasons: tuple[str, ...]) -> str:

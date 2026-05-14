@@ -161,6 +161,93 @@ def test_money_readiness_snapshot_decision_review_fails_closed_until_all_evidenc
     assert review["recommended_next_action"] == "fix_evidence_blockers_before_threshold_tuning"
 
 
+def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_path) -> None:
+    (tmp_path / "cross-venue-outcome-arbitrage-cycle-10.json").write_text(
+        json.dumps(
+            {
+                "candidate_pair_count": 12,
+                "pair_count": 3,
+                "prefiltered_pair_count": 9,
+                "exact_pair_count": 0,
+                "non_exact_reason_counts": {"missing_target_price": 2, "missing_underlying": 1},
+                "fee_provenance_ready": False,
+                "fee_provenance_blocked_count": 3,
+                "rows": [
+                    {
+                        "equivalence_reasons": ["missing_target_price", "missing_underlying"],
+                        "left": {"venue": "polymarket", "underlying": "BTC"},
+                        "right": {"venue": "hyperliquid", "underlying": None},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "cross-venue-ev-cycle-10.json").write_text(
+        json.dumps({"ev_available_count": 0, "positive_after_cost_count": 0, "fee_provenance_blocked_count": 3}),
+        encoding="utf-8",
+    )
+    (tmp_path / "hyperliquid-probability-cycle-10.json").write_text(
+        json.dumps(
+            {
+                "available_count": 0,
+                "probability_provenance_ready_count": 0,
+                "unavailable_reason_counts": {"invalid_spot_price": 2},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "cycle-10.json").write_text(
+        json.dumps(
+            {
+                "scanned_hypotheses": 17,
+                "proposed": 17,
+                "rejected": 17,
+                "quote_book_freshness_ready": False,
+                "quote_book_freshness_row_issue_counts": {"stale_provider_book_timestamp": 4},
+                "execution_replay_total_count": 0,
+                "execution_replay_fill_qualified_count": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = _load_module().build_summary(tmp_path)
+
+    assert summary["edge_funnel"] == {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "scanned_hypotheses": 17,
+        "proposed_candidates": 17,
+        "rejected_candidates": 17,
+        "cross_venue_candidate_pairs": 12,
+        "cross_venue_pairs_after_prefilter": 3,
+        "cross_venue_prefiltered_pairs": 9,
+        "exact_cross_venue_pairs": 0,
+        "probability_available_rows": 0,
+        "probability_provenance_ready_rows": 0,
+        "fee_ready_rows": 0,
+        "fee_blocked_rows": 3,
+        "quote_book_freshness_ready": False,
+        "execution_replay_total_rows": 0,
+        "execution_replay_fill_qualified_rows": 0,
+        "ev_available_rows": 0,
+        "positive_after_cost_rows": 0,
+    }
+    review = summary["decision_review"]
+    assert summary["cross_venue_outcome_arbitrage"]["non_exact_reason_samples"]["missing_underlying"][0]["right"]["underlying"] is None
+    assert review["overcaution_audit_candidates"] == [
+        "would_pass_if_exactness_parser_repaired",
+        "would_pass_if_probability_provenance_available",
+        "would_pass_if_fee_verified",
+        "would_pass_if_fresh_reprobe_available",
+        "would_pass_if_fill_replay_available",
+    ]
+    assert review["counterfactuals_not_for_runtime_policy"] is True
+    assert review["can_tune_observe_thresholds"] is False
+
+
 def test_money_readiness_snapshot_decision_review_allows_observe_tuning_only_when_evidence_ready(tmp_path) -> None:
     (tmp_path / "cross-venue-outcome-arbitrage-cycle-9.json").write_text(
         json.dumps({"exact_pair_count": 7, "fee_provenance_ready": True, "fee_provenance_blocked_count": 0}),

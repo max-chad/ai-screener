@@ -124,6 +124,43 @@ def test_cross_venue_outcome_arbitrage_fallback_fee_blocks_opportunity_readiness
     assert row["fee_provenance_reason"] == "fallback_fee_blocks_ev"
 
 
+def test_cross_venue_outcome_arbitrage_reports_non_exact_reason_samples() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48)
+    hyperliquid = _market(
+        venue="hyperliquid",
+        side="side_0",
+        bid=0.52,
+        ask=0.53,
+        underlying=None,
+        target=None,
+        settlement_source=None,
+    )
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+        fee_state="market_fee",
+        fee_source_url_or_artifact="artifacts/fees/polymarket-market-fees.json",
+        fee_last_verified_at="2026-05-14T00:00:00Z",
+    )
+
+    samples = artifact["non_exact_reason_samples"]
+    assert set(samples) >= {"missing_underlying", "missing_target_price", "missing_settlement_source"}
+    sample = samples["missing_underlying"][0]
+    assert sample["advisory_only"] is True
+    assert sample["not_for_runtime_policy"] is True
+    assert sample["reason"] == "missing_underlying"
+    assert sample["left"]["venue"] == "polymarket"
+    assert sample["right"]["venue"] == "hyperliquid"
+    assert sample["right"]["underlying"] is None
+    assert "rules_text" not in sample["left"]
+    assert len(samples["missing_target_price"]) == 1
+
+
 def test_cross_venue_outcome_arbitrage_missing_fee_default_blocks_opportunity_readiness() -> None:
     polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48)
     hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53)
