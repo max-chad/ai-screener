@@ -127,7 +127,7 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 ## Implementation progress
 
 - Progress basis: 44 roadmap implementation tasks counted across Scope Guard, Phases 0-7, Python 3.14 compatibility governance, and Phase 5 readiness subsections.
-- Complete: 29/44 (`65.9%`).
+- Complete: 38/44 (`86.4%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
@@ -153,6 +153,11 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
   - Phase 5 observe-window blockers — paper drilldown remains blocked until explicit observe cycle/session thresholds and artifact-integrity checks pass.
   - Phase 5 market regime segmentation — paper monetization review now requires explicit liquidity, volatility, time-to-resolution, event-context, spread, freshness-risk, and venue-overlap segmentation, and blocks positive regimes with incomplete fee/freshness/capacity/fill/after-cost evidence.
   - Phase 5 alpha leaderboard controls — paper review now requires pre-registered segment definitions, holdout separation, frozen metrics, no post-hoc losing-row removal, all-tested-segment reporting, multiple-hypothesis warning, minimum samples, uncertainty intervals, OOS expiry/refresh, excluded-row notes, and positive holdout complete-evidence proof.
+  - Phase 0.5 endpoint diagnostics — endpoint failure artifacts now include bounded, redacted actionable error samples alongside aggregate counters.
+  - Task 6.1 — real canary/live paths that can use a real submitter now require a runtime control plane before any adapter submit path.
+  - Task 6.2 — required pre-submit-intent recovery stores now fail closed with `pre_submit_intent_recovery_store_missing` before real submit.
+  - Task 6.5 — empty effective live/canary market allowlists now block as `market_allowlist_empty`.
+  - Task 6.9 — real-submit primitive paths now require freshness timestamps and block missing, invalid, stale, or future evidence before submit.
   - Task 7.1 — CI workflow now runs the local audit-gates script on pull requests.
   - Task 7.2 — secret scanning now detects provider keys, Bearer/JWT tokens, Polymarket credential JSON, and high-entropy secret assignments, with generated-output scan metadata.
   - Task 7.3 — operator docs now carry an explicit canary/live blocked-by-default banner.

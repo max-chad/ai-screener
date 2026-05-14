@@ -72,6 +72,8 @@ class PolymarketExecutionConfig:
     reconcile_backoff_seconds: float = 0.1
     fallback_taker_fee_bps: float = 4.0
     pre_submit_intent_path: str = "runtime/pre_submit_intents.jsonl"
+    max_data_age_seconds: float = 300.0
+    max_future_data_age_seconds: float = 5.0
 
 
 @dataclass(slots=True)
@@ -92,6 +94,7 @@ class ExecutionRequest:
     client_order_id: str
     limit_price: float | None = None
     taker_base_fee: float | None = None
+    freshness_timestamp: float | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -153,6 +156,34 @@ def _normalize_side(raw_side: Any) -> str:
         return ""
     return side
 
+
+
+def _live_freshness_reasons(request: ExecutionRequest, config: PolymarketExecutionConfig, *, now_ts: float) -> tuple[str, ...]:
+    raw_timestamp = request.freshness_timestamp
+    if raw_timestamp is None:
+        return ("freshness_timestamp_missing",)
+    if isinstance(raw_timestamp, bool):
+        return ("freshness_timestamp_invalid",)
+    try:
+        timestamp = float(raw_timestamp)
+    except (TypeError, ValueError):
+        return ("freshness_timestamp_invalid",)
+    if not math.isfinite(timestamp):
+        return ("freshness_timestamp_invalid",)
+
+    max_data_age_seconds = float(config.max_data_age_seconds)
+    if not math.isfinite(max_data_age_seconds) or max_data_age_seconds <= 0.0:
+        return ("invalid_max_data_age_seconds_config",)
+    max_future_data_age_seconds = float(config.max_future_data_age_seconds)
+    if not math.isfinite(max_future_data_age_seconds) or max_future_data_age_seconds < 0.0:
+        return ("invalid_max_future_data_age_seconds_config",)
+
+    age_seconds = float(now_ts) - timestamp
+    if age_seconds < -max_future_data_age_seconds:
+        return ("freshness_timestamp_future",)
+    if age_seconds > max_data_age_seconds:
+        return ("freshness_timestamp_stale",)
+    return ()
 
 def _build_submitter_config(config: PolymarketExecutionConfig) -> PolymarketSubmitterConfig:
     return PolymarketSubmitterConfig(
@@ -237,7 +268,7 @@ def execute_live_order(
     force_block: bool = False,
 ) -> ExecutionResult:
     reasons: list[str] = []
-    ts = float(now_ts) if now_ts is not None else time.monotonic()
+    ts = float(now_ts) if now_ts is not None else time.time()
 
     if force_block:
         return ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_forced",))
@@ -292,16 +323,6 @@ def execute_live_order(
     if config.require_resting_order_lifecycle_readiness and not config.resting_order_lifecycle_ready:
         return ExecutionResult(submitted=False, status="blocked", reasons=("resting_order_mode_unsupported",))
 
-    if config.adapter_kind == "legacy":
-        return ExecutionResult(submitted=False, status="blocked", reasons=("legacy_adapter_retired",))
-
-    if config.require_runtime_control_plane_readiness:
-        if runtime_control_plane is None:
-            return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
-        runtime_readiness_reasons = runtime_control_plane.readiness_blockers(now_ts=ts)
-        if runtime_readiness_reasons:
-            return ExecutionResult(submitted=False, status="blocked", reasons=runtime_readiness_reasons)
-
     if (
         not config.api_key
         or not config.private_key
@@ -319,6 +340,38 @@ def execute_live_order(
             return ExecutionResult(submitted=False, status="blocked", reasons=("funder_address_missing",))
         if normalized_funder == normalized_signer:
             return ExecutionResult(submitted=False, status="blocked", reasons=("funder_matches_signer",))
+
+    if config.adapter_kind == "legacy":
+        return ExecutionResult(submitted=False, status="blocked", reasons=("legacy_adapter_retired",))
+
+    real_submit_path = submitter is None
+    if runtime_control_plane is None and real_submit_path:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
+
+    if runtime_control_plane is not None or real_submit_path:
+        freshness_reasons = _live_freshness_reasons(request, config, now_ts=ts)
+        if freshness_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=freshness_reasons)
+
+    if real_submit_path:
+        if runtime_control_plane is None:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
+        recovery_summary = runtime_control_plane.recover_pre_submit_intents(
+            config.pre_submit_intent_path,
+            observed_at=ts,
+            require_existing=True,
+        )
+        if recovery_summary.blockers:
+            return ExecutionResult(submitted=False, status="blocked", reasons=recovery_summary.blockers)
+        runtime_readiness_reasons = runtime_control_plane.readiness_blockers(now_ts=ts)
+        if runtime_readiness_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=runtime_readiness_reasons)
+    elif config.require_runtime_control_plane_readiness:
+        if runtime_control_plane is None:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
+        runtime_readiness_reasons = runtime_control_plane.readiness_blockers(now_ts=ts)
+        if runtime_readiness_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=runtime_readiness_reasons)
 
     runtime_intent: RuntimeOrderIntent | None = None
     if runtime_control_plane is not None:

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
+from src.live.heartbeat_watchdog import HeartbeatWatchdog
 from src.live.order_manager import OrderManager
 from src.live.polymarket_adapter_protocol import PolymarketAdapterCapabilities
 from src.live.polymarket_executor import (
@@ -26,7 +28,16 @@ def _isolate_default_pre_submit_intent_store(monkeypatch: pytest.MonkeyPatch, tm
     monkeypatch.chdir(tmp_path)
 
 
-def _request(*, limit_price: float | None = 0.5, client_order_id: str = "cid-1") -> ExecutionRequest:
+
+
+def _ready_runtime_control_plane(*, now_ts: float = 1001.0) -> RuntimeControlPlane:
+    watchdog = HeartbeatWatchdog()
+    watchdog.record_heartbeat_sent(sent_at=now_ts - 1.0, heartbeat_id="hb-1")
+    watchdog.record_heartbeat_ack(ack_at=now_ts - 0.5, heartbeat_id="hb-1")
+    watchdog.observe_channel_activity(observed_at=now_ts - 0.25, sequence=1)
+    return RuntimeControlPlane(heartbeat_watchdog=watchdog)
+
+def _request(*, limit_price: float | None = 0.5, client_order_id: str = "cid-1", freshness_timestamp: float | None = None) -> ExecutionRequest:
     return ExecutionRequest(
         market_id="m-safe",
         token_id="token-1",
@@ -34,6 +45,7 @@ def _request(*, limit_price: float | None = 0.5, client_order_id: str = "cid-1")
         notional=2.0,
         client_order_id=client_order_id,
         limit_price=limit_price,
+        freshness_timestamp=time.time() if freshness_timestamp is None else freshness_timestamp,
     )
 
 
@@ -209,6 +221,181 @@ def test_executor_blocks_when_required_runtime_control_plane_has_no_heartbeat_ev
     assert result.reasons == ("runtime_heartbeat_missing",)
     assert submit_calls["n"] == 0
 
+
+
+def test_executor_real_live_canary_requires_runtime_control_plane_by_default() -> None:
+    result = execute_live_order(
+        _request(freshness_timestamp=1000.0),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        now_ts=1001.0,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("runtime_control_plane_missing",)
+
+
+
+def test_executor_real_live_canary_requires_ready_runtime_control_plane_by_default(monkeypatch, tmp_path) -> None:
+    calls = {"factory": 0}
+
+    def _fake_build_adapter(config, *, adapter_kind: str = "target"):
+        calls["factory"] += 1
+        raise AssertionError("adapter factory should not be reached without runtime readiness")
+
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    intent_path.write_text("", encoding="utf-8")
+    monkeypatch.setattr("src.live.polymarket_executor.build_polymarket_adapter", _fake_build_adapter)
+
+    result = execute_live_order(
+        _request(freshness_timestamp=1000.0),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(intent_path),
+        ),
+        runtime_control_plane=RuntimeControlPlane(),
+        now_ts=1001.0,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("runtime_heartbeat_missing",)
+    assert calls == {"factory": 0}
+
+
+def test_executor_real_live_canary_requires_existing_pre_submit_recovery_store(monkeypatch, tmp_path) -> None:
+    calls = {"factory": 0}
+
+    def _fake_build_adapter(config, *, adapter_kind: str = "target"):
+        calls["factory"] += 1
+        raise AssertionError("adapter factory should not be reached without recovery store")
+
+    missing_intent_path = tmp_path / "missing" / "pre_submit_intents.jsonl"
+    monkeypatch.setattr("src.live.polymarket_executor.build_polymarket_adapter", _fake_build_adapter)
+
+    result = execute_live_order(
+        _request(freshness_timestamp=1000.0),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(missing_intent_path),
+        ),
+        runtime_control_plane=_ready_runtime_control_plane(now_ts=1001.0),
+        now_ts=1001.0,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("pre_submit_intent_recovery_store_missing",)
+    assert calls == {"factory": 0}
+
+
+
+def test_executor_partial_injection_with_real_submitter_requires_runtime_control_plane() -> None:
+    reconcile_calls = {"n": 0}
+
+    def _reconciler(order_id: str) -> dict[str, object]:
+        reconcile_calls["n"] += 1
+        return {"status": "open"}
+
+    result = execute_live_order(
+        _request(freshness_timestamp=1000.0),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        reconciler=_reconciler,
+        now_ts=1001.0,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("runtime_control_plane_missing",)
+    assert reconcile_calls == {"n": 0}
+
+
+def test_executor_live_canary_requires_freshness_at_primitive_level() -> None:
+    control_plane = RuntimeControlPlane()
+    result = execute_live_order(
+        ExecutionRequest(
+            market_id="m-safe",
+            token_id="token-1",
+            side="buy",
+            notional=2.0,
+            client_order_id="cid-missing-freshness",
+            limit_price=0.5,
+            freshness_timestamp=None,
+        ),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        runtime_control_plane=control_plane,
+        submitter=lambda payload: {"order_id": "ord-unexpected"},
+        now_ts=1001.0,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("freshness_timestamp_missing",)
+
+
+def test_executor_live_canary_blocks_future_freshness_at_primitive_level() -> None:
+    control_plane = RuntimeControlPlane()
+    result = execute_live_order(
+        _request(freshness_timestamp=1010.0),
+        config=PolymarketExecutionConfig(
+            enabled=True,
+            mode="live_canary",
+            dry_run=False,
+            api_key="k",
+            private_key="p",
+            passphrase="pp",
+            address="0x1111111111111111111111111111111111111111",
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        runtime_control_plane=control_plane,
+        submitter=lambda payload: {"order_id": "ord-unexpected"},
+        now_ts=1001.0,
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == ("freshness_timestamp_future",)
 
 def test_executor_blocks_proxy_wallet_without_explicit_funder() -> None:
     result = execute_live_order(
@@ -497,7 +684,7 @@ def test_executor_live_canary_requires_l1_signer_key_when_not_dry_run() -> None:
     assert result.reasons == ("credentials_missing",)
 
 
-def test_executor_uses_adapter_factory_when_submitter_and_reconciler_are_not_injected(monkeypatch) -> None:
+def test_executor_uses_adapter_factory_when_submitter_and_reconciler_are_not_injected(monkeypatch, tmp_path) -> None:
     called = {"factory": 0, "submit": 0, "reconcile": 0}
 
     class _FakeAdapter:
@@ -529,12 +716,16 @@ def test_executor_uses_adapter_factory_when_submitter_and_reconciler_are_not_inj
         assert adapter_kind == "target"
         return _FakeAdapter()
 
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    intent_path.write_text("", encoding="utf-8")
     monkeypatch.setattr("src.live.polymarket_executor.build_polymarket_adapter", _fake_build_adapter)
 
     result = execute_live_order(
-        _request(),
+        _request(freshness_timestamp=1000.0),
         config=PolymarketExecutionConfig(enabled=True, mode="live_canary", dry_run=False, api_key="k", private_key="p", passphrase="pp", address="0x1111111111111111111111111111111111111111",
-            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111"),
+            l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111", pre_submit_intent_path=str(intent_path)),
+        runtime_control_plane=_ready_runtime_control_plane(now_ts=1001.0),
+        now_ts=1001.0,
     )
 
     assert result.submitted is True
@@ -574,9 +765,11 @@ def test_executor_blocks_explicit_legacy_adapter_before_submit_on_live_path(monk
     assert calls == {"factory": 0}
 
 
-def test_executor_blocks_target_adapter_when_default_live_path_is_not_ready() -> None:
+def test_executor_blocks_target_adapter_when_default_live_path_is_not_ready(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    intent_path.write_text("", encoding="utf-8")
     result = execute_live_order(
-        _request(),
+        _request(freshness_timestamp=1000.0),
         config=PolymarketExecutionConfig(
             enabled=True,
             mode="live_canary",
@@ -587,7 +780,10 @@ def test_executor_blocks_target_adapter_when_default_live_path_is_not_ready() ->
             passphrase="pp",
             address="0x1111111111111111111111111111111111111111",
             l1_private_key="0x1111111111111111111111111111111111111111111111111111111111111111",
+            pre_submit_intent_path=str(intent_path),
         ),
+        runtime_control_plane=_ready_runtime_control_plane(now_ts=1001.0),
+        now_ts=1001.0,
     )
 
     assert result.submitted is False

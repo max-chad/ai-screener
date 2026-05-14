@@ -263,6 +263,19 @@ def test_runtime_control_plane_reconnect_sync_clears_after_incremental_open_snap
     assert cleared.reasons == ()
 
 
+
+def test_runtime_control_plane_required_missing_ledger_blocks_recovery(tmp_path) -> None:
+    missing_path = tmp_path / "missing_pre_submit_intents.jsonl"
+    control_plane = RuntimeControlPlane()
+
+    summary = control_plane.recover_pre_submit_intents(missing_path, observed_at=123.0, require_existing=True)
+
+    assert summary.blockers == ("pre_submit_intent_recovery_store_missing",)
+    assert control_plane.readiness_blockers(now_ts=124.0) == (
+        "runtime_heartbeat_missing",
+        "pre_submit_intent_recovery_store_missing",
+    )
+
 def test_runtime_control_plane_recovers_submitted_intents_from_durable_ledger(tmp_path) -> None:
     intent_path = tmp_path / "pre_submit_intents.jsonl"
     rows = [

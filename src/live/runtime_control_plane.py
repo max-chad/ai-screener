@@ -94,9 +94,14 @@ class RuntimeControlPlane:
         ledger_path: str | Path,
         *,
         observed_at: float | None = None,
+        require_existing: bool = False,
     ) -> RuntimeIntentRecoverySummary:
         raw_ledger_path = str(ledger_path or "").strip()
         if not raw_ledger_path:
+            if require_existing:
+                if "pre_submit_intent_recovery_store_missing" not in self._recovery_blockers:
+                    self._recovery_blockers.append("pre_submit_intent_recovery_store_missing")
+                return RuntimeIntentRecoverySummary(blockers=("pre_submit_intent_recovery_store_missing",))
             return RuntimeIntentRecoverySummary()
         path = Path(raw_ledger_path)
         intents_by_client_id: dict[str, Mapping[str, object]] = {}
@@ -108,6 +113,10 @@ class RuntimeControlPlane:
                 with advisory_file_lock(handle, "shared"):
                     lines = handle.read().splitlines()
         except FileNotFoundError:
+            if require_existing:
+                if "pre_submit_intent_recovery_store_missing" not in self._recovery_blockers:
+                    self._recovery_blockers.append("pre_submit_intent_recovery_store_missing")
+                return RuntimeIntentRecoverySummary(blockers=("pre_submit_intent_recovery_store_missing",))
             return RuntimeIntentRecoverySummary()
         except (OSError, FileLockUnavailable):
             if "pre_submit_intent_recovery_store_unavailable" not in self._recovery_blockers:
