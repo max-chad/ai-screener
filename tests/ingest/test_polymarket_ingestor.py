@@ -103,7 +103,7 @@ def test_quote_book_timestamp_health_handles_ns_mixed_keys_and_receive_boundary(
         },
         as_of_timestamp=as_of,
     )
-    assert issues == {"invalid_quote_book_timestamp"}
+    assert issues == {"invalid_quote_book_timestamp", "invalid_level_order_timestamp"}
     assert age == 5.0
 
     issues, age = _assess_quote_book_timestamp_health(
@@ -129,6 +129,71 @@ def test_quote_book_timestamp_health_handles_ns_mixed_keys_and_receive_boundary(
     assert issues == set()
     assert age == 0.0
 
+
+
+def test_quote_book_timestamp_health_splits_collector_provider_and_level_semantics() -> None:
+    as_of = dt.datetime(2026, 5, 7, 12, 0, 0, tzinfo=dt.timezone.utc).timestamp()
+    issues, age = _assess_quote_book_timestamp_health(
+        {
+            "request_ts": _coerce_timestamp_seconds("2026-05-07T11:59:59Z"),
+            "received_at": "2026-05-07T12:00:00Z",
+            "timestamp_ms": int((as_of + 30.0) * 1000),
+            "bids": [{"price": "0.40", "size": "5", "updated_at": "2026-05-07T11:57:00Z"}],
+            "asks": [{"price": "0.44", "size": "5", "updated_at": "2026-05-07T11:59:58Z"}],
+        },
+        as_of_timestamp=as_of,
+    )
+
+    assert "future_provider_book_timestamp" in issues
+    assert "stale_level_order_timestamp" in issues
+    assert "future_quote_book_timestamp" in issues
+    assert "stale_quote_book_timestamp" in issues
+    assert "stale_collector_fetch_timestamp" not in issues
+    assert age == 180.0
+
+
+def test_full_ingest_blocks_future_polymarket_book_timestamp_from_executable_bundle() -> None:
+    now = dt.datetime.now(tz=dt.timezone.utc)
+    future_ts_ms = int((now + dt.timedelta(seconds=30)).timestamp() * 1000)
+
+    def requester(url: str, _timeout: float):
+        if url.startswith("https://gamma-api.polymarket.com/markets"):
+            return [
+                {
+                    "id": "m-full-future-provider",
+                    "conditionId": "c-full-future-provider",
+                    "clobTokenIds": '["tok-future"]',
+                    "volume": "10",
+                    "updatedAt": "2026-01-01T00:00:00Z",
+                }
+            ]
+        if url.startswith("https://gamma-api.polymarket.com/events"):
+            return []
+        if url.startswith("https://data-api.polymarket.com/trades"):
+            return {"trades": []}
+        if url.startswith("https://clob.polymarket.com/clob-markets/c-full-future-provider"):
+            return {"condition_id": "c-full-future-provider", "minimum_tick_size": "0.001"}
+        if url.startswith("https://clob.polymarket.com/book"):
+            return {
+                "timestamp_ms": future_ts_ms,
+                "bids": [{"price": "0.40", "size": "5"}],
+                "asks": [{"price": "0.44", "size": "5"}],
+            }
+        if url.startswith("https://clob.polymarket.com/midpoint"):
+            raise AssertionError("future timestamp must block before midpoint evidence is accepted")
+        if url.startswith("https://clob.polymarket.com/price"):
+            raise AssertionError("future timestamp must block before price evidence is accepted")
+        if url.startswith("https://clob.polymarket.com/spread"):
+            raise AssertionError("future timestamp must block before spread evidence is accepted")
+        return {}
+
+    report = PolymarketIngestor(client=PolymarketClient(requester=requester)).ingest_with_report(limit=1)
+
+    assert report.bundles == []
+    assert report.discovery_drop_reason_counts == {"future_quote_book_timestamp": 1}
+    assert report.quote_book_freshness_ready is False
+    assert report.quote_book_freshness_row_issue_counts["future_provider_book_timestamp"] == 1
+    assert report.quote_book_freshness_row_issue_counts["future_quote_book_timestamp"] == 1
 
 
 def test_derive_book_prices_fail_closed_for_one_sided_books() -> None:
@@ -292,13 +357,13 @@ def test_full_ingest_marks_stale_and_future_quote_book_timestamps_as_not_ready()
         )
     ).ingest_with_report(limit=1)
 
-    assert stale_report.quote_book_freshness_row_issue_counts == {"stale_quote_book_timestamp": 1}
-    assert stale_report.quote_book_freshness_bundle_issue_counts == {"stale_quote_book_timestamp": 1}
+    assert stale_report.quote_book_freshness_row_issue_counts == {"stale_quote_book_timestamp": 1, "stale_level_order_timestamp": 1}
+    assert stale_report.quote_book_freshness_bundle_issue_counts == {"stale_quote_book_timestamp": 1, "stale_level_order_timestamp": 1}
     assert stale_report.quote_book_freshness_ready is False
     assert stale_report.quote_book_freshness_max_age_seconds >= 120.0
 
-    assert future_report.quote_book_freshness_row_issue_counts == {"future_quote_book_timestamp": 1}
-    assert future_report.quote_book_freshness_bundle_issue_counts == {"future_quote_book_timestamp": 1}
+    assert future_report.quote_book_freshness_row_issue_counts == {"future_quote_book_timestamp": 1, "future_level_order_timestamp": 1}
+    assert future_report.quote_book_freshness_bundle_issue_counts == {"future_quote_book_timestamp": 1, "future_level_order_timestamp": 1}
     assert future_report.quote_book_freshness_ready is False
     assert future_report.quote_book_freshness_max_age_seconds >= 0.0
 
@@ -1766,11 +1831,15 @@ def test_wide_discovery_freshness_blocks_stale_and_invalid_tuple_books(monkeypat
     assert [bundle["market"]["id"] for bundle in report.bundles] == ["m-stale", "m-invalid"]
     assert report.quote_book_freshness_row_count == 2
     assert report.quote_book_freshness_row_issue_counts == {
+        "invalid_level_order_timestamp": 1,
         "invalid_quote_book_timestamp": 1,
+        "stale_level_order_timestamp": 1,
         "stale_quote_book_timestamp": 1,
     }
     assert report.quote_book_freshness_bundle_issue_counts == {
+        "invalid_level_order_timestamp": 1,
         "invalid_quote_book_timestamp": 1,
+        "stale_level_order_timestamp": 1,
         "stale_quote_book_timestamp": 1,
     }
     assert report.quote_book_freshness_ready is False

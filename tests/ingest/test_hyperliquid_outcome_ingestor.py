@@ -185,6 +185,28 @@ def test_ingestor_blocks_stale_books_with_typed_counter() -> None:
     assert all(row.executable_evidence is False for row in report.rows)
 
 
+def test_ingestor_blocks_future_books_with_typed_counter() -> None:
+    future = {"levels": [[{"px": "0.44", "sz": "10"}], [{"px": "0.46", "sz": "10"}]], "time": 1710000200001}
+    client = FakeHyperliquidClient(
+        outcome_meta_payload=_fixture("outcome_meta.json"),
+        books_by_coin={"#420": future, "#421": future},
+    )
+
+    report = HyperliquidOutcomeIngestor(
+        client=client,
+        now_ms=1710000060001,
+        max_book_age_ms=120_000,
+    ).ingest()
+
+    assert report.hyperliquid_books_valid == 0
+    assert report.hyperliquid_books_future == 2
+    assert report.hyperliquid_books_stale == 0
+    assert report.hyperliquid_book_block_reason_counts == {"future_book_timestamp": 2}
+    assert report.hyperliquid_degradation_reasons == ("future_book_timestamp",)
+    assert {row.block_reason for row in report.rows} == {"future_book_timestamp"}
+    assert all(row.executable_evidence is False for row in report.rows)
+
+
 def test_ingestor_fail_closed_on_invalid_descriptions_without_fetching_books() -> None:
     payload = {
         "outcomes": [

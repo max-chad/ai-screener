@@ -29,6 +29,7 @@ class HyperliquidOutcomeIngestReport:
     hyperliquid_books_schema_miss: int
     hyperliquid_books_crossed: int = 0
     hyperliquid_books_stale: int = 0
+    hyperliquid_books_future: int = 0
     hyperliquid_book_block_reason_counts: dict[str, int] = field(default_factory=dict)
     endpoint_error_counts: dict[str, int] = field(default_factory=dict)
     schema_miss_counts: dict[str, int] = field(default_factory=dict)
@@ -64,6 +65,7 @@ class HyperliquidOutcomeIngestor:
         books_schema_miss = 0
         books_crossed = 0
         books_stale = 0
+        books_future = 0
         book_block_reasons: Counter[str] = Counter()
         now_ms = self.now_ms if self.now_ms is not None else int(time.time() * 1000)
 
@@ -176,6 +178,20 @@ class HyperliquidOutcomeIngestor:
                         )
                     )
                     continue
+                if _book_is_future(book.snapshot_ts_ms, now_ms=now_ms):
+                    reason = "future_book_timestamp"
+                    books_future += 1
+                    book_block_reasons[reason] += 1
+                    degradation_reasons[reason] += 1
+                    rows.append(
+                        HyperliquidOutcomeRow(
+                            contract_key=key,
+                            book=book,
+                            executable_evidence=False,
+                            block_reason=reason,
+                        )
+                    )
+                    continue
                 if _book_is_stale(book.snapshot_ts_ms, now_ms=now_ms, max_age_ms=self.max_book_age_ms):
                     reason = "stale_book_timestamp"
                     books_stale += 1
@@ -206,6 +222,7 @@ class HyperliquidOutcomeIngestor:
             or books_one_sided
             or books_crossed
             or books_stale
+            or books_future
             or books_schema_miss
         )
         return HyperliquidOutcomeIngestReport(
@@ -217,6 +234,7 @@ class HyperliquidOutcomeIngestor:
             hyperliquid_books_schema_miss=books_schema_miss,
             hyperliquid_books_crossed=books_crossed,
             hyperliquid_books_stale=books_stale,
+            hyperliquid_books_future=books_future,
             hyperliquid_book_block_reason_counts=_positive_counts(book_block_reasons),
             endpoint_error_counts=_positive_counts(endpoint_errors),
             schema_miss_counts=_positive_counts(schema_misses),
@@ -310,6 +328,12 @@ def _extract_snapshot_ts_ms(payload: Mapping[str, Any]) -> int:
     except (TypeError, ValueError):
         return 0
     return max(0, value)
+
+
+def _book_is_future(snapshot_ts_ms: int, *, now_ms: int) -> bool:
+    if snapshot_ts_ms <= 0:
+        return False
+    return snapshot_ts_ms > now_ms
 
 
 def _book_is_stale(snapshot_ts_ms: int, *, now_ms: int, max_age_ms: int) -> bool:

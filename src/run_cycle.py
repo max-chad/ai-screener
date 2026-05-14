@@ -3963,6 +3963,7 @@ def _hyperliquid_observe_disabled_summary() -> dict[str, Any]:
         "hyperliquid_books_one_sided": 0,
         "hyperliquid_books_crossed": 0,
         "hyperliquid_books_stale": 0,
+        "hyperliquid_books_future": 0,
         "hyperliquid_books_schema_miss": 0,
         "hyperliquid_book_block_reason_counts": {},
         "hyperliquid_endpoint_error_counts": {},
@@ -4169,6 +4170,7 @@ def _build_hyperliquid_observe_summary(
         "book_block_reason_counts": dict(report.hyperliquid_book_block_reason_counts),
         "hyperliquid_books_crossed": report.hyperliquid_books_crossed,
         "hyperliquid_books_stale": report.hyperliquid_books_stale,
+        "hyperliquid_books_future": report.hyperliquid_books_future,
         "degraded": report.hyperliquid_degraded,
         "degradation_reasons": list(report.hyperliquid_degradation_reasons),
     }
@@ -4188,6 +4190,7 @@ def _build_hyperliquid_observe_summary(
         "hyperliquid_books_one_sided": report.hyperliquid_books_one_sided,
         "hyperliquid_books_crossed": report.hyperliquid_books_crossed,
         "hyperliquid_books_stale": report.hyperliquid_books_stale,
+        "hyperliquid_books_future": report.hyperliquid_books_future,
         "hyperliquid_books_schema_miss": report.hyperliquid_books_schema_miss,
         "hyperliquid_book_block_reason_counts": dict(report.hyperliquid_book_block_reason_counts),
         "hyperliquid_endpoint_error_counts": dict(report.endpoint_error_counts),
