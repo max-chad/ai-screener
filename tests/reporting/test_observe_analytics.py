@@ -828,6 +828,17 @@ def test_observe_analytics_report_rolls_up_ev_availability_blockers_without_true
         "negative_after_cost_edge": 1,
     }
     assert summary["family_blocker_counts"]["f1"] == {"missing_probability": 1, "missing_fee": 1}
+    assert summary["zero_ev_row_count"] == 8
+    assert summary["zero_ev_primary_reason_counts"] == {
+        "probability_unavailable": 1,
+        "fee_missing_or_fallback": 1,
+        "capacity_missing_or_nonpositive": 1,
+        "quote_stale_or_future": 1,
+        "spread_missing_or_invalid": 2,
+        "after_cost_ev_nonpositive": 1,
+        "true_no_edge_after_complete_evidence": 1,
+    }
+    assert summary["zero_ev_taxonomy_precedence"][0] == "artifact_invalid"
     assert "true_no_edge" not in summary["blocker_counts"]
 
 

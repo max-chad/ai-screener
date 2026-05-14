@@ -823,6 +823,86 @@ def test_rollup_emits_profitability_gate_dashboard_for_coverage_funnel(tmp_path:
     assert dashboard["gate_blockers"] == ["no_positive_after_cost_evidence"]
 
 
+
+def test_profitability_gate_dashboard_preserves_zero_ev_primary_reason_taxonomy(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            hyperliquid_observe_row_count=10,
+            cross_venue_ev_row_count=5,
+            cross_venue_ev_available_count=0,
+            cross_venue_ev_unavailable_count=5,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_source_pair_count=5,
+            cross_venue_ev_source_exact_pair_count=5,
+            cross_venue_ev_source_opportunity_count=5,
+            cross_venue_ev_blocked_reason_counts={"missing_fee": 3, "stale_quote": 2},
+            cross_venue_ev_coverage_reason_counts={"missing_fee": 3, "stale_quote": 2},
+        ),
+    )
+
+    zero_ev = rollup_cycle_artifacts(tmp_path).to_dict()["profitability_gate_dashboard"]["zero_ev_summary"]
+
+    assert zero_ev["primary_reason"] == "fee_missing_or_fallback"
+    assert zero_ev["secondary_blockers"] == ["missing_fee", "stale_quote"]
+    assert zero_ev["reason_counts"] == {"fee_missing_or_fallback": 6, "quote_stale_or_future": 4}
+    assert zero_ev["true_no_edge_after_complete_evidence"] is False
+
+
+
+def test_profitability_gate_dashboard_maps_no_ev_available_to_probability_unavailable(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            hyperliquid_observe_row_count=10,
+            cross_venue_ev_row_count=5,
+            cross_venue_ev_available_count=0,
+            cross_venue_ev_unavailable_count=5,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_source_pair_count=5,
+            cross_venue_ev_source_exact_pair_count=5,
+            cross_venue_ev_source_opportunity_count=5,
+            cross_venue_ev_blocked_reason_counts={},
+            cross_venue_ev_coverage_reason_counts={},
+        ),
+    )
+
+    zero_ev = rollup_cycle_artifacts(tmp_path).to_dict()["profitability_gate_dashboard"]["zero_ev_summary"]
+
+    assert zero_ev["primary_reason"] == "probability_unavailable"
+    assert zero_ev["reason_counts"] == {"probability_unavailable": 1, "after_cost_ev_nonpositive": 1}
+    assert zero_ev["true_no_edge_after_complete_evidence"] is False
+
+
+def test_profitability_gate_dashboard_uses_true_no_edge_only_after_complete_evidence(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            hyperliquid_observe_row_count=500,
+            cross_venue_ev_row_count=20,
+            cross_venue_ev_available_count=20,
+            cross_venue_ev_unavailable_count=0,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_blocked_count=0,
+            cross_venue_ev_source_pair_count=100,
+            cross_venue_ev_source_exact_pair_count=100,
+            cross_venue_ev_source_opportunity_count=20,
+            cross_venue_ev_blocked_reason_counts={},
+            cross_venue_ev_coverage_reason_counts={},
+        ),
+    )
+
+    zero_ev = rollup_cycle_artifacts(tmp_path).to_dict()["profitability_gate_dashboard"]["zero_ev_summary"]
+
+    assert zero_ev["primary_reason"] == "true_no_edge_after_complete_evidence"
+    assert zero_ev["secondary_blockers"] == []
+    assert zero_ev["reason_counts"] == {"true_no_edge_after_complete_evidence": 20}
+    assert zero_ev["true_no_edge_after_complete_evidence"] is True
+
+
 def test_rollup_aggregates_alpha_factory_coverage_diagnostics_across_cycles(tmp_path: Path) -> None:
     _write_artifact(
         tmp_path / "cycle-1.json",

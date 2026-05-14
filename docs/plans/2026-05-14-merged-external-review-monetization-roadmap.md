@@ -127,11 +127,12 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 ## Implementation progress
 
 - Progress basis: 43 roadmap implementation tasks counted across Scope Guard, Phases 0-7, and Phase 5 readiness subsections.
-- Complete: 3/43 (`7.0%`).
+- Complete: 4/43 (`9.3%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
   - Task 1.3 — corrupted/partial cycle artifact fixture suite with explicit skip reasons and duplicate-cycle fail-closed rollup evidence.
+  - Task 1.4 — zero-EV/no-data vs no-edge taxonomy in profitability dashboard and observe analytics summaries.
 - Still advisory-only: no live/canary/deploy authorization changes.
 
 ## Phase S: Scope guard and safety freeze

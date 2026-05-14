@@ -17,6 +17,35 @@ _DECISION_JOURNAL_FILE = "decision_journal.jsonl"
 _SHADOW_OBSERVATIONS_FILE = "shadow_trade_observations.jsonl"
 _HORIZONS = ("5m", "15m", "30m", "1h", "2h", "4h", "24h")
 _SCHEMA_VERSION = 1
+_ZERO_EV_TAXONOMY_PRECEDENCE = (
+    "artifact_invalid",
+    "market_data_missing",
+    "schema_invalid",
+    "settlement_not_exact",
+    "side_polarity_unknown",
+    "probability_unavailable",
+    "fee_missing_or_fallback",
+    "spread_missing_or_invalid",
+    "adverse_selection_missing_or_invalid",
+    "capacity_missing_or_nonpositive",
+    "quote_stale_or_future",
+    "fill_replay_unqualified",
+    "closeout_pnl_unavailable",
+    "after_cost_ev_nonpositive",
+    "true_no_edge_after_complete_evidence",
+)
+_ZERO_EV_BLOCKER_REASON_MAP = {
+    "missing_probability": "probability_unavailable",
+    "forecast_probability_missing": "probability_unavailable",
+    "missing_fee": "fee_missing_or_fallback",
+    "missing_capacity": "capacity_missing_or_nonpositive",
+    "stale_quote": "quote_stale_or_future",
+    "future_quote": "quote_stale_or_future",
+    "too_wide_spread": "spread_missing_or_invalid",
+    "one_sided_book": "spread_missing_or_invalid",
+    "spread_missing": "spread_missing_or_invalid",
+    "negative_after_cost_edge": "after_cost_ev_nonpositive",
+}
 
 
 def _read_jsonl(path: Path) -> Iterable[dict[str, Any]]:
@@ -165,6 +194,7 @@ def _ev_availability_summary(
     positive_after_cost_count: int,
     true_no_edge_count: int,
     blocked_row_count: int,
+    zero_ev_primary_reason_counts: Counter[str],
 ) -> dict[str, Any]:
     return {
         "advisory_only": True,
@@ -181,7 +211,21 @@ def _ev_availability_summary(
             for family, counts in sorted(family_blocker_counts.items())
             if counts
         },
+        "zero_ev_row_count": sum(zero_ev_primary_reason_counts.values()),
+        "zero_ev_primary_reason_counts": _counter_dict(zero_ev_primary_reason_counts),
+        "zero_ev_taxonomy_precedence": list(_ZERO_EV_TAXONOMY_PRECEDENCE),
     }
+
+
+def _zero_ev_primary_reason(ev_blockers: Iterable[str]) -> str:
+    mapped = {
+        _ZERO_EV_BLOCKER_REASON_MAP.get(str(blocker), "schema_invalid")
+        for blocker in ev_blockers
+    }
+    for reason in _ZERO_EV_TAXONOMY_PRECEDENCE:
+        if reason in mapped:
+            return reason
+    return "true_no_edge_after_complete_evidence"
 
 
 def _decision_summary(path: Path) -> dict[str, Any]:
@@ -203,6 +247,7 @@ def _decision_summary(path: Path) -> dict[str, Any]:
     ev_complete_count = 0
     positive_after_cost_count = 0
     true_no_edge_count = 0
+    zero_ev_primary_reason_counts: Counter[str] = Counter()
     ev_blocked_row_count = 0
     first_ts: float | None = None
     last_ts: float | None = None
@@ -245,6 +290,7 @@ def _decision_summary(path: Path) -> dict[str, Any]:
             ev_blocked_row_count += 1
             ev_blocker_counts.update(ev_blockers)
             family_ev_blocker_counts[family].update(ev_blockers)
+            zero_ev_primary_reason_counts[_zero_ev_primary_reason(ev_blockers)] += 1
         else:
             ev_values = (
                 _finite_float(row.get("ev")),
@@ -257,6 +303,7 @@ def _decision_summary(path: Path) -> dict[str, Any]:
                 positive_after_cost_count += 1
             elif all((value is None or value == 0.0) for value in ev_values):
                 true_no_edge_count += 1
+                zero_ev_primary_reason_counts["true_no_edge_after_complete_evidence"] += 1
         ts = _finite_float(row.get("decision_ts"))
         if ts is not None:
             first_ts = ts if first_ts is None else min(first_ts, ts)
@@ -289,6 +336,7 @@ def _decision_summary(path: Path) -> dict[str, Any]:
             positive_after_cost_count=positive_after_cost_count,
             true_no_edge_count=true_no_edge_count,
             blocked_row_count=ev_blocked_row_count,
+            zero_ev_primary_reason_counts=zero_ev_primary_reason_counts,
         ),
     }
 

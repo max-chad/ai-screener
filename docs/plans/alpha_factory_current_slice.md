@@ -10,12 +10,12 @@ Updated: 2026-05-14
 
 ## Current stage
 
-- Active slice: Phase 1 evidence integrity — strict JSONL readers/writers plus corrupted/partial cycle artifact rollup handling for Task 1.1/1.2/1.3 of the merged monetization roadmap.
+- Active slice: Phase 1 evidence integrity — strict JSONL readers/writers, corrupted/partial artifact blockers, and zero-EV/no-data taxonomy for Task 1.1/1.2/1.3/1.4 of the merged monetization roadmap.
 - New source extract: `docs/reviews/2026-05-14-summary-external-review-extract.md` preserves uploaded `Summary.docx` theses.
 - New merged roadmap: `docs/plans/2026-05-14-merged-external-review-monetization-roadmap.md` combines the current monetization evidence-chain plan with verified external-review findings.
 - Existing planning artifact: `docs/plans/2026-05-14-monetization-evidence-chain-repair-plan.md` remains the original scoped evidence-chain plan.
 - Key merge result: external review is credible but partly stale; JSONL strictness, paper validation parity, future timestamp blocking, duplicate-token residuals, and runtime/canary safety blockers were promoted into the merged roadmap while live/canary implementation stays separate.
-- Current implementation progress: 3/43 roadmap implementation tasks complete (`7.0%`) — Task 1.1, Task 1.2, and Task 1.3 are implemented in this slice.
+- Current implementation progress: 4/43 roadmap implementation tasks complete (`9.3%`) — Task 1.1 through Task 1.4 are implemented in this slice.
 - Completed prior slice: Stage 7.4 — Scale-up execution remains blocked pending separate PR merge and deploy approval.
 - Prior central-plan progress: 100.0%.
 
