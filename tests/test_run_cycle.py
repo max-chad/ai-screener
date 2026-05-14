@@ -29,7 +29,7 @@ from src.validation.shadow_execution_replay import (
     build_shadow_execution_replay_artifact,
     shadow_execution_replay_row_to_dict,
 )
-from src.venues.models import NormalizedOrderBook, OutcomeContractKey
+from src.venues.models import NormalizedOrderBook, NormalizedOutcomeMarket, OutcomeContractKey
 from src.reporting.cycle_artifacts import rollup_cycle_artifacts
 from src.reporting.shadow_execution_replay_rollup import rollup_shadow_execution_replay_artifacts
 from src.reporting.monetization_report import main as monetization_report_main
@@ -41,6 +41,7 @@ from src.run_cycle import (
     _build_advisory_forecast_probability_summary,
     _advisory_forecast_probability_evidence,
     _build_candidate_evidence,
+    _build_cross_venue_outcome_arbitrage_summary,
     _build_forecast_gate_relaxation_summary,
     _build_hyperliquid_probability_comparison_summary,
     _build_hyperliquid_probability_summary,
@@ -306,6 +307,86 @@ def test_load_config_rejects_invalid_safety_boolean_env(monkeypatch, tmp_path) -
 
     with pytest.raises(ValueError, match="boolean env value"):
         load_config_from_env()
+
+
+def test_load_config_from_env_parses_cross_venue_fee_provenance(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("AI_SCREENER_CROSS_VENUE_TAKER_FEE_BPS", "25")
+    monkeypatch.setenv("AI_SCREENER_CROSS_VENUE_FEE_STATE", "market_fee")
+    monkeypatch.setenv(
+        "AI_SCREENER_CROSS_VENUE_FEE_SOURCE_URL_OR_ARTIFACT",
+        "artifacts/fees/polymarket-market-fees.json",
+    )
+    monkeypatch.setenv("AI_SCREENER_CROSS_VENUE_FEE_LAST_VERIFIED_AT", "2026-05-14T00:00:00Z")
+
+    config = load_config_from_env()
+
+    assert config.cross_venue_taker_fee_bps == 25.0
+    assert config.cross_venue_fee_state == "market_fee"
+    assert config.cross_venue_fee_source_url_or_artifact == "artifacts/fees/polymarket-market-fees.json"
+    assert config.cross_venue_fee_last_verified_at == "2026-05-14T00:00:00Z"
+
+
+def test_cross_venue_outcome_arbitrage_summary_uses_verified_market_fee_config(monkeypatch, tmp_path) -> None:
+    def market(venue: str, side: str, bid: float, ask: float) -> NormalizedOutcomeMarket:
+        asset_id = f"{venue}-{side}"
+        book = NormalizedOrderBook.from_levels(
+            venue=venue,
+            asset_id=asset_id,
+            bids=[{"price": str(bid), "size": "100"}],
+            asks=[{"price": str(ask), "size": "100"}],
+            snapshot_ts_ms=1_773_133_100_000,
+        )
+        key = OutcomeContractKey(
+            venue=venue,
+            venue_market_id=f"{venue}-market",
+            venue_token_id=asset_id,
+            normalized_event_id=f"{venue}:HYPE:20260310-1100:34.5",
+            side=side,
+            underlying="HYPE",
+            expiry_ts_utc=1_773_133_200,
+            target_price=34.5,
+            settlement_source="official_exchange_settlement",
+            contract_class="priceBinary",
+            asset_id=asset_id,
+        )
+        return NormalizedOutcomeMarket.from_contract_key(
+            contract_key=key,
+            book=book,
+            rules_text="Resolves against the official exchange mark at expiry.",
+            rules_source="official_rules",
+        )
+
+    normalized_rows = [market("polymarket", "yes", 0.47, 0.48), market("hyperliquid", "side_0", 0.52, 0.53)]
+    monkeypatch.setattr(run_cycle_module, "normalize_venue_evidence_rows", lambda **_: normalized_rows)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cross_venue_taker_fee_bps=25.0,
+        cross_venue_fee_state="market_fee",
+        cross_venue_fee_source_url_or_artifact="artifacts/fees/polymarket-market-fees.json",
+        cross_venue_fee_last_verified_at="2026-05-14T00:00:00Z",
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    result = _build_cross_venue_outcome_arbitrage_summary(
+        config,
+        cycle_id=42,
+        polymarket_bundles=[],
+        hyperliquid_report=None,
+    )
+
+    summary = result["summary"]
+    assert summary["cross_venue_outcome_arbitrage_opportunity_count"] == 1
+    assert summary["cross_venue_outcome_arbitrage_fee_state"] == "market_fee"
+    assert summary["cross_venue_outcome_arbitrage_fee_source"] == "artifacts/fees/polymarket-market-fees.json"
+    assert summary["cross_venue_outcome_arbitrage_fee_provenance_ready"] is True
+    assert summary["cross_venue_outcome_arbitrage_fee_provenance_blocked_count"] == 0
+    [row] = result["artifact_payload"]["rows"]
+    assert row["paper_trade_allowed"] is True
+    assert row["fee_provenance_ready"] is True
+    assert row["fee_mechanics"]["fee_last_verified_at"] == "2026-05-14T00:00:00Z"
 
 
 def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() -> None:

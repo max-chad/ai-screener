@@ -66,6 +66,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "non_exact_reason_counts": _as_dict(outcome, "non_exact_reason_counts"),
             "fee_state_counts": _as_dict(outcome, "fee_state_counts"),
             "fee_provenance_ready": bool(outcome.get("fee_provenance_ready", False)),
+            "fee_provenance_blocked_count": _as_int(outcome, "fee_provenance_blocked_count"),
         },
         "cross_venue_ev": {
             "source_pair_count": _as_int(ev, "source_pair_count"),
@@ -75,6 +76,8 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "source_blocked_reason_counts": _as_dict(ev, "source_blocked_reason_counts"),
             "coverage_reason_counts": _as_dict(ev, "coverage_reason_counts"),
             "fee_state_counts": _as_dict(ev, "fee_state_counts"),
+            "fee_provenance_blocked_count": _as_int(ev, "fee_provenance_blocked_count"),
+            "requires_fee_provenance": bool(ev.get("requires_fee_provenance", False)),
         },
         "hyperliquid_probability": {
             "available_count": _as_int(probability, "available_count"),

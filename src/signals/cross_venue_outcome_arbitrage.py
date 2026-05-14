@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
+from datetime import datetime
 from itertools import combinations
 from typing import Any
 
@@ -54,7 +55,26 @@ def _fee_metadata_ready(*, fee_state: str, fee_source_url_or_artifact: str, fee_
         return False
     if verified in {"", "missing", "unknown", "artifact_runtime"}:
         return False
-    return True
+    return _well_formed_fee_source(fee_source_url_or_artifact) and _well_formed_verified_at(fee_last_verified_at)
+
+
+def _well_formed_fee_source(value: object) -> bool:
+    source = str(value or "").strip()
+    lowered = source.lower()
+    if lowered.startswith(("https://", "http://")) and "." in lowered.split("://", 1)[1]:
+        return True
+    return lowered.startswith("artifacts/") and lowered.endswith((".json", ".jsonl")) and ".." not in lowered
+
+
+def _well_formed_verified_at(value: object) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
 
 
 def _fee_provenance_reason(fee_state: str, *, metadata_ready: bool = True) -> str:

@@ -323,6 +323,32 @@ def test_cross_venue_ev_requires_complete_fee_mechanics_for_ready_fee_state() ->
     assert [row["fee_provenance_ready"] for row in artifact["rows"]] == [False, False, False]
 
 
+def test_cross_venue_ev_requires_well_formed_fee_source_and_timestamp() -> None:
+    malformed_source = _fee_mechanics(source="not-a-url-or-artifact")
+    malformed_timestamp = _fee_mechanics(verified="not-a-timestamp")
+    artifact = build_cross_venue_ev_artifact(
+        {
+            "schema": "cross_venue_outcome_arbitrage_v1",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "requires_exact_equivalence": True,
+            "rows": [
+                _opportunity_row(fee_mechanics=malformed_source),
+                _opportunity_row(fee_mechanics=malformed_timestamp),
+            ],
+        },
+        min_after_cost_edge_bps=0.0,
+    )
+
+    assert artifact["ev_available_count"] == 0
+    assert artifact["positive_after_cost_count"] == 0
+    assert artifact["blocked_reason_counts"] == {"fee_provenance_not_ready": 2}
+    assert artifact["fee_provenance_blocked_count"] == 2
+    assert [row["fee_provenance_ready"] for row in artifact["rows"]] == [False, False]
+
+
 def test_cross_venue_ev_strict_malformed_cost_inputs_block_explicitly() -> None:
     artifact = build_cross_venue_ev_artifact(
         {

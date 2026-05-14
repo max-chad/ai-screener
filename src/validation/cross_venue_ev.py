@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 
@@ -62,6 +63,10 @@ def _fee_mechanics_ready(row: Mapping[str, Any], fee_state: str) -> bool:
         value = str(mechanics.get(field) or "").strip().lower()
         if value in {"", "missing", "unknown", "fallback_config", "fee_schedule_artifact", "artifact_runtime"}:
             return False
+    if not _well_formed_fee_source(mechanics.get("fee_source_url_or_artifact")):
+        return False
+    if not _well_formed_verified_at(mechanics.get("fee_last_verified_at")):
+        return False
 
     fee_side = str(mechanics.get("fee_side") or "").strip().lower()
     if fee_side not in {"maker", "taker"}:
@@ -79,6 +84,25 @@ def _fee_mechanics_ready(row: Mapping[str, Any], fee_state: str) -> bool:
     if any(_finite_float(mechanics.get(field)) is None for field in numeric_fields):
         return False
     return _fee_provenance_ready(fee_state)
+
+
+def _well_formed_fee_source(value: Any) -> bool:
+    source = str(value or "").strip()
+    lowered = source.lower()
+    if lowered.startswith(("https://", "http://")) and "." in lowered.split("://", 1)[1]:
+        return True
+    return lowered.startswith("artifacts/") and lowered.endswith((".json", ".jsonl")) and ".." not in lowered
+
+
+def _well_formed_verified_at(value: Any) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
 
 
 def _row_fee_provenance_ready(row: Mapping[str, Any], fee_state: str) -> bool:

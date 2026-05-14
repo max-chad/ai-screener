@@ -371,6 +371,10 @@ class CycleRunnerConfig:
     hyperliquid_probability_now_ts_utc_source: object = "explicit_input"
     hyperliquid_probability_drift: float = 0.0
     hyperliquid_probability_drift_source: object = "default_zero_drift"
+    cross_venue_taker_fee_bps: float | None = None
+    cross_venue_fee_state: str = ""
+    cross_venue_fee_source_url_or_artifact: str = ""
+    cross_venue_fee_last_verified_at: str = ""
 
 
 @dataclass(slots=True, frozen=True)
@@ -800,6 +804,14 @@ def load_config_from_env() -> CycleRunnerConfig:
             "AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT_SOURCE",
             "default_zero_drift",
         ),
+        cross_venue_taker_fee_bps=_optional_float_env("AI_SCREENER_CROSS_VENUE_TAKER_FEE_BPS"),
+        cross_venue_fee_state=str(os.getenv("AI_SCREENER_CROSS_VENUE_FEE_STATE", "") or "").strip(),
+        cross_venue_fee_source_url_or_artifact=str(
+            os.getenv("AI_SCREENER_CROSS_VENUE_FEE_SOURCE_URL_OR_ARTIFACT", "") or ""
+        ).strip(),
+        cross_venue_fee_last_verified_at=str(
+            os.getenv("AI_SCREENER_CROSS_VENUE_FEE_LAST_VERIFIED_AT", "") or ""
+        ).strip(),
     )
 
 
@@ -4371,14 +4383,24 @@ def _build_cross_venue_outcome_arbitrage_summary(
         hyperliquid_report=hyperliquid_report,
     )
     as_of_ts_ms = max((row.book.snapshot_ts_ms for row in normalized_rows if row.book is not None), default=0)
+    configured_fee_bps = config.cross_venue_taker_fee_bps
+    taker_fee_bps = max(
+        0.0,
+        _safe_float(configured_fee_bps, _safe_float(config.feedback_fee_bps, 0.0)),
+    )
+    fee_state = str(config.cross_venue_fee_state or "").strip().lower()
+    if not fee_state:
+        fee_state = "fallback_fee" if taker_fee_bps > 0.0 else "missing_fee"
     artifact_payload = build_cross_venue_outcome_arbitrage_artifact(
         normalized_rows,
         min_notional=max(0.0, _safe_float(config.max_order_notional, 0.0)),
         max_spread_bps=1_000.0,
         max_quote_age_ms=120_000,
         as_of_ts_ms=as_of_ts_ms,
-        taker_fee_bps=max(0.0, _safe_float(config.feedback_fee_bps, 0.0)),
-        fee_state="fallback_fee" if _safe_float(config.feedback_fee_bps, 0.0) > 0.0 else "missing_fee",
+        taker_fee_bps=taker_fee_bps,
+        fee_state=fee_state,
+        fee_source_url_or_artifact=config.cross_venue_fee_source_url_or_artifact,
+        fee_last_verified_at=config.cross_venue_fee_last_verified_at,
     )
     _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {

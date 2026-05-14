@@ -146,6 +146,32 @@ def test_cross_venue_outcome_arbitrage_missing_fee_default_blocks_opportunity_re
     assert row["blocked_reason"] == "missing_fee"
 
 
+def test_cross_venue_outcome_arbitrage_rejects_malformed_fee_source_or_timestamp() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48)
+    hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53)
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+        fee_state="market_fee",
+        fee_source_url_or_artifact="not-a-url-or-artifact",
+        fee_last_verified_at="not-a-timestamp",
+    )
+
+    assert artifact["fee_provenance_ready"] is False
+    assert artifact["opportunity_count"] == 0
+    assert artifact["blocked_reason_counts"] == {"market_fee": 1}
+    [row] = artifact["rows"]
+    assert row["paper_trade_allowed"] is False
+    assert row["blocked_reason"] == "market_fee"
+    assert row["fee_provenance_ready"] is False
+    assert row["fee_provenance_reason"] == "fee_metadata_missing_or_unverified"
+
+
 def test_cross_venue_outcome_arbitrage_price_aware_fee_does_not_charge_on_units_only() -> None:
     polymarket = _market(venue="polymarket", side="yes", bid=0.01, ask=0.02, depth=10_000.0)
     hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.04, ask=0.05, depth=10_000.0)
