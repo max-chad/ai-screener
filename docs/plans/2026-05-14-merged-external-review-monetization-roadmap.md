@@ -127,13 +127,14 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 ## Implementation progress
 
 - Progress basis: 43 roadmap implementation tasks counted across Scope Guard, Phases 0-7, and Phase 5 readiness subsections.
-- Complete: 5/43 (`11.6%`).
+- Complete: 6/43 (`14.0%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
   - Task 1.3 — corrupted/partial cycle artifact fixture suite with explicit skip reasons and duplicate-cycle fail-closed rollup evidence.
   - Task 1.4 — zero-EV/no-data vs no-edge taxonomy in profitability dashboard and observe analytics summaries.
   - Task 1.5 — paper-mode execution validates token, side, and limit-price payload shape before returning clean `paper_mode`.
+  - Task 1.6 — Polymarket client parser exposes critical schema-miss counters for token IDs, outcomes/prices, accepting-order state, liquidity/volume, and update timestamps.
 - Still advisory-only: no live/canary/deploy authorization changes.
 
 ## Phase S: Scope guard and safety freeze

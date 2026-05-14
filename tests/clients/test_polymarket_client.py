@@ -170,6 +170,97 @@ def test_parse_market_preserves_tradability_metadata_and_raw_token_mapping() -> 
     }
 
 
+
+def test_parse_market_reports_schema_miss_counts_for_critical_defaulted_fields() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "schema-miss",
+            "outcomes": '["Yes"]',
+            "outcomePrices": '["not-a-price"]',
+            "clobTokenIds": "[]",
+            "acceptingOrders": "definitely",
+            "liquidity": "not-liquid",
+            "volume": "NaN",
+            "volume24hr": True,
+            "updatedAt": "",
+        }
+    )
+
+    assert parsed["clob_token_ids"] == []
+    assert parsed["token_outcome_map"] == {}
+    assert parsed["accepting_orders"] is True
+    assert parsed["liquidity"] == 0.0
+    assert parsed["volume"] == 0.0
+    assert parsed["schema_miss_counts"] == {
+        "accepting_orders": 1,
+        "clob_token_ids": 1,
+        "liquidity": 1,
+        "outcome_prices": 1,
+        "updated_at": 1,
+        "volume": 1,
+        "volume_24hr": 1,
+    }
+
+
+def test_parse_market_reports_schema_miss_counts_for_mismatched_outcome_names() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "outcome-mismatch",
+            "outcomes": '["Yes"]',
+            "outcomePrices": '["0.55", "0.45"]',
+            "clobTokenIds": '["tok-yes", "tok-no"]',
+            "acceptingOrders": True,
+            "liquidity": "1",
+            "volume": "10",
+            "volume24hr": "2",
+            "updatedAt": "2026-05-14T00:00:00Z",
+        }
+    )
+
+    assert parsed["schema_miss_counts"] == {"outcomes": 1}
+
+
+def test_parse_market_reports_schema_miss_counts_for_missing_numeric_fields() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "missing-numerics",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.55", "0.45"]',
+            "clobTokenIds": '["tok-yes", "tok-no"]',
+            "acceptingOrders": True,
+            "updatedAt": "2026-05-14T00:00:00Z",
+        }
+    )
+
+    assert parsed["schema_miss_counts"] == {"liquidity": 1, "volume": 1, "volume_24hr": 1}
+
+
+def test_parse_market_keeps_schema_miss_counts_empty_for_complete_critical_fields() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "complete",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.55", "0.45"]',
+            "clobTokenIds": '["tok-yes", "tok-no"]',
+            "acceptingOrders": False,
+            "liquidity": "10.5",
+            "volume": "100",
+            "volume24hr": "11",
+            "updatedAt": "2026-05-14T00:00:00Z",
+        }
+    )
+
+    assert parsed["schema_miss_counts"] == {}
+
+
 def test_client_rejects_bool_quote_payloads_without_promoting_them_to_one_zero() -> None:
     responses = {
         "midpoint": {"mid_price": True},

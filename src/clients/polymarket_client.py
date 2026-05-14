@@ -43,17 +43,26 @@ def _first_non_empty(*values: Any) -> str:
 
 
 def _to_bool(value: Any, default: bool = False) -> bool:
+    parsed, valid = _bool_with_validity(value, default=default)
+    return parsed if valid else default
+
+
+def _bool_with_validity(value: Any, default: bool = False) -> tuple[bool, bool]:
     if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
+        return value, True
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return bool(value), True
     if isinstance(value, str):
         normalized = value.strip().lower()
         if normalized in {"true", "1", "yes", "y", "on"}:
-            return True
-        if normalized in {"false", "0", "no", "n", "off", ""}:
-            return False
-    return default
+            return True, True
+        if normalized in {"false", "0", "no", "n", "off"}:
+            return False, True
+        if normalized == "":
+            return default, False
+    if value is None:
+        return default, False
+    return default, False
 
 
 def _non_negative_int(value: Any, default: int = 0) -> int:
@@ -134,11 +143,18 @@ def _quote_batch_payload_to_map(payload: Any) -> dict[str, float]:
 
 
 def _first_numeric_field(payload: dict[str, Any], *keys: str) -> float:
+    value, _valid = _first_numeric_field_with_validity(payload, *keys)
+    return value
+
+
+def _first_numeric_field_with_validity(payload: dict[str, Any], *keys: str) -> tuple[float, bool]:
     for key in keys:
+        if key not in payload:
+            continue
         parsed = _finite_float_or_none(payload.get(key))
         if parsed is not None:
-            return parsed
-    return 0.0
+            return parsed, True
+    return 0.0, False
 
 
 def _token_outcome_map(outcomes: list[str], outcome_prices: list[str], clob_token_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -156,6 +172,44 @@ def _token_outcome_map(outcomes: list[str], outcome_prices: list[str], clob_toke
             "outcome_price": price,
         }
     return mapping
+
+
+def _positive_counts(counts: dict[str, int]) -> dict[str, int]:
+    return {key: value for key, value in sorted(counts.items()) if value > 0}
+
+
+def _critical_market_schema_misses(
+    market: dict[str, Any],
+    *,
+    outcomes: list[str],
+    outcome_prices: list[str],
+    clob_token_ids: list[str],
+    accepting_orders_valid: bool,
+    liquidity_valid: bool,
+    volume_24hr_valid: bool,
+    volume_valid: bool,
+    updated_at: str,
+) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if not clob_token_ids:
+        counts["clob_token_ids"] = 1
+    if not outcomes or (clob_token_ids and len(outcomes) != len(clob_token_ids)) or any(not _clean_text(value) for value in outcomes):
+        counts["outcomes"] = 1
+    if not outcome_prices or len(outcome_prices) != len(clob_token_ids) or any(
+        _finite_float_or_none(value) is None for value in outcome_prices
+    ):
+        counts["outcome_prices"] = 1
+    if not accepting_orders_valid:
+        counts["accepting_orders"] = 1
+    if not liquidity_valid:
+        counts["liquidity"] = 1
+    if not volume_24hr_valid:
+        counts["volume_24hr"] = 1
+    if not volume_valid:
+        counts["volume"] = 1
+    if not updated_at:
+        counts["updated_at"] = 1
+    return _positive_counts(counts)
 
 
 def _extract_next_cursor(payload: Json) -> str:
@@ -266,6 +320,37 @@ class PolymarketClient:
                 "negRiskAugmented", primary_event.get("neg_risk_augmented")
             )
 
+        updated_at = _first_non_empty(
+            market.get("updatedAt"),
+            market.get("updated_at"),
+            primary_event.get("updatedAt"),
+            primary_event.get("updated_at"),
+        )
+        accepting_orders, accepting_orders_valid = _bool_with_validity(
+            market.get("acceptingOrders", market.get("accepting_orders")),
+            default=True,
+        )
+        liquidity, liquidity_valid = _first_numeric_field_with_validity(
+            market, "liquidity", "liquidity_num", "liquidityNum"
+        )
+        volume_24hr, volume_24hr_valid = _first_numeric_field_with_validity(
+            market, "volume24hr", "volume_24hr", "volume24h", "volume_24h"
+        )
+        volume_raw = market.get("volume")
+        volume = _finite_float_or_none(volume_raw) or 0.0
+        volume_valid = "volume" in market and _finite_float_or_none(volume_raw) is not None
+        schema_miss_counts = _critical_market_schema_misses(
+            market,
+            outcomes=outcomes,
+            outcome_prices=outcome_prices,
+            clob_token_ids=clob_token_ids,
+            accepting_orders_valid=accepting_orders_valid,
+            liquidity_valid=liquidity_valid,
+            volume_24hr_valid=volume_24hr_valid,
+            volume_valid=volume_valid,
+            updated_at=updated_at,
+        )
+
         return {
             "id": str(market.get("id", market.get("slug", ""))),
             "slug": str(market.get("slug", "")),
@@ -317,12 +402,7 @@ class PolymarketClient:
                 primary_event.get("title"),
                 primary_event.get("name"),
             ),
-            "updated_at": _first_non_empty(
-                market.get("updatedAt"),
-                market.get("updated_at"),
-                primary_event.get("updatedAt"),
-                primary_event.get("updated_at"),
-            ),
+            "updated_at": updated_at,
             "neg_risk": _to_bool(neg_risk_value, default=False),
             "neg_risk_augmented": _to_bool(neg_risk_augmented_value, default=False),
             "active": _to_bool(market.get("active"), default=True),
@@ -332,23 +412,21 @@ class PolymarketClient:
                 market.get("enableOrderBook", market.get("enable_order_book")),
                 default=True,
             ),
-            "accepting_orders": _to_bool(
-                market.get("acceptingOrders", market.get("accepting_orders")),
-                default=True,
-            ),
+            "accepting_orders": accepting_orders,
             "fees_enabled": _to_bool(
                 market.get("feesEnabled", market.get("fees_enabled")),
                 default=False,
             ),
-            "liquidity": _first_numeric_field(market, "liquidity", "liquidity_num", "liquidityNum"),
-            "volume_24hr": _first_numeric_field(market, "volume24hr", "volume_24hr", "volume24h", "volume_24h"),
+            "liquidity": liquidity,
+            "volume_24hr": volume_24hr,
             "open_interest": _first_numeric_field(market, "openInterest", "open_interest"),
             "condition_id": str(market.get("conditionId", market.get("condition_id", ""))),
             "outcomes": outcomes,
             "outcome_prices": outcome_prices,
             "clob_token_ids": clob_token_ids,
             "token_outcome_map": _token_outcome_map(outcomes, outcome_prices, clob_token_ids),
-            "volume": _finite_float_or_none(market.get("volume")) or 0.0,
+            "volume": volume,
+            "schema_miss_counts": schema_miss_counts,
         }
 
     def _extract_items(self, payload: Json, preferred_keys: tuple[str, ...]) -> list[dict[str, Any]]:
