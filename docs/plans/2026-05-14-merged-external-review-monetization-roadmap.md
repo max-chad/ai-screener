@@ -127,7 +127,7 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 ## Implementation progress
 
 - Progress basis: 43 roadmap implementation tasks counted across Scope Guard, Phases 0-7, and Phase 5 readiness subsections.
-- Complete: 13/43 (`30.2%`).
+- Complete: 15/43 (`34.9%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
@@ -142,6 +142,8 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
   - Task 2.3 — side polarity must be known and compatible; unknown/opposite sides fail closed with explicit blockers.
   - Task 2.4 — cross-venue equivalence artifacts prefilter only known implausible coarse mismatches and expose `prefilter_blocker_counts`/diagnostic rows.
   - Task 2.5 — duplicate Polymarket CLOB token IDs surface as schema/quote blockers instead of silently deduping into executable evidence.
+  - Task 3.1 — Hyperliquid probability diagnostics require explicit input provenance for spot, volatility, and clock inputs before becoming available.
+  - Task 3.2 — diagnostic probability artifacts remain advisory-only/not-for-runtime and expose an explicit disabled runtime-policy bridge.
 - Still advisory-only: no live/canary/deploy authorization changes.
 
 ## Phase S: Scope guard and safety freeze

@@ -16,6 +16,10 @@ def build_hyperliquid_probability_artifact(
     annualized_volatility: object = None,
     now_ts_utc: object = None,
     drift: object = 0.0,
+    spot_price_source: object = "explicit_input",
+    annualized_volatility_source: object = "explicit_input",
+    now_ts_utc_source: object = "explicit_input",
+    drift_source: object = "default_zero_drift",
 ) -> dict[str, object]:
     """Build advisory-only Hyperliquid binary probability diagnostics.
 
@@ -27,6 +31,8 @@ def build_hyperliquid_probability_artifact(
     rows = []
     unavailable_reason_counts: Counter[str] = Counter()
     available_count = 0
+    provenance_ready_count = 0
+    probability_input_source_counts: Counter[str] = Counter()
 
     for row in list(report.rows if report is not None else []):
         payload = _row_payload(
@@ -35,10 +41,19 @@ def build_hyperliquid_probability_artifact(
             annualized_volatility=annualized_volatility,
             now_ts_utc=now_ts_utc,
             drift=drift,
+            spot_price_source=spot_price_source,
+            annualized_volatility_source=annualized_volatility_source,
+            now_ts_utc_source=now_ts_utc_source,
+            drift_source=drift_source,
         )
         diagnostic = payload["probability_diagnostic"]
         if isinstance(diagnostic, Mapping) and diagnostic.get("status") == "available":
             available_count += 1
+            if diagnostic.get("probability_provenance_ready") is True:
+                provenance_ready_count += 1
+            for field, source in _input_provenance(diagnostic).items():
+                if source and field != "drift_source":
+                    probability_input_source_counts[f"{field}:{source}"] += 1
         elif isinstance(diagnostic, Mapping):
             for reason in diagnostic.get("unavailable_reasons", []):
                 unavailable_reason_counts[str(reason)] += 1
@@ -57,6 +72,9 @@ def build_hyperliquid_probability_artifact(
         "row_count": len(rows),
         "available_count": available_count,
         "unavailable_count": unavailable_count,
+        "probability_provenance_ready_count": provenance_ready_count,
+        "probability_input_source_counts": dict(sorted(probability_input_source_counts.items())),
+        "runtime_policy_probability_bridge_enabled": False,
         "unavailable_reason_counts": dict(sorted(unavailable_reason_counts.items())),
         "rows": rows,
     }
@@ -69,6 +87,10 @@ def _row_payload(
     annualized_volatility: object,
     now_ts_utc: object,
     drift: object,
+    spot_price_source: object,
+    annualized_volatility_source: object,
+    now_ts_utc_source: object,
+    drift_source: object,
 ) -> dict[str, object]:
     key = row.contract_key
     side = _probability_side(key.venue_token_id)
@@ -83,6 +105,10 @@ def _row_payload(
         annualized_volatility=annualized_volatility,
         now_ts_utc=now_ts_utc,
         drift=drift,
+        spot_price_source=spot_price_source,
+        annualized_volatility_source=annualized_volatility_source,
+        now_ts_utc_source=now_ts_utc_source,
+        drift_source=drift_source,
         side=side,
     )
     return {
@@ -99,8 +125,28 @@ def _row_payload(
         "executable_evidence": bool(row.executable_evidence),
         "block_reason": row.block_reason,
         "probability_diagnostic": diagnostic,
+        "probability_provenance_ready": diagnostic.get("probability_provenance_ready") is True,
+        "probability_input_provenance": _input_provenance(diagnostic),
+        "forecast_probability_not_for_runtime_policy": diagnostic.get("forecast_probability_not_for_runtime_policy") is True,
         "advisory_only": True,
         "not_for_runtime_policy": True,
+    }
+
+
+def _input_provenance(diagnostic: Mapping[str, object]) -> dict[str, str]:
+    raw = diagnostic.get("input_provenance")
+    if not isinstance(raw, Mapping):
+        return {
+            "spot_price_source": "",
+            "annualized_volatility_source": "",
+            "now_ts_utc_source": "",
+            "drift_source": "",
+        }
+    return {
+        "spot_price_source": str(raw.get("spot_price_source") or "").strip(),
+        "annualized_volatility_source": str(raw.get("annualized_volatility_source") or "").strip(),
+        "now_ts_utc_source": str(raw.get("now_ts_utc_source") or "").strip(),
+        "drift_source": str(raw.get("drift_source") or "").strip(),
     }
 
 

@@ -159,3 +159,36 @@ def test_hyperliquid_probability_comparison_requires_probability_artifact_guardr
     assert artifact["unavailable_reason_counts"] == {"source_guardrail_violation": 1}
     assert artifact["rows"][0]["status"] == "unavailable"
     assert artifact["rows"][0]["unavailable_reasons"] == ["source_guardrail_violation"]
+
+
+
+def test_hyperliquid_probability_artifact_summarizes_provenance_and_runtime_guardrails() -> None:
+    report = _report([_row(bids=[{"px": "0.49", "sz": "100"}], asks=[{"px": "0.51", "sz": "100"}])])
+
+    artifact = build_hyperliquid_probability_artifact(
+        report,
+        spot_price=35.0,
+        spot_price_source="oracle_snapshot:hype",
+        annualized_volatility=0.8,
+        annualized_volatility_source="realized_volatility:7d",
+        now_ts_utc=1773046800.0,
+        now_ts_utc_source="cycle_started_at",
+    )
+
+    assert artifact["available_count"] == 1
+    assert artifact["probability_provenance_ready_count"] == 1
+    assert artifact["probability_input_source_counts"] == {
+        "annualized_volatility_source:realized_volatility:7d": 1,
+        "now_ts_utc_source:cycle_started_at": 1,
+        "spot_price_source:oracle_snapshot:hype": 1,
+    }
+    assert artifact["runtime_policy_probability_bridge_enabled"] is False
+    row = artifact["rows"][0]
+    assert row["probability_provenance_ready"] is True
+    assert row["probability_input_provenance"] == {
+        "spot_price_source": "oracle_snapshot:hype",
+        "annualized_volatility_source": "realized_volatility:7d",
+        "now_ts_utc_source": "cycle_started_at",
+        "drift_source": "default_zero_drift",
+    }
+    assert row["forecast_probability_not_for_runtime_policy"] is True
