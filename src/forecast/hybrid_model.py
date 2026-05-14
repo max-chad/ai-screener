@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from types import MappingProxyType
 from typing import Mapping
@@ -52,7 +52,7 @@ class HybridPrediction:
 class HybridModel:
     config: HybridModelConfig
     global_bias: float = 0.0
-    family_biases: Mapping[str, float] = MappingProxyType({})
+    family_biases: Mapping[str, float] = field(default_factory=lambda: MappingProxyType({}))
     trained_samples: int = 0
 
     def __post_init__(self) -> None:
