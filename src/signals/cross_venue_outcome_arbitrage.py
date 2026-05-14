@@ -141,13 +141,24 @@ def build_cross_venue_outcome_arbitrage_artifact(
         fee_source_url_or_artifact=fee_source,
         fee_last_verified_at=fee_verified_at,
     )
-    cross_venue_pairs = [
+    candidate_pairs = [
         (left, right)
         for left, right in combinations(normalized_rows, 2)
         if left.contract_key.venue != right.contract_key.venue
     ]
+    prefilter_blocker_counts: Counter[str] = Counter()
+    prefilter_rows: list[dict[str, Any]] = []
+    cross_venue_pairs: list[tuple[NormalizedOutcomeMarket, NormalizedOutcomeMarket]] = []
+    for left, right in candidate_pairs:
+        blocker = _prefilter_blocker(left, right)
+        if blocker is None:
+            cross_venue_pairs.append((left, right))
+            continue
+        prefilter_blocker_counts[blocker] += 1
+        prefilter_rows.append(_prefilter_row(left, right, blocker))
     artifact_rows: list[dict[str, Any]] = []
     blocked_reasons: Counter[str] = Counter()
+    non_exact_reason_counts: Counter[str] = Counter()
     exact_pair_count = 0
 
     for left, right in cross_venue_pairs:
@@ -156,6 +167,8 @@ def build_cross_venue_outcome_arbitrage_artifact(
         if missing_book_reason is not None:
             blocked_reason = missing_book_reason
         elif equivalence.match_class is not EquivalenceClass.EXACT:
+            for reason in equivalence.reasons:
+                non_exact_reason_counts[reason] += 1
             blocked_reason = _non_exact_block_reason(equivalence.reasons)
         else:
             exact_pair_count += 1
@@ -219,12 +232,18 @@ def build_cross_venue_outcome_arbitrage_artifact(
         "all_mids_executable_evidence": False,
         "requires_exact_equivalence": True,
         "price_source": "best_bid_ask_depth",
+        "candidate_pair_count": len(candidate_pairs),
         "pair_count": len(cross_venue_pairs),
+        "prefiltered_pair_count": sum(prefilter_blocker_counts.values()),
+        "prefilter_blocker_counts": dict(sorted(prefilter_blocker_counts.items())),
+        "prefilter_preserves_diagnostics": True,
+        "prefilter_rows": prefilter_rows,
         "exact_pair_count": exact_pair_count,
         "row_count": len(artifact_rows),
         "opportunity_count": opportunity_count,
         "blocked_count": sum(blocked_reasons.values()),
         "blocked_reason_counts": dict(sorted(blocked_reasons.items())),
+        "non_exact_reason_counts": dict(sorted(non_exact_reason_counts.items())),
         "min_notional": float(min_notional),
         "max_spread_bps": float(max_spread_bps),
         "max_quote_age_ms": int(max_quote_age_ms),
@@ -248,10 +267,90 @@ def _missing_book_block_reason(left: NormalizedOutcomeMarket, right: NormalizedO
 
 
 def _non_exact_block_reason(reasons: tuple[str, ...]) -> str:
-    for reason in ("side_polarity_unknown", "side_polarity_mismatch"):
+    for reason in (
+        "side_polarity_unknown",
+        "side_polarity_mismatch",
+        "missing_underlying",
+        "underlying_mismatch",
+        "missing_contract_class",
+        "contract_class_mismatch",
+        "missing_expiry",
+        "expiry_mismatch",
+        "missing_target_price",
+        "target_price_mismatch",
+        "missing_settlement_source",
+        "settlement_source_mismatch",
+        "missing_rules_evidence",
+        "missing_executable_evidence",
+    ):
         if reason in reasons:
             return reason
     return "non_exact_equivalence"
+
+
+def _prefilter_blocker(left: NormalizedOutcomeMarket, right: NormalizedOutcomeMarket) -> str | None:
+    left_key = left.contract_key
+    right_key = right.contract_key
+    if _known_mismatch(left_key.underlying, right_key.underlying):
+        return "prefilter_underlying_mismatch"
+    if _known_contract_class_mismatch(left_key.contract_class, right_key.contract_class):
+        return "prefilter_contract_class_mismatch"
+    if (
+        left_key.expiry_ts_utc is not None
+        and right_key.expiry_ts_utc is not None
+        and left_key.expiry_ts_utc != right_key.expiry_ts_utc
+    ):
+        return "prefilter_expiry_mismatch"
+    if (
+        left_key.target_price is not None
+        and right_key.target_price is not None
+        and abs(float(left_key.target_price) - float(right_key.target_price)) > 1e-9
+    ):
+        return "prefilter_target_price_mismatch"
+    return None
+
+
+def _prefilter_row(left: NormalizedOutcomeMarket, right: NormalizedOutcomeMarket, blocker: str) -> dict[str, Any]:
+    row = _base_row(left, right)
+    row.update(
+        {
+            "arbitrage_type": "prefilter_blocked",
+            "paper_trade_allowed": False,
+            "blocked_reason": blocker,
+            "prefilter_blocker": blocker,
+            "classified": False,
+            "equivalence_class": "PREFILTERED",
+            "equivalence_reasons": [blocker],
+            "cross_venue_trade_allowed": False,
+        }
+    )
+    return row
+
+
+def _known_mismatch(left: object, right: object) -> bool:
+    left_text = _norm(left)
+    right_text = _norm(right)
+    return bool(left_text and right_text and left_text != right_text)
+
+
+def _known_contract_class_mismatch(left: object, right: object) -> bool:
+    left_text = _norm_contract_class(left)
+    right_text = _norm_contract_class(right)
+    return bool(left_text and right_text and left_text != right_text)
+
+
+def _norm_contract_class(value: object) -> str:
+    normalized = _norm(value)
+    aliases = {
+        "binary_outcome": "pricebinary",
+        "price_binary": "pricebinary",
+        "pricebinary": "pricebinary",
+    }
+    return aliases.get(normalized, normalized)
+
+
+def _norm(value: object) -> str:
+    return " ".join(str(value or "").strip().casefold().split())
 
 
 def _pair_has_raw_cross(left: NormalizedOutcomeMarket, right: NormalizedOutcomeMarket) -> bool:

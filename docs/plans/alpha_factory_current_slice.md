@@ -16,6 +16,7 @@ Updated: 2026-05-14
 - Existing planning artifact: `docs/plans/2026-05-14-monetization-evidence-chain-repair-plan.md` remains the original scoped evidence-chain plan.
 - Key merge result: external review is credible but partly stale; JSONL strictness, paper validation parity, future timestamp blocking, duplicate-token residuals, and runtime/canary safety blockers were promoted into the merged roadmap while live/canary implementation stays separate.
 - Current implementation progress: 19/43 roadmap implementation tasks complete (`44.2%`) — Task 1.1 through Task 1.8, Task 2.1 through Task 2.5, Task 3.1 through Task 3.3, and Task 4.1 through Task 4.3 are implemented in this slice.
+- Current runtime-tuning progress: Slice A started from the post-clean-start blockers; cross-venue outcome arbitrage now emits conservative prefilter counts and specific non-exact reason counts so exact-equivalence zeros distinguish known coarse mismatches from missing-field diagnostics. Added `scripts/analyze_money_readiness_snapshot.py` for compact fresh-artifact blocker snapshots.
 - Completed prior slice: Stage 7.4 — Scale-up execution remains blocked pending separate PR merge and deploy approval.
 - Prior central-plan progress: 100.0%.
 

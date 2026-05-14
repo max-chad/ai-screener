@@ -4303,7 +4303,19 @@ def _build_cross_venue_outcome_arbitrage_summary(
             "cross_venue_outcome_arbitrage_generates_signals": False,
             "cross_venue_outcome_arbitrage_all_mids_executable_evidence": False,
             "cross_venue_outcome_arbitrage_requires_exact_equivalence": True,
+            "cross_venue_outcome_arbitrage_candidate_pair_count": int(
+                artifact_payload.get("candidate_pair_count", 0)
+            ),
             "cross_venue_outcome_arbitrage_pair_count": int(artifact_payload.get("pair_count", 0)),
+            "cross_venue_outcome_arbitrage_prefiltered_pair_count": int(
+                artifact_payload.get("prefiltered_pair_count", 0)
+            ),
+            "cross_venue_outcome_arbitrage_prefilter_blocker_counts": dict(
+                artifact_payload.get("prefilter_blocker_counts", {})
+            ),
+            "cross_venue_outcome_arbitrage_non_exact_reason_counts": dict(
+                artifact_payload.get("non_exact_reason_counts", {})
+            ),
             "cross_venue_outcome_arbitrage_exact_pair_count": int(artifact_payload.get("exact_pair_count", 0)),
             "cross_venue_outcome_arbitrage_row_count": int(artifact_payload.get("row_count", 0)),
             "cross_venue_outcome_arbitrage_opportunity_count": int(artifact_payload.get("opportunity_count", 0)),
