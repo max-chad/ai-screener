@@ -10,12 +10,12 @@ Updated: 2026-05-14
 
 ## Current stage
 
-- Active slice: larger evidence/exactness slice — Phase 1 strict JSONL/readers/writers through strict numeric config parsing (Task 1.1–1.8) plus Phase 2 Polymarket exact-equivalence repair through side-polarity blockers (Task 2.1–2.3).
+- Active slice: larger evidence/exactness slice — Phase 1 strict JSONL/readers/writers through strict numeric config parsing (Task 1.1–1.8) plus Phase 2 Polymarket exact-equivalence repair through plausible-pair prefiltering and duplicate-token blockers (Task 2.1–2.5).
 - New source extract: `docs/reviews/2026-05-14-summary-external-review-extract.md` preserves uploaded `Summary.docx` theses.
 - New merged roadmap: `docs/plans/2026-05-14-merged-external-review-monetization-roadmap.md` combines the current monetization evidence-chain plan with verified external-review findings.
 - Existing planning artifact: `docs/plans/2026-05-14-monetization-evidence-chain-repair-plan.md` remains the original scoped evidence-chain plan.
 - Key merge result: external review is credible but partly stale; JSONL strictness, paper validation parity, future timestamp blocking, duplicate-token residuals, and runtime/canary safety blockers were promoted into the merged roadmap while live/canary implementation stays separate.
-- Current implementation progress: 11/43 roadmap implementation tasks complete (`25.6%`) — Task 1.1 through Task 1.8 and Task 2.1 through Task 2.3 are implemented in this slice.
+- Current implementation progress: 13/43 roadmap implementation tasks complete (`30.2%`) — Task 1.1 through Task 1.8 and Task 2.1 through Task 2.5 are implemented in this slice.
 - Completed prior slice: Stage 7.4 — Scale-up execution remains blocked pending separate PR merge and deploy approval.
 - Prior central-plan progress: 100.0%.
 

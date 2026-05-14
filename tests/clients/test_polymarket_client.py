@@ -241,6 +241,29 @@ def test_parse_market_reports_schema_miss_counts_for_missing_numeric_fields() ->
     assert parsed["schema_miss_counts"] == {"liquidity": 1, "volume": 1, "volume_24hr": 1}
 
 
+
+
+
+def test_parse_market_reports_schema_miss_counts_for_duplicate_clob_token_ids() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "duplicate-token",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.55", "0.45"]',
+            "clobTokenIds": '["tok-dup", "tok-dup"]',
+            "acceptingOrders": True,
+            "liquidity": "1",
+            "volume": "10",
+            "volume24hr": "2",
+            "updatedAt": "2026-05-14T00:00:00Z",
+        }
+    )
+
+    assert parsed["schema_miss_counts"] == {"duplicate_clob_token_ids": 1}
+
+
 def test_parse_market_keeps_schema_miss_counts_empty_for_complete_critical_fields() -> None:
     client = PolymarketClient(requester=lambda *_: {})
 

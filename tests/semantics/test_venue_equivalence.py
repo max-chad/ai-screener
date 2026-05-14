@@ -212,3 +212,19 @@ def test_side_polarity_is_reported_in_equivalence_artifact_fields() -> None:
     assert artifact["pairs"][0]["strict_settlement_fields"]["side_polarity"] is False
     assert artifact["pairs"][0]["left"]["canonical_side"] == "yes"
     assert artifact["pairs"][0]["right"]["canonical_side"] == "no"
+
+
+
+def test_cross_venue_equivalence_prefilters_implausible_pairs_with_reason_counts() -> None:
+    polymarket_hype = _market(venue="polymarket", side="yes", underlying="HYPE")
+    hyperliquid_btc = _market(venue="hyperliquid", side="side_0", underlying="BTC")
+    hyperliquid_hype = _market(venue="hyperliquid", side="side_0", underlying="HYPE")
+
+    artifact = build_cross_venue_equivalence_artifact([polymarket_hype, hyperliquid_btc, hyperliquid_hype])
+
+    assert artifact["candidate_pair_count"] == 2
+    assert artifact["pair_count"] == 1
+    assert artifact["prefiltered_pair_count"] == 1
+    assert artifact["prefilter_blocker_counts"] == {"prefilter_underlying_mismatch": 1}
+    assert artifact["prefilter_preserves_diagnostics"] is True
+    assert artifact["pairs"][0]["match_class"] == "EXACT"

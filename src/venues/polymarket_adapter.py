@@ -24,6 +24,7 @@ def polymarket_bundle_to_outcome_markets(bundle: Mapping[str, Any]) -> list[Norm
         return []
 
     token_ids = _token_ids(market, token_data)
+    duplicate_token_blocker = _duplicate_clob_token_ids(market)
     rows: list[NormalizedOutcomeMarket] = []
     for token_id in token_ids:
         data = token_data.get(token_id)
@@ -34,6 +35,9 @@ def polymarket_bundle_to_outcome_markets(bundle: Mapping[str, Any]) -> list[Norm
             token_id=token_id,
             snapshot_ts_ms=_snapshot_ts_ms(bundle),
         )
+        if duplicate_token_blocker is not None:
+            book = None
+            quote_block_reason = duplicate_token_blocker
         inferred_underlying, inferred_target_price, inferred_contract_class = _contract_terms(market)
         key = OutcomeContractKey(
             venue="polymarket",
@@ -73,6 +77,21 @@ def _token_ids(market: Mapping[str, Any], token_data: Mapping[str, Any]) -> list
         if token and token not in tokens:
             tokens.append(token)
     return tokens
+
+
+def _duplicate_clob_token_ids(market: Mapping[str, Any]) -> str | None:
+    raw = market.get("clob_token_ids")
+    if not isinstance(raw, list):
+        return None
+    seen: set[str] = set()
+    for item in raw:
+        token = str(item or "").strip()
+        if not token:
+            continue
+        if token in seen:
+            return "duplicate_clob_token_ids"
+        seen.add(token)
+    return None
 
 
 def _book_from_payload(

@@ -178,6 +178,18 @@ def _positive_counts(counts: dict[str, int]) -> dict[str, int]:
     return {key: value for key, value in sorted(counts.items()) if value > 0}
 
 
+def _has_duplicates(values: list[str]) -> bool:
+    seen: set[str] = set()
+    for value in values:
+        token = _clean_text(value)
+        if not token:
+            continue
+        if token in seen:
+            return True
+        seen.add(token)
+    return False
+
+
 def _critical_market_schema_misses(
     market: dict[str, Any],
     *,
@@ -193,6 +205,8 @@ def _critical_market_schema_misses(
     counts: dict[str, int] = {}
     if not clob_token_ids:
         counts["clob_token_ids"] = 1
+    elif _has_duplicates(clob_token_ids):
+        counts["duplicate_clob_token_ids"] = 1
     if not outcomes or (clob_token_ids and len(outcomes) != len(clob_token_ids)) or any(not _clean_text(value) for value in outcomes):
         counts["outcomes"] = 1
     if not outcome_prices or len(outcome_prices) != len(clob_token_ids) or any(

@@ -344,3 +344,32 @@ def test_polymarket_adapter_does_not_infer_spot_binary_from_non_spot_thresholds(
     assert row.contract_key.underlying is None
     assert row.contract_key.target_price is None
     assert row.contract_key.contract_class == "binary_outcome"
+
+
+
+def test_polymarket_adapter_blocks_duplicate_clob_token_ids_without_silent_dedupe() -> None:
+    bundle = {
+        "snapshot_ts": "2026-03-10T10:58:20Z",
+        "market": {
+            "id": "pm-dup",
+            "condition_id": "cond-dup",
+            "event_slug": "btc-100k",
+            "question": "Will Bitcoin be above $100,000 on March 10?",
+            "end_date": "2026-03-10T11:00:00Z",
+            "resolution_source": "official_exchange_settlement",
+            "rules_text": "Resolves from the official exchange mark.",
+            "clob_token_ids": ["tok-dup", "tok-dup"],
+            "token_outcome_map": {"tok-dup": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {
+            "tok-dup": {"book": {"bids": [{"price": "0.49", "size": "100"}], "asks": [{"price": "0.51", "size": "100"}]}}
+        },
+    }
+
+    rows = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert len(rows) == 1
+    assert rows[0].contract_key.venue_token_id == "tok-dup"
+    assert rows[0].quote_evidence_status == "blocked"
+    assert rows[0].quote_block_reason == "duplicate_clob_token_ids"
+    assert rows[0].executable_evidence is False
