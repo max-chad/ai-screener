@@ -267,12 +267,25 @@ def execute_live_order(
     if reasons:
         return ExecutionResult(submitted=False, status="blocked", reasons=tuple(reasons))
 
-    if config.mode == "paper":
-        return ExecutionResult(submitted=False, status="paper_mode", reasons=("paper_mode",))
-
     token_id = _normalize_token_id(request.token_id)
     if not token_id:
         return ExecutionResult(submitted=False, status="blocked", reasons=("token_id_missing",))
+
+    side = _normalize_side(request.side)
+    if not side:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("trade_side_invalid",))
+
+    if config.mode == "paper":
+        if request.limit_price is None:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("limit_price_required",))
+        if (
+            isinstance(request.limit_price, bool)
+            or not math.isfinite(request.limit_price)
+            or request.limit_price <= 0.0
+            or request.limit_price >= 1.0
+        ):
+            return ExecutionResult(submitted=False, status="blocked", reasons=("limit_price_invalid",))
+        return ExecutionResult(submitted=False, status="paper_mode", reasons=("paper_mode",))
 
     if config.dry_run:
         return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
@@ -281,10 +294,6 @@ def execute_live_order(
 
     if config.adapter_kind == "legacy":
         return ExecutionResult(submitted=False, status="blocked", reasons=("legacy_adapter_retired",))
-
-    side = _normalize_side(request.side)
-    if not side:
-        return ExecutionResult(submitted=False, status="blocked", reasons=("trade_side_invalid",))
 
     if config.require_runtime_control_plane_readiness:
         if runtime_control_plane is None:

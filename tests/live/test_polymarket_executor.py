@@ -79,6 +79,26 @@ def test_executor_returns_paper_mode_without_submission() -> None:
     assert result.reasons == ("paper_mode",)
 
 
+@pytest.mark.parametrize(
+    ("execution_request", "expected_reason"),
+    [
+        (ExecutionRequest(market_id="m-safe", token_id="", side="buy", notional=2.0, client_order_id="cid-paper", limit_price=0.5), "token_id_missing"),
+        (ExecutionRequest(market_id="m-safe", token_id="token-1", side="hold", notional=2.0, client_order_id="cid-paper", limit_price=0.5), "trade_side_invalid"),
+        (ExecutionRequest(market_id="m-safe", token_id="token-1", side="buy", notional=2.0, client_order_id="cid-paper", limit_price=None), "limit_price_required"),
+        (ExecutionRequest(market_id="m-safe", token_id="token-1", side="buy", notional=2.0, client_order_id="cid-paper", limit_price=1.0), "limit_price_invalid"),
+    ],
+)
+def test_executor_paper_mode_validates_order_shape_before_success(execution_request: ExecutionRequest, expected_reason: str) -> None:
+    result = execute_live_order(
+        execution_request,
+        config=PolymarketExecutionConfig(enabled=True, mode="paper", dry_run=True),
+    )
+
+    assert result.submitted is False
+    assert result.status == "blocked"
+    assert result.reasons == (expected_reason,)
+
+
 def test_executor_live_canary_dry_run() -> None:
     result = execute_live_order(
         _request(),
