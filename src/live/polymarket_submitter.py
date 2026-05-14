@@ -398,9 +398,13 @@ def _append_pre_submit_intent_record(
                     if str(existing_intent.get("client_order_id", "")).strip() != client_order_id:
                         continue
                     if existing.get("fingerprint") == fingerprint:
-                        raise SubmitterRequestError("pre_submit_intent_duplicate", retriable=False)
+                        raise SubmitterRequestError("submit_acceptance_uncertain", retriable=False)
                     raise SubmitterRequestError("pre_submit_intent_conflict", retriable=False)
 
+                if record.get("type") == "pre_submit_intent_status":
+                    record["status_sequence"] = _next_pre_submit_status_sequence(
+                        handle, client_order_id=client_order_id
+                    )
                 handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -417,6 +421,39 @@ def _append_pre_submit_intent_record(
         raise
     except (OSError, FileLockUnavailable) as exc:
         raise SubmitterRequestError("pre_submit_intent_store_unavailable", retriable=False) from exc
+
+
+def _next_pre_submit_status_sequence(handle: Any, *, client_order_id: str) -> int:
+    current_position = handle.tell()
+    try:
+        handle.seek(0)
+        max_sequence = 0
+        fallback_count = 0
+        for line in handle:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                row = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise SubmitterRequestError("pre_submit_intent_store_corrupt", retriable=False) from exc
+            if not isinstance(row, dict) or row.get("type") != "pre_submit_intent_status":
+                continue
+            if str(row.get("client_order_id", "")).strip() != client_order_id:
+                continue
+            fallback_count += 1
+            raw_sequence = row.get("status_sequence")
+            if isinstance(raw_sequence, bool):
+                continue
+            try:
+                sequence = int(raw_sequence)
+            except (TypeError, ValueError):
+                continue
+            if sequence > max_sequence:
+                max_sequence = sequence
+        return max(max_sequence, fallback_count) + 1
+    finally:
+        handle.seek(current_position)
 
 
 def _side_to_clob(side: str) -> str:

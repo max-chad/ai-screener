@@ -127,7 +127,7 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
 ## Implementation progress
 
 - Progress basis: 44 roadmap implementation tasks counted across Scope Guard, Phases 0-7, Python 3.14 compatibility governance, and Phase 5 readiness subsections.
-- Complete: 38/44 (`86.4%`).
+- Complete: 41/44 (`93.2%`).
 - Completed in current PR:
   - Task 1.1 — strict JSONL semantic parsers for decision-journal evidence.
   - Task 1.2 — JSONL writers reject non-finite numeric values before append.
@@ -156,7 +156,10 @@ The system must prefer explicit no-profit/falsification over optimistic incomple
   - Phase 0.5 endpoint diagnostics — endpoint failure artifacts now include bounded, redacted actionable error samples alongside aggregate counters.
   - Task 6.1 — real canary/live paths that can use a real submitter now require a runtime control plane before any adapter submit path.
   - Task 6.2 — required pre-submit-intent recovery stores now fail closed with `pre_submit_intent_recovery_store_missing` before real submit.
+  - Task 6.3 — recovery now detects same client order IDs with conflicting pre-submit intent fingerprints and blocks readiness.
+  - Task 6.4 — pre-submit intent status rows now carry monotonic `status_sequence`; recovery blocks multiple unsequenced or non-contiguous statuses instead of trusting file order.
   - Task 6.5 — empty effective live/canary market allowlists now block as `market_allowlist_empty`.
+  - Task 6.6 — duplicate retry against an unresolved/pending pre-submit intent now blocks as `submit_acceptance_uncertain` before a second submit attempt.
   - Task 6.9 — real-submit primitive paths now require freshness timestamps and block missing, invalid, stale, or future evidence before submit.
   - Task 7.1 — CI workflow now runs the local audit-gates script on pull requests.
   - Task 7.2 — secret scanning now detects provider keys, Bearer/JWT tokens, Polymarket credential JSON, and high-entropy secret assignments, with generated-output scan metadata.

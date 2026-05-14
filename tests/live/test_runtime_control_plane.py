@@ -302,6 +302,7 @@ def test_runtime_control_plane_recovers_submitted_intents_from_durable_ledger(tm
             "status": "submitted",
             "order_id": "ord-recovered",
             "terminal": False,
+            "status_sequence": 1,
         },
     ]
     intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -359,12 +360,12 @@ def test_runtime_control_plane_recovery_surfaces_pending_and_malformed_ledger_bl
     assert summary.malformed_row_count == 1
     assert summary.blockers == (
         "pre_submit_intent_recovery_malformed_rows",
-        "pre_submit_intent_pending_recovery_unresolved",
+        "submit_acceptance_uncertain",
     )
     assert control_plane.readiness_blockers(now_ts=124.0) == (
         "runtime_heartbeat_missing",
         "pre_submit_intent_recovery_malformed_rows",
-        "pre_submit_intent_pending_recovery_unresolved",
+        "submit_acceptance_uncertain",
     )
 
 
@@ -410,6 +411,7 @@ def test_runtime_control_plane_recovery_reads_ledger_under_shared_lock(monkeypat
                 "status": "filled",
                 "order_id": "ord-terminal",
                 "terminal": True,
+                "status_sequence": 1,
             }
         )
         + "\n"
@@ -442,3 +444,134 @@ def test_runtime_control_plane_record_and_reconcile_keep_manager_and_state_machi
     assert managed.lifecycle_state == "open"
     assert snapshot.state == "open"
     assert snapshot.updated_at == pytest.approx(201.0)
+
+
+def test_runtime_control_plane_recovery_blocks_conflicting_intent_fingerprints(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    base_intent = {
+        "adapter_kind": "target",
+        "client_order_id": "cid-conflict",
+        "limit_price": 0.42,
+        "market_id": "m-safe",
+        "notional": 2.0,
+        "side": "buy",
+        "size": None,
+        "token_id": "tok-1",
+    }
+    changed_intent = dict(base_intent, limit_price=0.43)
+    rows = [
+        {"type": "pre_submit_intent", "version": 1, "status": "pending", "fingerprint": "fp-a", "intent": base_intent},
+        {"type": "pre_submit_intent", "version": 1, "status": "pending", "fingerprint": "fp-b", "intent": changed_intent},
+    ]
+    intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    control_plane = RuntimeControlPlane()
+
+    summary = control_plane.recover_pre_submit_intents(intent_path, observed_at=123.0)
+
+    assert "pre_submit_intent_recovery_conflicting_fingerprints" in summary.blockers
+    assert "pre_submit_intent_recovery_conflicting_fingerprints" in control_plane.readiness_blockers(now_ts=124.0)
+
+
+def test_runtime_control_plane_recovery_blocks_ambiguous_status_sequence(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    intent = {
+        "adapter_kind": "target",
+        "client_order_id": "cid-seq",
+        "limit_price": 0.42,
+        "market_id": "m-safe",
+        "notional": 2.0,
+        "side": "buy",
+        "size": None,
+        "token_id": "tok-1",
+    }
+    rows = [
+        {"type": "pre_submit_intent", "version": 1, "status": "pending", "fingerprint": "fp-seq", "intent": intent},
+        {"type": "pre_submit_intent_status", "version": 1, "client_order_id": "cid-seq", "status": "submitted", "order_id": "ord-seq", "terminal": False},
+        {"type": "pre_submit_intent_status", "version": 1, "client_order_id": "cid-seq", "status": "filled", "order_id": "ord-seq", "terminal": True},
+    ]
+    intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    control_plane = RuntimeControlPlane()
+
+    summary = control_plane.recover_pre_submit_intents(intent_path, observed_at=123.0)
+
+    assert "pre_submit_intent_recovery_ambiguous_status_sequence" in summary.blockers
+    assert summary.recovered_submitted_order_count == 0
+    assert "pre_submit_intent_recovery_ambiguous_status_sequence" in control_plane.readiness_blockers(now_ts=124.0)
+
+
+def test_runtime_control_plane_recovery_uses_monotonic_status_sequence(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    intent = {
+        "adapter_kind": "target",
+        "client_order_id": "cid-sequenced",
+        "limit_price": 0.42,
+        "market_id": "m-safe",
+        "notional": 2.0,
+        "side": "buy",
+        "size": None,
+        "token_id": "tok-1",
+    }
+    rows = [
+        {"type": "pre_submit_intent", "version": 1, "status": "pending", "fingerprint": "fp-sequenced", "intent": intent},
+        {"type": "pre_submit_intent_status", "version": 1, "client_order_id": "cid-sequenced", "status": "submitted", "order_id": "ord-sequenced", "terminal": False, "status_sequence": 1},
+        {"type": "pre_submit_intent_status", "version": 1, "client_order_id": "cid-sequenced", "status": "filled", "order_id": "ord-sequenced", "terminal": True, "status_sequence": 2},
+    ]
+    intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    control_plane = RuntimeControlPlane()
+
+    summary = control_plane.recover_pre_submit_intents(intent_path, observed_at=123.0)
+
+    assert "pre_submit_intent_recovery_ambiguous_status_sequence" not in summary.blockers
+    assert summary.terminal_intent_count == 1
+    assert summary.recovered_submitted_order_count == 0
+
+
+def test_runtime_control_plane_recovery_blocks_out_of_order_status_sequence(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    intent = {
+        "adapter_kind": "target",
+        "client_order_id": "cid-out-of-order",
+        "limit_price": 0.42,
+        "market_id": "m-safe",
+        "notional": 2.0,
+        "side": "buy",
+        "size": None,
+        "token_id": "tok-1",
+    }
+    rows = [
+        {"type": "pre_submit_intent", "version": 1, "status": "pending", "fingerprint": "fp-out-of-order", "intent": intent},
+        {"type": "pre_submit_intent_status", "version": 1, "client_order_id": "cid-out-of-order", "status": "filled", "order_id": "ord-out-of-order", "terminal": True, "status_sequence": 2},
+        {"type": "pre_submit_intent_status", "version": 1, "client_order_id": "cid-out-of-order", "status": "submitted", "order_id": "ord-out-of-order", "terminal": False, "status_sequence": 1},
+    ]
+    intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    control_plane = RuntimeControlPlane()
+
+    summary = control_plane.recover_pre_submit_intents(intent_path, observed_at=123.0)
+
+    assert "pre_submit_intent_recovery_ambiguous_status_sequence" in summary.blockers
+    assert summary.recovered_submitted_order_count == 0
+
+
+def test_runtime_control_plane_recovery_blocks_single_non_initial_status_sequence(tmp_path) -> None:
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    intent = {
+        "adapter_kind": "target",
+        "client_order_id": "cid-single-bad-seq",
+        "limit_price": 0.42,
+        "market_id": "m-safe",
+        "notional": 2.0,
+        "side": "buy",
+        "size": None,
+        "token_id": "tok-1",
+    }
+    rows = [
+        {"type": "pre_submit_intent", "version": 1, "status": "pending", "fingerprint": "fp-single-bad-seq", "intent": intent},
+        {"type": "pre_submit_intent_status", "version": 1, "client_order_id": "cid-single-bad-seq", "status": "filled", "order_id": "ord-single-bad-seq", "terminal": True, "status_sequence": 2},
+    ]
+    intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    control_plane = RuntimeControlPlane()
+
+    summary = control_plane.recover_pre_submit_intents(intent_path, observed_at=123.0)
+
+    assert "pre_submit_intent_recovery_ambiguous_status_sequence" in summary.blockers
+    assert summary.terminal_intent_count == 0

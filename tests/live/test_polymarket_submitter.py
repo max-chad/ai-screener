@@ -408,7 +408,7 @@ def test_signed_submitter_blocks_duplicate_pre_submit_intent_before_post(monkeyp
     with pytest.raises(SubmitterRequestError) as excinfo:
         submitter(_payload())
 
-    assert excinfo.value.kind == "pre_submit_intent_duplicate"
+    assert excinfo.value.kind == "submit_acceptance_uncertain"
     assert post_count == 1
 
 
@@ -1477,3 +1477,41 @@ def test_signed_submitter_blocks_when_order_size_is_below_book_minimum() -> None
 
     assert excinfo.value.kind == "order_size_below_minimum"
     assert calls == [("GET", "https://gamma-api.polymarket.com/markets/m-safe")]
+
+
+def test_signed_submitter_blocks_retry_after_accepted_timeout_as_uncertain(monkeypatch, tmp_path) -> None:
+    _install_fake_py_clob_client(monkeypatch)
+    intent_path = tmp_path / "pre_submit_intents.jsonl"
+    post_count = 0
+
+    def _transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        nonlocal post_count
+        if method == "GET" and url.endswith("/markets/m-safe"):
+            return {"id": "m-safe", "clobTokenIds": ["tok-1"]}
+        if method == "POST" and url.endswith("/order"):
+            post_count += 1
+            raise TimeoutError("accepted internally but response timed out")
+        raise AssertionError(f"unexpected request {method} {url}")
+
+    submitter = build_polymarket_submitter(
+        PolymarketSubmitterConfig(
+            api_key="api-k",
+            private_key="api-secret",
+            passphrase="pass-k",
+            address=SIGNER_ADDRESS,
+            l1_private_key=L1_PRIVATE_KEY,
+            transport_requester=_transport,
+            require_pre_submit_intent_store=True,
+            pre_submit_intent_path=str(intent_path),
+            submit_max_attempts=1,
+        )
+    )
+
+    with pytest.raises(SubmitterRequestError) as first_excinfo:
+        submitter(_payload())
+    with pytest.raises(SubmitterRequestError) as excinfo:
+        submitter(_payload())
+
+    assert first_excinfo.value.kind == "network_timeout"
+    assert excinfo.value.kind == "submit_acceptance_uncertain"
+    assert post_count == 1

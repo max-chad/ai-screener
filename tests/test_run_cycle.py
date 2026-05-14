@@ -4660,6 +4660,7 @@ def test_run_single_cycle_reports_pre_submit_intent_recovery_counters_and_blocke
             "status": "submitted",
             "order_id": "ord-recovered",
             "terminal": False,
+            "status_sequence": 1,
         },
     ]
     intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))

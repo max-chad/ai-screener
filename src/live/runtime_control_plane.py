@@ -105,8 +105,12 @@ class RuntimeControlPlane:
             return RuntimeIntentRecoverySummary()
         path = Path(raw_ledger_path)
         intents_by_client_id: dict[str, Mapping[str, object]] = {}
+        intent_fingerprints_by_client_id: dict[str, str] = {}
+        status_rows_by_client_id: dict[str, list[Mapping[str, object]]] = {}
         latest_status_by_client_id: dict[str, Mapping[str, object]] = {}
         malformed_row_count = 0
+        conflicting_fingerprint_count = 0
+        ambiguous_status_sequence_count = 0
 
         try:
             with path.open("r", encoding="utf-8") as handle:
@@ -147,13 +151,28 @@ class RuntimeControlPlane:
                 if not client_order_id:
                     malformed_row_count += 1
                     continue
+                fingerprint = str(row.get("fingerprint", "")).strip()
+                existing_fingerprint = intent_fingerprints_by_client_id.get(client_order_id)
+                if existing_fingerprint is not None and existing_fingerprint != fingerprint:
+                    conflicting_fingerprint_count += 1
+                    continue
+                if client_order_id in intents_by_client_id and existing_fingerprint == fingerprint:
+                    continue
                 intents_by_client_id[client_order_id] = intent
+                intent_fingerprints_by_client_id[client_order_id] = fingerprint
             elif row_type == "pre_submit_intent_status":
                 client_order_id = str(row.get("client_order_id", "")).strip()
                 if not client_order_id:
                     malformed_row_count += 1
                     continue
-                latest_status_by_client_id[client_order_id] = row
+                status_rows_by_client_id.setdefault(client_order_id, []).append(row)
+
+        for client_order_id, status_rows in status_rows_by_client_id.items():
+            selected_status = _select_latest_status_row(status_rows)
+            if selected_status is None:
+                ambiguous_status_sequence_count += 1
+                continue
+            latest_status_by_client_id[client_order_id] = selected_status
 
         recovered_submitted_order_count = 0
         pending_unresolved_intent_count = 0
@@ -190,8 +209,12 @@ class RuntimeControlPlane:
         blockers: list[str] = []
         if malformed_row_count > 0:
             blockers.append("pre_submit_intent_recovery_malformed_rows")
+        if conflicting_fingerprint_count > 0:
+            blockers.append("pre_submit_intent_recovery_conflicting_fingerprints")
+        if ambiguous_status_sequence_count > 0:
+            blockers.append("pre_submit_intent_recovery_ambiguous_status_sequence")
         if pending_unresolved_intent_count > 0:
-            blockers.append("pre_submit_intent_pending_recovery_unresolved")
+            blockers.append("submit_acceptance_uncertain")
         if recovered_submitted_order_count > 0:
             blockers.append("runtime_recovered_intents_require_reconcile")
         for blocker in blockers:
@@ -429,6 +452,29 @@ class RuntimeControlPlane:
             if _limit_prices_match(order.limit_price, intent.limit_price, tolerance=self.limit_price_tolerance):
                 return order
         return None
+
+
+def _select_latest_status_row(status_rows: list[Mapping[str, object]]) -> Mapping[str, object] | None:
+    if not status_rows:
+        return None
+
+    sequences_in_append_order: list[int] = []
+    for row in status_rows:
+        raw_sequence = row.get("status_sequence")
+        if isinstance(raw_sequence, bool) or not isinstance(raw_sequence, (int, str)):
+            return None
+        try:
+            sequence = int(raw_sequence)
+        except (TypeError, ValueError):
+            return None
+        if sequence <= 0:
+            return None
+        sequences_in_append_order.append(sequence)
+
+    expected = list(range(1, len(status_rows) + 1))
+    if sequences_in_append_order != expected:
+        return None
+    return status_rows[-1]
 
 
 def _normalize_status(raw_status: object) -> str:
