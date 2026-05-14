@@ -73,6 +73,30 @@ Updated: 2026-05-14
 - First bounded review found a blocking false-positive: Stage 7.4 readiness did not require a non-empty execution PR URL matching the Stage 7.3 boundary PR URL.
 - Fixed with explicit URL-present and URL-match gates plus regression coverage.
 - Narrow second-pass review: PASS; no blocking issues.
+
+### Slice F.2 progress — observe-only Hyperliquid evidence plumbing
+
+Status: in progress.
+
+Findings:
+- The production observe-only wrapper was preserving safety overrides but did not include Hyperliquid public-observe env knobs in its effective env/reporting layer.
+- Manual advisory probe with Hyperliquid enabled produced probability rows (`available_count=2`, provenance ready), but exactness remained zero because current Polymarket observed universe still has only generic binary outcomes versus one Hyperliquid BTC price binary.
+
+Changes:
+- Default observe-only service now enables public Hyperliquid observe evidence while keeping probability modeling disabled unless explicit observe-prefixed inputs are provided.
+- Added observe-prefixed passthrough for probability spot/vol inputs and their provenance sources.
+- Added tests for default public Hyperliquid observe enablement and explicit probability override plumbing.
+
+Safety:
+- No signer/live-submit/cancel/replace/deploy path touched.
+- Existing hard overrides remain: live disabled, kill switch true, dry-run true, executor force-block true, allowlists empty.
+
+Next blocker after fresh data probe (cycle `1778794990`):
+- `cross_venue_candidate_pairs=2704`; `cross_venue_pairs_after_prefilter=44`; `exact_cross_venue_pairs=0`; `probability_available_rows=2`; `probability_provenance_ready_rows=2`.
+- Prefilter blocker: `prefilter_expiry_mismatch=2660`.
+- Post-prefilter exactness blockers: `missing_underlying=44`, `missing_target_price=44`, `missing_expiry=44`, `missing_settlement_source=44`, `side_polarity_mismatch=22`.
+- This confirms Hyperliquid/probability evidence is no longer the structural zero; the next slice is Polymarket event identity extraction/discovery for the 44 near-expiry candidate pairs.
+
 ### Slice F.1 progress — Polymarket crypto contract identity
 
 Status: in progress on PR #25.

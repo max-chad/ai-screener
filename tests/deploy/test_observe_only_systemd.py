@@ -139,6 +139,88 @@ def test_observe_only_effective_env_defaults_heartbeat_interval_to_600() -> None
     assert payload["AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS"] == "600"
 
 
+def test_observe_only_effective_env_enables_public_hyperliquid_observe_by_default() -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    env = os.environ.copy()
+    env.update(
+        {
+            "AI_SCREENER_HYPERLIQUID_OBSERVE_ENABLED": "false",
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_ENABLED": "true",
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED": "true",
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE": '{"BTC":1}',
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS": "999",
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC": "1234567890",
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT": "0.42",
+        }
+    )
+    env.pop("AI_SCREENER_OBSERVE_HYPERLIQUID_OBSERVE_ENABLED", None)
+    env.pop("AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_ENABLED", None)
+    env.pop("AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED", None)
+    env.pop("AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_SPOT_PRICE", None)
+
+    result = subprocess.run(
+        [str(script), "--print-effective-env"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+
+    payload = json.loads(result.stdout)
+    assert payload["AI_SCREENER_HYPERLIQUID_OBSERVE_ENABLED"] == "true"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_ENABLED"] == "false"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED"] == "false"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS"] == "0"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE"] == ""
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC"] == ""
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT"] == "0"
+
+
+def test_observe_only_effective_env_accepts_hyperliquid_probability_observe_overrides() -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    env = os.environ.copy()
+    env.update(
+        {
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_OBSERVE_ENABLED": "false",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_ENABLED": "true",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED": "true",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS": "12.5",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_SPOT_PRICE": '{"BTC":100000}',
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_SPOT_PRICE_SOURCE": '{"BTC":"manual_probe"}',
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY": '{"BTC":0.55}',
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY_SOURCE": '{"BTC":"manual_vol"}',
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_NOW_TS_UTC": "1234567890",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_NOW_TS_UTC_SOURCE": "fixture_now",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_DRIFT": "0.01",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_DRIFT_SOURCE": "fixture_drift",
+        }
+    )
+
+    result = subprocess.run(
+        [str(script), "--print-effective-env"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+
+    payload = json.loads(result.stdout)
+    assert payload["AI_SCREENER_HYPERLIQUID_OBSERVE_ENABLED"] == "false"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_ENABLED"] == "true"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED"] == "true"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS"] == "12.5"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE"] == '{"BTC":100000}'
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE_SOURCE"] == '{"BTC":"manual_probe"}'
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY"] == '{"BTC":0.55}'
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY_SOURCE"] == '{"BTC":"manual_vol"}'
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC"] == "1234567890"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC_SOURCE"] == "fixture_now"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT"] == "0.01"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT_SOURCE"] == "fixture_drift"
+
+
 def test_observe_only_preflight_reports_heartbeat_interval(tmp_path: Path) -> None:
     script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
     env = os.environ.copy()
