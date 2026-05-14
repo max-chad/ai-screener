@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Literal
 
 from src.live.order_manager import OrderManager
@@ -71,7 +72,9 @@ class PolymarketExecutionConfig:
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
     fallback_taker_fee_bps: float = 4.0
+    runtime_state_dir: str = "runtime"
     pre_submit_intent_path: str = "runtime/pre_submit_intents.jsonl"
+    allow_pre_submit_intent_path_override: bool = False
     max_data_age_seconds: float = 300.0
     max_future_data_age_seconds: float = 5.0
 
@@ -184,6 +187,23 @@ def _live_freshness_reasons(request: ExecutionRequest, config: PolymarketExecuti
     if age_seconds > max_data_age_seconds:
         return ("freshness_timestamp_stale",)
     return ()
+
+
+def _pre_submit_ledger_path_reasons(config: PolymarketExecutionConfig) -> tuple[str, ...]:
+    if config.allow_pre_submit_intent_path_override:
+        return ()
+    raw_path = str(config.pre_submit_intent_path or "").strip()
+    raw_runtime_dir = str(config.runtime_state_dir or "").strip()
+    if not raw_path or not raw_runtime_dir:
+        return ()
+    try:
+        ledger_path = Path(raw_path).expanduser().resolve()
+        runtime_dir = Path(raw_runtime_dir).expanduser().resolve()
+        ledger_path.relative_to(runtime_dir)
+    except (OSError, RuntimeError, ValueError):
+        return ("pre_submit_intent_path_outside_runtime_state_dir",)
+    return ()
+
 
 def _build_submitter_config(config: PolymarketExecutionConfig) -> PolymarketSubmitterConfig:
     return PolymarketSubmitterConfig(
@@ -347,6 +367,11 @@ def execute_live_order(
     real_submit_path = submitter is None
     if runtime_control_plane is None and real_submit_path:
         return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
+
+    if runtime_control_plane is not None or real_submit_path:
+        ledger_path_reasons = _pre_submit_ledger_path_reasons(config)
+        if ledger_path_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=ledger_path_reasons)
 
     if runtime_control_plane is not None or real_submit_path:
         freshness_reasons = _live_freshness_reasons(request, config, now_ts=ts)

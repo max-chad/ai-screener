@@ -345,6 +345,7 @@ class CycleRunnerConfig:
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
     pre_submit_intent_path: str = ""
+    allow_pre_submit_intent_path_override: bool = False
     execution_min_adjusted_score: float = 0.82
     polymarket_api_key: str = ""
     polymarket_private_key: str = ""
@@ -682,6 +683,10 @@ def load_config_from_env() -> CycleRunnerConfig:
         pre_submit_intent_path=str(
             os.getenv("AI_SCREENER_PRE_SUBMIT_INTENT_PATH")
             or (runtime_state_dir / "pre_submit_intents.jsonl")
+        ),
+        allow_pre_submit_intent_path_override=_parse_bool(
+            os.getenv("AI_SCREENER_ALLOW_PRE_SUBMIT_INTENT_PATH_OVERRIDE"),
+            False,
         ),
         execution_min_adjusted_score=_float_env("AI_SCREENER_EXECUTION_MIN_ADJUSTED_SCORE", 0.82),
         polymarket_api_key=str(os.getenv("POLYMARKET_API_KEY", "") or ""),
@@ -4597,7 +4602,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             submit_backoff_seconds=max(0.0, float(config.submit_backoff_seconds)),
             reconcile_backoff_seconds=max(0.0, float(config.reconcile_backoff_seconds)),
             fallback_taker_fee_bps=max(0.0, float(config.feedback_fee_bps)),
+            runtime_state_dir=str(config.runtime_state_dir),
             pre_submit_intent_path=config.pre_submit_intent_path,
+            allow_pre_submit_intent_path_override=config.allow_pre_submit_intent_path_override,
         )
         execution_results: list[ExecutionResult] = []
         execution_result_sides: list[str] = []

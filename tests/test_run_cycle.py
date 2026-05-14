@@ -282,6 +282,22 @@ def test_load_config_pre_submit_path_honors_runtime_state_dir_override(monkeypat
 
     assert config.runtime_state_dir == runtime_dir
     assert config.pre_submit_intent_path == str(runtime_dir / "pre_submit_intents.jsonl")
+    assert config.allow_pre_submit_intent_path_override is False
+
+
+def test_load_config_allows_explicit_pre_submit_path_override_flag(monkeypatch, tmp_path) -> None:
+    storage_dir = tmp_path / "storage"
+    external_ledger = tmp_path / "external" / "pre_submit_intents.jsonl"
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(storage_dir))
+    monkeypatch.setenv("AI_SCREENER_PRE_SUBMIT_INTENT_PATH", str(external_ledger))
+    monkeypatch.setenv("AI_SCREENER_ALLOW_PRE_SUBMIT_INTENT_PATH_OVERRIDE", "true")
+
+    config = load_config_from_env()
+
+    assert config.runtime_state_dir == storage_dir / "runtime"
+    assert config.pre_submit_intent_path == str(external_ledger)
+    assert config.allow_pre_submit_intent_path_override is True
+
 
 def test_load_config_rejects_invalid_safety_boolean_env(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
