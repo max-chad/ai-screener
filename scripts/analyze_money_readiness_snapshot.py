@@ -405,6 +405,81 @@ def _build_single_venue_paper_review(
     if _as_int(cycle_summary, "live_submit_attempts_in_cycle") > 0 or _as_int(cycle_summary, "executions_submitted") > 0:
         blockers.append("unexpected_live_execution_activity")
 
+    blocker_details: dict[str, Any] = {}
+    if "no_single_venue_candidates" in blockers:
+        blocker_details["no_single_venue_candidates"] = {
+            "candidate_rows": _as_int(single_venue_inefficiency, "candidate_rows"),
+            "polymarket_outcome_parity_rows": _as_int(
+                single_venue_inefficiency, "polymarket_outcome_parity_rows"
+            ),
+            "hyperliquid_parity_opportunity_count": _as_int(
+                single_venue_inefficiency, "hyperliquid_parity_opportunity_count"
+            ),
+        }
+    if "polymarket_outcome_parity_scan_no_edge" in blockers:
+        blocker_details["polymarket_outcome_parity_scan_no_edge"] = {
+            "scanned_rows": _as_int(single_venue_inefficiency, "polymarket_outcome_parity_scanned_rows"),
+            "scanned_market_count": _as_int(
+                single_venue_inefficiency, "polymarket_outcome_parity_scanned_market_count"
+            ),
+            "no_edge_row_count": _as_int(
+                single_venue_inefficiency, "polymarket_outcome_parity_no_edge_row_count"
+            ),
+            "no_edge_reason_counts": _as_dict(
+                single_venue_inefficiency, "polymarket_outcome_parity_no_edge_reason_counts"
+            ),
+            "scan_max_abs_gap_bps": _as_float(
+                single_venue_inefficiency, "polymarket_outcome_parity_scan_max_abs_gap_bps"
+            ),
+            "scan_total_book_depth_notional": _as_float(
+                single_venue_inefficiency, "polymarket_outcome_parity_scan_total_book_depth_notional"
+            ),
+        }
+    if "polymarket_outcome_parity_evidence_incomplete" in blockers:
+        blocker_details["polymarket_outcome_parity_evidence_incomplete"] = {
+            "artifact_present": bool(
+                single_venue_inefficiency.get("polymarket_outcome_parity_artifact_present", False)
+            ),
+            "evidence_quality_ready": bool(
+                single_venue_inefficiency.get("polymarket_outcome_parity_evidence_quality_ready", False)
+            ),
+            "evidence_quality_blocked_count": _as_int(
+                single_venue_inefficiency, "polymarket_outcome_parity_evidence_quality_blocked_count"
+            ),
+            "evidence_issue_counts": _as_dict(
+                single_venue_inefficiency, "polymarket_outcome_parity_evidence_issue_counts"
+            ),
+        }
+    if "hyperliquid_parity_blockers_present" in blockers:
+        blocker_details["hyperliquid_parity_blockers_present"] = {
+            "blocked_count": _as_int(single_venue_inefficiency, "hyperliquid_parity_blocked_count"),
+            "blocked_reason_counts": _as_dict(
+                single_venue_inefficiency, "hyperliquid_parity_blocked_reason_counts"
+            ),
+        }
+    if "single_venue_quote_book_freshness_not_ready" in blockers:
+        blocker_details["single_venue_quote_book_freshness_not_ready"] = {
+            "quote_book_freshness_ready": bool(cycle_summary.get("quote_book_freshness_ready", False)),
+            "quote_book_freshness_row_issue_counts": _as_dict(
+                cycle_summary, "quote_book_freshness_row_issue_counts"
+            ),
+            "shadow_quote_freshness_blocked_count": _as_int(
+                shadow_execution_replay, "quote_freshness_blocked_count"
+            ),
+        }
+    if "single_venue_execution_replay_no_fill_qualified_rows" in blockers:
+        blocker_details["single_venue_execution_replay_no_fill_qualified_rows"] = {
+            "execution_replay_total_count": _as_int(cycle_summary, "execution_replay_total_count"),
+            "execution_replay_fill_qualified_count": _as_int(
+                cycle_summary, "execution_replay_fill_qualified_count"
+            ),
+        }
+    if "unexpected_live_execution_activity" in blockers:
+        blocker_details["unexpected_live_execution_activity"] = {
+            "live_submit_attempts_in_cycle": _as_int(cycle_summary, "live_submit_attempts_in_cycle"),
+            "executions_submitted": _as_int(cycle_summary, "executions_submitted"),
+        }
+
     status = "blocked_before_single_venue_paper_funnel_review" if blockers else "ready_for_single_venue_paper_funnel_review"
     if "unexpected_live_execution_activity" in blockers:
         recommended_next_action = "investigate_unexpected_live_execution_activity"
@@ -436,6 +511,7 @@ def _build_single_venue_paper_review(
         "status": status,
         "can_review_single_venue_paper_funnel": not blockers,
         "blockers": blockers,
+        "blocker_details": blocker_details,
         "recommended_next_action": recommended_next_action,
         "cross_venue_still_required_for_locked_arbitrage": True,
     }

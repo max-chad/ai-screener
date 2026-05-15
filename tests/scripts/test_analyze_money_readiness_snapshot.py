@@ -352,6 +352,17 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "single_venue_execution_replay_no_fill_qualified_rows",
     ]
     assert single_venue_review["recommended_next_action"] == "fix_single_venue_book_quality"
+    assert single_venue_review["blocker_details"]["polymarket_outcome_parity_evidence_incomplete"] == {
+        "artifact_present": True,
+        "evidence_quality_ready": False,
+        "evidence_quality_blocked_count": 1,
+        "evidence_issue_counts": {"zero_or_missing_book_depth": 1},
+    }
+    assert single_venue_review["blocker_details"]["single_venue_quote_book_freshness_not_ready"] == {
+        "quote_book_freshness_ready": False,
+        "quote_book_freshness_row_issue_counts": {"stale_provider_book_timestamp": 4},
+        "shadow_quote_freshness_blocked_count": 0,
+    }
     assert summary["single_venue_evidence_quality"] == {
         "version": 1,
         "advisory_only": True,
@@ -401,6 +412,22 @@ def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_pat
         "single_venue_execution_replay_no_fill_qualified_rows",
     ]
     assert blocked["recommended_next_action"] == "expand_single_venue_discovery"
+    assert blocked["blocker_details"] == {
+        "no_single_venue_candidates": {
+            "candidate_rows": 0,
+            "polymarket_outcome_parity_rows": 0,
+            "hyperliquid_parity_opportunity_count": 0,
+        },
+        "single_venue_quote_book_freshness_not_ready": {
+            "quote_book_freshness_ready": False,
+            "quote_book_freshness_row_issue_counts": {},
+            "shadow_quote_freshness_blocked_count": 0,
+        },
+        "single_venue_execution_replay_no_fill_qualified_rows": {
+            "execution_replay_total_count": 0,
+            "execution_replay_fill_qualified_count": 0,
+        },
+    }
 
     (tmp_path / "cycle-8.json").write_text(
         json.dumps(
@@ -428,6 +455,14 @@ def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_pat
         "polymarket_outcome_parity_scan_no_edge",
     ]
     assert no_edge["recommended_next_action"] == "expand_or_recalibrate_polymarket_parity_discovery"
+    assert no_edge["blocker_details"]["polymarket_outcome_parity_scan_no_edge"] == {
+        "scanned_rows": 2,
+        "scanned_market_count": 1,
+        "no_edge_row_count": 2,
+        "no_edge_reason_counts": {"zero_executable_parity_gap": 2},
+        "scan_max_abs_gap_bps": 0.0,
+        "scan_total_book_depth_notional": 0.0,
+    }
     (tmp_path / "cycle-8.json").unlink()
 
     (tmp_path / "cycle-8-legacy.json").write_text(

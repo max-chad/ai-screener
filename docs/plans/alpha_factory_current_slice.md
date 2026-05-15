@@ -91,6 +91,7 @@ Changes:
 - Added Polymarket outcome parity scan/no-edge diagnostics in scanner/cycle/snapshot (`polymarket_outcome_parity_scanned_*`, no-edge counts, max scan gap bps, scan depth/source counts), plus a fail-closed paper-review blocker/action for scanned rows with no executable edge (`polymarket_outcome_parity_scan_no_edge` -> `expand_or_recalibrate_polymarket_parity_discovery`).
 - Added PM parity no-edge reason counts (`zero_executable_parity_gap`, `below_min_edge_threshold`, missing bid/ask book levels, zero depth) to make the current high-scan/no-candidate state actionable before changing thresholds or execution policy.
 - Added snapshot fallback reason classification for legacy/current cycle artifacts that already have PM no-edge rows but no explicit reason counts (`legacy_zero_executable_parity_gap` / `legacy_no_edge_reason_unavailable`), so existing artifacts remain actionable without rerunning collection.
+- Added single-venue paper-review blocker details for no candidates, PM scan/no-edge, PM evidence quality, HL blockers, quote freshness, fill replay, and unexpected live activity; this keeps blocker strings stable while making the next action diagnosable from one snapshot.
 - `single_venue_inefficiency` / `single_venue_evidence_quality` now prefer the Polymarket parity artifact rollups over raw scan-family counts when available, while preserving scan-count fallback for older artifacts.
 
 Safety:
