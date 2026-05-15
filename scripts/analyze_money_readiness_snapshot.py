@@ -1052,6 +1052,8 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "rejection_reason_counts": _as_dict(payload, "rejection_reason_counts"),
         "repair_label_counts": _as_dict(payload, "repair_label_counts"),
         "repair_action_counts": _as_dict(payload, "repair_action_counts"),
+        "repair_gap_totals": _as_dict(payload, "repair_gap_totals"),
+        "primary_repair_gap_counts": _as_dict(payload, "primary_repair_gap_counts"),
         "top_repair_segments": [str(segment) for segment in payload.get("top_repair_segments", [])]
         if isinstance(payload.get("top_repair_segments"), list)
         else [],

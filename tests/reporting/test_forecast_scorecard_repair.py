@@ -14,6 +14,7 @@ def _scorecard(
     brier_improvement: float = -0.02,
     log_loss_improvement: float = -0.01,
     net_pnl_delta_bps: float = -4.0,
+    baseline_net_pnl_bps: float = 0.0,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         family=family,
@@ -23,7 +24,8 @@ def _scorecard(
             accepted=accepted,
             mean_brier_improvement=brier_improvement,
             mean_log_loss_improvement=log_loss_improvement,
-            mean_hybrid_net_pnl_bps=net_pnl_delta_bps,
+            mean_baseline_net_pnl_bps=baseline_net_pnl_bps,
+            mean_hybrid_net_pnl_bps=baseline_net_pnl_bps + net_pnl_delta_bps,
         ),
     )
 
@@ -66,6 +68,14 @@ def test_forecast_scorecard_repair_artifact_recommends_market_baseline_shadow_wh
         "official_source_freshness@1",
         "platform_liquidity_dislocation@2",
     ]
+    assert artifact["repair_gap_totals"] == {
+        "brier_improvement_gap": 0.02,
+        "log_loss_improvement_gap": 0.02,
+        "net_pnl_delta_gap_bps": 5.5,
+    }
+    assert artifact["primary_repair_gap_counts"] == {
+        "net_pnl_delta_gap_bps": 2,
+    }
     assert artifact["repair_rows"][0] == {
         "segment": "official_source_freshness@1",
         "family": "official_source_freshness",
@@ -77,7 +87,13 @@ def test_forecast_scorecard_repair_artifact_recommends_market_baseline_shadow_wh
         "repair_focus": "probability_calibration_and_after_cost_economics",
         "mean_brier_improvement": -0.02,
         "mean_log_loss_improvement": -0.01,
+        "mean_baseline_net_pnl_bps": 0.0,
         "mean_hybrid_net_pnl_bps": -3.0,
+        "net_pnl_delta_bps": -3.0,
+        "brier_improvement_gap": 0.02,
+        "log_loss_improvement_gap": 0.01,
+        "net_pnl_delta_gap_bps": 3.0,
+        "primary_repair_gap": "net_pnl_delta_gap_bps",
     }
 
 
@@ -98,6 +114,8 @@ def test_forecast_scorecard_repair_artifact_does_not_recommend_repair_when_stric
     assert artifact["rejected_segment_count"] == 0
     assert artifact["repair_rows"] == []
     assert artifact["repair_action_counts"] == {}
+    assert artifact["repair_gap_totals"] == {}
+    assert artifact["primary_repair_gap_counts"] == {}
     assert artifact["top_repair_segments"] == []
     assert artifact["paper_execution_authorized"] is False
     assert artifact["live_execution_authorized"] is False

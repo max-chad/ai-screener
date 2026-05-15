@@ -38,6 +38,27 @@ def _scorecard_metric(scorecard: object, name: str) -> float | None:
     return _safe_float(getattr(evaluation, name, None))
 
 
+def _gap(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return round(max(0.0, -value), 6)
+
+
+def _net_pnl_delta(scorecard: object) -> float | None:
+    baseline = _scorecard_metric(scorecard, "mean_baseline_net_pnl_bps")
+    hybrid = _scorecard_metric(scorecard, "mean_hybrid_net_pnl_bps")
+    if baseline is None or hybrid is None:
+        return None
+    return round(hybrid - baseline, 6)
+
+
+def _primary_gap(gaps: Mapping[str, float | None]) -> str | None:
+    positive = {key: value for key, value in gaps.items() if value is not None and value > 0.0}
+    if not positive:
+        return None
+    return max(positive.items(), key=lambda item: (item[1], item[0]))[0]
+
+
 def _repair_classification(reasons: tuple[str, ...]) -> tuple[str, str]:
     probability_blocked = any(reason in {"non_positive_brier_improvement", "non_positive_log_loss_improvement"} for reason in reasons)
     economics_blocked = any(
@@ -107,6 +128,17 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
         if segment not in rejected_segment_set and not reasons:
             continue
         repair_action, repair_focus = _repair_classification(reasons)
+        brier_improvement = _scorecard_metric(scorecard, "mean_brier_improvement")
+        log_loss_improvement = _scorecard_metric(scorecard, "mean_log_loss_improvement")
+        baseline_net_pnl_bps = _scorecard_metric(scorecard, "mean_baseline_net_pnl_bps")
+        hybrid_net_pnl_bps = _scorecard_metric(scorecard, "mean_hybrid_net_pnl_bps")
+        net_pnl_delta_bps = _net_pnl_delta(scorecard)
+        gaps = {
+            "brier_improvement_gap": _gap(brier_improvement),
+            "log_loss_improvement_gap": _gap(log_loss_improvement),
+            "net_pnl_delta_gap_bps": _gap(net_pnl_delta_bps),
+        }
+        primary_gap = _primary_gap(gaps)
         repair_rows.append(
             {
                 "segment": segment,
@@ -117,19 +149,34 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
                 "repair_label": _REPAIR_LABEL,
                 "repair_action": repair_action,
                 "repair_focus": repair_focus,
-                "mean_brier_improvement": _scorecard_metric(scorecard, "mean_brier_improvement"),
-                "mean_log_loss_improvement": _scorecard_metric(scorecard, "mean_log_loss_improvement"),
-                "mean_hybrid_net_pnl_bps": _scorecard_metric(scorecard, "mean_hybrid_net_pnl_bps"),
+                "mean_brier_improvement": brier_improvement,
+                "mean_log_loss_improvement": log_loss_improvement,
+                "mean_baseline_net_pnl_bps": baseline_net_pnl_bps,
+                "mean_hybrid_net_pnl_bps": hybrid_net_pnl_bps,
+                "net_pnl_delta_bps": net_pnl_delta_bps,
+                "brier_improvement_gap": gaps["brier_improvement_gap"],
+                "log_loss_improvement_gap": gaps["log_loss_improvement_gap"],
+                "net_pnl_delta_gap_bps": gaps["net_pnl_delta_gap_bps"],
+                "primary_repair_gap": primary_gap,
             }
         )
 
     repair_rows.sort(key=lambda row: (str(row["family"]), int(row["horizon"])))
     repair_label_counts = {_REPAIR_LABEL: len(repair_rows)} if repair_rows else {}
     repair_action_counts: dict[str, int] = {}
+    repair_gap_totals: dict[str, float] = {}
+    primary_repair_gap_counts: dict[str, int] = {}
     for row in repair_rows:
         action = _safe_text(row.get("repair_action"))
         if action:
             repair_action_counts[action] = repair_action_counts.get(action, 0) + 1
+        primary_gap = _safe_text(row.get("primary_repair_gap"))
+        if primary_gap:
+            primary_repair_gap_counts[primary_gap] = primary_repair_gap_counts.get(primary_gap, 0) + 1
+        for gap_name in ("brier_improvement_gap", "log_loss_improvement_gap", "net_pnl_delta_gap_bps"):
+            gap_value = row.get(gap_name)
+            if isinstance(gap_value, (float, int)) and gap_value > 0.0:
+                repair_gap_totals[gap_name] = round(repair_gap_totals.get(gap_name, 0.0) + float(gap_value), 6)
     top_repair_segments = [
         str(row["segment"])
         for row in sorted(
@@ -155,6 +202,8 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
         "recommended_repair_label": _REPAIR_LABEL if len(accepted_segment_set) == 0 and repair_rows else None,
         "repair_label_counts": repair_label_counts,
         "repair_action_counts": {key: repair_action_counts[key] for key in sorted(repair_action_counts)},
+        "repair_gap_totals": {key: repair_gap_totals[key] for key in sorted(repair_gap_totals)},
+        "primary_repair_gap_counts": {key: primary_repair_gap_counts[key] for key in sorted(primary_repair_gap_counts)},
         "top_repair_segments": top_repair_segments,
         "repair_rows": repair_rows,
     }

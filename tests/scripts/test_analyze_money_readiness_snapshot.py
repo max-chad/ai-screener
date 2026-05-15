@@ -1477,6 +1477,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "rejection_reason_counts": {"non_positive_after_cost_net_pnl_delta": 2},
                 "repair_label_counts": {"run_market_baseline_calibration_shadow_experiment_offline": 2},
                 "repair_action_counts": {"recalibrate_probability_then_after_cost_baseline_offline": 2},
+                "repair_gap_totals": {"brier_improvement_gap": 0.1, "net_pnl_delta_gap_bps": 4.0},
+                "primary_repair_gap_counts": {"net_pnl_delta_gap_bps": 2},
                 "top_repair_segments": ["alpha@1", "beta@2"],
                 "repair_rows": [{"segment": "alpha@1"}, {"segment": "beta@2"}],
             }
@@ -1516,6 +1518,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert repair["rejection_reason_counts"] == {"non_positive_after_cost_net_pnl_delta": 2}
     assert repair["repair_label_counts"] == {"run_market_baseline_calibration_shadow_experiment_offline": 2}
     assert repair["repair_action_counts"] == {"recalibrate_probability_then_after_cost_baseline_offline": 2}
+    assert repair["repair_gap_totals"] == {"brier_improvement_gap": 0.1, "net_pnl_delta_gap_bps": 4.0}
+    assert repair["primary_repair_gap_counts"] == {"net_pnl_delta_gap_bps": 2}
     assert repair["top_repair_segments"] == ["alpha@1", "beta@2"]
     assert repair["paper_execution_authorized"] is False
     assert repair["live_execution_authorized"] is False
