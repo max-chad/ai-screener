@@ -76,7 +76,7 @@ Updated: 2026-05-14
 
 ### Slice F.2 progress — observe-only Hyperliquid evidence plumbing
 
-Status: in progress.
+Status: completed.
 
 Findings:
 - The production observe-only wrapper was preserving safety overrides but did not include Hyperliquid public-observe env knobs in its effective env/reporting layer.
@@ -95,7 +95,25 @@ Next blocker after fresh data probe (cycle `1778794990`):
 - `cross_venue_candidate_pairs=2704`; `cross_venue_pairs_after_prefilter=44`; `exact_cross_venue_pairs=0`; `probability_available_rows=2`; `probability_provenance_ready_rows=2`.
 - Prefilter blocker: `prefilter_expiry_mismatch=2660`.
 - Post-prefilter exactness blockers: `missing_underlying=44`, `missing_target_price=44`, `missing_expiry=44`, `missing_settlement_source=44`, `side_polarity_mismatch=22`.
-- This confirms Hyperliquid/probability evidence is no longer the structural zero; the next slice is Polymarket event identity extraction/discovery for the 44 near-expiry candidate pairs.
+- This confirms Hyperliquid/probability evidence is no longer the structural zero; the next blocker is Polymarket event identity extraction/discovery for near-expiry candidate pairs.
+
+### Slice F.3 progress — Polymarket title/event identity extraction
+
+Status: in progress on PR #25.
+
+Findings:
+- Gamma market/event payloads can carry contract identity in `title` / event title even when `question` is generic, but the normalized client only preserved `question` and `event_title` while the adapter only inspected `question`/`title`/`slug`.
+- Parser widening can create false crypto identities if title/event fields are concatenated; the slice keeps extraction source-local and priority ordered.
+
+Changes:
+- `PolymarketClient.parse_market` now preserves market `title` with event-title fallback.
+- Polymarket outcome adapter now extracts price-binary identity from `question`, `title`, `event_title`, `slug`, or `event_slug` one field at a time.
+- Added support for `above or below $X` title wording.
+- Added regressions for generic-question title/event-title extraction and mixed title/event-title assets so BTC/ETH identities cannot be minted from different fields.
+
+Safety:
+- Advisory parser/evidence only; no signer/live-submit/cancel/replace/deploy/runtime policy path touched.
+- Exactness gates remain fail-closed on settlement source, expiry, side polarity, target, rules evidence, and executable book evidence.
 
 ### Slice F.1 progress — Polymarket crypto contract identity
 

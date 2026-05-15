@@ -108,6 +108,7 @@ def test_parse_market_extracts_semantic_metadata_and_event_fallbacks() -> None:
     )
 
     assert parsed["slug"] == "market-sem"
+    assert parsed["title"] == "Event title"
     assert parsed["question"] == "Will X happen?"
     assert parsed["rules_text"] == "Official market rules text"
     assert parsed["resolution_source"] == "Official source feed"
@@ -117,6 +118,21 @@ def test_parse_market_extracts_semantic_metadata_and_event_fallbacks() -> None:
     assert parsed["event_title"] == "Event title"
     assert parsed["neg_risk"] is True
     assert parsed["neg_risk_augmented"] is False
+
+
+def test_parse_market_preserves_market_title_before_event_title_fallback() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+    parsed = client.parse_market(
+        {
+            "id": "m-title",
+            "title": "Bitcoin above or below $80,000 on May 15?",
+            "question": "Will this market resolve Yes?",
+            "events": [{"title": "Crypto intraday markets"}],
+        }
+    )
+
+    assert parsed["title"] == "Bitcoin above or below $80,000 on May 15?"
+    assert parsed["event_title"] == "Crypto intraday markets"
 
 
 def test_parse_market_preserves_market_boolean_metadata_over_event_fallbacks() -> None:

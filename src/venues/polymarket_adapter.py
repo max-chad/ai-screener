@@ -200,7 +200,8 @@ _CRYPTO_ALIASES: tuple[tuple[str, str], ...] = (
     ("DOGE", "doge"),
 )
 _PRICE_BINARY_RE = re.compile(
-    r"\b(?:be|is|settle|close|end)\s+(?:above|over|greater than|below|under|less than)\s+\$?([0-9][0-9,]*(?:\.\d+)?)([kKmMbB])?\b",
+    r"\b(?:be|is|settle|close|end)\s+(?:above|over|greater than|below|under|less than)\s+\$?([0-9][0-9,]*(?:\.\d+)?)([kKmMbB])?\b"
+    r"|\babove\s+or\s+below\s+\$?([0-9][0-9,]*(?:\.\d+)?)([kKmMbB])?\b",
     re.IGNORECASE,
 )
 _BARRIER_BINARY_RE = re.compile(
@@ -240,15 +241,22 @@ def _contract_terms(market: Mapping[str, Any]) -> tuple[str | None, float | None
     explicit_contract_class = _optional_text(market.get("contract_class"))
     if explicit_underlying or explicit_target_price or explicit_contract_class:
         return explicit_underlying, explicit_target_price, explicit_contract_class
-    text = " ".join(
-        value
-        for value in (
-            _optional_text(market.get("question")),
-            _optional_text(market.get("title")),
-            _optional_text(market.get("slug")),
-        )
-        if value
-    )
+    for text in (
+        _optional_text(market.get("question")),
+        _optional_text(market.get("title")),
+        _optional_text(market.get("event_title")),
+        _optional_text(market.get("slug")),
+        _optional_text(market.get("event_slug")),
+    ):
+        if not text:
+            continue
+        terms = _contract_terms_from_text(text)
+        if terms != (None, None, None):
+            return terms
+    return None, None, None
+
+
+def _contract_terms_from_text(text: str) -> tuple[str | None, float | None, str | None]:
     normalized = text.lower()
     if not normalized:
         return None, None, None
@@ -281,7 +289,9 @@ def _extract_price_binary_target(text: str) -> float | None:
     match = _PRICE_BINARY_RE.search(text)
     if match is None:
         return None
-    return _scaled_price_target(match.group(1), match.group(2))
+    raw_value = match.group(1) or match.group(3)
+    raw_suffix = match.group(2) or match.group(4)
+    return _scaled_price_target(raw_value, raw_suffix)
 
 
 def _extract_barrier_binary_target(text: str) -> float | None:

@@ -368,6 +368,14 @@ class PolymarketClient:
         return {
             "id": str(market.get("id", market.get("slug", ""))),
             "slug": str(market.get("slug", "")),
+            "title": _first_non_empty(
+                market.get("title"),
+                market.get("name"),
+                market.get("marketTitle"),
+                market.get("market_title"),
+                primary_event.get("title"),
+                primary_event.get("name"),
+            ),
             "question": str(market.get("question", "")),
             "rules_text": _first_non_empty(
                 market.get("rules_text"),

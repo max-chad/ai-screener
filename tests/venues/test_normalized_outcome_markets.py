@@ -303,6 +303,77 @@ def test_polymarket_adapter_extracts_crypto_price_binary_contract_terms_from_que
     assert all(row.contract_key.settlement_source == "Coinbase BTC/USD" for row in rows)
 
 
+def test_polymarket_adapter_extracts_title_and_event_title_contract_terms() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-generic-question-title",
+            "condition_id": "cond-title",
+            "question": "Will this market resolve Yes?",
+            "title": "Bitcoin above or below $80,000 on May 15?",
+            "event_title": "Ethereum above or below $4,000 on May 15?",
+            "resolution_source": "Coinbase BTC/USD",
+            "end_date": "2026-05-15T06:00:00Z",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-yes"],
+            "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {"tok-yes": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}}},
+    }
+
+    [row] = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert row.contract_key.underlying == "BTC"
+    assert row.contract_key.target_price == 80_000.0
+    assert row.contract_key.contract_class == "priceBinary"
+
+
+def test_polymarket_adapter_does_not_mix_title_and_event_title_contract_terms() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-title-event-mixed-assets",
+            "condition_id": "cond-title-event-mixed-assets",
+            "question": "Will this market resolve Yes?",
+            "title": "Ethereum above or below $4,000 on May 15?",
+            "event_title": "Bitcoin above or below $80,000 on May 15?",
+            "resolution_source": "Coinbase ETH/USD",
+            "end_date": "2026-05-15T06:00:00Z",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-yes"],
+            "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {"tok-yes": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}}},
+    }
+
+    [row] = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert row.contract_key.underlying == "ETH"
+    assert row.contract_key.target_price == 4_000.0
+    assert row.contract_key.contract_class == "priceBinary"
+
+
+def test_polymarket_adapter_extracts_event_title_contract_terms_when_question_is_generic() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-generic-question-event-title",
+            "condition_id": "cond-event-title",
+            "question": "Will this market resolve Yes?",
+            "event_title": "Ethereum above or below $4,000 on May 15?",
+            "resolution_source": "Coinbase ETH/USD",
+            "end_date": "2026-05-15T06:00:00Z",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-yes"],
+            "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {"tok-yes": {"book": {"bids": [{"price": "0.49", "size": "5"}], "asks": [{"price": "0.51", "size": "5"}]}}},
+    }
+
+    [row] = polymarket_bundle_to_outcome_markets(bundle)
+
+    assert row.contract_key.underlying == "ETH"
+    assert row.contract_key.target_price == 4_000.0
+    assert row.contract_key.contract_class == "priceBinary"
+
+
 def test_polymarket_adapter_extracts_compact_suffixes_for_price_binary_terms() -> None:
     bundle = {
         "market": {
