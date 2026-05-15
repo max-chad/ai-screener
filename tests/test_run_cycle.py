@@ -1817,6 +1817,14 @@ def test_advisory_forecast_probability_summary_explains_zero_availability() -> N
                         "advisory_forecast_probability_advisory_only": "true",
                         "advisory_forecast_probability_compare_only": "true",
                         "advisory_forecast_probability_not_for_runtime_policy": "true",
+                        "shadow_calibrated_forecast_probability_candidate": "true",
+                        "shadow_calibrated_forecast_probability_source": "market_prior_only_bias",
+                        "shadow_calibrated_forecast_probability_segment": f"{family}@1",
+                        "shadow_calibrated_forecast_probability_gap_reduction": "0.057",
+                        "shadow_calibrated_forecast_probability_shadow_accepted": "true",
+                        "shadow_calibrated_forecast_probability_advisory_only": "true",
+                        "shadow_calibrated_forecast_probability_compare_only": "true",
+                        "shadow_calibrated_forecast_probability_not_for_runtime_policy": "true",
                     }
                 ),
             },
@@ -1862,6 +1870,12 @@ def test_advisory_forecast_probability_summary_explains_zero_availability() -> N
         family: 1,
         "other_family": 1,
     }
+    assert summary["shadow_calibrated_forecast_probability_candidate_count"] == 1
+    assert summary["shadow_calibrated_forecast_probability_shadow_accepted_count"] == 1
+    assert summary["shadow_calibrated_forecast_probability_source_counts"] == {"market_prior_only_bias": 1}
+    assert summary["shadow_calibrated_forecast_probability_segment_counts"] == {f"{family}@1": 1}
+    assert summary["shadow_calibrated_forecast_probability_gap_reduction_total"] == 0.057
+    assert summary["shadow_calibrated_forecast_probability_not_for_runtime_policy"] is True
     assert summary["advisory_forecast_probability_not_for_runtime_policy"] is True
 
 def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence() -> None:

@@ -2367,6 +2367,11 @@ def _build_advisory_forecast_probability_summary(
     source_counts: dict[str, int] = {}
     unavailable_reason_counts: dict[str, int] = {}
     missing_by_family: dict[str, int] = {}
+    shadow_source_counts: dict[str, int] = {}
+    shadow_segment_counts: dict[str, int] = {}
+    shadow_candidate_count = 0
+    shadow_accepted_count = 0
+    shadow_gap_reduction_total = 0.0
     for row in available_rows:
         source = _candidate_evidence_text(row.get("source", "missing")) or "missing"
         source_counts[source] = source_counts.get(source, 0) + 1
@@ -2379,6 +2384,18 @@ def _build_advisory_forecast_probability_summary(
         unavailable_reason_counts[reason] = unavailable_reason_counts.get(reason, 0) + 1
         family = _candidate_evidence_text(candidate.get("family", "")) or "unknown"
         missing_by_family[family] = missing_by_family.get(family, 0) + 1
+        shadow = row.get("shadow_calibrated_candidate")
+        if isinstance(shadow, Mapping) and _safe_bool(shadow.get("available", False), False):
+            shadow_candidate_count += 1
+            if _safe_bool(shadow.get("shadow_accepted", False), False):
+                shadow_accepted_count += 1
+            shadow_source = _candidate_evidence_text(shadow.get("source", "")) or "missing"
+            shadow_segment = _candidate_evidence_text(shadow.get("segment", "")) or "missing"
+            shadow_source_counts[shadow_source] = shadow_source_counts.get(shadow_source, 0) + 1
+            shadow_segment_counts[shadow_segment] = shadow_segment_counts.get(shadow_segment, 0) + 1
+            gap_reduction = _safe_float(shadow.get("gap_reduction", 0.0), 0.0)
+            if math.isfinite(gap_reduction) and gap_reduction > 0.0:
+                shadow_gap_reduction_total += gap_reduction
     scorecard_sample_counts = _advisory_forecast_probability_scorecard_sample_counts(forecast_scorecard_summary)
     accepted_segments: list[str] = []
     rejected_segments: list[str] = []
@@ -2415,6 +2432,18 @@ def _build_advisory_forecast_probability_summary(
         "advisory_forecast_probability_accepted_segments": accepted_segments,
         "advisory_forecast_probability_rejected_segments": rejected_segments,
         "advisory_forecast_probability_scorecard_sample_counts": scorecard_sample_counts,
+        "shadow_calibrated_forecast_probability_candidate_count": shadow_candidate_count,
+        "shadow_calibrated_forecast_probability_shadow_accepted_count": shadow_accepted_count,
+        "shadow_calibrated_forecast_probability_source_counts": {
+            source: shadow_source_counts[source] for source in sorted(shadow_source_counts)
+        },
+        "shadow_calibrated_forecast_probability_segment_counts": {
+            segment: shadow_segment_counts[segment] for segment in sorted(shadow_segment_counts)
+        },
+        "shadow_calibrated_forecast_probability_gap_reduction_total": round(
+            shadow_gap_reduction_total, 8
+        ),
+        "shadow_calibrated_forecast_probability_not_for_runtime_policy": True,
     }
 
 
