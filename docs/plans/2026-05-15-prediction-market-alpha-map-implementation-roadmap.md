@@ -311,13 +311,15 @@ Steps:
   - `tests/signals/test_constraint_graph.py` covers underround candidates, no-edge/falsification rows, missing executable-price blockers, and threshold monotonicity violations.
   - `tests/signals/test_crypto_outcome_pricing.py` covers after-cost candidates, missing provenance/probability, missing identity/settlement/side/target/expiry blockers, and no-edge falsification.
   - `tests/semantics/test_resolution_rules.py` covers precise public-source rule extraction, credible-reporting source ambiguity, missing timezone/boundary blockers, and artifact blocker summaries.
+  - `src/run_cycle.py` now writes `prediction-market-alpha-map-cycle-*.json` during the cycle only when source artifacts exist, preserving advisory-only/fail-closed execution authorization in summary fields.
+  - `tests/test_run_cycle.py` covers source-present alpha-map artifact generation, source-absent no-write behavior, empty-source-artifact no-write behavior, and malformed-source-row no-write behavior.
 
 ## Next slice recommendation
 
 MVP loop is complete. Next work should be a hardening/integration pass rather than a new MVP day:
 
-- wire alpha-map artifact generation into the live cycle artifact path only if source artifacts are present and fail-closed;
 - add official-source staleness adapters as dry-run/watchlist rows;
+- add artifact-lineage assertions for the alpha-map path if needed by downstream reports;
 - keep all outputs advisory-only until a separate paper-trading authorization PR.
 
 This closes the MVP loop by ranking only evidence-complete advisory rows without turning scores into execution gates.

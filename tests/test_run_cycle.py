@@ -45,6 +45,7 @@ from src.run_cycle import (
     _build_forecast_gate_relaxation_summary,
     _build_hyperliquid_probability_comparison_summary,
     _build_hyperliquid_probability_summary,
+    _build_prediction_market_alpha_map_summary,
     _build_hypotheses,
     _build_phase4_ev_operator_closeout_summary,
     _build_monetization_candidate_distribution_summary,
@@ -8964,3 +8965,118 @@ def test_load_config_from_env_rejects_malformed_cycle_id(monkeypatch, tmp_path) 
 
     with pytest.raises(ValueError, match="config_invalid_int:AI_SCREENER_CYCLE_ID"):
         run_cycle_module.load_config_from_env()
+
+
+def test_prediction_market_alpha_map_cycle_summary_writes_fail_closed_artifact(tmp_path) -> None:
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir()
+    _write_json_artifact_atomic(
+        artifacts_dir / "hyperliquid-probability-comparison-cycle-42.json",
+        {
+            "schema": "hyperliquid_probability_market_comparison_v1",
+            "advisory_only": True,
+            "compare_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "rows": [
+                {
+                    "venue": "hyperliquid",
+                    "venue_market_id": "hl-market",
+                    "venue_token_id": "hl-token",
+                    "asset_id": "asset-1",
+                    "status": "available",
+                    "best_bid": 0.41,
+                    "best_ask": 0.42,
+                    "after_cost_edge_bps": 12.5,
+                    "positive_after_cost": True,
+                    "price_source": "best_bid_ask_depth",
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                    "generates_signals": False,
+                    "all_mids_executable_evidence": False,
+                }
+            ],
+        },
+    )
+    config = CycleRunnerConfig(storage_dir=tmp_path / "storage", artifacts_dir=artifacts_dir)
+
+    summary = _build_prediction_market_alpha_map_summary(config, cycle_id=42)
+
+    assert summary["prediction_market_alpha_map_artifact_path"] == "prediction-market-alpha-map-cycle-42.json"
+    assert summary["prediction_market_alpha_map_advisory_only"] is True
+    assert summary["prediction_market_alpha_map_not_for_runtime_policy"] is True
+    assert summary["prediction_market_alpha_map_paper_execution_authorized"] is False
+    assert summary["prediction_market_alpha_map_live_execution_authorized"] is False
+    assert summary["prediction_market_alpha_map_candidate_count"] == 1
+    assert summary["prediction_market_alpha_map_blocked_candidate_count"] == 1
+    assert summary["prediction_market_alpha_map_blocker_counts"]["missing_risk_terms"] == 1
+
+    artifact = json.loads((artifacts_dir / "prediction-market-alpha-map-cycle-42.json").read_text(encoding="utf-8"))
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False
+    assert artifact["candidates"][0]["candidate_key"] == "hyperliquid_probability_comparison:asset-1"
+    assert artifact["candidates"][0]["paper_execution_authorized"] is False
+    assert artifact["candidates"][0]["live_execution_authorized"] is False
+
+
+def test_prediction_market_alpha_map_cycle_summary_skips_when_no_sources(tmp_path) -> None:
+    config = CycleRunnerConfig(storage_dir=tmp_path / "storage", artifacts_dir=tmp_path / "artifacts")
+    config.artifacts_dir.mkdir()
+
+    summary = _build_prediction_market_alpha_map_summary(config, cycle_id=7)
+
+    assert summary["prediction_market_alpha_map_artifact_path"] is None
+    assert summary["prediction_market_alpha_map_source_artifact_count"] == 0
+    assert summary["prediction_market_alpha_map_candidate_count"] == 0
+    assert not (config.artifacts_dir / "prediction-market-alpha-map-cycle-7.json").exists()
+
+
+def test_prediction_market_alpha_map_cycle_summary_skips_empty_source_artifacts(tmp_path) -> None:
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir()
+    _write_json_artifact_atomic(
+        artifacts_dir / "cross-venue-ev-cycle-9.json",
+        {
+            "schema": "cross_venue_ev_v1",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "rows": [],
+        },
+    )
+    config = CycleRunnerConfig(storage_dir=tmp_path / "storage", artifacts_dir=artifacts_dir)
+
+    summary = _build_prediction_market_alpha_map_summary(config, cycle_id=9)
+
+    assert summary["prediction_market_alpha_map_artifact_path"] is None
+    assert summary["prediction_market_alpha_map_source_artifact_count"] == 1
+    assert summary["prediction_market_alpha_map_candidate_count"] == 0
+    assert not (artifacts_dir / "prediction-market-alpha-map-cycle-9.json").exists()
+
+
+def test_prediction_market_alpha_map_cycle_summary_skips_malformed_source_rows(tmp_path) -> None:
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir()
+    _write_json_artifact_atomic(
+        artifacts_dir / "hyperliquid-probability-comparison-cycle-10.json",
+        {
+            "schema": "hyperliquid_probability_market_comparison_v1",
+            "advisory_only": True,
+            "compare_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "rows": [{}],
+        },
+    )
+    config = CycleRunnerConfig(storage_dir=tmp_path / "storage", artifacts_dir=artifacts_dir)
+
+    summary = _build_prediction_market_alpha_map_summary(config, cycle_id=10)
+
+    assert summary["prediction_market_alpha_map_artifact_path"] is None
+    assert summary["prediction_market_alpha_map_source_artifact_count"] == 1
+    assert summary["prediction_market_alpha_map_candidate_count"] == 0
+    assert not (artifacts_dir / "prediction-market-alpha-map-cycle-10.json").exists()

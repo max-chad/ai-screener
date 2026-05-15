@@ -47,6 +47,7 @@ from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.hyperliquid_probability_artifacts import build_hyperliquid_probability_artifact
 from src.reporting.hyperliquid_probability_comparison_artifacts import build_hyperliquid_probability_comparison_artifact
 from src.reporting.metrics import HypothesisMetric
+from src.reporting.prediction_market_alpha_map import build_prediction_market_alpha_map_artifact
 from src.reporting.venue_artifacts import build_venue_evidence_artifact, normalize_venue_evidence_rows
 from src.signals.cross_venue_matching import build_cross_venue_equivalence_artifact
 from src.signals.cross_venue_outcome_arbitrage import build_cross_venue_outcome_arbitrage_artifact
@@ -4190,12 +4191,167 @@ def _hyperliquid_probability_comparison_unavailable_summary(
     }
 
 
-def _load_probability_artifact_for_comparison(path: Path) -> Mapping[str, object] | None:
+def _load_json_artifact(path: Path) -> Mapping[str, object] | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     return payload if isinstance(payload, Mapping) else None
+
+
+def _source_artifact_rows(payload: Mapping[str, object] | None) -> list[Mapping[str, object]]:
+    if not isinstance(payload, Mapping):
+        return []
+    rows = payload.get("rows", [])
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, Mapping)]
+
+
+def _prediction_market_alpha_map_disabled_summary() -> dict[str, Any]:
+    return {
+        "prediction_market_alpha_map_artifact_path": None,
+        "prediction_market_alpha_map_advisory_only": True,
+        "prediction_market_alpha_map_not_for_runtime_policy": True,
+        "prediction_market_alpha_map_paper_execution_authorized": False,
+        "prediction_market_alpha_map_live_execution_authorized": False,
+        "prediction_market_alpha_map_source_artifact_count": 0,
+        "prediction_market_alpha_map_candidate_count": 0,
+        "prediction_market_alpha_map_paper_review_candidate_count": 0,
+        "prediction_market_alpha_map_blocked_candidate_count": 0,
+        "prediction_market_alpha_map_blocker_counts": {},
+        "prediction_market_alpha_map_top_alpha_score": None,
+        "prediction_market_alpha_map_shortlist_count": 0,
+    }
+
+
+def _hyperliquid_probability_comparison_alpha_candidates(payload: Mapping[str, object] | None) -> list[dict[str, Any]]:
+    if not isinstance(payload, Mapping):
+        return []
+    source_guardrails_ok = (
+        payload.get("schema") == "hyperliquid_probability_market_comparison_v1"
+        and payload.get("advisory_only") is True
+        and payload.get("compare_only") is True
+        and payload.get("not_for_runtime_policy") is True
+        and payload.get("generates_signals") is False
+        and payload.get("all_mids_executable_evidence") is False
+    )
+    candidates: list[dict[str, Any]] = []
+    for row in _source_artifact_rows(payload):
+        asset_id = str(row.get("asset_id") or "").strip()
+        market_id = str(row.get("venue_market_id") or "").strip()
+        outcome_id = str(row.get("venue_token_id") or asset_id).strip()
+        if not asset_id or not market_id or not outcome_id or row.get("best_bid") is None or row.get("best_ask") is None:
+            continue
+        candidate_key = f"hyperliquid_probability_comparison:{asset_id}"
+        blockers = [] if source_guardrails_ok else ["missing_public_source_provenance"]
+        candidates.append(
+            {
+                "candidate_key": candidate_key,
+                "family": "prediction_market_probability_dislocation",
+                "venue": str(row.get("venue") or "hyperliquid"),
+                "market_id": market_id,
+                "outcome_id": outcome_id,
+                "public_source_provenance": "hyperliquid_probability_comparison_artifact" if source_guardrails_ok else "",
+                "best_bid": row.get("best_bid"),
+                "best_ask": row.get("best_ask"),
+                "depth_notional": row.get("capacity_notional", 0.0),
+                "expected_edge_after_costs_bps": row.get("after_cost_edge_bps"),
+                "fee_slippage_ready": row.get("status") == "available",
+                "quote_freshness_ready": row.get("status") == "available",
+                "fill_replay_ready": False,
+                "resolution_risk_status": "",
+                "manipulation_risk_status": "",
+                "mnpi_or_sensitive_source_risk": False,
+                "public_source_staleness_score": 0.0,
+                "cross_venue_confirmed": False,
+                "blockers": blockers,
+            }
+        )
+    return candidates
+
+
+def _cross_venue_ev_alpha_candidates(payload: Mapping[str, object] | None) -> list[dict[str, Any]]:
+    if not isinstance(payload, Mapping):
+        return []
+    source_guardrails_ok = (
+        payload.get("schema") == "cross_venue_ev_v1"
+        and payload.get("advisory_only") is True
+        and payload.get("not_for_runtime_policy") is True
+        and payload.get("generates_signals") is False
+        and payload.get("all_mids_executable_evidence") is False
+    )
+    candidates: list[dict[str, Any]] = []
+    for idx, row in enumerate(_source_artifact_rows(payload)):
+        market_id = str(row.get("equivalence_class") or "").strip()
+        outcome_id = str(row.get("arbitrage_type") or "").strip()
+        if not market_id or not outcome_id or row.get("buy_price") is None or row.get("sell_price") is None:
+            continue
+        candidates.append(
+            {
+                "candidate_key": f"cross_venue_ev:{idx}",
+                "family": "cross_venue_exact_equivalence_ev",
+                "venue": str(row.get("buy_venue") or "cross_venue"),
+                "market_id": market_id,
+                "outcome_id": outcome_id,
+                "public_source_provenance": "cross_venue_ev_artifact" if source_guardrails_ok else "",
+                "best_bid": row.get("buy_price"),
+                "best_ask": row.get("sell_price"),
+                "depth_notional": row.get("capacity_notional"),
+                "expected_edge_after_costs": row.get("after_cost_edge"),
+                "expected_edge_after_costs_bps": row.get("net_edge_bps"),
+                "fee_slippage_ready": row.get("fee_provenance_ready") is True,
+                "quote_freshness_ready": row.get("quote_freshness_ready") is True,
+                "fill_replay_ready": False,
+                "resolution_risk_status": "",
+                "manipulation_risk_status": "",
+                "mnpi_or_sensitive_source_risk": False,
+                "public_source_staleness_score": 0.0,
+                "cross_venue_confirmed": True,
+                "blockers": [] if source_guardrails_ok and row.get("ev_available") is True else ["edge_unavailable"],
+            }
+        )
+    return candidates
+
+
+def _build_prediction_market_alpha_map_summary(config: CycleRunnerConfig, *, cycle_id: int) -> dict[str, Any]:
+    hyperliquid_probability_comparison = _load_json_artifact(
+        config.artifacts_dir / f"hyperliquid-probability-comparison-cycle-{cycle_id}.json"
+    )
+    cross_venue_ev = _load_json_artifact(config.artifacts_dir / f"cross-venue-ev-cycle-{cycle_id}.json")
+    source_artifact_count = sum(1 for payload in (hyperliquid_probability_comparison, cross_venue_ev) if payload is not None)
+    candidates = [
+        *_hyperliquid_probability_comparison_alpha_candidates(hyperliquid_probability_comparison),
+        *_cross_venue_ev_alpha_candidates(cross_venue_ev),
+    ]
+    if source_artifact_count <= 0 or not candidates:
+        summary = _prediction_market_alpha_map_disabled_summary()
+        summary["prediction_market_alpha_map_source_artifact_count"] = source_artifact_count
+        return summary
+
+    artifact_name = f"prediction-market-alpha-map-cycle-{cycle_id}.json"
+    artifact_payload = build_prediction_market_alpha_map_artifact(cycle_id=cycle_id, candidates=candidates)
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    return {
+        "prediction_market_alpha_map_artifact_path": artifact_name,
+        "prediction_market_alpha_map_advisory_only": True,
+        "prediction_market_alpha_map_not_for_runtime_policy": True,
+        "prediction_market_alpha_map_paper_execution_authorized": False,
+        "prediction_market_alpha_map_live_execution_authorized": False,
+        "prediction_market_alpha_map_source_artifact_count": source_artifact_count,
+        "prediction_market_alpha_map_candidate_count": int(artifact_payload.get("candidate_count", 0)),
+        "prediction_market_alpha_map_paper_review_candidate_count": int(
+            artifact_payload.get("paper_review_candidate_count", 0)
+        ),
+        "prediction_market_alpha_map_blocked_candidate_count": int(artifact_payload.get("blocked_candidate_count", 0)),
+        "prediction_market_alpha_map_blocker_counts": dict(artifact_payload.get("blocker_counts", {})),
+        "prediction_market_alpha_map_top_alpha_score": artifact_payload.get("top_alpha_score"),
+        "prediction_market_alpha_map_shortlist_count": int(
+            (artifact_payload.get("paper_review_shortlist") or {}).get("candidate_count", 0)
+        )
+        if isinstance(artifact_payload.get("paper_review_shortlist"), Mapping)
+        else 0,
+    }
 
 
 def _build_hyperliquid_probability_comparison_summary(
@@ -4213,7 +4369,7 @@ def _build_hyperliquid_probability_comparison_summary(
         )
 
     probability_artifact_name = f"hyperliquid-probability-cycle-{cycle_id}.json"
-    probability_artifact = _load_probability_artifact_for_comparison(config.artifacts_dir / probability_artifact_name)
+    probability_artifact = _load_json_artifact(config.artifacts_dir / probability_artifact_name)
     if probability_artifact is None:
         return _hyperliquid_probability_comparison_unavailable_summary(
             "source_probability_artifact_missing",
@@ -5372,6 +5528,10 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             cycle_id=record.cycle_id,
             cross_venue_arbitrage_artifact=cross_venue_outcome_arbitrage_result["artifact_payload"],
         )
+        prediction_market_alpha_map_summary = _build_prediction_market_alpha_map_summary(
+            config,
+            cycle_id=record.cycle_id,
+        )
         hyperliquid_parity_summary = _build_hyperliquid_parity_summary(
             config,
             cycle_id=record.cycle_id,
@@ -5446,6 +5606,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **cross_venue_equivalence_summary,
             **cross_venue_outcome_arbitrage_summary,
             **cross_venue_ev_summary,
+            **prediction_market_alpha_map_summary,
             **hyperliquid_parity_summary,
             **polymarket_outcome_parity_summary,
             **observe_sample_quality_summary,
