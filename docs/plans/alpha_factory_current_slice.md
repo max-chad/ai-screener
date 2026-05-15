@@ -86,6 +86,8 @@ Changes:
 - Added regression coverage so same-venue counts stay advisory-only/not-for-runtime-policy and cannot imply live authorization.
 - Added `single_venue_paper_review` as a separate advisory gate with explicit blockers (`no_single_venue_candidates`, HL parity blockers, quote freshness, fill replay) and next actions before any paper-funnel review.
 - Added Hyperliquid parity edge/capacity rollups (`opportunity_type_counts`, max after-cost edge bps, opportunity capacity, blocked capacity) and propagated them into cycle summaries and `single_venue_evidence_quality` for faster triage of same-venue monetization blockers.
+- Added an advisory Polymarket outcome parity artifact (`polymarket-outcome-parity-cycle-*.json`) with underround/overround counts, max gap bps, book-depth capacity rollups, and source-type counts; the artifact is generated from scan rows only and does not generate execution signals.
+- `single_venue_inefficiency` / `single_venue_evidence_quality` now prefer the Polymarket parity artifact rollups over raw scan-family counts when available, while preserving scan-count fallback for older artifacts.
 
 Safety:
 - Reporting/snapshot only; no signer/live-submit/cancel/replace/deploy/runtime policy path touched.

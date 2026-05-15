@@ -129,10 +129,13 @@ def _build_edge_funnel(
 def _build_single_venue_inefficiency(
     *,
     cycle_summary: Mapping[str, Any],
+    polymarket_outcome_parity: Mapping[str, Any],
     hyperliquid_parity: Mapping[str, Any],
 ) -> dict[str, Any]:
     scan_family_counts = _as_dict(cycle_summary, "scan_family_counts")
-    polymarket_outcome_parity_rows = int(scan_family_counts.get("outcome_parity_mispricing", 0) or 0)
+    polymarket_outcome_parity_rows = _as_int(polymarket_outcome_parity, "row_count")
+    if polymarket_outcome_parity_rows == 0:
+        polymarket_outcome_parity_rows = int(scan_family_counts.get("outcome_parity_mispricing", 0) or 0)
     hyperliquid_parity_opportunity_count = _as_int(hyperliquid_parity, "opportunity_count")
     return {
         "version": 1,
@@ -140,6 +143,22 @@ def _build_single_venue_inefficiency(
         "not_for_runtime_policy": True,
         "runtime_policy_changed": False,
         "polymarket_outcome_parity_rows": polymarket_outcome_parity_rows,
+        "polymarket_outcome_parity_market_count": _as_int(polymarket_outcome_parity, "market_count"),
+        "polymarket_outcome_parity_underround_count": _as_int(polymarket_outcome_parity, "underround_count"),
+        "polymarket_outcome_parity_overround_count": _as_int(polymarket_outcome_parity, "overround_count"),
+        "polymarket_outcome_parity_max_abs_gap_bps": _as_float(polymarket_outcome_parity, "max_abs_gap_bps"),
+        "polymarket_outcome_parity_total_book_depth_notional": _as_float(
+            polymarket_outcome_parity,
+            "total_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_max_book_depth_notional": _as_float(
+            polymarket_outcome_parity,
+            "max_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_source_type_counts": _as_dict(
+            polymarket_outcome_parity,
+            "source_type_counts",
+        ),
         "hyperliquid_parity_pair_count": _as_int(hyperliquid_parity, "pair_count"),
         "hyperliquid_parity_row_count": _as_int(hyperliquid_parity, "row_count"),
         "hyperliquid_parity_opportunity_count": hyperliquid_parity_opportunity_count,
@@ -175,6 +194,34 @@ def _build_single_venue_evidence_quality(single_venue_inefficiency: Mapping[str,
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "polymarket_outcome_parity_rows": _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows"),
+        "polymarket_outcome_parity_market_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_market_count",
+        ),
+        "polymarket_outcome_parity_underround_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_underround_count",
+        ),
+        "polymarket_outcome_parity_overround_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_overround_count",
+        ),
+        "polymarket_outcome_parity_max_abs_gap_bps": _as_float(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_max_abs_gap_bps",
+        ),
+        "polymarket_outcome_parity_total_book_depth_notional": _as_float(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_total_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_max_book_depth_notional": _as_float(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_max_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_source_type_counts": _as_dict(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_source_type_counts",
+        ),
         "hyperliquid_parity_opportunity_count": _as_int(
             single_venue_inefficiency,
             "hyperliquid_parity_opportunity_count",
@@ -365,6 +412,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     outcome_path = _latest(artifacts_dir, "cross-venue-outcome-arbitrage-cycle-*.json")
     ev_path = _latest(artifacts_dir, "cross-venue-ev-cycle-*.json")
     probability_path = _latest(artifacts_dir, "hyperliquid-probability-cycle-*.json")
+    polymarket_outcome_parity_path = _latest(artifacts_dir, "polymarket-outcome-parity-cycle-*.json")
     hyperliquid_parity_path = _latest(artifacts_dir, "hyperliquid-parity-cycle-*.json")
     shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
     cycle_path = _latest_cycle_artifact(artifacts_dir)
@@ -372,6 +420,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     outcome = _read_json(outcome_path)
     ev = _read_json(ev_path)
     probability = _read_json(probability_path)
+    polymarket_outcome_parity = _read_json(polymarket_outcome_parity_path)
     hyperliquid_parity = _read_json(hyperliquid_parity_path)
     shadow_replay = _read_json(shadow_replay_path)
     cycle = _read_json(cycle_path)
@@ -447,6 +496,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     }
     single_venue_inefficiency = _build_single_venue_inefficiency(
         cycle_summary=cycle_summary,
+        polymarket_outcome_parity=polymarket_outcome_parity,
         hyperliquid_parity=hyperliquid_parity,
     )
     single_venue_evidence_quality = _build_single_venue_evidence_quality(single_venue_inefficiency)
@@ -477,6 +527,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "cross_venue_outcome_arbitrage": outcome_path.name if outcome_path else None,
             "cross_venue_ev": ev_path.name if ev_path else None,
             "hyperliquid_probability": probability_path.name if probability_path else None,
+            "polymarket_outcome_parity": polymarket_outcome_parity_path.name if polymarket_outcome_parity_path else None,
             "hyperliquid_parity": hyperliquid_parity_path.name if hyperliquid_parity_path else None,
             "shadow_execution_replay": shadow_replay_path.name if shadow_replay_path else None,
         },

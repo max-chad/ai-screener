@@ -2406,6 +2406,12 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert summary["discovery_budget_exhausted"] is False
     assert summary["discovery_exhaustion_reason_counts"] == {}
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
+    assert summary["polymarket_outcome_parity_artifact_path"] == "polymarket-outcome-parity-cycle-42.json"
+    assert summary["polymarket_outcome_parity_advisory_only"] is True
+    assert summary["polymarket_outcome_parity_not_for_runtime_policy"] is True
+    assert summary["polymarket_outcome_parity_generates_signals"] is False
+    assert summary["polymarket_outcome_parity_row_count"] == 0
+    assert summary["polymarket_outcome_parity_max_abs_gap_bps"] == 0.0
     assert summary["scan_source_counts"] == {}
     assert summary["shadow_counterfactual_current_promotes"] == summary["promoted"]
     assert summary["shadow_counterfactual_no_global_gate_promotes"] == summary["promoted"]
@@ -2426,6 +2432,30 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert payload["cycle_id"] == 42
     assert "regime_state" in payload
     assert payload["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
+    assert payload["polymarket_outcome_parity_artifact_path"] == "polymarket-outcome-parity-cycle-42.json"
+    parity_payload = json.loads(
+        (config.artifacts_dir / "polymarket-outcome-parity-cycle-42.json").read_text(encoding="utf-8")
+    )
+    assert parity_payload == {
+        "schema": "polymarket_outcome_parity_v1",
+        "cycle_id": 42,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "generates_signals": False,
+        "paper_trade_authorized": False,
+        "live_execution_authorized": False,
+        "row_count": 0,
+        "market_count": 0,
+        "underround_count": 0,
+        "overround_count": 0,
+        "max_abs_gap_bps": 0.0,
+        "max_underround_gap_bps": 0.0,
+        "max_overround_gap_bps": 0.0,
+        "total_book_depth_notional": 0.0,
+        "max_book_depth_notional": 0.0,
+        "source_type_counts": {},
+        "rows": [],
+    }
     assert payload["scan_source_counts"] == {}
     assert payload["shadow_counterfactual_current_promotes"] == summary["shadow_counterfactual_current_promotes"]
     assert payload["shadow_counterfactual_no_global_gate_promotes"] == summary["shadow_counterfactual_no_global_gate_promotes"]
@@ -8521,6 +8551,83 @@ def test_run_single_cycle_writes_advisory_cross_venue_equivalence_artifact(tmp_p
     assert cycle_payload["cross_venue_equivalence_artifact_path"] == "cross-venue-equivalence-cycle-87.json"
     assert cycle_payload["cross_venue_equivalence_exact_pair_count"] == 1
 
+
+
+def test_run_single_cycle_writes_advisory_polymarket_outcome_parity_artifact(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_ingest_bundles = []
+        return [
+            {
+                "id": "parity-gap:m-pm-under:tok-yes",
+                "family": "outcome_parity_mispricing",
+                "market_id": "m-pm-under",
+                "token_id": "tok-yes",
+                "market_slug": "pm-under",
+                "question": "PM underround?",
+                "outcome": "Yes",
+                "outcome_index": 0,
+                "outcome_side": "yes",
+                "outcome_parity_gap_bps": -110.0,
+                "book_depth_notional": 42.5,
+                "signal_strength": 1.0,
+                "source_type": "gamma_recent_event",
+                "rule": {"all": [{"feature": "abs(outcome_parity_gap_bps)", "op": ">=", "value": 30}]},
+            },
+            {
+                "id": "parity-gap:m-pm-over:tok-no",
+                "family": "outcome_parity_mispricing",
+                "market_id": "m-pm-over",
+                "token_id": "tok-no",
+                "market_slug": "pm-over",
+                "question": "PM overround?",
+                "outcome": "No",
+                "outcome_index": 1,
+                "outcome_side": "no",
+                "outcome_parity_gap_bps": 75.0,
+                "book_depth_notional": 10.0,
+                "signal_strength": 0.8,
+                "source_type": "primary",
+                "rule": {"all": [{"feature": "abs(outcome_parity_gap_bps)", "op": ">=", "value": 30}]},
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=93,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["polymarket_outcome_parity_artifact_path"] == "polymarket-outcome-parity-cycle-93.json"
+    assert summary["polymarket_outcome_parity_advisory_only"] is True
+    assert summary["polymarket_outcome_parity_not_for_runtime_policy"] is True
+    assert summary["polymarket_outcome_parity_generates_signals"] is False
+    assert summary["polymarket_outcome_parity_paper_trade_authorized"] is False
+    assert summary["polymarket_outcome_parity_live_execution_authorized"] is False
+    assert summary["polymarket_outcome_parity_row_count"] == 2
+    assert summary["polymarket_outcome_parity_market_count"] == 2
+    assert summary["polymarket_outcome_parity_underround_count"] == 1
+    assert summary["polymarket_outcome_parity_overround_count"] == 1
+    assert summary["polymarket_outcome_parity_max_abs_gap_bps"] == 110.0
+    assert summary["polymarket_outcome_parity_total_book_depth_notional"] == 52.5
+    assert summary["polymarket_outcome_parity_source_type_counts"] == {"gamma_recent_event": 1, "primary": 1}
+
+    payload = json.loads((config.artifacts_dir / "polymarket-outcome-parity-cycle-93.json").read_text())
+    assert payload["schema"] == "polymarket_outcome_parity_v1"
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["paper_trade_authorized"] is False
+    assert payload["live_execution_authorized"] is False
+    assert payload["row_count"] == 2
+    assert payload["max_underround_gap_bps"] == -110.0
+    assert payload["max_overround_gap_bps"] == 75.0
+    assert payload["rows"][0]["parity_type"] == "buy_all_underround"
+    assert payload["rows"][1]["parity_type"] == "sell_all_overround"
 
 def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:

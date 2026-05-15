@@ -215,3 +215,4 @@ def test_parity_hypothesis_uses_executable_clob_underround() -> None:
         "parity-gap:m-clob-underround:tok-no",
     }
     assert {row["signal_strength"] for row in parity_rows} == {1.0}
+    assert {row["outcome_parity_gap_bps"] for row in parity_rows} == {-100.0}

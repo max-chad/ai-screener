@@ -212,6 +212,24 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         ),
         encoding="utf-8",
     )
+    (tmp_path / "polymarket-outcome-parity-cycle-10.json").write_text(
+        json.dumps(
+            {
+                "schema": "polymarket_outcome_parity_v1",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "row_count": 4,
+                "market_count": 3,
+                "underround_count": 3,
+                "overround_count": 1,
+                "max_abs_gap_bps": 140.0,
+                "total_book_depth_notional": 33.5,
+                "max_book_depth_notional": 15.0,
+                "source_type_counts": {"gamma_recent_event": 3, "primary": 1},
+            }
+        ),
+        encoding="utf-8",
+    )
     (tmp_path / "hyperliquid-parity-cycle-10.json").write_text(
         json.dumps(
             {
@@ -266,6 +284,13 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "not_for_runtime_policy": True,
         "runtime_policy_changed": False,
         "polymarket_outcome_parity_rows": 4,
+        "polymarket_outcome_parity_market_count": 3,
+        "polymarket_outcome_parity_underround_count": 3,
+        "polymarket_outcome_parity_overround_count": 1,
+        "polymarket_outcome_parity_max_abs_gap_bps": 140.0,
+        "polymarket_outcome_parity_total_book_depth_notional": 33.5,
+        "polymarket_outcome_parity_max_book_depth_notional": 15.0,
+        "polymarket_outcome_parity_source_type_counts": {"gamma_recent_event": 3, "primary": 1},
         "hyperliquid_parity_pair_count": 2,
         "hyperliquid_parity_row_count": 2,
         "hyperliquid_parity_opportunity_count": 1,
@@ -308,6 +333,13 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "polymarket_outcome_parity_rows": 4,
+        "polymarket_outcome_parity_market_count": 3,
+        "polymarket_outcome_parity_underround_count": 3,
+        "polymarket_outcome_parity_overround_count": 1,
+        "polymarket_outcome_parity_max_abs_gap_bps": 140.0,
+        "polymarket_outcome_parity_total_book_depth_notional": 33.5,
+        "polymarket_outcome_parity_max_book_depth_notional": 15.0,
+        "polymarket_outcome_parity_source_type_counts": {"gamma_recent_event": 3, "primary": 1},
         "hyperliquid_parity_opportunity_count": 1,
         "hyperliquid_parity_opportunity_type_counts": {"buy_all_underround": 1},
         "hyperliquid_parity_max_after_cost_edge_bps": 123.4,

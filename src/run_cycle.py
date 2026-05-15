@@ -4490,6 +4490,90 @@ def _build_cross_venue_ev_summary(
     }
 
 
+def _build_polymarket_outcome_parity_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    scanned: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    artifact_name = f"polymarket-outcome-parity-cycle-{cycle_id}.json"
+    parity_rows: list[dict[str, Any]] = []
+    market_ids: set[str] = set()
+    source_type_counts: dict[str, int] = {}
+    for row in scanned:
+        if str(row.get("family", "")) != "outcome_parity_mispricing":
+            continue
+        gap_bps = _safe_float(row.get("outcome_parity_gap_bps"), 0.0)
+        if gap_bps == 0.0:
+            continue
+        market_id = str(row.get("market_id", "")).strip()
+        source_type = str(row.get("source_type", "") or "missing").strip() or "missing"
+        market_ids.add(market_id)
+        source_type_counts[source_type] = source_type_counts.get(source_type, 0) + 1
+        parity_rows.append(
+            {
+                "hypothesis_id": str(row.get("id", "")),
+                "market_id": market_id,
+                "token_id": str(row.get("token_id", "")),
+                "market_slug": str(row.get("market_slug", "")),
+                "question": str(row.get("question", "")),
+                "outcome": str(row.get("outcome", "")),
+                "outcome_index": _safe_count(row.get("outcome_index", -1)),
+                "outcome_side": str(row.get("outcome_side", "")),
+                "parity_type": "buy_all_underround" if gap_bps < 0 else "sell_all_overround",
+                "outcome_parity_gap_bps": round(gap_bps, 6),
+                "abs_gap_bps": round(abs(gap_bps), 6),
+                "book_depth_notional": round(_safe_float(row.get("book_depth_notional"), 0.0), 6),
+                "signal_strength": round(_safe_float(row.get("signal_strength"), 0.0), 6),
+                "source_type": source_type,
+            }
+        )
+
+    underround_gaps = [row["outcome_parity_gap_bps"] for row in parity_rows if row["outcome_parity_gap_bps"] < 0]
+    overround_gaps = [row["outcome_parity_gap_bps"] for row in parity_rows if row["outcome_parity_gap_bps"] > 0]
+    depths = [row["book_depth_notional"] for row in parity_rows]
+    artifact_payload = {
+        "schema": "polymarket_outcome_parity_v1",
+        "cycle_id": cycle_id,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "generates_signals": False,
+        "paper_trade_authorized": False,
+        "live_execution_authorized": False,
+        "row_count": len(parity_rows),
+        "market_count": len({market_id for market_id in market_ids if market_id}),
+        "underround_count": len(underround_gaps),
+        "overround_count": len(overround_gaps),
+        "max_abs_gap_bps": round(max((row["abs_gap_bps"] for row in parity_rows), default=0.0), 6),
+        "max_underround_gap_bps": round(min(underround_gaps, default=0.0), 6),
+        "max_overround_gap_bps": round(max(overround_gaps, default=0.0), 6),
+        "total_book_depth_notional": round(sum(depths), 6),
+        "max_book_depth_notional": round(max(depths, default=0.0), 6),
+        "source_type_counts": dict(sorted(source_type_counts.items())),
+        "rows": parity_rows,
+    }
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    return {
+        "polymarket_outcome_parity_artifact_path": artifact_name,
+        "polymarket_outcome_parity_advisory_only": True,
+        "polymarket_outcome_parity_not_for_runtime_policy": True,
+        "polymarket_outcome_parity_generates_signals": False,
+        "polymarket_outcome_parity_paper_trade_authorized": False,
+        "polymarket_outcome_parity_live_execution_authorized": False,
+        "polymarket_outcome_parity_row_count": len(parity_rows),
+        "polymarket_outcome_parity_market_count": artifact_payload["market_count"],
+        "polymarket_outcome_parity_underround_count": len(underround_gaps),
+        "polymarket_outcome_parity_overround_count": len(overround_gaps),
+        "polymarket_outcome_parity_max_abs_gap_bps": artifact_payload["max_abs_gap_bps"],
+        "polymarket_outcome_parity_max_underround_gap_bps": artifact_payload["max_underround_gap_bps"],
+        "polymarket_outcome_parity_max_overround_gap_bps": artifact_payload["max_overround_gap_bps"],
+        "polymarket_outcome_parity_total_book_depth_notional": artifact_payload["total_book_depth_notional"],
+        "polymarket_outcome_parity_max_book_depth_notional": artifact_payload["max_book_depth_notional"],
+        "polymarket_outcome_parity_source_type_counts": artifact_payload["source_type_counts"],
+    }
+
+
+
 def _build_hyperliquid_parity_summary(
     config: CycleRunnerConfig,
     *,
@@ -5238,6 +5322,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             polymarket_bundles=polymarket_bundles,
             hyperliquid_report=hyperliquid_report,
         )
+        polymarket_outcome_parity_summary = _build_polymarket_outcome_parity_summary(
+            config,
+            cycle_id=record.cycle_id,
+            scanned=scanned,
+        )
         observe_sample_quality_summary = _build_observe_sample_quality_scorecard(
             cycle_id=record.cycle_id,
             scan_volume_summary=scan_volume_summary,
@@ -5302,6 +5391,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **cross_venue_outcome_arbitrage_summary,
             **cross_venue_ev_summary,
             **hyperliquid_parity_summary,
+            **polymarket_outcome_parity_summary,
             **observe_sample_quality_summary,
             "effective_allowed_markets": list(effective_allowed_markets),
             "dynamic_allowed_markets": list(dynamic_allowed_markets),
