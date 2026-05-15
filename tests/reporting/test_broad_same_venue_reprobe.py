@@ -258,3 +258,40 @@ def test_broad_same_venue_reprobe_requires_available_fair_value_provenance_flag(
     assert row["after_cost_edge_available"] is False
     assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
     assert artifact["fair_value_available_count"] == 0
+
+
+def test_broad_same_venue_reprobe_surfaces_fair_value_unavailable_repair_diagnostics() -> None:
+    artifact = build_broad_same_venue_reprobe_artifact(
+        cycle_id=48,
+        candidates=[
+            {
+                "candidate_key": "needs-forecast-repair",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "source_type": "official",
+                "fair_value_probability_unavailable_reason": "no_accepted_forecast_scorecard_segments",
+                "fair_value_probability_repair_label": "run_market_baseline_calibration_shadow_experiment_offline",
+                "taker_fee_bps": 25,
+            }
+        ],
+        quote_books={
+            "t1": {
+                "bids": [{"price": "0.40", "size": "10"}],
+                "asks": [{"price": "0.42", "size": "8"}],
+                "timestamp_ms": 1_700_000_000_000,
+            }
+        },
+        observed_ts_ms=1_700_000_005_000,
+    )
+
+    row = artifact["rows"][0]
+    assert row["fresh_quote_ready"] is True
+    assert row["fill_capacity_ready"] is True
+    assert row["fair_value_probability_provenance_ready"] is False
+    assert row["fair_value_probability_unavailable_reason"] == "no_accepted_forecast_scorecard_segments"
+    assert row["fair_value_probability_repair_label"] == "run_market_baseline_calibration_shadow_experiment_offline"
+    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert artifact["fair_value_unavailable_reason_counts"] == {"no_accepted_forecast_scorecard_segments": 1}
+    assert artifact["fair_value_repair_label_counts"] == {"run_market_baseline_calibration_shadow_experiment_offline": 1}
+    assert artifact["after_cost_edge_available_count"] == 0

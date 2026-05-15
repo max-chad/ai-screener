@@ -9369,3 +9369,50 @@ def test_broad_same_venue_reprobe_rejects_coerced_advisory_probability_flags(tmp
     assert row["fair_value_probability_provenance_ready"] is False
     assert row["after_cost_edge_available"] is False
     assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+
+
+def test_broad_same_venue_reprobe_carries_unavailable_forecast_repair_diagnostics(tmp_path) -> None:
+    class FakeClient:
+        def get_book(self, token_id: str) -> dict[str, object]:
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.42", "size": "4"}]}
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        feedback_fee_bps=25,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    summary = run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=94,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "source_type": "official",
+                "forecast_probability_advisory": {
+                    "available": False,
+                    "unavailable_reason": "no_accepted_forecast_scorecard_segments",
+                    "source": "missing",
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                },
+            }
+        ],
+        client=FakeClient(),
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    assert summary["broad_same_venue_reprobe_fair_value_unavailable_reason_counts"] == {
+        "no_accepted_forecast_scorecard_segments": 1
+    }
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-94.json").read_text())
+    row = artifact["rows"][0]
+    assert row["fair_value_probability_unavailable_reason"] == "no_accepted_forecast_scorecard_segments"
+    assert row["fair_value_probability_repair_label"] == "run_market_baseline_calibration_shadow_experiment_offline"
+    assert row["after_cost_edge_available"] is False

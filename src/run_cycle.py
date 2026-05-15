@@ -4234,6 +4234,12 @@ def _fair_value_reprobe_payload(row: Mapping[str, Any]) -> dict[str, Any]:
         return {}
     probability = _safe_float(advisory.get("probability"), math.nan)
     source = _strict_reprobe_text(advisory.get("source"))
+    unavailable_reason = _strict_reprobe_text(advisory.get("unavailable_reason"))
+    if advisory.get("available") is not True:
+        payload: dict[str, Any] = {}
+        if unavailable_reason:
+            payload["fair_value_probability_unavailable_reason"] = unavailable_reason
+        return payload
     if (
         not math.isfinite(probability)
         or not 0.0 < probability < 1.0
@@ -4271,6 +4277,8 @@ def _broad_same_venue_reprobe_disabled_summary() -> dict[str, Any]:
         "broad_same_venue_reprobe_after_cost_edge_available_count": 0,
         "broad_same_venue_reprobe_positive_after_cost_edge_count": 0,
         "broad_same_venue_reprobe_total_top_of_book_capacity_notional": 0.0,
+        "broad_same_venue_reprobe_fair_value_unavailable_reason_counts": {},
+        "broad_same_venue_reprobe_fair_value_repair_label_counts": {},
         "broad_same_venue_reprobe_blocker_counts": {},
         "broad_same_venue_reprobe_endpoint_error_counts": {},
         "broad_same_venue_reprobe_paper_execution_authorized": False,
@@ -4387,6 +4395,12 @@ def _build_broad_same_venue_reprobe_summary(
         "broad_same_venue_reprobe_total_top_of_book_capacity_notional": _safe_float(
             artifact_payload.get("total_top_of_book_capacity_notional"),
             0.0,
+        ),
+        "broad_same_venue_reprobe_fair_value_unavailable_reason_counts": dict(
+            artifact_payload.get("fair_value_unavailable_reason_counts", {})
+        ),
+        "broad_same_venue_reprobe_fair_value_repair_label_counts": dict(
+            artifact_payload.get("fair_value_repair_label_counts", {})
         ),
         "broad_same_venue_reprobe_blocker_counts": dict(artifact_payload.get("blocker_counts", {})),
         "broad_same_venue_reprobe_endpoint_error_counts": dict(endpoint_error_counts),

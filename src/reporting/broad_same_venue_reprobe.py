@@ -76,9 +76,25 @@ def _fair_value_probability(candidate: Mapping[str, Any]) -> float | None:
     return value if value is not None and 0.0 < value < 1.0 else None
 
 
+def _fair_value_repair_label(reason: str) -> str | None:
+    if reason == "no_accepted_forecast_scorecard_segments":
+        return "run_market_baseline_calibration_shadow_experiment_offline"
+    if reason == "no_forecast_scorecard_segments":
+        return "collect_forecast_scorecard_history"
+    if reason == "no_historical_forecast_samples":
+        return "collect_historical_forecast_samples"
+    if reason == "insufficient_forecast_training_samples":
+        return "increase_forecast_training_samples"
+    return None
+
+
 def _fair_value_provenance(candidate: Mapping[str, Any]) -> dict[str, Any]:
     probability = _fair_value_probability(candidate)
     source = _strict_text(candidate.get("fair_value_probability_source"))
+    unavailable_reason = _strict_text(candidate.get("fair_value_probability_unavailable_reason"))
+    repair_label = _strict_text(candidate.get("fair_value_probability_repair_label")) or _fair_value_repair_label(
+        unavailable_reason
+    )
     ready = (
         probability is not None
         and source != ""
@@ -92,6 +108,8 @@ def _fair_value_provenance(candidate: Mapping[str, Any]) -> dict[str, Any]:
         "fair_value_probability_version": _strict_text(candidate.get("fair_value_probability_version")) or None,
         "fair_value_probability_horizon": _strict_text(candidate.get("fair_value_probability_horizon")) or None,
         "fair_value_probability_samples": _finite_float(candidate.get("fair_value_probability_samples")),
+        "fair_value_probability_unavailable_reason": unavailable_reason or None,
+        "fair_value_probability_repair_label": repair_label,
         "fair_value_probability_available": candidate.get("fair_value_probability_available") is True,
         "fair_value_probability_advisory_only": candidate.get("fair_value_probability_advisory_only") is True,
         "fair_value_probability_compare_only": candidate.get("fair_value_probability_compare_only") is True,
@@ -254,6 +272,17 @@ def build_broad_same_venue_reprobe_artifact(
     after_cost_rows = [row for row in rows if row["after_cost_edge_available"]]
     positive_after_cost_rows = [row for row in rows if row["after_cost_edge_positive"]]
     total_capacity = sum(row["top_of_book_capacity_notional"] for row in fill_capacity_rows)
+    fair_value_unavailable_reason_counts: dict[str, int] = {}
+    fair_value_repair_label_counts: dict[str, int] = {}
+    for row in rows:
+        if row["fair_value_probability_provenance_ready"]:
+            continue
+        unavailable_reason = _strict_text(row.get("fair_value_probability_unavailable_reason")) or "missing"
+        repair_label = _strict_text(row.get("fair_value_probability_repair_label")) or "missing"
+        fair_value_unavailable_reason_counts[unavailable_reason] = (
+            fair_value_unavailable_reason_counts.get(unavailable_reason, 0) + 1
+        )
+        fair_value_repair_label_counts[repair_label] = fair_value_repair_label_counts.get(repair_label, 0) + 1
     return {
         "version": _REPROBE_ARTIFACT_VERSION,
         "cycle_id": cycle_id,
@@ -268,6 +297,13 @@ def build_broad_same_venue_reprobe_artifact(
         "after_cost_edge_available_count": len(after_cost_rows),
         "positive_after_cost_edge_count": len(positive_after_cost_rows),
         "total_top_of_book_capacity_notional": _rounded(total_capacity),
+        "fair_value_unavailable_reason_counts": {
+            reason: fair_value_unavailable_reason_counts[reason]
+            for reason in sorted(fair_value_unavailable_reason_counts)
+        },
+        "fair_value_repair_label_counts": {
+            label: fair_value_repair_label_counts[label] for label in sorted(fair_value_repair_label_counts)
+        },
         "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
         "rows": rows,
         "paper_execution_authorized": False,
