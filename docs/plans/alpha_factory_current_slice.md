@@ -1,6 +1,6 @@
 # Alpha Factory Current Slice
 
-Updated: 2026-05-14
+Updated: 2026-05-15
 
 ## Active PR
 
@@ -19,6 +19,28 @@ Updated: 2026-05-14
 - Current runtime-tuning progress: Slice A completed from the post-clean-start blockers; cross-venue outcome arbitrage now emits conservative prefilter counts and specific non-exact reason counts so exact-equivalence zeros distinguish known coarse mismatches from missing-field diagnostics. Added `scripts/analyze_money_readiness_snapshot.py` for compact fresh-artifact blocker snapshots. Slice B completed probability-provenance hardening: Hyperliquid probability inputs can now be per-underlying maps with explicit source provenance, missing map entries fail closed, cycle clock defaults to explicit `cycle_started_at`, and run-cycle/snapshot summaries surface `probability_provenance_ready_count`, input source counts, and `runtime_policy_probability_bridge_enabled=false`. Slice C completed fee/cost-provenance hardening: cross-venue fee settings can be explicitly supplied from env, market-fee provenance requires a non-generic source plus verified timestamp, malformed fee source/timestamp fails closed in both outcome and EV artifacts, and money-readiness snapshots surface fee-provenance blockers. Slice D completed freshness/fill-replay diagnostics: collector-only timestamps no longer count as executable quote freshness, `missing_executable_quote_timestamp` fails quote freshness readiness without dropping bundles, shadow execution replay surfaces quote freshness blocker rollups, and money-readiness snapshots show fill-replay freshness blockers. Slice E completed observe-tuning decision review: money-readiness snapshots now fail closed until exact equivalence, trusted probability provenance, verified fees, quote freshness, fill-qualified replay rows, and positive after-cost EV are all present; readiness only authorizes advisory threshold review and never live execution. Slice F started edge-unblocking instrumentation: money-readiness snapshots now expose an advisory `edge_funnel`, overcaution counterfactual candidates, and non-exact reason samples so parser/provenance false negatives can be separated from real economic blockers without weakening gates.
 - Completed prior slice: Stage 7.4 — Scale-up execution remains blocked pending separate PR merge and deploy approval.
 - Prior central-plan progress: 100.0%.
+
+## PR #25 closeout
+
+Status: closed for implementation on this plan; PR is ready for human review/merge, not merged by the agent.
+
+Closeout snapshot:
+- Latest HEAD: `9049eb7 audit same venue candidate blockers`.
+- GitHub PR state: open, not draft, `mergeable=MERGEABLE`, `mergeStateStatus=CLEAN`.
+- Local full gate: `./scripts/audit_gates.sh` passed with `1276 passed`; lint/build passed; secret scan found `0` findings.
+- Remote CI for latest head passed on Python 3.11, 3.12, 3.13, and 3.14.
+- Final money-readiness state remains advisory/fail-closed: `live_authorized=false`, `paper_execution_authorized=false`, `runtime_policy_changed=false`.
+
+Final monetization read:
+- PM complement parity is exhausted in the fresh sample (`zero_executable_parity_gap` across scanned rows), so threshold tuning is not the next monetization lever.
+- Broader same-venue advisory discovery is active but not paper-ready: candidates are proposed, then blocked by regime/robustness, forecast-shadow acceptance, and missing economics/freshness evidence.
+- Next work should start in a new PR focused on governance/economics evidence for broader same-venue candidates before attempting paper replay.
+
+Next-PR backlog:
+1. Audit `regime_halt` / `robustness_failed` for same-venue advisory families and separate real safety halts from overly broad global gates.
+2. Add candidate-level economics completeness diagnostics for fee, capacity, probability, adverse-selection cost, and quote freshness.
+3. Run fresh quote reprobe only after at least one candidate has complete economics evidence.
+4. Add fill-qualified replay only after candidates plus fresh quotes exist; do not build replay around current `0/0` state.
 
 ## Forecast dataset zero-row/root-cause hardening
 
