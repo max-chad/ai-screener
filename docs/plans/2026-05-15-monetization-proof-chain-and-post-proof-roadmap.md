@@ -158,6 +158,13 @@ Every slice in this plan must preserve:
 - Pending markouts are reported separately, not converted to zero PnL.
 - Output remains advisory-only / not-for-runtime-policy.
 
+**Slice status:** Implemented in PR #28 branch.
+
+- Cycle artifacts now include advisory `forecast_policy_pnl_counterfactual_*` summaries for current policy, no-forecast-gate, family-only forecast gate, market-prior-only, and hybrid-forecast policy views.
+- Policy membership metadata is derived from candidate evidence and shadow observations; rows blocked by non-forecast governance/validation reasons are not recovered into relaxed forecast-policy PnL.
+- Snapshot analysis surfaces the counterfactual summary while preserving `advisory_only=true` and `not_for_runtime_policy=true`.
+- No runtime validation, policy promotion, paper execution, live execution, signer, submit, cancel, or replace path consumes these fields.
+
 ### A4. Out-of-sample/window stability
 
 **Objective:** Prevent one good window from being treated as durable edge.

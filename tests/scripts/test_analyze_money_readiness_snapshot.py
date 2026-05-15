@@ -1579,3 +1579,45 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert repair["top_repair_segments"] == ["alpha@1", "beta@2"]
     assert repair["paper_execution_authorized"] is False
     assert repair["live_execution_authorized"] is False
+
+
+def test_money_readiness_snapshot_surfaces_forecast_policy_pnl_counterfactual_fail_closed(tmp_path) -> None:
+    (tmp_path / "cycle-41.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 41,
+                "forecast_policy_pnl_counterfactual_schema_version": "forecast_policy_shadow_pnl_counterfactual_v1",
+                "forecast_policy_pnl_counterfactual_advisory_only": True,
+                "forecast_policy_pnl_counterfactual_not_for_runtime_policy": True,
+                "forecast_policy_pnl_counterfactual_policy_metadata_count": 1,
+                "forecast_policy_pnl_counterfactual_missing_policy_metadata_count": 1,
+                "current_policy_shadow_pnl": {
+                    "status": "available",
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "selected_count": 1,
+                    "total_net_resolution_pnl": 1.25,
+                },
+                "hybrid_forecast_shadow_pnl": {
+                    "status": "not_computed",
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "selected_count": 0,
+                    "missing_policy_metadata_count": 1,
+                },
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = _load_module().build_summary(tmp_path)["forecast_policy_pnl_counterfactual"]
+
+    assert summary["schema_version"] == "forecast_policy_shadow_pnl_counterfactual_v1"
+    assert summary["advisory_only"] is True
+    assert summary["not_for_runtime_policy"] is True
+    assert summary["policy_metadata_count"] == 1
+    assert summary["missing_policy_metadata_count"] == 1
+    assert summary["policies"]["current_policy_shadow_pnl"]["total_net_resolution_pnl"] == 1.25
+    assert summary["policies"]["hybrid_forecast_shadow_pnl"]["status"] == "not_computed"

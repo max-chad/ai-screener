@@ -91,6 +91,7 @@ from src.validation.forecast_eval import evaluate_forecast_model
 from src.validation.profitability_scorecards import (
     ProfitabilityScorecardConfig,
     build_family_profitability_scorecards,
+    build_forecast_policy_shadow_pnl_counterfactual,
 )
 
 
@@ -1306,6 +1307,93 @@ def _normalized_blockers(values: Iterable[str]) -> tuple[str, ...]:
 
 def _monetization_segment_id(family: str) -> str:
     return f"family:{family or 'unknown'}"
+
+
+def _forecast_policy_observation_key(row: ShadowTradeObservation) -> str:
+    candidate_key = _candidate_evidence_text(row.candidate_key)
+    prefix = f"{_RELAXED_PAPER_DISCOVERY_PREFIX}|"
+    if candidate_key.startswith(prefix):
+        return candidate_key[len(prefix) :]
+    return candidate_key
+
+
+def _forecast_policy_non_forecast_blockers(evidence_row: Mapping[str, Any]) -> tuple[str, ...]:
+    blockers = []
+    for field in ("governance_reasons", "promotion_block_reasons", "validation_overlay_reasons"):
+        for reason in _candidate_evidence_strings(evidence_row.get(field)):
+            normalized = reason.strip()
+            if normalized and not normalized.startswith("forecast_"):
+                blockers.append(normalized)
+    return tuple(dict.fromkeys(blockers))
+
+
+def _forecast_policy_memberships(
+    observations: list[ShadowTradeObservation],
+    candidate_evidence: list[dict[str, Any]],
+    *,
+    promote_threshold: float,
+) -> dict[str, tuple[str, ...]]:
+    evidence_by_key = {_candidate_evidence_text(row.get("candidate_key")): row for row in candidate_evidence}
+    memberships: dict[str, tuple[str, ...]] = {}
+    score_threshold = max(0.0, min(1.0, _safe_float(promote_threshold, 0.8)))
+    for observation in observations:
+        raw_key = _candidate_evidence_text(observation.candidate_key)
+        evidence_key = _forecast_policy_observation_key(observation)
+        if not raw_key:
+            continue
+        evidence_row = evidence_by_key.get(evidence_key)
+        if evidence_row is None:
+            memberships[raw_key] = ("current_policy",)
+            continue
+        policies: list[str] = []
+        source_type = _shadow_distribution_source_type(observation)
+        if source_type == "shadow_trade_observation":
+            policies.append("current_policy")
+        non_forecast_blockers = _forecast_policy_non_forecast_blockers(evidence_row)
+        score_without_forecast = max(
+            0.0,
+            min(
+                1.0,
+                _safe_float(evidence_row.get("base_validation_score"), 0.0)
+                - max(0.0, _safe_float(evidence_row.get("semantic_penalty"), 0.0)),
+            ),
+        )
+        forecast_only_candidate = not non_forecast_blockers and score_without_forecast >= score_threshold
+        if forecast_only_candidate:
+            policies.append("no_forecast_gate")
+        tier = _candidate_evidence_text(evidence_row.get("forecast_shadow_tier", "")).lower()
+        if forecast_only_candidate and tier == "robust" and _safe_bool(evidence_row.get("shadow_promotion_eligible", False), False):
+            policies.append("family_only_forecast_gate")
+            policies.append("hybrid_forecast")
+        if forecast_only_candidate and _open_unit_probability(observation.market_prior) is not None:
+            policies.append("market_prior_only")
+        if policies:
+            memberships[raw_key] = tuple(dict.fromkeys(policies))
+    return memberships
+
+
+def _build_forecast_policy_shadow_pnl_cycle_summary(
+    observations: list[ShadowTradeObservation],
+    candidate_evidence: list[dict[str, Any]],
+    *,
+    promote_threshold: float = 0.8,
+    min_resolved_or_markout_samples: int = 50,
+) -> dict[str, Any]:
+    memberships = _forecast_policy_memberships(
+        observations,
+        candidate_evidence,
+        promote_threshold=promote_threshold,
+    )
+    payload = build_forecast_policy_shadow_pnl_counterfactual(
+        observations,
+        policy_memberships=memberships,
+        min_resolved_or_markout_samples=max(1, int(min_resolved_or_markout_samples)),
+    )
+    return {
+        **payload,
+        "forecast_policy_pnl_counterfactual_policy_metadata_count": len(memberships),
+        "forecast_policy_pnl_counterfactual_missing_policy_metadata_count": max(0, len(observations) - len(memberships)),
+    }
 
 
 def _build_monetization_scorecard_summary(
@@ -5847,6 +5935,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             intended_live_order_size=max(0.0, min(1.0, _safe_float(config.max_order_notional, 1.0))),
             live_readiness_blockers=monetization_live_readiness_blockers,
         )
+        forecast_policy_shadow_pnl_summary = _build_forecast_policy_shadow_pnl_cycle_summary(
+            monetization_observations,
+            candidate_evidence,
+            promote_threshold=active_promote_threshold,
+        )
         monetization_candidate_distribution_summary = _build_monetization_candidate_distribution_summary(
             monetization_observations,
         )
@@ -5969,6 +6062,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **shadow_markout_enrichment_summary,
             **relaxed_paper_discovery_summary,
             **relaxed_paper_shadow_pnl_summary,
+            **forecast_policy_shadow_pnl_summary,
             **monetization_scorecard_summary,
             **monetization_candidate_distribution_summary,
             **hyperliquid_observe_summary,

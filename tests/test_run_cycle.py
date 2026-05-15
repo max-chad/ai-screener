@@ -50,6 +50,7 @@ from src.run_cycle import (
     _build_hypotheses,
     _build_phase4_ev_operator_closeout_summary,
     _build_monetization_candidate_distribution_summary,
+    _build_forecast_policy_shadow_pnl_cycle_summary,
     _build_monetization_scorecard_summary,
     _build_observe_sample_quality_scorecard,
     _build_polymarket_candidate_probe_quality_manifest,
@@ -559,6 +560,119 @@ def test_shadow_execution_replay_artifact_includes_enriched_prior_markouts(tmp_p
     [family] = rollup["family_rollups"]
     assert family["observed_markout_count_by_horizon"] == {"30m": 1, "2h": 1}
     assert family["mean_net_markout_after_entry_cost_bps_by_horizon"] == {"30m": -10.0, "2h": -12.5}
+
+
+def test_forecast_policy_shadow_pnl_cycle_summary_is_advisory_and_fail_closed_for_missing_metadata() -> None:
+    observations = [
+        _shadow_obs(family="alpha", candidate_key="current", net_pnl=1.0, entry_edge_bps=25.0, markout_5m_bps=20.0),
+        _shadow_obs(family="alpha", candidate_key="missing", net_pnl=2.0, entry_edge_bps=30.0, markout_5m_bps=30.0),
+    ]
+    evidence = [
+        {
+            "candidate_key": "current",
+            "base_validation_score": 0.9,
+            "semantic_penalty": 0.0,
+            "forecast_shadow_tier": "robust",
+            "shadow_promotion_eligible": True,
+            "promotion_block_reasons": [],
+            "governance_reasons": [],
+            "validation_overlay_reasons": [],
+        }
+    ]
+
+    summary = _build_forecast_policy_shadow_pnl_cycle_summary(
+        observations,
+        evidence,
+        promote_threshold=0.8,
+        min_resolved_or_markout_samples=1,
+    )
+
+    assert summary["forecast_policy_pnl_counterfactual_advisory_only"] is True
+    assert summary["forecast_policy_pnl_counterfactual_not_for_runtime_policy"] is True
+    assert summary["forecast_policy_pnl_counterfactual_policy_metadata_count"] == 2
+    assert summary["forecast_policy_pnl_counterfactual_missing_policy_metadata_count"] == 0
+    assert summary["current_policy_shadow_pnl"]["status"] == "available"
+    assert summary["current_policy_shadow_pnl"]["total_net_resolution_pnl"] == 3.0
+    assert summary["hybrid_forecast_shadow_pnl"]["total_net_resolution_pnl"] == 1.0
+    assert summary["market_prior_only_shadow_pnl"]["status"] == "no_selection"
+
+
+def test_forecast_policy_shadow_pnl_cycle_summary_recovers_forecast_only_relaxed_rows() -> None:
+    observations = [
+        _shadow_obs(
+            family="alpha",
+            candidate_key="relaxed-paper-v1|forecast-only",
+            net_pnl=4.0,
+            entry_edge_bps=50.0,
+            markout_5m_bps=90.0,
+            event_type="relaxed_paper_discovery_selected",
+        )
+    ]
+    evidence = [
+        {
+            "candidate_key": "forecast-only",
+            "base_validation_score": 0.95,
+            "semantic_penalty": 0.0,
+            "forecast_shadow_tier": "robust",
+            "shadow_promotion_eligible": True,
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+            "governance_reasons": [],
+            "validation_overlay_reasons": [],
+        }
+    ]
+
+    summary = _build_forecast_policy_shadow_pnl_cycle_summary(
+        observations,
+        evidence,
+        promote_threshold=0.8,
+        min_resolved_or_markout_samples=1,
+    )
+
+    assert summary["forecast_policy_pnl_counterfactual_policy_metadata_count"] == 1
+    assert summary["forecast_policy_pnl_counterfactual_missing_policy_metadata_count"] == 0
+    assert summary["current_policy_shadow_pnl"]["status"] == "no_selection"
+    assert summary["no_forecast_gate_shadow_pnl"]["total_net_resolution_pnl"] == 4.0
+    assert summary["family_only_forecast_gate_shadow_pnl"]["total_net_resolution_pnl"] == 4.0
+    assert summary["hybrid_forecast_shadow_pnl"]["total_net_resolution_pnl"] == 4.0
+
+
+def test_forecast_policy_shadow_pnl_cycle_summary_does_not_recover_non_forecast_blocked_rows() -> None:
+    observations = [
+        _shadow_obs(
+            family="alpha",
+            candidate_key="relaxed-paper-v1|blocked",
+            net_pnl=5.0,
+            entry_edge_bps=40.0,
+            markout_5m_bps=80.0,
+            event_type="relaxed_paper_discovery_selected",
+        )
+    ]
+    evidence = [
+        {
+            "candidate_key": "blocked",
+            "base_validation_score": 0.95,
+            "semantic_penalty": 0.0,
+            "forecast_shadow_tier": "robust",
+            "shadow_promotion_eligible": True,
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+            "governance_reasons": ["regime_halt"],
+            "validation_overlay_reasons": [],
+        }
+    ]
+
+    summary = _build_forecast_policy_shadow_pnl_cycle_summary(
+        observations,
+        evidence,
+        promote_threshold=0.8,
+        min_resolved_or_markout_samples=1,
+    )
+
+    assert summary["forecast_policy_pnl_counterfactual_advisory_only"] is True
+    assert summary["forecast_policy_pnl_counterfactual_policy_metadata_count"] == 0
+    assert summary["forecast_policy_pnl_counterfactual_missing_policy_metadata_count"] == 1
+    assert summary["current_policy_shadow_pnl"]["status"] == "not_computed"
+    assert summary["no_forecast_gate_shadow_pnl"]["status"] == "not_computed"
+    assert summary["hybrid_forecast_shadow_pnl"]["status"] == "not_computed"
 
 
 def test_monetization_scorecard_labels_segments_without_runtime_policy_effect() -> None:

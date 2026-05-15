@@ -1113,6 +1113,24 @@ def _reprobe_after_cost_segment_rollups(payload: Mapping[str, Any]) -> dict[str,
     return {key: sanitized[key] for key in sorted(sanitized)}
 
 
+def _build_forecast_policy_pnl_counterfactual_summary(cycle: Mapping[str, Any]) -> dict[str, Any]:
+    fields = (
+        "current_policy_shadow_pnl",
+        "no_forecast_gate_shadow_pnl",
+        "family_only_forecast_gate_shadow_pnl",
+        "market_prior_only_shadow_pnl",
+        "hybrid_forecast_shadow_pnl",
+    )
+    return {
+        "schema_version": cycle.get("forecast_policy_pnl_counterfactual_schema_version"),
+        "advisory_only": bool(cycle.get("forecast_policy_pnl_counterfactual_advisory_only", True)),
+        "not_for_runtime_policy": bool(cycle.get("forecast_policy_pnl_counterfactual_not_for_runtime_policy", True)),
+        "policy_metadata_count": _as_int(cycle, "forecast_policy_pnl_counterfactual_policy_metadata_count"),
+        "missing_policy_metadata_count": _as_int(cycle, "forecast_policy_pnl_counterfactual_missing_policy_metadata_count"),
+        "policies": {field: cycle.get(field, {}) if isinstance(cycle.get(field, {}), Mapping) else {} for field in fields},
+    }
+
+
 def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     rows = payload.get("rows", [])
     return {
@@ -1596,6 +1614,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
     prediction_market_alpha_map = _build_prediction_market_alpha_map_summary(prediction_market_alpha_map_payload)
     broad_same_venue_reprobe = _build_broad_same_venue_reprobe_summary(broad_same_venue_reprobe_payload)
+    forecast_policy_pnl_counterfactual = _build_forecast_policy_pnl_counterfactual_summary(cycle)
     forecast_scorecard_repair = _build_forecast_scorecard_repair_summary(forecast_scorecard_repair_payload)
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
@@ -1631,6 +1650,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "same_venue_candidate_audit": same_venue_candidate_audit,
         "broad_same_venue_discovery": broad_same_venue_discovery,
         "broad_same_venue_reprobe": broad_same_venue_reprobe,
+        "forecast_policy_pnl_counterfactual": forecast_policy_pnl_counterfactual,
         "forecast_scorecard_repair": forecast_scorecard_repair,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
