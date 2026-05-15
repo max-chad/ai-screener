@@ -298,17 +298,21 @@ Steps:
 ## Implementation progress
 
 - Progress basis: 5 tracks / 5-day MVP sequence.
-- Complete: 0/5 (`0%`).
-- Current status: roadmap captured; implementation not started.
+- Complete: 2/5 (`40%`).
+- Current status: Day 1 + Day 2 MVP foundation implemented in PR #26:
+  - `src/reporting/prediction_market_alpha_map.py` adds the advisory candidate evidence contract and fail-closed artifact builder.
+  - `src/signals/constraint_graph.py` adds the Polymarket constraint graph MVP for multi-outcome underround and threshold-monotonicity violations.
+  - `tests/reporting/test_prediction_market_alpha_map.py` covers missing public provenance, missing executable bid/ask, complete advisory candidates, and execution authorization staying false.
+  - `tests/signals/test_constraint_graph.py` covers underround candidates, no-edge/falsification rows, missing executable-price blockers, and threshold monotonicity violations.
 
 ## Next slice recommendation
 
-Start with **Day 1 + Day 2 bundled** as one safe TDD slice:
+Continue with **Day 3** as the next safe TDD slice:
 
-- candidate evidence contract;
-- empty/fail-closed artifact;
-- Polymarket constraint graph fixtures for basket and monotonicity;
-- no live/runtime paths;
-- bounded diff-only review before publish.
+- Hyperliquid HIP-4 crypto timestamp/range pricing rows;
+- explicit spot/vol/clock/source provenance;
+- settlement source / expiry / target / side-polarity blockers;
+- runtime probability bridge remains disabled;
+- no live/runtime paths.
 
-This gives the highest chance of finding a clean alpha class while avoiding another “lots of rows, no executable candidate” dashboard.
+This keeps the alpha map moving from deterministic constraint math into crypto binary pricing without venue/source sprawl.
