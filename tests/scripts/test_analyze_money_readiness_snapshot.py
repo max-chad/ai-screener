@@ -1432,12 +1432,19 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "candidate_count": 2,
                 "fresh_quote_candidate_count": 1,
                 "blocked_candidate_count": 1,
+                "fill_capacity_ready_count": 1,
+                "after_cost_edge_available_count": 1,
+                "positive_after_cost_edge_count": 1,
+                "total_top_of_book_capacity_notional": 12.5,
                 "blocker_counts": {"stale_quote_book": 1},
                 "rows": [
                     {
                         "candidate_key": "fresh",
                         "fresh_quote_ready": True,
                         "spread_bps": 100.0,
+                        "top_of_book_capacity_notional": 12.5,
+                        "net_after_cost_edge_bps": 50.0,
+                        "after_cost_edge_positive": True,
                         "paper_execution_authorized": True,
                         "live_execution_authorized": True,
                     },
@@ -1462,6 +1469,10 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert reprobe["candidate_count"] == 2
     assert reprobe["fresh_quote_candidate_count"] == 1
     assert reprobe["blocked_candidate_count"] == 1
+    assert reprobe["fill_capacity_ready_count"] == 1
+    assert reprobe["after_cost_edge_available_count"] == 1
+    assert reprobe["positive_after_cost_edge_count"] == 1
+    assert reprobe["total_top_of_book_capacity_notional"] == 12.5
     assert reprobe["blocker_counts"] == {"stale_quote_book": 1}
     assert reprobe["paper_execution_authorized"] is False
     assert reprobe["live_execution_authorized"] is False

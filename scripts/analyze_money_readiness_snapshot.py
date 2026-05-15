@@ -1047,6 +1047,10 @@ def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[
         "candidate_count": _as_int(payload, "candidate_count"),
         "fresh_quote_candidate_count": _as_int(payload, "fresh_quote_candidate_count"),
         "blocked_candidate_count": _as_int(payload, "blocked_candidate_count"),
+        "fill_capacity_ready_count": _as_int(payload, "fill_capacity_ready_count"),
+        "after_cost_edge_available_count": _as_int(payload, "after_cost_edge_available_count"),
+        "positive_after_cost_edge_count": _as_int(payload, "positive_after_cost_edge_count"),
+        "total_top_of_book_capacity_notional": _as_float(payload, "total_top_of_book_capacity_notional"),
         "blocker_counts": _as_dict(payload, "blocker_counts"),
         "rows": [_reprobe_row(row) for row in rows[:3]] if isinstance(rows, list) else [],
     }

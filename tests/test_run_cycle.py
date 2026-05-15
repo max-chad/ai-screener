@@ -9145,6 +9145,7 @@ def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_ar
                 "market_id": "m1",
                 "token_id": "t1",
                 "family": "spread_dislocation_mean_reversion",
+                "trade_side": "buy",
                 "source_type": "official",
                 "adjusted_validation_score": 0.9,
             },
@@ -9165,11 +9166,20 @@ def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_ar
     assert summary["broad_same_venue_reprobe_enabled"] is True
     assert summary["broad_same_venue_reprobe_candidate_count"] == 1
     assert summary["broad_same_venue_reprobe_fresh_quote_candidate_count"] == 1
+    assert summary["broad_same_venue_reprobe_fill_capacity_ready_count"] == 1
+    assert summary["broad_same_venue_reprobe_after_cost_edge_available_count"] == 0
+    assert summary["broad_same_venue_reprobe_positive_after_cost_edge_count"] == 0
+    assert summary["broad_same_venue_reprobe_total_top_of_book_capacity_notional"] == 1.32
     assert summary["broad_same_venue_reprobe_paper_execution_authorized"] is False
     assert summary["broad_same_venue_reprobe_live_execution_authorized"] is False
     artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-88.json").read_text())
     assert artifact["rows"][0]["token_id"] == "t1"
     assert artifact["rows"][0]["fresh_quote_ready"] is True
+    assert artifact["rows"][0]["taker_fee_bps"] == 4.0
+    assert artifact["rows"][0]["fill_capacity_ready"] is True
+    assert artifact["rows"][0]["top_of_book_capacity_notional"] == 1.32
+    assert artifact["rows"][0]["after_cost_edge_available"] is False
+    assert artifact["rows"][0]["diagnostic_blockers"] == ["missing_fair_value_probability"]
     assert artifact["rows"][0]["paper_execution_authorized"] is False
     assert artifact["rows"][0]["live_execution_authorized"] is False
 

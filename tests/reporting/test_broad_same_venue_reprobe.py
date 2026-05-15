@@ -79,3 +79,123 @@ def test_broad_same_venue_reprobe_blocks_stale_or_missing_books_fail_closed() ->
     assert rows["missing"]["blockers"] == ["missing_fresh_book"]
     assert all(row["paper_execution_authorized"] is False for row in artifact["rows"])
     assert all(row["live_execution_authorized"] is False for row in artifact["rows"])
+
+
+def test_broad_same_venue_reprobe_adds_after_cost_and_fill_capacity_diagnostics() -> None:
+    artifact = build_broad_same_venue_reprobe_artifact(
+        cycle_id=44,
+        candidates=[
+            {
+                "candidate_key": "buy-edge",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "source_type": "official",
+                "fair_value_probability": 0.55,
+                "taker_fee_bps": 25,
+            },
+            {
+                "candidate_key": "sell-edge",
+                "market_id": "m2",
+                "token_id": "t2",
+                "trade_side": "sell",
+                "source_type": "platform",
+                "fair_value_probability": 0.35,
+                "taker_fee_bps": 25,
+            },
+        ],
+        quote_books={
+            "t1": {
+                "bids": [{"price": "0.40", "size": "10"}],
+                "asks": [{"price": "0.42", "size": "8"}],
+                "timestamp_ms": 1_700_000_000_000,
+            },
+            "t2": {
+                "bids": [{"price": "0.48", "size": "12"}],
+                "asks": [{"price": "0.50", "size": "9"}],
+                "timestamp_ms": 1_700_000_000_000,
+            },
+        },
+        observed_ts_ms=1_700_000_005_000,
+    )
+
+    assert artifact["fill_capacity_ready_count"] == 2
+    assert artifact["after_cost_edge_available_count"] == 2
+    assert artifact["positive_after_cost_edge_count"] == 2
+    assert artifact["total_top_of_book_capacity_notional"] == 9.12
+    rows = {row["candidate_key"]: row for row in artifact["rows"]}
+    assert rows["buy-edge"]["executable_price"] == 0.42
+    assert rows["buy-edge"]["top_of_book_capacity_notional"] == 3.36
+    assert rows["buy-edge"]["gross_edge_bps"] == 3095.238095
+    assert rows["buy-edge"]["net_after_cost_edge_bps"] == 3070.238095
+    assert rows["buy-edge"]["after_cost_edge_positive"] is True
+    assert rows["sell-edge"]["executable_price"] == 0.48
+    assert rows["sell-edge"]["top_of_book_capacity_notional"] == 5.76
+    assert rows["sell-edge"]["gross_edge_bps"] == 2708.333333
+    assert rows["sell-edge"]["net_after_cost_edge_bps"] == 2683.333333
+    assert rows["sell-edge"]["after_cost_edge_positive"] is True
+    assert all(row["paper_execution_authorized"] is False for row in artifact["rows"])
+    assert all(row["live_execution_authorized"] is False for row in artifact["rows"])
+
+
+def test_broad_same_venue_reprobe_diagnostics_fail_closed_without_probability_or_fee() -> None:
+    artifact = build_broad_same_venue_reprobe_artifact(
+        cycle_id=45,
+        candidates=[
+            {"candidate_key": "missing-prob", "market_id": "m1", "token_id": "t1", "trade_side": "buy", "source_type": "official", "taker_fee_bps": 25},
+            {"candidate_key": "missing-fee", "market_id": "m2", "token_id": "t2", "trade_side": "buy", "source_type": "official", "fair_value_probability": 0.55},
+        ],
+        quote_books={
+            "t1": {"bids": [{"price": "0.40", "size": "10"}], "asks": [{"price": "0.42", "size": "8"}], "timestamp_ms": 1_700_000_000_000},
+            "t2": {"bids": [{"price": "0.40", "size": "10"}], "asks": [{"price": "0.42", "size": "8"}], "timestamp_ms": 1_700_000_000_000},
+        },
+        observed_ts_ms=1_700_000_005_000,
+    )
+
+    assert artifact["fresh_quote_candidate_count"] == 2
+    assert artifact["fill_capacity_ready_count"] == 2
+    assert artifact["after_cost_edge_available_count"] == 0
+    assert artifact["positive_after_cost_edge_count"] == 0
+    rows = {row["candidate_key"]: row for row in artifact["rows"]}
+    assert rows["missing-prob"]["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert rows["missing-fee"]["diagnostic_blockers"] == ["missing_taker_fee_bps"]
+    assert rows["missing-prob"]["net_after_cost_edge_bps"] is None
+    assert rows["missing-fee"]["net_after_cost_edge_bps"] is None
+    assert rows["missing-prob"]["after_cost_edge_positive"] is False
+    assert rows["missing-fee"]["after_cost_edge_positive"] is False
+
+
+def test_broad_same_venue_reprobe_requires_explicit_fair_value_probability() -> None:
+    artifact = build_broad_same_venue_reprobe_artifact(
+        cycle_id=46,
+        candidates=[
+            {
+                "candidate_key": "alias-prob",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "source_type": "official",
+                "probability": 0.55,
+                "forecast_probability": 0.56,
+                "taker_fee_bps": 25,
+            }
+        ],
+        quote_books={
+            "t1": {
+                "bids": [{"price": "0.40", "size": "10"}],
+                "asks": [{"price": "0.42", "size": "8"}],
+                "timestamp_ms": 1_700_000_000_000,
+            }
+        },
+        observed_ts_ms=1_700_000_005_000,
+    )
+
+    row = artifact["rows"][0]
+    assert row["fresh_quote_ready"] is True
+    assert row["fill_capacity_ready"] is True
+    assert row["fair_value_probability"] is None
+    assert row["after_cost_edge_available"] is False
+    assert row["after_cost_edge_positive"] is False
+    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert artifact["after_cost_edge_available_count"] == 0
+    assert artifact["positive_after_cost_edge_count"] == 0

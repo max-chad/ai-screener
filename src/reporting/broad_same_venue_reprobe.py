@@ -71,6 +71,72 @@ def _rounded(value: float | None) -> float | None:
     return round(value, 6) if value is not None else None
 
 
+def _fair_value_probability(candidate: Mapping[str, Any]) -> float | None:
+    value = _finite_float(candidate.get("fair_value_probability"))
+    return value if value is not None and 0.0 < value < 1.0 else None
+
+
+def _diagnostics(
+    candidate: Mapping[str, Any],
+    *,
+    best_bid: float | None,
+    best_bid_size: float | None,
+    best_ask: float | None,
+    best_ask_size: float | None,
+    fresh_quote_ready: bool,
+) -> dict[str, Any]:
+    trade_side = _strict_text(candidate.get("trade_side")).lower()
+    diagnostic_blockers: list[str] = []
+    executable_price: float | None = None
+    executable_size: float | None = None
+    if not fresh_quote_ready:
+        diagnostic_blockers.append("fresh_quote_not_ready")
+    elif trade_side == "buy":
+        executable_price = best_ask
+        executable_size = best_ask_size
+    elif trade_side == "sell":
+        executable_price = best_bid
+        executable_size = best_bid_size
+    else:
+        diagnostic_blockers.append("unsupported_trade_side")
+
+    capacity_notional = (
+        executable_price * executable_size
+        if executable_price is not None and executable_size is not None and executable_price > 0 and executable_size > 0
+        else None
+    )
+    fair_value = _fair_value_probability(candidate)
+    taker_fee_bps = _finite_float(candidate.get("taker_fee_bps"))
+    if fair_value is None:
+        diagnostic_blockers.append("missing_fair_value_probability")
+    if taker_fee_bps is None or taker_fee_bps < 0:
+        diagnostic_blockers.append("missing_taker_fee_bps")
+    if capacity_notional is None:
+        diagnostic_blockers.append("missing_top_of_book_capacity")
+
+    gross_edge_bps: float | None = None
+    if executable_price is not None and executable_price > 0 and fair_value is not None:
+        if trade_side == "buy":
+            gross_edge_bps = ((fair_value - executable_price) / executable_price) * 10_000
+        elif trade_side == "sell":
+            gross_edge_bps = ((executable_price - fair_value) / executable_price) * 10_000
+    net_edge_bps = gross_edge_bps - taker_fee_bps if gross_edge_bps is not None and taker_fee_bps is not None else None
+
+    return {
+        "fair_value_probability": _rounded(fair_value),
+        "taker_fee_bps": _rounded(taker_fee_bps) if taker_fee_bps is not None and taker_fee_bps >= 0 else None,
+        "executable_price": _rounded(executable_price),
+        "executable_size": _rounded(executable_size),
+        "top_of_book_capacity_notional": _rounded(capacity_notional),
+        "fill_capacity_ready": capacity_notional is not None,
+        "gross_edge_bps": _rounded(gross_edge_bps),
+        "net_after_cost_edge_bps": _rounded(net_edge_bps),
+        "after_cost_edge_available": net_edge_bps is not None and not diagnostic_blockers,
+        "after_cost_edge_positive": net_edge_bps is not None and not diagnostic_blockers and net_edge_bps > 0,
+        "diagnostic_blockers": diagnostic_blockers,
+    }
+
+
 def _reprobe_row(
     candidate: Mapping[str, Any],
     *,
@@ -103,6 +169,7 @@ def _reprobe_row(
             blockers.append("missing_executable_bid_ask")
     mid_price = (best_bid + best_ask) / 2 if best_bid is not None and best_ask is not None else None
     spread_bps = ((best_ask - best_bid) / mid_price) * 10_000 if mid_price and best_ask is not None and best_bid is not None else None
+    fresh_quote_ready = not blockers
     return {
         "candidate_key": candidate_key,
         "family": _strict_text(candidate.get("family")),
@@ -118,8 +185,16 @@ def _reprobe_row(
         "mid_price": _rounded(mid_price),
         "spread_bps": _rounded(spread_bps),
         "quote_age_ms": quote_age_ms,
-        "fresh_quote_ready": not blockers,
+        "fresh_quote_ready": fresh_quote_ready,
         "blockers": blockers,
+        **_diagnostics(
+            candidate,
+            best_bid=best_bid,
+            best_bid_size=best_bid_size,
+            best_ask=best_ask,
+            best_ask_size=best_ask_size,
+            fresh_quote_ready=fresh_quote_ready,
+        ),
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
     }
@@ -148,6 +223,10 @@ def build_broad_same_venue_reprobe_artifact(
         for blocker in row["blockers"]:
             blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
     fresh_rows = [row for row in rows if row["fresh_quote_ready"]]
+    fill_capacity_rows = [row for row in rows if row["fill_capacity_ready"]]
+    after_cost_rows = [row for row in rows if row["after_cost_edge_available"]]
+    positive_after_cost_rows = [row for row in rows if row["after_cost_edge_positive"]]
+    total_capacity = sum(row["top_of_book_capacity_notional"] for row in fill_capacity_rows)
     return {
         "version": _REPROBE_ARTIFACT_VERSION,
         "cycle_id": cycle_id,
@@ -157,6 +236,10 @@ def build_broad_same_venue_reprobe_artifact(
         "candidate_count": len(rows),
         "fresh_quote_candidate_count": len(fresh_rows),
         "blocked_candidate_count": len(rows) - len(fresh_rows),
+        "fill_capacity_ready_count": len(fill_capacity_rows),
+        "after_cost_edge_available_count": len(after_cost_rows),
+        "positive_after_cost_edge_count": len(positive_after_cost_rows),
+        "total_top_of_book_capacity_notional": _rounded(total_capacity),
         "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
         "rows": rows,
         "paper_execution_authorized": False,
