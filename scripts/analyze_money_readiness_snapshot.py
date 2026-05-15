@@ -522,6 +522,47 @@ def _top_counts(payload: Mapping[str, Any], key: str, *, limit: int = 5) -> dict
     return dict(sorted(counts.items(), key=lambda item: (-_as_int({"value": item[1]}, "value"), str(item[0])))[:limit])
 
 
+def _build_same_venue_candidate_audit(cycle_summary: Mapping[str, Any]) -> dict[str, Any]:
+    proposed = _as_int(cycle_summary, "proposed_candidates")
+    rejected = _as_int(cycle_summary, "rejected_candidates")
+    promoted = _as_int(cycle_summary, "promoted_candidates")
+    family_counts = _top_counts(cycle_summary, "scan_family_counts")
+    governance_blockers = _top_counts(cycle_summary, "rejection_diagnostics_governance_reason_counts")
+    promotion_blockers = _top_counts(cycle_summary, "rejection_diagnostics_promotion_block_reason_counts")
+    forecast_blockers = _top_counts(cycle_summary, "forecast_probability_unavailable_reason_counts")
+    economics_blockers = _top_counts(cycle_summary, "phase4_ev_blocker_counts")
+
+    if proposed <= 0:
+        next_action = "expand_same_venue_discovery_beyond_binary_complement_parity"
+    elif promoted <= 0 and (governance_blockers or promotion_blockers or economics_blockers):
+        next_action = "audit_candidate_governance_and_economics_before_paper_funnel"
+    elif promoted > 0:
+        next_action = "run_fresh_quote_reprobe_and_fill_replay_for_promoted_candidates"
+    else:
+        next_action = "review_same_venue_candidate_quality"
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "candidate_counts": {
+            "proposed": proposed,
+            "rejected": rejected,
+            "promoted": promoted,
+        },
+        "family_counts": family_counts,
+        "governance_blocker_counts": governance_blockers,
+        "promotion_blocker_counts": promotion_blockers,
+        "forecast_probability_unavailable_reason_counts": forecast_blockers,
+        "economics_blocker_counts": economics_blockers,
+        "monetization_interpretation": "broader_same_venue_candidates_exist_but_are_not_paper_ready"
+        if proposed > 0 and promoted <= 0
+        else "same_venue_candidate_supply_not_yet_available",
+        "monetization_next_action": next_action,
+    }
+
+
 def _build_fresh_cycle_analysis(
     *,
     cycle_summary: Mapping[str, Any],
@@ -845,6 +886,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "rejection_diagnostics_promotion_block_reason_counts": _as_dict(
             cycle, "rejection_diagnostics_promotion_block_reason_counts"
         ),
+        "phase4_ev_blocker_counts": _as_dict(cycle, "phase4_ev_blocker_counts"),
         "scan_family_counts": _as_dict(cycle, "scan_family_counts"),
         "polymarket_outcome_parity_scanned_row_count": _as_int(
             cycle, "polymarket_outcome_parity_scanned_row_count"
@@ -928,6 +970,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         single_venue_paper_review=single_venue_paper_review,
         decision_review=decision_review,
     )
+    same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
 
     return {
         "artifacts_dir": str(artifacts_dir),
@@ -952,6 +995,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "decision_review": decision_review,
         "profit_blocker_research": profit_blocker_research,
         "fresh_cycle_analysis": fresh_cycle_analysis,
+        "same_venue_candidate_audit": same_venue_candidate_audit,
         "safety": {
             "advisory_only": True,
             "live_authorized": False,

@@ -438,6 +438,14 @@ def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_pat
                 "polymarket_outcome_parity_no_edge_reason_counts": {"zero_executable_parity_gap": 2},
                 "polymarket_outcome_parity_scan_max_abs_gap_bps": 0.0,
                 "quote_book_freshness_ready": True,
+                "proposed": 3,
+                "rejected": 3,
+                "promoted": 0,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 2, "spread_dislocation_mean_reversion": 1},
+                "rejection_diagnostics_governance_reason_counts": {"regime_halt": 3, "robustness_failed": 2},
+                "rejection_diagnostics_promotion_block_reason_counts": {"forecast_global_shadow_not_accepted": 3},
+                "advisory_forecast_probability_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 3},
+                "phase4_ev_blocker_counts": {"missing_fee_model": 3, "missing_quote_freshness": 2},
                 "execution_replay_fill_qualified_count": 1,
                 "live_submit_attempts_in_cycle": 0,
                 "executions_submitted": 0,
@@ -476,6 +484,17 @@ def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_pat
     assert "expand_same_venue_discovery_beyond_binary_complement_parity" in fresh_analysis[
         "recommended_next_actions"
     ]
+    same_venue_audit = no_edge_summary["same_venue_candidate_audit"]
+    assert same_venue_audit["advisory_only"] is True
+    assert same_venue_audit["not_for_runtime_policy"] is True
+    assert same_venue_audit["candidate_counts"] == {"proposed": 3, "rejected": 3, "promoted": 0}
+    assert same_venue_audit["family_counts"] == {
+        "orderbook_imbalance_reversion": 2,
+        "spread_dislocation_mean_reversion": 1,
+    }
+    assert same_venue_audit["governance_blocker_counts"] == {"regime_halt": 3, "robustness_failed": 2}
+    assert same_venue_audit["economics_blocker_counts"] == {"missing_fee_model": 3, "missing_quote_freshness": 2}
+    assert same_venue_audit["monetization_next_action"] == "audit_candidate_governance_and_economics_before_paper_funnel"
     assert profit_research["blocker_assessments"]["no_single_venue_candidates"]["verdict"] == (
         "real_profit_blocker"
     )

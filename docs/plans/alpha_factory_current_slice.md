@@ -93,6 +93,7 @@ Changes:
 - Added snapshot fallback reason classification for legacy/current cycle artifacts that already have PM no-edge rows but no explicit reason counts (`legacy_zero_executable_parity_gap` / `legacy_no_edge_reason_unavailable`), so existing artifacts remain actionable without rerunning collection.
 - Added single-venue paper-review blocker details for no candidates, PM scan/no-edge, PM evidence quality, HL blockers, quote freshness, fill replay, and unexpected live activity; this keeps blocker strings stable while making the next action diagnosable from one snapshot.
 - Added `profit_blocker_research` to classify readiness blockers by reality/scope: real single-venue blockers, downstream evidence gaps, and cross-venue blockers that are real for locked arb but should not be primary blockers for the single-venue-first track.
+- Added `same_venue_candidate_audit` to move beyond PM complement parity: summarize broader same-venue advisory candidate supply, family mix, governance blockers, forecast gaps, EV/economics blockers, and the next paper-funnel prerequisite.
 - Added `fresh_cycle_analysis` to summarize latest cycle discovery coverage, candidate governance, single-venue no-edge evidence, paper/cross-venue blockers, and ordered monetization next actions.
 - `single_venue_inefficiency` / `single_venue_evidence_quality` now prefer the Polymarket parity artifact rollups over raw scan-family counts when available, while preserving scan-count fallback for older artifacts.
 
