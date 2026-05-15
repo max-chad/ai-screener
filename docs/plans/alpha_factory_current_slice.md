@@ -99,7 +99,7 @@ Next blocker after fresh data probe (cycle `1778794990`):
 
 ### Slice F.3 progress — Polymarket title/event identity extraction
 
-Status: in progress on PR #25.
+Status: completed in commit `cf0ee78`.
 
 Findings:
 - Gamma market/event payloads can carry contract identity in `title` / event title even when `question` is generic, but the normalized client only preserved `question` and `event_title` while the adapter only inspected `question`/`title`/`slug`.
