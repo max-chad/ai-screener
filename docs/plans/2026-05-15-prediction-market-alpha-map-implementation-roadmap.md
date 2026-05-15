@@ -298,24 +298,26 @@ Steps:
 ## Implementation progress
 
 - Progress basis: 5 tracks / 5-day MVP sequence.
-- Complete: 3/5 (`60%`).
-- Current status: Day 1 + Day 2 + Day 3 MVP foundation implemented in PR #26:
+- Complete: 4/5 (`80%`).
+- Current status: Day 1 + Day 2 + Day 3 + Day 4 MVP foundation implemented in PR #26:
   - `src/reporting/prediction_market_alpha_map.py` adds the advisory candidate evidence contract and fail-closed artifact builder.
   - `src/signals/constraint_graph.py` adds the Polymarket constraint graph MVP for multi-outcome underround and threshold-monotonicity violations.
   - `src/signals/crypto_outcome_pricing.py` adds advisory Hyperliquid HIP-4 crypto timestamp/range pricing rows with explicit spot/vol/clock provenance, executable bid/ask/depth, settlement/expiry/target/side blockers, after-cost edge, and no-edge falsification.
+  - `src/semantics/resolution_rules.py` adds the Day 4 rules/resolution-risk parser for deadline timezone, source classification, boundary operator, and verb semantics.
   - `src/reporting/hyperliquid_probability_artifacts.py` now carries executable price/depth and settlement fields needed by the crypto pricing candidate layer.
   - `tests/reporting/test_prediction_market_alpha_map.py` covers missing public provenance, missing executable bid/ask, complete advisory candidates, and execution authorization staying false.
   - `tests/signals/test_constraint_graph.py` covers underround candidates, no-edge/falsification rows, missing executable-price blockers, and threshold monotonicity violations.
   - `tests/signals/test_crypto_outcome_pricing.py` covers after-cost candidates, missing provenance/probability, missing identity/settlement/side/target/expiry blockers, and no-edge falsification.
+  - `tests/semantics/test_resolution_rules.py` covers precise public-source rule extraction, credible-reporting source ambiguity, missing timezone/boundary blockers, and artifact blocker summaries.
 
 ## Next slice recommendation
 
-Continue with **Day 4** as the next safe TDD slice:
+Continue with **Day 5** as the next safe TDD slice:
 
-- rules/resolution-risk parser for deadline/timezone/source/boundary/operator semantics;
-- block ambiguous resolution rules before paper-review candidates;
-- explicit public source classification;
-- no “credible reporting” assumption without source class;
+- alpha score and unified shortlist over the existing advisory artifacts;
+- score is triage only, not authorization;
+- missing risk terms block or lower confidence, never default clean;
+- final shortlist max 1-3 candidates and remains paper-review only;
 - no live/runtime paths.
 
-This moves from priced crypto candidates to the rule-semantics layer that prevents false-positive edge from resolving differently than the headline.
+This closes the MVP loop by ranking only evidence-complete advisory rows without turning scores into execution gates.
