@@ -517,6 +517,87 @@ def _build_single_venue_paper_review(
     }
 
 
+def _top_counts(payload: Mapping[str, Any], key: str, *, limit: int = 5) -> dict[str, Any]:
+    counts = _as_dict(payload, key)
+    return dict(sorted(counts.items(), key=lambda item: (-_as_int({"value": item[1]}, "value"), str(item[0])))[:limit])
+
+
+def _build_fresh_cycle_analysis(
+    *,
+    cycle_summary: Mapping[str, Any],
+    single_venue_inefficiency: Mapping[str, Any],
+    single_venue_paper_review: Mapping[str, Any],
+    decision_review: Mapping[str, Any],
+) -> dict[str, Any]:
+    pm_no_edge_reasons = _as_dict(single_venue_inefficiency, "polymarket_outcome_parity_no_edge_reason_counts")
+    next_actions: list[str] = []
+    if pm_no_edge_reasons.get("zero_executable_parity_gap", 0):
+        next_actions.append("stop_tuning_pm_outcome_parity_thresholds_until_nonzero_gap_seen")
+        next_actions.append("expand_same_venue_discovery_beyond_binary_complement_parity")
+    if _as_dict(cycle_summary, "quote_book_freshness_row_issue_counts"):
+        next_actions.append("run_fresh_quote_reprobe_before_paper_funnel_review")
+    if _as_int(cycle_summary, "execution_replay_fill_qualified_count") <= 0:
+        next_actions.append("add_fill_qualified_replay_only_after_candidates_and_fresh_quotes_exist")
+    if _as_int(cycle_summary, "proposed_candidates") > 0 and _as_int(cycle_summary, "rejected_candidates") >= _as_int(
+        cycle_summary, "proposed_candidates"
+    ):
+        next_actions.append("audit_candidate_governance_as_profit_discovery_blocker")
+    if not next_actions:
+        next_actions.append("review_single_venue_paper_funnel_advisory_only")
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "cycle_id": _as_int(cycle_summary, "cycle_id"),
+        "discovery": {
+            "discovered_total": _as_int(cycle_summary, "discovery_discovered_total"),
+            "usable_bundle_total": _as_int(cycle_summary, "discovery_usable_bundle_total"),
+            "usable_bundle_shortfall": _as_int(cycle_summary, "discovery_usable_bundle_shortfall"),
+            "universe_complete": bool(cycle_summary.get("discovery_universe_complete", False)),
+            "universe_blockers": list(cycle_summary.get("discovery_universe_blockers", []))
+            if isinstance(cycle_summary.get("discovery_universe_blockers", []), list)
+            else [],
+            "drop_reason_counts": _top_counts(cycle_summary, "discovery_drop_reason_counts"),
+        },
+        "candidate_governance": {
+            "proposed": _as_int(cycle_summary, "proposed_candidates"),
+            "rejected": _as_int(cycle_summary, "rejected_candidates"),
+            "promoted": _as_int(cycle_summary, "promoted_candidates"),
+            "rejection_governance_reason_counts": _top_counts(
+                cycle_summary, "rejection_diagnostics_governance_reason_counts"
+            ),
+            "promotion_block_reason_counts": _top_counts(
+                cycle_summary, "rejection_diagnostics_promotion_block_reason_counts"
+            ),
+            "forecast_probability_unavailable_reason_counts": _top_counts(
+                cycle_summary, "forecast_probability_unavailable_reason_counts"
+            ),
+        },
+        "single_venue": {
+            "candidate_rows": _as_int(single_venue_inefficiency, "candidate_rows"),
+            "pm_scanned_rows": _as_int(single_venue_inefficiency, "polymarket_outcome_parity_scanned_rows"),
+            "pm_scanned_market_count": _as_int(
+                single_venue_inefficiency, "polymarket_outcome_parity_scanned_market_count"
+            ),
+            "pm_no_edge_reason_counts": pm_no_edge_reasons,
+            "pm_scan_max_abs_gap_bps": _as_float(
+                single_venue_inefficiency, "polymarket_outcome_parity_scan_max_abs_gap_bps"
+            ),
+            "hl_opportunity_count": _as_int(single_venue_inefficiency, "hyperliquid_parity_opportunity_count"),
+        },
+        "paper_blockers": list(single_venue_paper_review.get("blockers", []))
+        if isinstance(single_venue_paper_review.get("blockers", []), list)
+        else [],
+        "cross_venue_blockers": list(decision_review.get("blockers", []))
+        if isinstance(decision_review.get("blockers", []), list)
+        else [],
+        "monetization_read": "fresh_cycle_favors_broader_single_venue_discovery_over_pm_complement_parity",
+        "recommended_next_actions": next_actions,
+    }
+
+
 def _build_profit_blocker_research(
     *,
     decision_review: Mapping[str, Any],
@@ -747,9 +828,23 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
     }
     cycle_summary = {
+        "cycle_id": _as_int(cycle, "cycle_id"),
         "scanned_hypotheses": _as_int(cycle, "scanned_hypotheses"),
         "proposed_candidates": _as_int(cycle, "proposed"),
         "rejected_candidates": _as_int(cycle, "rejected"),
+        "promoted_candidates": _as_int(cycle, "promoted"),
+        "discovery_discovered_total": _as_int(cycle, "discovery_discovered_total"),
+        "discovery_usable_bundle_total": _as_int(cycle, "discovery_usable_bundle_total"),
+        "discovery_usable_bundle_shortfall": _as_int(cycle, "discovery_usable_bundle_shortfall"),
+        "discovery_universe_complete": bool(cycle.get("discovery_universe_complete", False)),
+        "discovery_universe_blockers": cycle.get("discovery_universe_blockers", []),
+        "discovery_drop_reason_counts": _as_dict(cycle, "discovery_drop_reason_counts"),
+        "rejection_diagnostics_governance_reason_counts": _as_dict(
+            cycle, "rejection_diagnostics_governance_reason_counts"
+        ),
+        "rejection_diagnostics_promotion_block_reason_counts": _as_dict(
+            cycle, "rejection_diagnostics_promotion_block_reason_counts"
+        ),
         "scan_family_counts": _as_dict(cycle, "scan_family_counts"),
         "polymarket_outcome_parity_scanned_row_count": _as_int(
             cycle, "polymarket_outcome_parity_scanned_row_count"
@@ -827,6 +922,12 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         decision_review=decision_review,
         single_venue_paper_review=single_venue_paper_review,
     )
+    fresh_cycle_analysis = _build_fresh_cycle_analysis(
+        cycle_summary=cycle_summary,
+        single_venue_inefficiency=single_venue_inefficiency,
+        single_venue_paper_review=single_venue_paper_review,
+        decision_review=decision_review,
+    )
 
     return {
         "artifacts_dir": str(artifacts_dir),
@@ -850,6 +951,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "single_venue_paper_review": single_venue_paper_review,
         "decision_review": decision_review,
         "profit_blocker_research": profit_blocker_research,
+        "fresh_cycle_analysis": fresh_cycle_analysis,
         "safety": {
             "advisory_only": True,
             "live_authorized": False,

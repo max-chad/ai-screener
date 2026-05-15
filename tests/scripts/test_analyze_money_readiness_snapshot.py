@@ -466,6 +466,16 @@ def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_pat
     profit_research = no_edge_summary["profit_blocker_research"]
     assert profit_research["advisory_only"] is True
     assert profit_research["not_for_runtime_policy"] is True
+    fresh_analysis = no_edge_summary["fresh_cycle_analysis"]
+    assert fresh_analysis["advisory_only"] is True
+    assert fresh_analysis["not_for_runtime_policy"] is True
+    assert fresh_analysis["single_venue"]["pm_no_edge_reason_counts"] == {"zero_executable_parity_gap": 2}
+    assert "stop_tuning_pm_outcome_parity_thresholds_until_nonzero_gap_seen" in fresh_analysis[
+        "recommended_next_actions"
+    ]
+    assert "expand_same_venue_discovery_beyond_binary_complement_parity" in fresh_analysis[
+        "recommended_next_actions"
+    ]
     assert profit_research["blocker_assessments"]["no_single_venue_candidates"]["verdict"] == (
         "real_profit_blocker"
     )
