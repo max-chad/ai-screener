@@ -6184,6 +6184,38 @@ def test_apply_cli_overrides_preserves_hyperliquid_probability_comparison_margin
     assert overridden.hyperliquid_probability_comparison_uncertainty_margin_bps == 125.5
 
 
+def test_apply_cli_overrides_preserves_broad_same_venue_reprobe_controls(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        broad_same_venue_reprobe_limit=7,
+        broad_same_venue_reprobe_max_quote_age_ms=45_000,
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        discovery_limit=None,
+        book_probe_limit=None,
+        book_probe_chunk_size=None,
+        book_probe_chunk_sleep_seconds=None,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    overridden = apply_cli_overrides(base, args)
+
+    assert overridden.broad_same_venue_reprobe_enabled is True
+    assert overridden.broad_same_venue_reprobe_limit == 7
+    assert overridden.broad_same_venue_reprobe_max_quote_age_ms == 45_000
+
+
 def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
     base = CycleRunnerConfig(
         storage_dir=tmp_path / "storage",

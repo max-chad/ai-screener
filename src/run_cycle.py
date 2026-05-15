@@ -7133,9 +7133,20 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
             base.hyperliquid_probability_comparison_uncertainty_margin_bps
         ),
         hyperliquid_probability_spot_price=base.hyperliquid_probability_spot_price,
+        hyperliquid_probability_spot_price_source=base.hyperliquid_probability_spot_price_source,
         hyperliquid_probability_annualized_volatility=base.hyperliquid_probability_annualized_volatility,
+        hyperliquid_probability_annualized_volatility_source=base.hyperliquid_probability_annualized_volatility_source,
         hyperliquid_probability_now_ts_utc=base.hyperliquid_probability_now_ts_utc,
+        hyperliquid_probability_now_ts_utc_source=base.hyperliquid_probability_now_ts_utc_source,
         hyperliquid_probability_drift=base.hyperliquid_probability_drift,
+        hyperliquid_probability_drift_source=base.hyperliquid_probability_drift_source,
+        cross_venue_taker_fee_bps=base.cross_venue_taker_fee_bps,
+        cross_venue_fee_state=base.cross_venue_fee_state,
+        cross_venue_fee_source_url_or_artifact=base.cross_venue_fee_source_url_or_artifact,
+        cross_venue_fee_last_verified_at=base.cross_venue_fee_last_verified_at,
+        broad_same_venue_reprobe_enabled=base.broad_same_venue_reprobe_enabled,
+        broad_same_venue_reprobe_limit=base.broad_same_venue_reprobe_limit,
+        broad_same_venue_reprobe_max_quote_age_ms=base.broad_same_venue_reprobe_max_quote_age_ms,
     )
 
 
