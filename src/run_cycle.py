@@ -4500,6 +4500,11 @@ def _build_polymarket_outcome_parity_summary(
     parity_rows: list[dict[str, Any]] = []
     market_ids: set[str] = set()
     source_type_counts: dict[str, int] = {}
+    evidence_issue_counts: dict[str, int] = {}
+
+    def _record_issue(issue: str) -> None:
+        evidence_issue_counts[issue] = evidence_issue_counts.get(issue, 0) + 1
+
     for row in scanned:
         if str(row.get("family", "")) != "outcome_parity_mispricing":
             continue
@@ -4507,25 +4512,43 @@ def _build_polymarket_outcome_parity_summary(
         if gap_bps == 0.0:
             continue
         market_id = str(row.get("market_id", "")).strip()
+        token_id = str(row.get("token_id", "")).strip()
+        outcome = str(row.get("outcome", "")).strip()
         source_type = str(row.get("source_type", "") or "missing").strip() or "missing"
+        book_depth_notional = round(_safe_float(row.get("book_depth_notional"), 0.0), 6)
+        row_issues: list[str] = []
+        if not market_id:
+            row_issues.append("missing_market_id")
+        if not token_id:
+            row_issues.append("missing_token_id")
+        if not outcome:
+            row_issues.append("missing_outcome")
+        if source_type == "missing":
+            row_issues.append("missing_source_type")
+        if book_depth_notional <= 0.0:
+            row_issues.append("zero_or_missing_book_depth")
+        for issue in row_issues:
+            _record_issue(issue)
         market_ids.add(market_id)
         source_type_counts[source_type] = source_type_counts.get(source_type, 0) + 1
         parity_rows.append(
             {
                 "hypothesis_id": str(row.get("id", "")),
                 "market_id": market_id,
-                "token_id": str(row.get("token_id", "")),
+                "token_id": token_id,
                 "market_slug": str(row.get("market_slug", "")),
                 "question": str(row.get("question", "")),
-                "outcome": str(row.get("outcome", "")),
+                "outcome": outcome,
                 "outcome_index": _safe_count(row.get("outcome_index", -1)),
                 "outcome_side": str(row.get("outcome_side", "")),
                 "parity_type": "buy_all_underround" if gap_bps < 0 else "sell_all_overround",
                 "outcome_parity_gap_bps": round(gap_bps, 6),
                 "abs_gap_bps": round(abs(gap_bps), 6),
-                "book_depth_notional": round(_safe_float(row.get("book_depth_notional"), 0.0), 6),
+                "book_depth_notional": book_depth_notional,
                 "signal_strength": round(_safe_float(row.get("signal_strength"), 0.0), 6),
                 "source_type": source_type,
+                "evidence_quality_ready": not row_issues,
+                "evidence_issue_reasons": row_issues,
             }
         )
 
@@ -4550,6 +4573,10 @@ def _build_polymarket_outcome_parity_summary(
         "total_book_depth_notional": round(sum(depths), 6),
         "max_book_depth_notional": round(max(depths, default=0.0), 6),
         "source_type_counts": dict(sorted(source_type_counts.items())),
+        "evidence_quality_ready_count": sum(1 for row in parity_rows if row["evidence_quality_ready"]),
+        "evidence_quality_blocked_count": sum(1 for row in parity_rows if not row["evidence_quality_ready"]),
+        "evidence_issue_counts": dict(sorted(evidence_issue_counts.items())),
+        "evidence_quality_ready": bool(parity_rows) and not evidence_issue_counts,
         "rows": parity_rows,
     }
     _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
@@ -4570,6 +4597,12 @@ def _build_polymarket_outcome_parity_summary(
         "polymarket_outcome_parity_total_book_depth_notional": artifact_payload["total_book_depth_notional"],
         "polymarket_outcome_parity_max_book_depth_notional": artifact_payload["max_book_depth_notional"],
         "polymarket_outcome_parity_source_type_counts": artifact_payload["source_type_counts"],
+        "polymarket_outcome_parity_evidence_quality_ready": artifact_payload["evidence_quality_ready"],
+        "polymarket_outcome_parity_evidence_quality_ready_count": artifact_payload["evidence_quality_ready_count"],
+        "polymarket_outcome_parity_evidence_quality_blocked_count": artifact_payload[
+            "evidence_quality_blocked_count"
+        ],
+        "polymarket_outcome_parity_evidence_issue_counts": artifact_payload["evidence_issue_counts"],
     }
 
 

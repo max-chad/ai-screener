@@ -226,6 +226,10 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
                 "total_book_depth_notional": 33.5,
                 "max_book_depth_notional": 15.0,
                 "source_type_counts": {"gamma_recent_event": 3, "primary": 1},
+                "evidence_quality_ready": False,
+                "evidence_quality_ready_count": 3,
+                "evidence_quality_blocked_count": 1,
+                "evidence_issue_counts": {"zero_or_missing_book_depth": 1},
             }
         ),
         encoding="utf-8",
@@ -283,6 +287,7 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "runtime_policy_changed": False,
+        "polymarket_outcome_parity_artifact_present": True,
         "polymarket_outcome_parity_rows": 4,
         "polymarket_outcome_parity_market_count": 3,
         "polymarket_outcome_parity_underround_count": 3,
@@ -291,6 +296,10 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "polymarket_outcome_parity_total_book_depth_notional": 33.5,
         "polymarket_outcome_parity_max_book_depth_notional": 15.0,
         "polymarket_outcome_parity_source_type_counts": {"gamma_recent_event": 3, "primary": 1},
+        "polymarket_outcome_parity_evidence_quality_ready": False,
+        "polymarket_outcome_parity_evidence_quality_ready_count": 3,
+        "polymarket_outcome_parity_evidence_quality_blocked_count": 1,
+        "polymarket_outcome_parity_evidence_issue_counts": {"zero_or_missing_book_depth": 1},
         "hyperliquid_parity_pair_count": 2,
         "hyperliquid_parity_row_count": 2,
         "hyperliquid_parity_opportunity_count": 1,
@@ -323,6 +332,7 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
     assert single_venue_review["live_execution_authorized"] is False
     assert single_venue_review["paper_execution_authorized"] is False
     assert single_venue_review["blockers"] == [
+        "polymarket_outcome_parity_evidence_incomplete",
         "hyperliquid_parity_blockers_present",
         "single_venue_quote_book_freshness_not_ready",
         "single_venue_execution_replay_no_fill_qualified_rows",
@@ -332,6 +342,7 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "version": 1,
         "advisory_only": True,
         "not_for_runtime_policy": True,
+        "polymarket_outcome_parity_artifact_present": True,
         "polymarket_outcome_parity_rows": 4,
         "polymarket_outcome_parity_market_count": 3,
         "polymarket_outcome_parity_underround_count": 3,
@@ -340,6 +351,10 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "polymarket_outcome_parity_total_book_depth_notional": 33.5,
         "polymarket_outcome_parity_max_book_depth_notional": 15.0,
         "polymarket_outcome_parity_source_type_counts": {"gamma_recent_event": 3, "primary": 1},
+        "polymarket_outcome_parity_evidence_quality_ready": False,
+        "polymarket_outcome_parity_evidence_quality_ready_count": 3,
+        "polymarket_outcome_parity_evidence_quality_blocked_count": 1,
+        "polymarket_outcome_parity_evidence_issue_counts": {"zero_or_missing_book_depth": 1},
         "hyperliquid_parity_opportunity_count": 1,
         "hyperliquid_parity_opportunity_type_counts": {"buy_all_underround": 1},
         "hyperliquid_parity_max_after_cost_edge_bps": 123.4,
@@ -374,6 +389,34 @@ def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_pat
                 "execution_replay_fill_qualified_count": 1,
                 "live_submit_attempts_in_cycle": 0,
                 "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    missing_artifact = module.build_summary(tmp_path)["single_venue_paper_review"]
+    assert missing_artifact["blockers"] == ["polymarket_outcome_parity_evidence_incomplete"]
+    assert missing_artifact["recommended_next_action"] == "fix_single_venue_book_quality"
+
+    (tmp_path / "polymarket-outcome-parity-cycle-10.json").write_text(
+        json.dumps({"schema": "polymarket_outcome_parity_v1_legacy"}),
+        encoding="utf-8",
+    )
+    legacy_artifact_missing_quality = module.build_summary(tmp_path)["single_venue_paper_review"]
+    assert legacy_artifact_missing_quality["blockers"] == ["polymarket_outcome_parity_evidence_incomplete"]
+    assert legacy_artifact_missing_quality["recommended_next_action"] == "fix_single_venue_book_quality"
+
+    (tmp_path / "polymarket-outcome-parity-cycle-11.json").write_text(
+        json.dumps(
+            {
+                "row_count": 1,
+                "market_count": 1,
+                "underround_count": 1,
+                "overround_count": 0,
+                "max_abs_gap_bps": 42.0,
+                "evidence_quality_ready": True,
+                "evidence_quality_ready_count": 1,
+                "evidence_quality_blocked_count": 0,
+                "evidence_issue_counts": {},
             }
         ),
         encoding="utf-8",

@@ -142,6 +142,7 @@ def _build_single_venue_inefficiency(
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "runtime_policy_changed": False,
+        "polymarket_outcome_parity_artifact_present": bool(polymarket_outcome_parity),
         "polymarket_outcome_parity_rows": polymarket_outcome_parity_rows,
         "polymarket_outcome_parity_market_count": _as_int(polymarket_outcome_parity, "market_count"),
         "polymarket_outcome_parity_underround_count": _as_int(polymarket_outcome_parity, "underround_count"),
@@ -158,6 +159,21 @@ def _build_single_venue_inefficiency(
         "polymarket_outcome_parity_source_type_counts": _as_dict(
             polymarket_outcome_parity,
             "source_type_counts",
+        ),
+        "polymarket_outcome_parity_evidence_quality_ready": bool(
+            polymarket_outcome_parity.get("evidence_quality_ready", False)
+        ),
+        "polymarket_outcome_parity_evidence_quality_ready_count": _as_int(
+            polymarket_outcome_parity,
+            "evidence_quality_ready_count",
+        ),
+        "polymarket_outcome_parity_evidence_quality_blocked_count": _as_int(
+            polymarket_outcome_parity,
+            "evidence_quality_blocked_count",
+        ),
+        "polymarket_outcome_parity_evidence_issue_counts": _as_dict(
+            polymarket_outcome_parity,
+            "evidence_issue_counts",
         ),
         "hyperliquid_parity_pair_count": _as_int(hyperliquid_parity, "pair_count"),
         "hyperliquid_parity_row_count": _as_int(hyperliquid_parity, "row_count"),
@@ -193,6 +209,9 @@ def _build_single_venue_evidence_quality(single_venue_inefficiency: Mapping[str,
         "version": 1,
         "advisory_only": True,
         "not_for_runtime_policy": True,
+        "polymarket_outcome_parity_artifact_present": bool(
+            single_venue_inefficiency.get("polymarket_outcome_parity_artifact_present", False)
+        ),
         "polymarket_outcome_parity_rows": _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows"),
         "polymarket_outcome_parity_market_count": _as_int(
             single_venue_inefficiency,
@@ -221,6 +240,21 @@ def _build_single_venue_evidence_quality(single_venue_inefficiency: Mapping[str,
         "polymarket_outcome_parity_source_type_counts": _as_dict(
             single_venue_inefficiency,
             "polymarket_outcome_parity_source_type_counts",
+        ),
+        "polymarket_outcome_parity_evidence_quality_ready": bool(
+            single_venue_inefficiency.get("polymarket_outcome_parity_evidence_quality_ready", False)
+        ),
+        "polymarket_outcome_parity_evidence_quality_ready_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_evidence_quality_ready_count",
+        ),
+        "polymarket_outcome_parity_evidence_quality_blocked_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_evidence_quality_blocked_count",
+        ),
+        "polymarket_outcome_parity_evidence_issue_counts": _as_dict(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_evidence_issue_counts",
         ),
         "hyperliquid_parity_opportunity_count": _as_int(
             single_venue_inefficiency,
@@ -269,6 +303,12 @@ def _build_single_venue_paper_review(
     blockers: list[str] = []
     if _as_int(single_venue_inefficiency, "candidate_rows") <= 0:
         blockers.append("no_single_venue_candidates")
+    if _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows") > 0 and (
+        not bool(single_venue_inefficiency.get("polymarket_outcome_parity_artifact_present", False))
+        or not bool(single_venue_inefficiency.get("polymarket_outcome_parity_evidence_quality_ready", False))
+        or _as_int(single_venue_inefficiency, "polymarket_outcome_parity_evidence_quality_blocked_count") > 0
+    ):
+        blockers.append("polymarket_outcome_parity_evidence_incomplete")
     if _as_int(single_venue_inefficiency, "hyperliquid_parity_blocked_count") > 0:
         blockers.append("hyperliquid_parity_blockers_present")
     if (
@@ -289,7 +329,11 @@ def _build_single_venue_paper_review(
         recommended_next_action = "expand_single_venue_discovery"
     elif any(
         blocker in blockers
-        for blocker in ("hyperliquid_parity_blockers_present", "single_venue_quote_book_freshness_not_ready")
+        for blocker in (
+            "polymarket_outcome_parity_evidence_incomplete",
+            "hyperliquid_parity_blockers_present",
+            "single_venue_quote_book_freshness_not_ready",
+        )
     ):
         recommended_next_action = "fix_single_venue_book_quality"
     elif blockers:
