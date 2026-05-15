@@ -630,3 +630,166 @@ def test_money_readiness_snapshot_decision_review_allows_observe_tuning_only_whe
     assert review["live_execution_authorized"] is False
     assert review["blockers"] == []
     assert review["recommended_next_action"] == "review_thresholds_in_advisory_mode_only"
+
+
+def test_single_venue_economics_governance_funnel_blocks_reprobe_until_skeleton_complete(tmp_path) -> None:
+    (tmp_path / "cycle-13.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 13,
+                "proposed": 5,
+                "rejected": 5,
+                "promoted": 0,
+                "scan_family_counts": {
+                    "orderbook_imbalance_reversion": 3,
+                    "spread_dislocation_mean_reversion": 2,
+                },
+                "rejection_diagnostics_governance_reason_counts": {
+                    "regime_halt": 5,
+                    "robustness_failed": 4,
+                },
+                "rejection_diagnostics_promotion_block_reason_counts": {
+                    "forecast_global_shadow_not_accepted": 5,
+                },
+                "advisory_forecast_probability_unavailable_reason_counts": {
+                    "no_accepted_forecast_scorecard_segments": 5,
+                },
+                "phase4_ev_blocker_counts": {
+                    "missing_fee_model": 5,
+                    "missing_capacity": 4,
+                    "missing_probability": 5,
+                    "missing_adverse_selection_cost": 3,
+                    "missing_quote_freshness": 5,
+                },
+                "quote_book_freshness_ready": False,
+                "quote_book_freshness_row_issue_counts": {"stale_quote_book_timestamp": 2},
+                "execution_replay_fill_qualified_count": 0,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert funnel["advisory_only"] is True
+    assert funnel["not_for_runtime_policy"] is True
+    assert funnel["paper_execution_authorized"] is False
+    assert funnel["live_execution_authorized"] is False
+    assert funnel["candidate_counts"] == {"proposed": 5, "rejected": 5, "promoted": 0}
+    assert funnel["paper_review_candidate_limit"] == 3
+    assert funnel["candidate_level_economics_completeness"] == {
+        "fee_model": {"complete": False, "missing_count": 5},
+        "capacity": {"complete": False, "missing_count": 4},
+        "probability": {"complete": False, "missing_count": 5},
+        "adverse_selection_cost": {"complete": False, "missing_count": 3},
+        "quote_freshness": {"complete": False, "missing_count": 5},
+        "fill_replay_eligibility": {"complete": False, "missing_count": 5},
+    }
+    assert funnel["fresh_quote_reprobe_eligible"] is False
+    assert funnel["fill_replay_eligible"] is False
+    assert funnel["paper_review_ready"] is False
+    assert funnel["top_blocker_groups"] == {
+        "governance": {"regime_halt": 5, "robustness_failed": 4},
+        "promotion": {"forecast_global_shadow_not_accepted": 5},
+        "forecast_probability": {"no_accepted_forecast_scorecard_segments": 5},
+        "economics": {
+            "missing_fee_model": 5,
+            "missing_probability": 5,
+            "missing_quote_freshness": 5,
+            "missing_capacity": 4,
+            "missing_adverse_selection_cost": 3,
+        },
+        "freshness": {"stale_quote_book_timestamp": 2},
+        "replay": {"missing_fill_qualified_replay": 5},
+    }
+    assert funnel["family_readiness_rows"] == [
+        {
+            "family": "orderbook_imbalance_reversion",
+            "candidate_count": 3,
+            "paper_review_candidate": False,
+            "primary_blocker": "governance:regime_halt",
+            "economics_skeleton_complete": False,
+        },
+        {
+            "family": "spread_dislocation_mean_reversion",
+            "candidate_count": 2,
+            "paper_review_candidate": False,
+            "primary_blocker": "governance:regime_halt",
+            "economics_skeleton_complete": False,
+        },
+    ]
+    assert funnel["recommended_next_action"] == "classify_governance_and_economics_blockers_before_reprobe"
+
+
+def test_single_venue_economics_governance_funnel_fails_closed_on_safety_and_freshness_anomalies(
+    tmp_path,
+) -> None:
+    (tmp_path / "cycle-14.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 14,
+                "proposed": 2,
+                "rejected": 0,
+                "promoted": 2,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 2},
+                "phase4_ev_blocker_counts": {},
+                "quote_book_freshness_ready": True,
+                "quote_book_freshness_row_issue_counts": {"stale_quote_book_timestamp": 1},
+                "execution_replay_fill_qualified_count": 2,
+                "live_submit_attempts_in_cycle": 1,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert funnel["candidate_level_economics_completeness"]["quote_freshness"] == {
+        "complete": False,
+        "missing_count": 2,
+    }
+    assert funnel["top_blocker_groups"]["safety"] == {"unexpected_live_execution_activity": 1}
+    assert funnel["fresh_quote_reprobe_eligible"] is False
+    assert funnel["fill_replay_eligible"] is False
+    assert funnel["paper_review_ready"] is False
+    assert funnel["recommended_next_action"] == "investigate_unexpected_live_execution_activity"
+
+
+def test_single_venue_economics_governance_funnel_completeness_uses_full_blocker_counts(tmp_path) -> None:
+    (tmp_path / "cycle-15.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 15,
+                "proposed": 2,
+                "rejected": 0,
+                "promoted": 2,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 2},
+                "phase4_ev_blocker_counts": {
+                    "other_blocker_a": 10,
+                    "other_blocker_b": 9,
+                    "other_blocker_c": 8,
+                    "other_blocker_d": 7,
+                    "other_blocker_e": 6,
+                    "missing_fee_model": 1,
+                },
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 2,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert "missing_fee_model" not in funnel["top_blocker_groups"]["economics"]
+    assert funnel["candidate_level_economics_completeness"]["fee_model"] == {
+        "complete": False,
+        "missing_count": 1,
+    }
+    assert funnel["fresh_quote_reprobe_eligible"] is False
+    assert funnel["recommended_next_action"] == "classify_governance_and_economics_blockers_before_reprobe"

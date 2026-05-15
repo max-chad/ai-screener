@@ -563,6 +563,150 @@ def _build_same_venue_candidate_audit(cycle_summary: Mapping[str, Any]) -> dict[
     }
 
 
+def _missing_field_status(*, missing_count: int, proposed: int) -> dict[str, Any]:
+    return {"complete": proposed > 0 and missing_count <= 0, "missing_count": max(missing_count, 0)}
+
+
+def _primary_blocker(blocker_groups: Mapping[str, Mapping[str, Any]]) -> str | None:
+    for group_name in ("safety", "governance", "promotion", "forecast_probability", "economics", "freshness", "replay"):
+        group = blocker_groups.get(group_name, {})
+        if group:
+            reason = next(iter(group))
+            return f"{group_name}:{reason}"
+    return None
+
+
+def _build_single_venue_economics_governance_funnel(cycle_summary: Mapping[str, Any]) -> dict[str, Any]:
+    proposed = _as_int(cycle_summary, "proposed_candidates")
+    rejected = _as_int(cycle_summary, "rejected_candidates")
+    promoted = _as_int(cycle_summary, "promoted_candidates")
+    family_counts = _top_counts(cycle_summary, "scan_family_counts")
+
+    full_governance_blockers = _as_dict(cycle_summary, "rejection_diagnostics_governance_reason_counts")
+    full_promotion_blockers = _as_dict(cycle_summary, "rejection_diagnostics_promotion_block_reason_counts")
+    full_forecast_blockers = _as_dict(cycle_summary, "forecast_probability_unavailable_reason_counts")
+    full_economics_blockers = _as_dict(cycle_summary, "phase4_ev_blocker_counts")
+    full_freshness_blockers = _as_dict(cycle_summary, "quote_book_freshness_row_issue_counts")
+
+    display_blocker_groups: dict[str, dict[str, Any]] = {
+        "governance": _top_counts(cycle_summary, "rejection_diagnostics_governance_reason_counts"),
+        "promotion": _top_counts(cycle_summary, "rejection_diagnostics_promotion_block_reason_counts"),
+        "forecast_probability": _top_counts(cycle_summary, "forecast_probability_unavailable_reason_counts"),
+        "economics": _top_counts(cycle_summary, "phase4_ev_blocker_counts"),
+        "freshness": _top_counts(cycle_summary, "quote_book_freshness_row_issue_counts"),
+    }
+    safety_blockers = (
+        {
+            "unexpected_live_execution_activity": max(
+                _as_int(cycle_summary, "live_submit_attempts_in_cycle"),
+                _as_int(cycle_summary, "executions_submitted"),
+            )
+        }
+        if _as_int(cycle_summary, "live_submit_attempts_in_cycle") > 0
+        or _as_int(cycle_summary, "executions_submitted") > 0
+        else {}
+    )
+    replay_blockers = (
+        {"missing_fill_qualified_replay": proposed}
+        if proposed > 0 and _as_int(cycle_summary, "execution_replay_fill_qualified_count") <= 0
+        else {}
+    )
+    display_blocker_groups["safety"] = safety_blockers
+    display_blocker_groups["replay"] = replay_blockers
+
+    forecast_missing_count = sum(_as_int({"value": value}, "value") for value in full_forecast_blockers.values())
+    quote_freshness_missing_count = max(
+        _as_int(full_economics_blockers, "missing_quote_freshness"),
+        proposed
+        if proposed > 0
+        and (full_freshness_blockers or not bool(cycle_summary.get("quote_book_freshness_ready", False)))
+        else 0,
+    )
+    completeness = {
+        "fee_model": _missing_field_status(
+            missing_count=_as_int(full_economics_blockers, "missing_fee_model"), proposed=proposed
+        ),
+        "capacity": _missing_field_status(
+            missing_count=_as_int(full_economics_blockers, "missing_capacity"), proposed=proposed
+        ),
+        "probability": _missing_field_status(
+            missing_count=max(_as_int(full_economics_blockers, "missing_probability"), forecast_missing_count),
+            proposed=proposed,
+        ),
+        "adverse_selection_cost": _missing_field_status(
+            missing_count=_as_int(full_economics_blockers, "missing_adverse_selection_cost"), proposed=proposed
+        ),
+        "quote_freshness": _missing_field_status(missing_count=quote_freshness_missing_count, proposed=proposed),
+        "fill_replay_eligibility": _missing_field_status(
+            missing_count=proposed
+            if proposed > 0 and _as_int(cycle_summary, "execution_replay_fill_qualified_count") <= 0
+            else 0,
+            proposed=proposed,
+        ),
+    }
+    economics_skeleton_complete = all(
+        completeness[field]["complete"]
+        for field in ("fee_model", "capacity", "probability", "adverse_selection_cost")
+    )
+    primary = _primary_blocker(display_blocker_groups)
+    family_rows = [
+        {
+            "family": str(family),
+            "candidate_count": _as_int({"value": count}, "value"),
+            "paper_review_candidate": False,
+            "primary_blocker": primary,
+            "economics_skeleton_complete": economics_skeleton_complete,
+        }
+        for family, count in family_counts.items()
+    ]
+    fresh_quote_reprobe_eligible = (
+        proposed > 0
+        and economics_skeleton_complete
+        and not safety_blockers
+        and not full_governance_blockers
+        and not full_promotion_blockers
+    )
+    fill_replay_eligible = (
+        fresh_quote_reprobe_eligible
+        and bool(cycle_summary.get("quote_book_freshness_ready", False))
+        and not full_freshness_blockers
+    )
+    paper_review_ready = fill_replay_eligible and _as_int(cycle_summary, "execution_replay_fill_qualified_count") > 0
+
+    if safety_blockers:
+        next_action = "investigate_unexpected_live_execution_activity"
+    elif not proposed:
+        next_action = "expand_same_venue_discovery_beyond_binary_complement_parity"
+    elif not economics_skeleton_complete or full_governance_blockers or full_promotion_blockers:
+        next_action = "classify_governance_and_economics_blockers_before_reprobe"
+    elif not fresh_quote_reprobe_eligible:
+        next_action = "review_same_venue_candidate_quality"
+    elif not fill_replay_eligible:
+        next_action = "run_fresh_quote_reprobe_for_complete_economics_candidates"
+    elif not paper_review_ready:
+        next_action = "add_fill_qualified_replay_for_fresh_candidates"
+    else:
+        next_action = "build_paper_only_shortlist_review_package"
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_counts": {"proposed": proposed, "rejected": rejected, "promoted": promoted},
+        "paper_review_candidate_limit": 3,
+        "candidate_level_economics_completeness": completeness,
+        "top_blocker_groups": {key: value for key, value in display_blocker_groups.items() if value},
+        "family_readiness_rows": family_rows,
+        "fresh_quote_reprobe_eligible": fresh_quote_reprobe_eligible,
+        "fill_replay_eligible": fill_replay_eligible,
+        "paper_review_ready": paper_review_ready,
+        "recommended_next_action": next_action,
+    }
+
+
 def _build_fresh_cycle_analysis(
     *,
     cycle_summary: Mapping[str, Any],
@@ -971,6 +1115,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         decision_review=decision_review,
     )
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
+    single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(cycle_summary)
 
     return {
         "artifacts_dir": str(artifacts_dir),
@@ -996,6 +1141,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "profit_blocker_research": profit_blocker_research,
         "fresh_cycle_analysis": fresh_cycle_analysis,
         "same_venue_candidate_audit": same_venue_candidate_audit,
+        "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
         "safety": {
             "advisory_only": True,
             "live_authorized": False,
