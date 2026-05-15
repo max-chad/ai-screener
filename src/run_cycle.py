@@ -47,6 +47,7 @@ from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.hyperliquid_probability_artifacts import build_hyperliquid_probability_artifact
 from src.reporting.hyperliquid_probability_comparison_artifacts import build_hyperliquid_probability_comparison_artifact
 from src.reporting.metrics import HypothesisMetric
+from src.reporting.oos_window_stability import build_oos_window_stability_artifact
 from src.reporting.broad_same_venue_reprobe import build_broad_same_venue_reprobe_artifact
 from src.reporting.forecast_scorecard_repair import build_forecast_scorecard_repair_artifact
 from src.reporting.prediction_market_alpha_map import build_prediction_market_alpha_map_artifact
@@ -5940,6 +5941,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             candidate_evidence,
             promote_threshold=active_promote_threshold,
         )
+        oos_window_stability_summary = build_oos_window_stability_artifact(monetization_observations)
         monetization_candidate_distribution_summary = _build_monetization_candidate_distribution_summary(
             monetization_observations,
         )
@@ -6063,6 +6065,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **relaxed_paper_discovery_summary,
             **relaxed_paper_shadow_pnl_summary,
             **forecast_policy_shadow_pnl_summary,
+            "oos_window_stability": oos_window_stability_summary,
             **monetization_scorecard_summary,
             **monetization_candidate_distribution_summary,
             **hyperliquid_observe_summary,

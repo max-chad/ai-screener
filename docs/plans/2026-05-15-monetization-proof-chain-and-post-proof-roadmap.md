@@ -182,6 +182,13 @@ Every slice in this plan must preserve:
 - Requires documented minimum material windows and no decaying positive sequence.
 - Missing windows are pending/unavailable, not zero evidence.
 
+**Slice status:** Implemented in PR #28 branch.
+
+- Added advisory `oos_window_stability` diagnostics grouped by segment/horizon over repeated material windows.
+- Labels are `stable_positive`, `insufficient_window_evidence`, and `negative_or_decaying`; missing/pending windows are counted, not converted to zero.
+- Stable-positive requires the configured minimum material windows and no negative/decaying sequence.
+- Snapshot analysis surfaces OOS/window stability with forced false paper/live authorization.
+
 ### A5. Fill-realism and capacity diagnostics
 
 **Objective:** Prove that a positive paper/EV segment is executable at intended size without consuming the edge.

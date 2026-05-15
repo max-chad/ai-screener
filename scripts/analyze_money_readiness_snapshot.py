@@ -1113,6 +1113,36 @@ def _reprobe_after_cost_segment_rollups(payload: Mapping[str, Any]) -> dict[str,
     return {key: sanitized[key] for key in sorted(sanitized)}
 
 
+def _build_oos_window_stability_summary(cycle: Mapping[str, Any]) -> dict[str, Any]:
+    payload = cycle.get("oos_window_stability", {})
+    if not isinstance(payload, Mapping):
+        payload = {}
+    raw_rows = payload.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw_row in raw_rows:
+            if not isinstance(raw_row, Mapping):
+                continue
+            row = dict(raw_row)
+            row["advisory_only"] = True
+            row["not_for_runtime_policy"] = True
+            row["paper_execution_authorized"] = False
+            row["live_execution_authorized"] = False
+            rows.append(row)
+    return {
+        "schema_version": payload.get("schema_version"),
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "segment_horizon_count": _as_int(payload, "segment_horizon_count"),
+        "stable_positive_count": _as_int(payload, "stable_positive_count"),
+        "label_counts": _as_dict(payload, "label_counts"),
+        "blocker_counts": _as_dict(payload, "blocker_counts"),
+        "rows": rows,
+    }
+
+
 def _build_forecast_policy_pnl_counterfactual_summary(cycle: Mapping[str, Any]) -> dict[str, Any]:
     fields = (
         "current_policy_shadow_pnl",
@@ -1614,6 +1644,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
     prediction_market_alpha_map = _build_prediction_market_alpha_map_summary(prediction_market_alpha_map_payload)
     broad_same_venue_reprobe = _build_broad_same_venue_reprobe_summary(broad_same_venue_reprobe_payload)
+    oos_window_stability = _build_oos_window_stability_summary(cycle)
     forecast_policy_pnl_counterfactual = _build_forecast_policy_pnl_counterfactual_summary(cycle)
     forecast_scorecard_repair = _build_forecast_scorecard_repair_summary(forecast_scorecard_repair_payload)
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
@@ -1651,6 +1682,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "broad_same_venue_discovery": broad_same_venue_discovery,
         "broad_same_venue_reprobe": broad_same_venue_reprobe,
         "forecast_policy_pnl_counterfactual": forecast_policy_pnl_counterfactual,
+        "oos_window_stability": oos_window_stability,
         "forecast_scorecard_repair": forecast_scorecard_repair,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,

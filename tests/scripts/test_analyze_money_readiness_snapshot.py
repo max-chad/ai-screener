@@ -1621,3 +1621,51 @@ def test_money_readiness_snapshot_surfaces_forecast_policy_pnl_counterfactual_fa
     assert summary["missing_policy_metadata_count"] == 1
     assert summary["policies"]["current_policy_shadow_pnl"]["total_net_resolution_pnl"] == 1.25
     assert summary["policies"]["hybrid_forecast_shadow_pnl"]["status"] == "not_computed"
+
+
+def test_money_readiness_snapshot_surfaces_oos_window_stability_fail_closed(tmp_path) -> None:
+    (tmp_path / "cycle-42.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 42,
+                "oos_window_stability": {
+                    "schema_version": "oos_window_stability_v1",
+                    "advisory_only": False,
+                    "not_for_runtime_policy": False,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "segment_horizon_count": 1,
+                    "stable_positive_count": 0,
+                    "label_counts": {"insufficient_window_evidence": 1},
+                    "blocker_counts": {"insufficient_material_windows": 1},
+                    "rows": [
+                        {
+                            "segment": "alpha",
+                            "horizon": "30m",
+                            "stability_label": "insufficient_window_evidence",
+                            "paper_execution_authorized": True,
+                            "live_execution_authorized": True,
+                        }
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    stability = _load_module().build_summary(tmp_path)["oos_window_stability"]
+
+    assert stability["schema_version"] == "oos_window_stability_v1"
+    assert stability["advisory_only"] is True
+    assert stability["not_for_runtime_policy"] is True
+    assert stability["paper_execution_authorized"] is False
+    assert stability["live_execution_authorized"] is False
+    assert stability["segment_horizon_count"] == 1
+    assert stability["stable_positive_count"] == 0
+    assert stability["label_counts"] == {"insufficient_window_evidence": 1}
+    assert stability["blocker_counts"] == {"insufficient_material_windows": 1}
+    assert stability["rows"][0]["stability_label"] == "insufficient_window_evidence"
+    assert stability["rows"][0]["advisory_only"] is True
+    assert stability["rows"][0]["not_for_runtime_policy"] is True
+    assert stability["rows"][0]["paper_execution_authorized"] is False
+    assert stability["rows"][0]["live_execution_authorized"] is False
