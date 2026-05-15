@@ -202,6 +202,11 @@ def test_hyperliquid_probability_artifact_summarizes_provenance_and_runtime_guar
         "drift_source": "default_zero_drift",
     }
     assert row["forecast_probability_not_for_runtime_policy"] is True
+    assert row["settlement_source"] == "hyperliquid_outcome_meta"
+    assert row["best_bid"] == pytest.approx(0.49)
+    assert row["best_ask"] == pytest.approx(0.51)
+    assert row["depth_notional"] == pytest.approx(0.0)
+    assert row["price_source"] == "best_bid_ask_depth"
 
 
 def test_hyperliquid_probability_artifact_resolves_per_underlying_inputs_fail_closed() -> None:

@@ -298,21 +298,24 @@ Steps:
 ## Implementation progress
 
 - Progress basis: 5 tracks / 5-day MVP sequence.
-- Complete: 2/5 (`40%`).
-- Current status: Day 1 + Day 2 MVP foundation implemented in PR #26:
+- Complete: 3/5 (`60%`).
+- Current status: Day 1 + Day 2 + Day 3 MVP foundation implemented in PR #26:
   - `src/reporting/prediction_market_alpha_map.py` adds the advisory candidate evidence contract and fail-closed artifact builder.
   - `src/signals/constraint_graph.py` adds the Polymarket constraint graph MVP for multi-outcome underround and threshold-monotonicity violations.
+  - `src/signals/crypto_outcome_pricing.py` adds advisory Hyperliquid HIP-4 crypto timestamp/range pricing rows with explicit spot/vol/clock provenance, executable bid/ask/depth, settlement/expiry/target/side blockers, after-cost edge, and no-edge falsification.
+  - `src/reporting/hyperliquid_probability_artifacts.py` now carries executable price/depth and settlement fields needed by the crypto pricing candidate layer.
   - `tests/reporting/test_prediction_market_alpha_map.py` covers missing public provenance, missing executable bid/ask, complete advisory candidates, and execution authorization staying false.
   - `tests/signals/test_constraint_graph.py` covers underround candidates, no-edge/falsification rows, missing executable-price blockers, and threshold monotonicity violations.
+  - `tests/signals/test_crypto_outcome_pricing.py` covers after-cost candidates, missing provenance/probability, missing identity/settlement/side/target/expiry blockers, and no-edge falsification.
 
 ## Next slice recommendation
 
-Continue with **Day 3** as the next safe TDD slice:
+Continue with **Day 4** as the next safe TDD slice:
 
-- Hyperliquid HIP-4 crypto timestamp/range pricing rows;
-- explicit spot/vol/clock/source provenance;
-- settlement source / expiry / target / side-polarity blockers;
-- runtime probability bridge remains disabled;
+- rules/resolution-risk parser for deadline/timezone/source/boundary/operator semantics;
+- block ambiguous resolution rules before paper-review candidates;
+- explicit public source classification;
+- no “credible reporting” assumption without source class;
 - no live/runtime paths.
 
-This keeps the alpha map moving from deterministic constraint math into crypto binary pricing without venue/source sprawl.
+This moves from priced crypto candidates to the rule-semantics layer that prevents false-positive edge from resolving differently than the headline.
