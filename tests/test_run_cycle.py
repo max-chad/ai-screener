@@ -15,6 +15,7 @@ from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import (
     ForecastFamilyLeaderboardRow,
     ForecastScorecard,
+    ForecastScorecardCalibrationShadowExperiment,
     ForecastScorecardEvidenceDiagnostics,
     ForecastScorecardRecencyDiagnostics,
     ForecastScorecardSummary,
@@ -2075,6 +2076,109 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
     )
     assert no_segments_map["h-forecast"]["forecast_probability_unavailable_reason"] == "no_forecast_scorecard_segments"
     assert no_segments_map["h-forecast"]["forecast_gate_reason"] == "no_forecast_scorecard_segments"
+
+    shadow_summary = ForecastScorecardSummary(
+        scorecards=(
+            ForecastScorecard(
+                family=family,
+                horizon=1,
+                rows=24,
+                evaluation=ForecastEvalResult(
+                    folds=(),
+                    mean_baseline_brier=0.21,
+                    mean_hybrid_brier=0.23,
+                    mean_baseline_log_loss=0.62,
+                    mean_hybrid_log_loss=0.66,
+                    mean_baseline_calibration_error=0.12,
+                    mean_hybrid_calibration_error=0.18,
+                    mean_baseline_net_pnl_bps=0.0,
+                    mean_hybrid_net_pnl_bps=-3.0,
+                    accepted=False,
+                    mean_brier_improvement=-0.02,
+                    mean_log_loss_improvement=-0.04,
+                    calibration_bucket_count=4,
+                ),
+                market_counts={"m1": 24},
+                recency=ForecastScorecardRecencyDiagnostics(
+                    recent_rows=24,
+                    legacy_rows=0,
+                    recent_row_share=1.0,
+                    sufficient_recent_rows=True,
+                ),
+                evidence=ForecastScorecardEvidenceDiagnostics(
+                    label_source_counts={"future_journal": 24},
+                    primary_label_source="future_journal",
+                    primary_label_source_share=1.0,
+                    future_journal_rows=24,
+                    future_journal_share=1.0,
+                    sufficient_future_journal_support=True,
+                ),
+                calibration_shadow_experiment=ForecastScorecardCalibrationShadowExperiment(
+                    family=family,
+                    horizon=1,
+                    candidate_label="market_prior_only_bias",
+                    current_brier_improvement_gap=0.02,
+                    shadow_brier_improvement_gap=0.001,
+                    current_log_loss_improvement_gap=0.04,
+                    shadow_log_loss_improvement_gap=0.002,
+                    current_net_pnl_delta_gap_bps=3.0,
+                    shadow_net_pnl_delta_gap_bps=0.0,
+                    shadow_brier_improvement=-0.001,
+                    shadow_log_loss_improvement=-0.002,
+                    shadow_net_pnl_delta_bps=0.0,
+                    shadow_accepted=True,
+                ),
+            ),
+        ),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=(),
+        accepted_segment_keys=(),
+        rejected_segment_keys=(f"{family}@1",),
+    )
+    shadow_map = _build_advisory_forecast_probability_map(
+        (hypothesis,),
+        historical_forecast_samples=samples,
+        forecast_scorecard_summary=shadow_summary,
+    )
+    shadow_payload = shadow_map["h-forecast"]
+    assert shadow_payload["forecast_accepted"] == "false"
+    assert shadow_payload["forecast_probability_unavailable_reason"] == "no_accepted_forecast_scorecard_segments"
+    assert "forecast_probability" not in shadow_payload
+    assert shadow_payload["shadow_calibrated_forecast_probability_candidate"] == "true"
+    assert shadow_payload["shadow_calibrated_forecast_probability_source"] == "market_prior_only_bias"
+    assert shadow_payload["shadow_calibrated_forecast_probability_segment"] == f"{family}@1"
+    assert shadow_payload["shadow_calibrated_forecast_probability_gap_reduction"] == "0.057"
+    assert shadow_payload["shadow_calibrated_forecast_probability_advisory_only"] == "true"
+    assert shadow_payload["shadow_calibrated_forecast_probability_compare_only"] == "true"
+    assert shadow_payload["shadow_calibrated_forecast_probability_not_for_runtime_policy"] == "true"
+    shadow_evidence = _build_candidate_evidence(
+        SimpleNamespace(
+            proposed=[hypothesis],
+            decision_traces=[
+                SimpleNamespace(
+                    hypothesis_id="h-forecast",
+                    market_id="m-forecast",
+                    governance_decision="monitor",
+                    validation_decision="monitor",
+                )
+            ],
+        ),
+        advisory_forecast_probability_by_id=shadow_map,
+    )[0]["forecast_probability_advisory"]
+    assert shadow_evidence["available"] is False
+    assert shadow_evidence["probability"] is None
+    assert shadow_evidence["shadow_calibrated_candidate"] == {
+        "available": True,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "source": "market_prior_only_bias",
+        "segment": f"{family}@1",
+        "gap_reduction": 0.057,
+        "shadow_accepted": True,
+    }
+
     explicit_probability_hypothesis = Hypothesis(
         hypothesis_id="h-explicit",
         title="Already explicit",

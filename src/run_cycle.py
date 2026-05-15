@@ -2080,10 +2080,52 @@ def _has_explicit_probability_metadata(metadata: Mapping[str, Any]) -> bool:
     return any(_unit_probability_present(metadata.get(field)) for field in _PROBABILITY_METADATA_FIELDS)
 
 
+def _shadow_calibration_probability_gap_reduction(shadow: object) -> float:
+    brier_current = _safe_float(getattr(shadow, "current_brier_improvement_gap", 0.0), 0.0)
+    brier_shadow = _safe_float(getattr(shadow, "shadow_brier_improvement_gap", 0.0), 0.0)
+    log_current = _safe_float(getattr(shadow, "current_log_loss_improvement_gap", 0.0), 0.0)
+    log_shadow = _safe_float(getattr(shadow, "shadow_log_loss_improvement_gap", 0.0), 0.0)
+    return round(max(0.0, brier_current - brier_shadow) + max(0.0, log_current - log_shadow), 8)
+
+
+def _shadow_calibrated_forecast_candidate_by_family(
+    forecast_scorecard_summary: ForecastScorecardSummary,
+) -> dict[str, dict[str, str]]:
+    candidates: dict[str, dict[str, str]] = {}
+    for scorecard in tuple(forecast_scorecard_summary.scorecards or ()):
+        family = str(getattr(scorecard, "family", "")).strip()
+        horizon = _safe_count(getattr(scorecard, "horizon", 0), 0)
+        shadow = getattr(scorecard, "calibration_shadow_experiment", None)
+        if not family or horizon <= 0 or shadow is None:
+            continue
+        gap_reduction = _shadow_calibration_probability_gap_reduction(shadow)
+        if gap_reduction <= 0.0:
+            continue
+        payload = {
+            "shadow_calibrated_forecast_probability_candidate": "true",
+            "shadow_calibrated_forecast_probability_source": str(getattr(shadow, "candidate_label", "")).strip(),
+            "shadow_calibrated_forecast_probability_segment": f"{family}@{horizon}",
+            "shadow_calibrated_forecast_probability_gap_reduction": str(round(gap_reduction, 8)),
+            "shadow_calibrated_forecast_probability_shadow_accepted": str(bool(getattr(shadow, "shadow_accepted", False))).lower(),
+            "shadow_calibrated_forecast_probability_advisory_only": "true",
+            "shadow_calibrated_forecast_probability_compare_only": "true",
+            "shadow_calibrated_forecast_probability_not_for_runtime_policy": "true",
+        }
+        existing = candidates.get(family)
+        if existing is None or gap_reduction > _safe_float(
+            existing.get("shadow_calibrated_forecast_probability_gap_reduction", 0.0), 0.0
+        ):
+            candidates[family] = payload
+    return candidates
+
+
 def _unavailable_advisory_forecast_probability_map(
-    hypotheses: tuple[Hypothesis, ...], reason: str
+    hypotheses: tuple[Hypothesis, ...],
+    reason: str,
+    shadow_candidates_by_family: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, dict[str, str]]:
     unavailable_by_id: dict[str, dict[str, str]] = {}
+    shadow_candidates = shadow_candidates_by_family or {}
     for hypothesis in hypotheses:
         hypothesis_id = str(hypothesis.hypothesis_id).strip()
         if not hypothesis_id:
@@ -2091,7 +2133,8 @@ def _unavailable_advisory_forecast_probability_map(
         metadata = hypothesis.metadata if isinstance(hypothesis.metadata, Mapping) else {}
         if _has_explicit_probability_metadata(metadata):
             continue
-        unavailable_by_id[hypothesis_id] = {
+        family = str(metadata.get("family", "")).strip()
+        unavailable_payload = {
             "forecast_probability_unavailable_reason": reason,
             "advisory_forecast_probability_unavailable_reason": reason,
             "forecast_gate_reason": reason,
@@ -2100,6 +2143,9 @@ def _unavailable_advisory_forecast_probability_map(
             "advisory_forecast_probability_compare_only": "true",
             "advisory_forecast_probability_not_for_runtime_policy": "true",
         }
+        if family and reason == "no_accepted_forecast_scorecard_segments":
+            unavailable_payload.update(dict(shadow_candidates.get(family, {})))
+        unavailable_by_id[hypothesis_id] = unavailable_payload
     return unavailable_by_id
 
 
@@ -2159,7 +2205,8 @@ def _build_advisory_forecast_probability_map(
     if not accepted_segments:
         rejected_segments = tuple(getattr(forecast_scorecard_summary, "rejected_segment_keys", ()) or ())
         reason = "no_accepted_forecast_scorecard_segments" if rejected_segments else "no_forecast_scorecard_segments"
-        return _unavailable_advisory_forecast_probability_map(hypotheses, reason)
+        shadow_candidates = _shadow_calibrated_forecast_candidate_by_family(forecast_scorecard_summary)
+        return _unavailable_advisory_forecast_probability_map(hypotheses, reason, shadow_candidates)
     if not historical_forecast_samples:
         return _unavailable_advisory_forecast_probability_map(hypotheses, "no_historical_forecast_samples")
 
@@ -2263,7 +2310,22 @@ def _optional_float(raw: Any) -> float | None:
 def _advisory_forecast_probability_evidence(metadata: Mapping[str, Any]) -> dict[str, Any]:
     probability = _safe_float(metadata.get("advisory_forecast_probability"), math.nan)
     available = math.isfinite(probability) and 0.0 <= probability <= 1.0
-    return {
+    shadow_candidate = _safe_bool(metadata.get("shadow_calibrated_forecast_probability_candidate", False), False)
+    shadow_payload = {
+        "available": shadow_candidate,
+        "advisory_only": _safe_bool(
+            metadata.get("shadow_calibrated_forecast_probability_advisory_only", True), True
+        ),
+        "compare_only": _safe_bool(metadata.get("shadow_calibrated_forecast_probability_compare_only", True), True),
+        "not_for_runtime_policy": _safe_bool(
+            metadata.get("shadow_calibrated_forecast_probability_not_for_runtime_policy", True), True
+        ),
+        "source": _candidate_evidence_text(metadata.get("shadow_calibrated_forecast_probability_source", "")),
+        "segment": _candidate_evidence_text(metadata.get("shadow_calibrated_forecast_probability_segment", "")),
+        "gap_reduction": _optional_float(metadata.get("shadow_calibrated_forecast_probability_gap_reduction")),
+        "shadow_accepted": _safe_bool(metadata.get("shadow_calibrated_forecast_probability_shadow_accepted", False), False),
+    }
+    evidence_payload = {
         "version": int(_safe_float(metadata.get("advisory_forecast_probability_version"), 1.0)),
         "available": available,
         "advisory_only": _safe_bool(metadata.get("advisory_forecast_probability_advisory_only", True), True),
@@ -2286,6 +2348,9 @@ def _advisory_forecast_probability_evidence(metadata: Mapping[str, Any]) -> dict
         "family_bias": _optional_float(metadata.get("advisory_forecast_probability_family_bias")),
         "global_bias": _optional_float(metadata.get("advisory_forecast_probability_global_bias")),
     }
+    if shadow_candidate:
+        evidence_payload["shadow_calibrated_candidate"] = shadow_payload
+    return evidence_payload
 
 
 def _build_advisory_forecast_probability_summary(
