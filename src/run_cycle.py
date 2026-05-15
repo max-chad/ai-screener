@@ -4436,6 +4436,15 @@ def _build_forecast_scorecard_repair_summary(
         "forecast_scorecard_repair_action_counts": dict(artifact_payload.get("repair_action_counts", {})),
         "forecast_scorecard_repair_gap_totals": dict(artifact_payload.get("repair_gap_totals", {})),
         "forecast_scorecard_primary_repair_gap_counts": dict(artifact_payload.get("primary_repair_gap_counts", {})),
+        "forecast_scorecard_shadow_calibration_candidate_count": int(
+            artifact_payload.get("shadow_calibration_candidate_count", 0) or 0
+        ),
+        "forecast_scorecard_shadow_calibration_candidate_label_counts": dict(
+            artifact_payload.get("shadow_calibration_candidate_label_counts", {})
+        ),
+        "forecast_scorecard_shadow_calibration_gap_reduction_totals": dict(
+            artifact_payload.get("shadow_calibration_gap_reduction_totals", {})
+        ),
         "forecast_scorecard_repair_top_segments": list(artifact_payload.get("top_repair_segments", []) or ()),
         "forecast_scorecard_repair_rejection_reason_counts": dict(
             artifact_payload.get("rejection_reason_counts", {})

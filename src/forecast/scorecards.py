@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 from types import MappingProxyType
 from typing import Iterable, Mapping
 
-from src.forecast.hybrid_model import ForecastTrainingSample, fit_hybrid_model
+from src.forecast.hybrid_model import ForecastTrainingSample, HybridModelConfig, fit_hybrid_model
 from src.validation.calibration import (
     ForecastCalibrationObservation,
     ForecastCalibrationReport,
@@ -30,11 +30,33 @@ class ForecastScorecard:
     skipped_market_slices: tuple[ForecastScorecardSkippedMarketSlice, ...] = ()
     forecast_calibration: ForecastCalibrationReport | None = None
     forecast_oos_calibration_evidence: ForecastScorecardOOSCalibrationEvidence | None = None
+    calibration_shadow_experiment: ForecastScorecardCalibrationShadowExperiment | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "market_counts", MappingProxyType(dict(self.market_counts)))
         object.__setattr__(self, "market_rollups", tuple(self.market_rollups))
         object.__setattr__(self, "skipped_market_slices", tuple(self.skipped_market_slices))
+
+
+@dataclass(slots=True, frozen=True)
+class ForecastScorecardCalibrationShadowExperiment:
+    family: str
+    horizon: int
+    candidate_label: str
+    current_brier_improvement_gap: float
+    shadow_brier_improvement_gap: float
+    current_log_loss_improvement_gap: float
+    shadow_log_loss_improvement_gap: float
+    current_net_pnl_delta_gap_bps: float
+    shadow_net_pnl_delta_gap_bps: float
+    shadow_brier_improvement: float
+    shadow_log_loss_improvement: float
+    shadow_net_pnl_delta_bps: float
+    shadow_accepted: bool
+    advisory_only: bool = True
+    not_for_runtime_policy: bool = True
+    paper_execution_authorized: bool = False
+    live_execution_authorized: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -462,6 +484,110 @@ def _scorecard_float(value: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return numeric if math.isfinite(numeric) else default
+
+
+def _eval_net_pnl_delta(evaluation: ForecastEvalResult) -> float:
+    return float(evaluation.mean_hybrid_net_pnl_bps) - float(evaluation.mean_baseline_net_pnl_bps)
+
+
+def _positive_gap(value: float) -> float:
+    return round(max(0.0, -float(value)), 6)
+
+
+def _shadow_config_candidates() -> tuple[tuple[str, HybridModelConfig], ...]:
+    base = HybridModelConfig()
+    return (
+        (
+            "residual_weights_50pct",
+            replace(
+                base,
+                signal_edge_weight=base.signal_edge_weight * 0.5,
+                confidence_edge_weight=base.confidence_edge_weight * 0.5,
+                semantic_support_weight=base.semantic_support_weight * 0.5,
+                feedback_edge_weight=base.feedback_edge_weight * 0.5,
+                structural_edge_weight=base.structural_edge_weight * 0.5,
+                liquidity_edge_weight=base.liquidity_edge_weight * 0.5,
+                volume_support_weight=base.volume_support_weight * 0.5,
+                spread_penalty_weight=base.spread_penalty_weight * 0.5,
+                monitor_penalty_weight=base.monitor_penalty_weight * 0.5,
+                stress_penalty_weight=base.stress_penalty_weight * 0.5,
+                max_feature_residual=base.max_feature_residual * 0.5,
+            ),
+        ),
+        (
+            "market_prior_only_bias",
+            replace(
+                base,
+                signal_edge_weight=0.0,
+                confidence_edge_weight=0.0,
+                semantic_support_weight=0.0,
+                feedback_edge_weight=0.0,
+                structural_edge_weight=0.0,
+                liquidity_edge_weight=0.0,
+                volume_support_weight=0.0,
+                spread_penalty_weight=0.0,
+                monitor_penalty_weight=0.0,
+                stress_penalty_weight=0.0,
+                max_feature_residual=0.0,
+            ),
+        ),
+    )
+
+
+def _build_calibration_shadow_experiment(
+    *,
+    family: str,
+    horizon: int,
+    ordered_samples: list[ForecastTrainingSample],
+    evaluation: ForecastEvalResult,
+    min_train_size: int,
+    n_splits: int,
+    cost_bps: float,
+    current_scan_rows: list[dict[str, object]] | None,
+) -> ForecastScorecardCalibrationShadowExperiment | None:
+    if evaluation.accepted:
+        return None
+    current_brier_gap = _positive_gap(evaluation.mean_brier_improvement)
+    current_log_loss_gap = _positive_gap(evaluation.mean_log_loss_improvement)
+    current_net_pnl_delta = _eval_net_pnl_delta(evaluation)
+    current_net_gap = _positive_gap(current_net_pnl_delta)
+    current_total_gap = current_brier_gap + current_log_loss_gap + current_net_gap / 10_000.0
+    best: tuple[str, ForecastEvalResult, float] | None = None
+    for label, config in _shadow_config_candidates():
+        shadow = evaluate_forecast_model(
+            ordered_samples,
+            min_train_size=max(1, int(min_train_size)),
+            n_splits=max(1, int(n_splits)),
+            cost_bps=max(0.0, float(cost_bps)),
+            current_scan_rows=current_scan_rows,
+            model_config=config,
+        )
+        shadow_total_gap = (
+            _positive_gap(shadow.mean_brier_improvement)
+            + _positive_gap(shadow.mean_log_loss_improvement)
+            + _positive_gap(_eval_net_pnl_delta(shadow)) / 10_000.0
+        )
+        if best is None or shadow_total_gap < best[2]:
+            best = (label, shadow, shadow_total_gap)
+    if best is None or best[2] >= current_total_gap:
+        return None
+    label, shadow, _ = best
+    shadow_net_pnl_delta = _eval_net_pnl_delta(shadow)
+    return ForecastScorecardCalibrationShadowExperiment(
+        family=family,
+        horizon=horizon,
+        candidate_label=label,
+        current_brier_improvement_gap=current_brier_gap,
+        shadow_brier_improvement_gap=_positive_gap(shadow.mean_brier_improvement),
+        current_log_loss_improvement_gap=current_log_loss_gap,
+        shadow_log_loss_improvement_gap=_positive_gap(shadow.mean_log_loss_improvement),
+        current_net_pnl_delta_gap_bps=current_net_gap,
+        shadow_net_pnl_delta_gap_bps=_positive_gap(shadow_net_pnl_delta),
+        shadow_brier_improvement=round(float(shadow.mean_brier_improvement), 6),
+        shadow_log_loss_improvement=round(float(shadow.mean_log_loss_improvement), 6),
+        shadow_net_pnl_delta_bps=round(float(shadow_net_pnl_delta), 6),
+        shadow_accepted=bool(shadow.accepted),
+    )
 
 
 def _evaluation_brier_improvement(evaluation: ForecastEvalResult) -> float:
@@ -2219,6 +2345,16 @@ def build_forecast_scorecards(
             min_oos_independent_days=required_oos_independent_days,
             min_oos_distinct_markets=required_oos_distinct_markets,
         )
+        calibration_shadow_experiment = _build_calibration_shadow_experiment(
+            family=family,
+            horizon=horizon,
+            ordered_samples=ordered_samples,
+            evaluation=evaluation,
+            min_train_size=max(1, int(min_train_size)),
+            n_splits=max(1, int(n_splits)),
+            cost_bps=max(0.0, float(cost_bps)),
+            current_scan_rows=current_scan_rows,
+        )
         scorecards.append(
             ForecastScorecard(
                 family=family,
@@ -2235,6 +2371,7 @@ def build_forecast_scorecards(
                 skipped_market_slices=tuple(scorecard_skipped_market_slices),
                 forecast_calibration=forecast_calibration,
                 forecast_oos_calibration_evidence=forecast_oos_calibration_evidence,
+                calibration_shadow_experiment=calibration_shadow_experiment,
             )
         )
         key = _segment_key(family, horizon)

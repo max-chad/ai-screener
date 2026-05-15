@@ -59,6 +59,41 @@ def _primary_gap(gaps: Mapping[str, float | None]) -> str | None:
     return max(positive.items(), key=lambda item: (item[1], item[0]))[0]
 
 
+def _shadow_gap_reductions(shadow: object) -> dict[str, float]:
+    reductions: dict[str, float] = {}
+    pairs = (
+        ("brier_improvement_gap_reduction", "current_brier_improvement_gap", "shadow_brier_improvement_gap"),
+        ("log_loss_improvement_gap_reduction", "current_log_loss_improvement_gap", "shadow_log_loss_improvement_gap"),
+        ("net_pnl_delta_gap_bps_reduction", "current_net_pnl_delta_gap_bps", "shadow_net_pnl_delta_gap_bps"),
+    )
+    for output_key, current_key, shadow_key in pairs:
+        current = _safe_float(getattr(shadow, current_key, None))
+        candidate = _safe_float(getattr(shadow, shadow_key, None))
+        if current is None or candidate is None:
+            continue
+        reductions[output_key] = round(max(0.0, current - candidate), 6)
+    return reductions
+
+
+def _shadow_calibration_payload(scorecard: object) -> dict[str, Any] | None:
+    shadow = getattr(scorecard, "calibration_shadow_experiment", None)
+    if shadow is None:
+        return None
+    label = _safe_text(getattr(shadow, "candidate_label", ""))
+    reductions = _shadow_gap_reductions(shadow)
+    if not label or not reductions:
+        return None
+    return {
+        "candidate_label": label,
+        "accepted": bool(getattr(shadow, "shadow_accepted", False)),
+        **reductions,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
 def _repair_classification(reasons: tuple[str, ...]) -> tuple[str, str]:
     probability_blocked = any(reason in {"non_positive_brier_improvement", "non_positive_log_loss_improvement"} for reason in reasons)
     economics_blocked = any(
@@ -139,33 +174,37 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
             "net_pnl_delta_gap_bps": _gap(net_pnl_delta_bps),
         }
         primary_gap = _primary_gap(gaps)
-        repair_rows.append(
-            {
-                "segment": segment,
-                "family": family,
-                "horizon": horizon,
-                "rows": max(0, _safe_int(getattr(scorecard, "rows", 0))),
-                "rejection_reasons": list(reasons),
-                "repair_label": _REPAIR_LABEL,
-                "repair_action": repair_action,
-                "repair_focus": repair_focus,
-                "mean_brier_improvement": brier_improvement,
-                "mean_log_loss_improvement": log_loss_improvement,
-                "mean_baseline_net_pnl_bps": baseline_net_pnl_bps,
-                "mean_hybrid_net_pnl_bps": hybrid_net_pnl_bps,
-                "net_pnl_delta_bps": net_pnl_delta_bps,
-                "brier_improvement_gap": gaps["brier_improvement_gap"],
-                "log_loss_improvement_gap": gaps["log_loss_improvement_gap"],
-                "net_pnl_delta_gap_bps": gaps["net_pnl_delta_gap_bps"],
-                "primary_repair_gap": primary_gap,
-            }
-        )
+        shadow_calibration = _shadow_calibration_payload(scorecard)
+        repair_row = {
+            "segment": segment,
+            "family": family,
+            "horizon": horizon,
+            "rows": max(0, _safe_int(getattr(scorecard, "rows", 0))),
+            "rejection_reasons": list(reasons),
+            "repair_label": _REPAIR_LABEL,
+            "repair_action": repair_action,
+            "repair_focus": repair_focus,
+            "mean_brier_improvement": brier_improvement,
+            "mean_log_loss_improvement": log_loss_improvement,
+            "mean_baseline_net_pnl_bps": baseline_net_pnl_bps,
+            "mean_hybrid_net_pnl_bps": hybrid_net_pnl_bps,
+            "net_pnl_delta_bps": net_pnl_delta_bps,
+            "brier_improvement_gap": gaps["brier_improvement_gap"],
+            "log_loss_improvement_gap": gaps["log_loss_improvement_gap"],
+            "net_pnl_delta_gap_bps": gaps["net_pnl_delta_gap_bps"],
+            "primary_repair_gap": primary_gap,
+        }
+        if shadow_calibration is not None:
+            repair_row["shadow_calibration"] = shadow_calibration
+        repair_rows.append(repair_row)
 
     repair_rows.sort(key=lambda row: (str(row["family"]), int(row["horizon"])))
     repair_label_counts = {_REPAIR_LABEL: len(repair_rows)} if repair_rows else {}
     repair_action_counts: dict[str, int] = {}
     repair_gap_totals: dict[str, float] = {}
     primary_repair_gap_counts: dict[str, int] = {}
+    shadow_calibration_candidate_label_counts: dict[str, int] = {}
+    shadow_calibration_gap_reduction_totals: dict[str, float] = {}
     for row in repair_rows:
         action = _safe_text(row.get("repair_action"))
         if action:
@@ -177,6 +216,22 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
             gap_value = row.get(gap_name)
             if isinstance(gap_value, (float, int)) and gap_value > 0.0:
                 repair_gap_totals[gap_name] = round(repair_gap_totals.get(gap_name, 0.0) + float(gap_value), 6)
+        shadow_calibration = row.get("shadow_calibration")
+        if isinstance(shadow_calibration, Mapping):
+            label = _safe_text(shadow_calibration.get("candidate_label"))
+            if label:
+                shadow_calibration_candidate_label_counts[label] = shadow_calibration_candidate_label_counts.get(label, 0) + 1
+            for reduction_name in (
+                "brier_improvement_gap_reduction",
+                "log_loss_improvement_gap_reduction",
+                "net_pnl_delta_gap_bps_reduction",
+            ):
+                reduction_value = shadow_calibration.get(reduction_name)
+                if isinstance(reduction_value, (float, int)) and reduction_value > 0.0:
+                    shadow_calibration_gap_reduction_totals[reduction_name] = round(
+                        shadow_calibration_gap_reduction_totals.get(reduction_name, 0.0) + float(reduction_value),
+                        6,
+                    )
     top_repair_segments = [
         str(row["segment"])
         for row in sorted(
@@ -204,6 +259,13 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
         "repair_action_counts": {key: repair_action_counts[key] for key in sorted(repair_action_counts)},
         "repair_gap_totals": {key: repair_gap_totals[key] for key in sorted(repair_gap_totals)},
         "primary_repair_gap_counts": {key: primary_repair_gap_counts[key] for key in sorted(primary_repair_gap_counts)},
+        "shadow_calibration_candidate_count": sum(shadow_calibration_candidate_label_counts.values()),
+        "shadow_calibration_candidate_label_counts": {
+            key: shadow_calibration_candidate_label_counts[key] for key in sorted(shadow_calibration_candidate_label_counts)
+        },
+        "shadow_calibration_gap_reduction_totals": {
+            key: shadow_calibration_gap_reduction_totals[key] for key in sorted(shadow_calibration_gap_reduction_totals)
+        },
         "top_repair_segments": top_repair_segments,
         "repair_rows": repair_rows,
     }

@@ -74,6 +74,39 @@ def _sample(
     )
 
 
+def test_build_forecast_scorecards_attaches_advisory_shadow_calibration_for_rejected_segments() -> None:
+    samples = []
+    for timestamp in range(1, 13):
+        realized = 1.0 if timestamp % 2 else 0.0
+        samples.append(
+            _sample(
+                timestamp,
+                family="miscalibrated_family",
+                horizon=1,
+                prior=0.55 if realized else 0.45,
+                realized=realized,
+                signal_edge=-0.20 if realized else 0.20,
+                feedback_edge=-0.20 if realized else 0.20,
+                structural_edge=-0.20 if realized else 0.20,
+            )
+        )
+
+    summary = build_forecast_scorecards(samples, min_rows_per_slice=6, min_train_size=3, n_splits=3, cost_bps=0.0)
+
+    scorecard = summary.scorecards[0]
+    assert scorecard.evaluation.accepted is False
+    shadow = scorecard.calibration_shadow_experiment
+    assert shadow is not None
+    assert shadow.advisory_only is True
+    assert shadow.not_for_runtime_policy is True
+    assert shadow.paper_execution_authorized is False
+    assert shadow.live_execution_authorized is False
+    assert shadow.candidate_label != "current"
+    assert shadow.current_brier_improvement_gap > shadow.shadow_brier_improvement_gap
+    assert shadow.current_log_loss_improvement_gap > shadow.shadow_log_loss_improvement_gap
+    assert shadow.current_net_pnl_delta_gap_bps > shadow.shadow_net_pnl_delta_gap_bps
+
+
 def test_build_forecast_scorecards_uses_market_specific_fee_context_when_provided() -> None:
     samples = [
         _sample(1, family="strong_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),

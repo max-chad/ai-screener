@@ -97,6 +97,64 @@ def test_forecast_scorecard_repair_artifact_recommends_market_baseline_shadow_wh
     }
 
 
+def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() -> None:
+    summary = SimpleNamespace(
+        scorecards=(
+            SimpleNamespace(
+                family="miscalibrated_family",
+                horizon=1,
+                rows=12,
+                evaluation=SimpleNamespace(
+                    accepted=False,
+                    mean_brier_improvement=-0.2,
+                    mean_log_loss_improvement=-0.4,
+                    mean_baseline_net_pnl_bps=0.0,
+                    mean_hybrid_net_pnl_bps=-50.0,
+                ),
+                calibration_shadow_experiment=SimpleNamespace(
+                    candidate_label="market_prior_only_bias",
+                    current_brier_improvement_gap=0.2,
+                    shadow_brier_improvement_gap=0.02,
+                    current_log_loss_improvement_gap=0.4,
+                    shadow_log_loss_improvement_gap=0.03,
+                    current_net_pnl_delta_gap_bps=50.0,
+                    shadow_net_pnl_delta_gap_bps=5.0,
+                    shadow_accepted=False,
+                    advisory_only=True,
+                    not_for_runtime_policy=True,
+                    paper_execution_authorized=False,
+                    live_execution_authorized=False,
+                ),
+            ),
+        ),
+        accepted_segment_keys=(),
+        rejected_segment_keys=("miscalibrated_family@1",),
+        rejection_reason_counts={"non_positive_brier_improvement": 1},
+        rejection_reasons_by_segment={"miscalibrated_family@1": ("non_positive_brier_improvement",)},
+    )
+
+    artifact = build_forecast_scorecard_repair_artifact(cycle_id=103, forecast_scorecard_summary=summary)
+
+    assert artifact["shadow_calibration_candidate_count"] == 1
+    assert artifact["shadow_calibration_candidate_label_counts"] == {"market_prior_only_bias": 1}
+    assert artifact["shadow_calibration_gap_reduction_totals"] == {
+        "brier_improvement_gap_reduction": 0.18,
+        "log_loss_improvement_gap_reduction": 0.37,
+        "net_pnl_delta_gap_bps_reduction": 45.0,
+    }
+    assert artifact["repair_rows"][0]["shadow_calibration"] == {
+        "candidate_label": "market_prior_only_bias",
+        "accepted": False,
+        "brier_improvement_gap_reduction": 0.18,
+        "log_loss_improvement_gap_reduction": 0.37,
+        "net_pnl_delta_gap_bps_reduction": 45.0,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
 def test_forecast_scorecard_repair_artifact_does_not_recommend_repair_when_strict_segments_exist() -> None:
     summary = SimpleNamespace(
         scorecards=(_scorecard("alpha", 1, accepted=True, brier_improvement=0.02, net_pnl_delta_bps=3.0),),
