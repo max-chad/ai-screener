@@ -4460,6 +4460,11 @@ def _broad_same_venue_reprobe_disabled_summary() -> dict[str, Any]:
         "broad_same_venue_reprobe_fair_value_available_count": 0,
         "broad_same_venue_reprobe_after_cost_edge_available_count": 0,
         "broad_same_venue_reprobe_positive_after_cost_edge_count": 0,
+        "broad_same_venue_reprobe_capacity_supported_count": 0,
+        "broad_same_venue_reprobe_capacity_constrained_count": 0,
+        "broad_same_venue_reprobe_missing_fill_capacity_inputs_count": 0,
+        "broad_same_venue_reprobe_fill_realism_label_counts": {},
+        "broad_same_venue_reprobe_fill_realism_blocker_counts": {},
         "broad_same_venue_reprobe_total_top_of_book_capacity_notional": 0.0,
         "broad_same_venue_reprobe_fair_value_unavailable_reason_counts": {},
         "broad_same_venue_reprobe_fair_value_repair_label_counts": {},
@@ -4502,6 +4507,9 @@ def _broad_same_venue_reprobe_candidates(
             "market_id": market_id,
             "token_id": token_id,
             "trade_side": _strict_reprobe_text(row.get("trade_side")),
+            "requested_notional": _safe_float(row.get("requested_notional"), math.nan),
+            "max_spread_bps": _safe_float(row.get("max_spread_bps"), math.nan),
+            "max_depth_utilization": _safe_float(row.get("max_depth_utilization"), math.nan),
             "source_type": source_type,
             "adjusted_validation_score": _safe_float(row.get("adjusted_validation_score"), 0.0),
         }
@@ -4580,6 +4588,21 @@ def _build_broad_same_venue_reprobe_summary(
         ),
         "broad_same_venue_reprobe_positive_after_cost_edge_count": int(
             artifact_payload.get("positive_after_cost_edge_count", 0)
+        ),
+        "broad_same_venue_reprobe_capacity_supported_count": int(
+            artifact_payload.get("capacity_supported_count", 0)
+        ),
+        "broad_same_venue_reprobe_capacity_constrained_count": int(
+            artifact_payload.get("capacity_constrained_count", 0)
+        ),
+        "broad_same_venue_reprobe_missing_fill_capacity_inputs_count": int(
+            artifact_payload.get("missing_fill_capacity_inputs_count", 0)
+        ),
+        "broad_same_venue_reprobe_fill_realism_label_counts": dict(
+            artifact_payload.get("fill_realism_label_counts", {})
+        ),
+        "broad_same_venue_reprobe_fill_realism_blocker_counts": dict(
+            artifact_payload.get("fill_realism_blocker_counts", {})
         ),
         "broad_same_venue_reprobe_total_top_of_book_capacity_notional": _safe_float(
             artifact_payload.get("total_top_of_book_capacity_notional"),

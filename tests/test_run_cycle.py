@@ -9380,6 +9380,9 @@ def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_ar
                 "trade_side": "buy",
                 "source_type": "official",
                 "adjusted_validation_score": 0.9,
+                "requested_notional": 1.0,
+                "max_spread_bps": 1_000.0,
+                "max_depth_utilization": 1.0,
             },
             {
                 "candidate_key": "c2",
@@ -9401,6 +9404,11 @@ def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_ar
     assert summary["broad_same_venue_reprobe_fill_capacity_ready_count"] == 1
     assert summary["broad_same_venue_reprobe_after_cost_edge_available_count"] == 0
     assert summary["broad_same_venue_reprobe_positive_after_cost_edge_count"] == 0
+    assert summary["broad_same_venue_reprobe_capacity_supported_count"] == 1
+    assert summary["broad_same_venue_reprobe_capacity_constrained_count"] == 0
+    assert summary["broad_same_venue_reprobe_missing_fill_capacity_inputs_count"] == 0
+    assert summary["broad_same_venue_reprobe_fill_realism_label_counts"] == {"capacity_supported": 1}
+    assert summary["broad_same_venue_reprobe_fill_realism_blocker_counts"] == {}
     assert summary["broad_same_venue_reprobe_total_top_of_book_capacity_notional"] == 1.32
     assert summary["broad_same_venue_reprobe_paper_execution_authorized"] is False
     assert summary["broad_same_venue_reprobe_live_execution_authorized"] is False
@@ -9409,6 +9417,9 @@ def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_ar
     assert artifact["rows"][0]["fresh_quote_ready"] is True
     assert artifact["rows"][0]["taker_fee_bps"] == 4.0
     assert artifact["rows"][0]["fill_capacity_ready"] is True
+    assert artifact["rows"][0]["fill_realism_label"] == "capacity_supported"
+    assert artifact["rows"][0]["fill_ratio"] == 1.0
+    assert artifact["rows"][0]["depth_utilization"] == 0.757576
     assert artifact["rows"][0]["top_of_book_capacity_notional"] == 1.32
     assert artifact["rows"][0]["after_cost_edge_available"] is False
     assert artifact["rows"][0]["diagnostic_blockers"] == [

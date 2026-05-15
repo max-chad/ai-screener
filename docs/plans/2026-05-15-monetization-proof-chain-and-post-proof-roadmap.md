@@ -206,6 +206,15 @@ Every slice in this plan must preserve:
 - Blocks wide-spread/thin-book/high-depth-utilization rows.
 - Still no live/paper authorization.
 
+**Slice status:** Implemented in PR #28 branch.
+
+- Reprobe artifacts now include advisory fill-realism/capacity diagnostics per candidate:
+  `requested_notional`, `executable_notional`, `capacity_depth_notional`, `fill_ratio`, `depth_utilization`,
+  `fill_realism_label`, and `fill_realism_blockers`.
+- Labels are strict: `capacity_supported`, `capacity_constrained`, or `missing_fill_capacity_inputs`.
+- Runtime and snapshot summaries surface aggregate counts while keeping every field advisory-only / not-for-runtime-policy.
+- Missing requested notional, book-side capacity, or spread prevents capacity support rather than assuming readiness.
+
 ### A6. Paper-only monetization shortlist package
 
 **Objective:** Produce max 1-3 human-review candidates with complete evidence, still without live execution.

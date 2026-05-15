@@ -1436,6 +1436,11 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "fair_value_available_count": 1,
                 "after_cost_edge_available_count": 1,
                 "positive_after_cost_edge_count": 1,
+                "capacity_supported_count": 1,
+                "capacity_constrained_count": 1,
+                "missing_fill_capacity_inputs_count": 0,
+                "fill_realism_label_counts": {"capacity_constrained": 1, "capacity_supported": 1},
+                "fill_realism_blocker_counts": {"wide_spread": 1},
                 "total_top_of_book_capacity_notional": 12.5,
                 "fair_value_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 1},
                 "fair_value_repair_label_counts": {"run_market_baseline_calibration_shadow_experiment_offline": 1},
@@ -1527,6 +1532,11 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert reprobe["fair_value_available_count"] == 1
     assert reprobe["after_cost_edge_available_count"] == 1
     assert reprobe["positive_after_cost_edge_count"] == 1
+    assert reprobe["capacity_supported_count"] == 1
+    assert reprobe["capacity_constrained_count"] == 1
+    assert reprobe["missing_fill_capacity_inputs_count"] == 0
+    assert reprobe["fill_realism_label_counts"] == {"capacity_constrained": 1, "capacity_supported": 1}
+    assert reprobe["fill_realism_blocker_counts"] == {"wide_spread": 1}
     assert reprobe["total_top_of_book_capacity_notional"] == 12.5
     assert reprobe["fair_value_unavailable_reason_counts"] == {"no_accepted_forecast_scorecard_segments": 1}
     assert reprobe["fair_value_repair_label_counts"] == {"run_market_baseline_calibration_shadow_experiment_offline": 1}

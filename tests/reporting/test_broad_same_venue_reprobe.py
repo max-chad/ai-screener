@@ -177,6 +177,83 @@ def test_broad_same_venue_reprobe_adds_after_cost_and_fill_capacity_diagnostics(
     assert all(row["live_execution_authorized"] is False for row in artifact["rows"])
 
 
+def test_broad_same_venue_reprobe_adds_fill_realism_capacity_labels() -> None:
+    artifact = build_broad_same_venue_reprobe_artifact(
+        cycle_id=445,
+        candidates=[
+            {
+                "candidate_key": "supported",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "requested_notional": 5.0,
+                "max_spread_bps": 600,
+                "max_depth_utilization": 0.6,
+            },
+            {
+                "candidate_key": "wide-thin",
+                "market_id": "m2",
+                "token_id": "t2",
+                "trade_side": "buy",
+                "requested_notional": 8.0,
+                "max_spread_bps": 300,
+                "max_depth_utilization": 0.45,
+            },
+            {
+                "candidate_key": "missing-request",
+                "market_id": "m3",
+                "token_id": "t3",
+                "trade_side": "sell",
+            },
+        ],
+        quote_books={
+            "t1": {
+                "bids": [{"price": "0.49", "size": "100"}],
+                "asks": [{"price": "0.50", "size": "20"}, {"price": "0.51", "size": "20"}],
+                "timestamp_ms": 1_700_000_000_000,
+            },
+            "t2": {
+                "bids": [{"price": "0.40", "size": "20"}],
+                "asks": [{"price": "0.45", "size": "10"}],
+                "timestamp_ms": 1_700_000_000_000,
+            },
+            "t3": {
+                "bids": [{"price": "0.60", "size": "10"}],
+                "asks": [{"price": "0.62", "size": "10"}],
+                "timestamp_ms": 1_700_000_000_000,
+            },
+        },
+        observed_ts_ms=1_700_000_001_000,
+    )
+
+    rows = {row["candidate_key"]: row for row in artifact["rows"]}
+    assert artifact["fill_realism_label_counts"] == {
+        "capacity_constrained": 1,
+        "capacity_supported": 1,
+        "missing_fill_capacity_inputs": 1,
+    }
+    assert artifact["capacity_supported_count"] == 1
+    assert rows["supported"]["fill_realism_label"] == "capacity_supported"
+    assert rows["supported"]["requested_notional"] == 5.0
+    assert rows["supported"]["executable_notional"] == 5.0
+    assert rows["supported"]["capacity_depth_notional"] == 20.2
+    assert rows["supported"]["fill_ratio"] == 1.0
+    assert rows["supported"]["depth_utilization"] == 0.247525
+    assert rows["supported"]["fill_realism_blockers"] == []
+    assert rows["wide-thin"]["fill_realism_label"] == "capacity_constrained"
+    assert rows["wide-thin"]["executable_notional"] == 4.5
+    assert rows["wide-thin"]["fill_ratio"] == 0.5625
+    assert rows["wide-thin"]["fill_realism_blockers"] == [
+        "wide_spread",
+        "thin_book",
+        "high_depth_utilization",
+    ]
+    assert rows["missing-request"]["fill_realism_label"] == "missing_fill_capacity_inputs"
+    assert rows["missing-request"]["fill_realism_blockers"] == ["missing_requested_notional"]
+    assert all(row["paper_execution_authorized"] is False for row in artifact["rows"])
+    assert all(row["live_execution_authorized"] is False for row in artifact["rows"])
+
+
 def test_broad_same_venue_reprobe_diagnostics_fail_closed_without_probability_or_fee() -> None:
     artifact = build_broad_same_venue_reprobe_artifact(
         cycle_id=45,
