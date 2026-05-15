@@ -86,9 +86,17 @@ Implemented in this PR branch as the first safe slice:
 - Full validation: `./scripts/audit_gates.sh` pass (`1279 passed`, secret scan `0`).
 - Independent review: PASS after fixing fail-closed safety/freshness and full-blocker-count findings.
 
+## Slice 2 status
+
+Implemented in this PR branch as the second safe slice:
+
+- Added candidate-identity detection from `cycle.candidate_evidence`.
+- Added top-3 `candidate_readiness_rows` with stable candidate key, family, market/token/side, primary blocker, economics skeleton completeness, quote freshness, fill replay eligibility, validation score, EV, and capacity.
+- Current live artifact read after implementation: candidate identity is available with `1472` rows; top rows are still blocked by governance/economics/freshness, so paper review remains not ready.
+- Targeted validation: analyzer tests pass (`10 passed`).
+
 ## Deferred slices
 
-1. Candidate-id artifact support if/when scanner emits per-candidate rows.
-2. Fresh quote reprobe for complete-economics candidates only.
-3. Fill-qualified replay with book-walk/partial-fill/capacity after fresh quote evidence exists.
-4. Paper-only shortlist package with max 1-3 review candidates and `paper_execution_authorized=false`.
+1. Fresh quote reprobe for complete-economics candidates only.
+2. Fill-qualified replay with book-walk/partial-fill/capacity after fresh quote evidence exists.
+3. Paper-only shortlist package with max 1-3 review candidates and `paper_execution_authorized=false`.

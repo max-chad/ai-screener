@@ -576,7 +576,112 @@ def _primary_blocker(blocker_groups: Mapping[str, Mapping[str, Any]]) -> str | N
     return None
 
 
-def _build_single_venue_economics_governance_funnel(cycle_summary: Mapping[str, Any]) -> dict[str, Any]:
+def _text(value: Any) -> str:
+    return str(value).strip() if value is not None else ""
+
+
+def _texts(value: Any) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        values = (value,)
+    elif isinstance(value, list | tuple):
+        values = tuple(value)
+    else:
+        values = (value,)
+    return tuple(text for text in (_text(item) for item in values) if text)
+
+
+def _optional_float(payload: Mapping[str, Any], key: str) -> float | None:
+    value = payload.get(key)
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def _candidate_row_primary_blocker(row: Mapping[str, Any], economic_blockers: tuple[str, ...]) -> str | None:
+    governance_reasons = _texts(row.get("governance_reasons"))
+    if governance_reasons:
+        return f"governance:{governance_reasons[0]}"
+    promotion_reasons = _texts(row.get("promotion_block_reasons"))
+    if promotion_reasons:
+        return f"promotion:{promotion_reasons[0]}"
+    if economic_blockers:
+        return f"economics:{economic_blockers[0]}"
+    return None
+
+
+def _build_candidate_readiness_rows(
+    cycle_payload: Mapping[str, Any],
+    *,
+    fill_replay_eligible: bool,
+    limit: int = 3,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    raw_rows = cycle_payload.get("candidate_evidence")
+    rows = [row for row in raw_rows if isinstance(row, Mapping)] if isinstance(raw_rows, list) else []
+    identity = {
+        "available": bool(rows),
+        "row_count": len(rows),
+        "truncated": bool(cycle_payload.get("candidate_evidence_truncated", False)) if isinstance(raw_rows, list) else False,
+        "source": "cycle.candidate_evidence" if rows else "unavailable",
+    }
+    readiness_rows: list[dict[str, Any]] = []
+    for row in rows:
+        ev = row.get("expected_value_diagnostics")
+        ev_payload = ev if isinstance(ev, Mapping) else {}
+        economic_blockers = _texts(ev_payload.get("economic_input_blockers"))
+        explicit_economics_complete = ev_payload.get("economics_evidence_complete") is True
+        required_input_blocked = any(
+            blocker
+            in {
+                "missing_fee_model",
+                "missing_capacity",
+                "missing_probability",
+                "missing_adverse_selection_cost",
+            }
+            for blocker in economic_blockers
+        )
+        economics_skeleton_complete = explicit_economics_complete and not required_input_blocked
+        quote_freshness_ready = bool(ev_payload.get("quote_freshness_ready", False))
+        row_economic_blockers = economic_blockers
+        if not explicit_economics_complete and not row_economic_blockers:
+            row_economic_blockers = ("economics_evidence_incomplete",)
+        primary_blocker = _candidate_row_primary_blocker(row, row_economic_blockers)
+        paper_review_candidate = (
+            primary_blocker is None and economics_skeleton_complete and quote_freshness_ready and fill_replay_eligible
+        )
+        readiness_rows.append(
+            {
+                "candidate_key": _text(row.get("candidate_key")),
+                "family": _text(row.get("family")),
+                "market_id": _text(row.get("market_id")),
+                "token_id": _text(row.get("token_id")),
+                "trade_side": _text(row.get("trade_side")),
+                "paper_review_candidate": paper_review_candidate,
+                "primary_blocker": primary_blocker,
+                "economics_skeleton_complete": economics_skeleton_complete,
+                "quote_freshness_ready": quote_freshness_ready,
+                "fill_replay_eligible": fill_replay_eligible,
+                "adjusted_validation_score": _optional_float(row, "adjusted_validation_score"),
+                "net_ev_bps": _optional_float(ev_payload, "net_ev_bps"),
+                "capacity_notional": _optional_float(ev_payload, "capacity_notional"),
+            }
+        )
+    readiness_rows.sort(
+        key=lambda row: (
+            row["paper_review_candidate"] is True,
+            row["adjusted_validation_score"] if row["adjusted_validation_score"] is not None else -1.0,
+            row["net_ev_bps"] if row["net_ev_bps"] is not None else -1.0,
+            row["candidate_key"],
+        ),
+        reverse=True,
+    )
+    return identity, readiness_rows[: max(0, limit)]
+
+
+def _build_single_venue_economics_governance_funnel(
+    cycle_summary: Mapping[str, Any],
+    *,
+    cycle_payload: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     proposed = _as_int(cycle_summary, "proposed_candidates")
     rejected = _as_int(cycle_summary, "rejected_candidates")
     promoted = _as_int(cycle_summary, "promoted_candidates")
@@ -672,6 +777,10 @@ def _build_single_venue_economics_governance_funnel(cycle_summary: Mapping[str, 
         and not full_freshness_blockers
     )
     paper_review_ready = fill_replay_eligible and _as_int(cycle_summary, "execution_replay_fill_qualified_count") > 0
+    candidate_identity, candidate_readiness_rows = _build_candidate_readiness_rows(
+        cycle_payload or {},
+        fill_replay_eligible=fill_replay_eligible,
+    )
 
     if safety_blockers:
         next_action = "investigate_unexpected_live_execution_activity"
@@ -700,6 +809,8 @@ def _build_single_venue_economics_governance_funnel(cycle_summary: Mapping[str, 
         "candidate_level_economics_completeness": completeness,
         "top_blocker_groups": {key: value for key, value in display_blocker_groups.items() if value},
         "family_readiness_rows": family_rows,
+        "candidate_identity": candidate_identity,
+        "candidate_readiness_rows": candidate_readiness_rows,
         "fresh_quote_reprobe_eligible": fresh_quote_reprobe_eligible,
         "fill_replay_eligible": fill_replay_eligible,
         "paper_review_ready": paper_review_ready,
@@ -1115,7 +1226,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         decision_review=decision_review,
     )
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
-    single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(cycle_summary)
+    single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
+        cycle_summary,
+        cycle_payload=cycle,
+    )
 
     return {
         "artifacts_dir": str(artifacts_dir),
