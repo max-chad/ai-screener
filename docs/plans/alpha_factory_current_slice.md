@@ -84,6 +84,7 @@ Changes:
 - `scripts/analyze_money_readiness_snapshot.py` now surfaces a `single_venue_inefficiency` block with Polymarket `outcome_parity_mispricing` rows and Hyperliquid parity artifact counts.
 - The advisory `edge_funnel` now includes `single_venue_candidate_rows`, `polymarket_outcome_parity_rows`, and `hyperliquid_parity_opportunity_rows` before the cross-venue exactness gates.
 - Added regression coverage so same-venue counts stay advisory-only/not-for-runtime-policy and cannot imply live authorization.
+- Added `single_venue_paper_review` as a separate advisory gate with explicit blockers (`no_single_venue_candidates`, HL parity blockers, quote freshness, fill replay) and next actions before any paper-funnel review.
 
 Safety:
 - Reporting/snapshot only; no signer/live-submit/cancel/replace/deploy/runtime policy path touched.

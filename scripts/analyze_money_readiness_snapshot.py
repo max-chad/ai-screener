@@ -146,6 +146,58 @@ def _build_single_venue_inefficiency(
     }
 
 
+def _build_single_venue_paper_review(
+    *,
+    single_venue_inefficiency: Mapping[str, Any],
+    cycle_summary: Mapping[str, Any],
+    shadow_execution_replay: Mapping[str, Any],
+) -> dict[str, Any]:
+    blockers: list[str] = []
+    if _as_int(single_venue_inefficiency, "candidate_rows") <= 0:
+        blockers.append("no_single_venue_candidates")
+    if _as_int(single_venue_inefficiency, "hyperliquid_parity_blocked_count") > 0:
+        blockers.append("hyperliquid_parity_blockers_present")
+    if (
+        not bool(cycle_summary.get("quote_book_freshness_ready", False))
+        or bool(cycle_summary.get("quote_book_freshness_row_issue_counts"))
+        or _as_int(shadow_execution_replay, "quote_freshness_blocked_count") > 0
+    ):
+        blockers.append("single_venue_quote_book_freshness_not_ready")
+    if _as_int(cycle_summary, "execution_replay_fill_qualified_count") <= 0:
+        blockers.append("single_venue_execution_replay_no_fill_qualified_rows")
+    if _as_int(cycle_summary, "live_submit_attempts_in_cycle") > 0 or _as_int(cycle_summary, "executions_submitted") > 0:
+        blockers.append("unexpected_live_execution_activity")
+
+    status = "blocked_before_single_venue_paper_funnel_review" if blockers else "ready_for_single_venue_paper_funnel_review"
+    if "unexpected_live_execution_activity" in blockers:
+        recommended_next_action = "investigate_unexpected_live_execution_activity"
+    elif "no_single_venue_candidates" in blockers:
+        recommended_next_action = "expand_single_venue_discovery"
+    elif any(
+        blocker in blockers
+        for blocker in ("hyperliquid_parity_blockers_present", "single_venue_quote_book_freshness_not_ready")
+    ):
+        recommended_next_action = "fix_single_venue_book_quality"
+    elif blockers:
+        recommended_next_action = "add_single_venue_fill_replay_evidence"
+    else:
+        recommended_next_action = "review_single_venue_paper_funnel_advisory_only"
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_execution_authorized": False,
+        "paper_execution_authorized": False,
+        "runtime_policy_changed": False,
+        "status": status,
+        "can_review_single_venue_paper_funnel": not blockers,
+        "blockers": blockers,
+        "recommended_next_action": recommended_next_action,
+        "cross_venue_still_required_for_locked_arbitrage": True,
+    }
+
+
 def _build_overcaution_audit_candidates(
     *,
     blockers: list[str],
@@ -337,6 +389,11 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         cycle_summary=cycle_summary,
         shadow_execution_replay=shadow_execution_replay,
     )
+    single_venue_paper_review = _build_single_venue_paper_review(
+        single_venue_inefficiency=single_venue_inefficiency,
+        cycle_summary=cycle_summary,
+        shadow_execution_replay=shadow_execution_replay,
+    )
     edge_funnel = _build_edge_funnel(
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
@@ -362,6 +419,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "cycle_summary": cycle_summary,
         "shadow_execution_replay": shadow_execution_replay,
         "edge_funnel": edge_funnel,
+        "single_venue_paper_review": single_venue_paper_review,
         "decision_review": decision_review,
         "safety": {
             "advisory_only": True,

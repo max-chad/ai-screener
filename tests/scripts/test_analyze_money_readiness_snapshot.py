@@ -280,6 +280,65 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
     ]
     assert review["counterfactuals_not_for_runtime_policy"] is True
     assert review["can_tune_observe_thresholds"] is False
+    single_venue_review = summary["single_venue_paper_review"]
+    assert single_venue_review["status"] == "blocked_before_single_venue_paper_funnel_review"
+    assert single_venue_review["can_review_single_venue_paper_funnel"] is False
+    assert single_venue_review["live_execution_authorized"] is False
+    assert single_venue_review["paper_execution_authorized"] is False
+    assert single_venue_review["blockers"] == [
+        "hyperliquid_parity_blockers_present",
+        "single_venue_quote_book_freshness_not_ready",
+        "single_venue_execution_replay_no_fill_qualified_rows",
+    ]
+    assert single_venue_review["recommended_next_action"] == "fix_single_venue_book_quality"
+
+
+def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_path) -> None:
+    module = _load_module()
+
+    blocked = module.build_summary(tmp_path)["single_venue_paper_review"]
+    assert blocked["status"] == "blocked_before_single_venue_paper_funnel_review"
+    assert blocked["blockers"] == [
+        "no_single_venue_candidates",
+        "single_venue_quote_book_freshness_not_ready",
+        "single_venue_execution_replay_no_fill_qualified_rows",
+    ]
+    assert blocked["recommended_next_action"] == "expand_single_venue_discovery"
+
+    (tmp_path / "cycle-11.json").write_text(
+        json.dumps(
+            {
+                "scan_family_counts": {"outcome_parity_mispricing": 1},
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 1,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    ready = module.build_summary(tmp_path)["single_venue_paper_review"]
+    assert ready["status"] == "ready_for_single_venue_paper_funnel_review"
+    assert ready["can_review_single_venue_paper_funnel"] is True
+    assert ready["paper_execution_authorized"] is False
+    assert ready["blockers"] == []
+    assert ready["recommended_next_action"] == "review_single_venue_paper_funnel_advisory_only"
+
+    (tmp_path / "cycle-12.json").write_text(
+        json.dumps(
+            {
+                "scan_family_counts": {"outcome_parity_mispricing": 1},
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 1,
+                "live_submit_attempts_in_cycle": 1,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    unexpected_live = module.build_summary(tmp_path)["single_venue_paper_review"]
+    assert unexpected_live["blockers"] == ["unexpected_live_execution_activity"]
+    assert unexpected_live["recommended_next_action"] == "investigate_unexpected_live_execution_activity"
 
 
 def test_money_readiness_snapshot_decision_review_allows_observe_tuning_only_when_evidence_ready(tmp_path) -> None:
