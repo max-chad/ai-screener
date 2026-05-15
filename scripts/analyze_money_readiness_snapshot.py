@@ -82,6 +82,7 @@ def _build_edge_funnel(
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
     hyperliquid_probability: Mapping[str, Any],
+    single_venue_inefficiency: Mapping[str, Any],
     cycle_summary: Mapping[str, Any],
 ) -> dict[str, Any]:
     fee_blocked_rows = max(
@@ -98,6 +99,12 @@ def _build_edge_funnel(
         "scanned_hypotheses": _as_int(cycle_summary, "scanned_hypotheses"),
         "proposed_candidates": _as_int(cycle_summary, "proposed_candidates"),
         "rejected_candidates": _as_int(cycle_summary, "rejected_candidates"),
+        "single_venue_candidate_rows": _as_int(single_venue_inefficiency, "candidate_rows"),
+        "polymarket_outcome_parity_rows": _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows"),
+        "hyperliquid_parity_opportunity_rows": _as_int(
+            single_venue_inefficiency,
+            "hyperliquid_parity_opportunity_count",
+        ),
         "cross_venue_candidate_pairs": _as_int(cross_venue_outcome_arbitrage, "candidate_pair_count"),
         "cross_venue_pairs_after_prefilter": _as_int(cross_venue_outcome_arbitrage, "pair_count"),
         "cross_venue_prefiltered_pairs": _as_int(cross_venue_outcome_arbitrage, "prefiltered_pair_count"),
@@ -111,6 +118,31 @@ def _build_edge_funnel(
         "execution_replay_fill_qualified_rows": _as_int(cycle_summary, "execution_replay_fill_qualified_count"),
         "ev_available_rows": _as_int(cross_venue_ev, "ev_available_count"),
         "positive_after_cost_rows": _as_int(cross_venue_ev, "positive_after_cost_count"),
+    }
+
+
+def _build_single_venue_inefficiency(
+    *,
+    cycle_summary: Mapping[str, Any],
+    hyperliquid_parity: Mapping[str, Any],
+) -> dict[str, Any]:
+    scan_family_counts = _as_dict(cycle_summary, "scan_family_counts")
+    polymarket_outcome_parity_rows = int(scan_family_counts.get("outcome_parity_mispricing", 0) or 0)
+    hyperliquid_parity_opportunity_count = _as_int(hyperliquid_parity, "opportunity_count")
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "polymarket_outcome_parity_rows": polymarket_outcome_parity_rows,
+        "hyperliquid_parity_pair_count": _as_int(hyperliquid_parity, "pair_count"),
+        "hyperliquid_parity_row_count": _as_int(hyperliquid_parity, "row_count"),
+        "hyperliquid_parity_opportunity_count": hyperliquid_parity_opportunity_count,
+        "hyperliquid_parity_blocked_count": _as_int(hyperliquid_parity, "blocked_count"),
+        "hyperliquid_parity_blocked_reason_counts": _as_dict(hyperliquid_parity, "blocked_reason_counts"),
+        "candidate_rows": polymarket_outcome_parity_rows + hyperliquid_parity_opportunity_count,
+        "preferred_next_research_track": "single_venue_first",
+        "cross_venue_still_required_for_locked_arbitrage": True,
     }
 
 
@@ -214,12 +246,14 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     outcome_path = _latest(artifacts_dir, "cross-venue-outcome-arbitrage-cycle-*.json")
     ev_path = _latest(artifacts_dir, "cross-venue-ev-cycle-*.json")
     probability_path = _latest(artifacts_dir, "hyperliquid-probability-cycle-*.json")
+    hyperliquid_parity_path = _latest(artifacts_dir, "hyperliquid-parity-cycle-*.json")
     shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
     cycle_path = _latest_cycle_artifact(artifacts_dir)
 
     outcome = _read_json(outcome_path)
     ev = _read_json(ev_path)
     probability = _read_json(probability_path)
+    hyperliquid_parity = _read_json(hyperliquid_parity_path)
     shadow_replay = _read_json(shadow_replay_path)
     cycle = _read_json(cycle_path)
     shadow_replay_summary = _as_dict(shadow_replay, "summary")
@@ -263,6 +297,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "scanned_hypotheses": _as_int(cycle, "scanned_hypotheses"),
         "proposed_candidates": _as_int(cycle, "proposed"),
         "rejected_candidates": _as_int(cycle, "rejected"),
+        "scan_family_counts": _as_dict(cycle, "scan_family_counts"),
         "quote_book_freshness_ready": bool(cycle.get("quote_book_freshness_ready", False)),
         "quote_book_freshness_row_issue_counts": _as_dict(cycle, "quote_book_freshness_row_issue_counts"),
         "forecast_probability_available_count": _as_int(cycle, "advisory_forecast_probability_available_count"),
@@ -291,6 +326,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "execution_replay_quote_freshness_reason_counts",
         ),
     }
+    single_venue_inefficiency = _build_single_venue_inefficiency(
+        cycle_summary=cycle_summary,
+        hyperliquid_parity=hyperliquid_parity,
+    )
     decision_review = _build_decision_review(
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
@@ -302,6 +341,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
         hyperliquid_probability=hyperliquid_probability,
+        single_venue_inefficiency=single_venue_inefficiency,
         cycle_summary=cycle_summary,
     )
 
@@ -312,11 +352,13 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "cross_venue_outcome_arbitrage": outcome_path.name if outcome_path else None,
             "cross_venue_ev": ev_path.name if ev_path else None,
             "hyperliquid_probability": probability_path.name if probability_path else None,
+            "hyperliquid_parity": hyperliquid_parity_path.name if hyperliquid_parity_path else None,
             "shadow_execution_replay": shadow_replay_path.name if shadow_replay_path else None,
         },
         "cross_venue_outcome_arbitrage": cross_venue_outcome_arbitrage,
         "cross_venue_ev": cross_venue_ev,
         "hyperliquid_probability": hyperliquid_probability,
+        "single_venue_inefficiency": single_venue_inefficiency,
         "cycle_summary": cycle_summary,
         "shadow_execution_replay": shadow_execution_replay,
         "edge_funnel": edge_funnel,

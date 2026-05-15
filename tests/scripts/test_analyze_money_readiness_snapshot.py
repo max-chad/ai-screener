@@ -203,10 +203,26 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
                 "scanned_hypotheses": 17,
                 "proposed": 17,
                 "rejected": 17,
+                "scan_family_counts": {"outcome_parity_mispricing": 4, "spread_dislocation": 2},
                 "quote_book_freshness_ready": False,
                 "quote_book_freshness_row_issue_counts": {"stale_provider_book_timestamp": 4},
                 "execution_replay_total_count": 0,
                 "execution_replay_fill_qualified_count": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "hyperliquid-parity-cycle-10.json").write_text(
+        json.dumps(
+            {
+                "schema": "hyperliquid_parity_v1",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "pair_count": 2,
+                "row_count": 2,
+                "opportunity_count": 1,
+                "blocked_count": 1,
+                "blocked_reason_counts": {"stale_quote": 1},
             }
         ),
         encoding="utf-8",
@@ -221,6 +237,9 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "scanned_hypotheses": 17,
         "proposed_candidates": 17,
         "rejected_candidates": 17,
+        "single_venue_candidate_rows": 5,
+        "polymarket_outcome_parity_rows": 4,
+        "hyperliquid_parity_opportunity_rows": 1,
         "cross_venue_candidate_pairs": 12,
         "cross_venue_pairs_after_prefilter": 3,
         "cross_venue_prefiltered_pairs": 9,
@@ -234,6 +253,21 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "execution_replay_fill_qualified_rows": 0,
         "ev_available_rows": 0,
         "positive_after_cost_rows": 0,
+    }
+    assert summary["single_venue_inefficiency"] == {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "polymarket_outcome_parity_rows": 4,
+        "hyperliquid_parity_pair_count": 2,
+        "hyperliquid_parity_row_count": 2,
+        "hyperliquid_parity_opportunity_count": 1,
+        "hyperliquid_parity_blocked_count": 1,
+        "hyperliquid_parity_blocked_reason_counts": {"stale_quote": 1},
+        "candidate_rows": 5,
+        "preferred_next_research_track": "single_venue_first",
+        "cross_venue_still_required_for_locked_arbitrage": True,
     }
     review = summary["decision_review"]
     assert summary["cross_venue_outcome_arbitrage"]["non_exact_reason_samples"]["missing_underlying"][0]["right"]["underlying"] is None

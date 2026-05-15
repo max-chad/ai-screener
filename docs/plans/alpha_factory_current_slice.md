@@ -70,6 +70,25 @@ Safety:
 - No signer/live-submit/cancel/replace/deploy/runtime policy path touched.
 - Exactness remains fail-closed; the fresh probe still reports `exact_cross_venue_pairs=0` and `live_submit_attempts_in_cycle=0`.
 
+### Slice F.5 progress — single-venue inefficiency track visibility
+
+Status: completed in this slice.
+
+Premortem frame: if monetization stalls six months from now, the likely reason is over-focusing on exact cross-venue pairs while ignoring easier same-venue inefficiency evidence already produced by Polymarket CLOB parity and Hyperliquid parity diagnostics.
+
+Findings:
+- Single-venue inefficiencies should be a first-class research track before forcing cross-platform exact equivalence. They have lower semantic-matching burden and can generate paper candidates sooner.
+- Cross-venue remains valuable for locked arbitrage, but it should not block measurement of Polymarket-internal outcome parity or Hyperliquid same-contract parity edges.
+
+Changes:
+- `scripts/analyze_money_readiness_snapshot.py` now surfaces a `single_venue_inefficiency` block with Polymarket `outcome_parity_mispricing` rows and Hyperliquid parity artifact counts.
+- The advisory `edge_funnel` now includes `single_venue_candidate_rows`, `polymarket_outcome_parity_rows`, and `hyperliquid_parity_opportunity_rows` before the cross-venue exactness gates.
+- Added regression coverage so same-venue counts stay advisory-only/not-for-runtime-policy and cannot imply live authorization.
+
+Safety:
+- Reporting/snapshot only; no signer/live-submit/cancel/replace/deploy/runtime policy path touched.
+- Single-venue counts explicitly keep `runtime_policy_changed=false` and `cross_venue_still_required_for_locked_arbitrage=true`.
+
 ## Safety boundaries
 
 - No live submit/cancel/replace.
