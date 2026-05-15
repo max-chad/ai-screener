@@ -515,10 +515,27 @@ def _safe_ratio(numerator: int, denominator: int) -> float:
     return max(0.0, min(1.0, numerator / denominator))
 
 
-def _cheap_probe_rank_key(market: dict[str, Any]) -> tuple[float, str]:
+_CRYPTO_UPDOWN_RE = re.compile(r"\b(btc|bitcoin|eth|ethereum|sol|solana|xrp|doge|dogecoin|bnb|hyperliquid|hype)\b.*\b(up\s+or\s+down|updown)\b", re.IGNORECASE)
+
+
+def _is_crypto_updown_market(market: dict[str, Any]) -> bool:
+    fields = (
+        market.get("question"),
+        market.get("title"),
+        market.get("slug"),
+        market.get("event_slug"),
+        market.get("event_title"),
+    )
+    text = " ".join(str(value or "") for value in fields)
+    return bool(_CRYPTO_UPDOWN_RE.search(text))
+
+
+def _cheap_probe_rank_key(market: dict[str, Any]) -> tuple[int, float, str]:
     # Cheap Gamma-side ordering only: no CLOB/book calls and no runtime policy changes.
-    # Higher volume candidates are probed first; market key keeps ties deterministic.
-    return (-_safe_float(market.get("volume"), 0.0), _market_key(market))
+    # Crypto up/down events carry source-local direction/expiry semantics useful for
+    # exactness diagnostics; rank them before generic high-volume binaries without
+    # weakening downstream equivalence gates.
+    return (0 if _is_crypto_updown_market(market) else 1, -_safe_float(market.get("volume"), 0.0), _market_key(market))
 
 
 def _book_quote_block_reason(book: dict[str, Any]) -> str | None:
@@ -861,17 +878,18 @@ def _valid_batch_probability(raw: Any) -> float | None:
     return value
 
 
-def _batch_quote_rank_key(market: dict[str, Any], quotes_by_token: dict[str, dict[str, float]]) -> tuple[int, float, float, float, str]:
+def _batch_quote_rank_key(market: dict[str, Any], quotes_by_token: dict[str, dict[str, float]]) -> tuple[int, int, float, float, float, str]:
+    crypto_priority = 0 if _is_crypto_updown_market(market) else 1
     tokens = _usable_token_ids(market)
     market_quotes = [quotes_by_token[token_id] for token_id in tokens if token_id in quotes_by_token]
     if not market_quotes:
-        return (1, 1.0, 1.0, -_safe_float(market.get("volume"), 0.0), _market_key(market))
+        return (crypto_priority, 1, 1.0, 1.0, -_safe_float(market.get("volume"), 0.0), _market_key(market))
     midpoint_balance = min(
         (abs((quote.get("midpoint", 0.0) or quote.get("price", 0.0)) - 0.5) for quote in market_quotes),
         default=1.0,
     )
     best_spread = min((quote.get("spread", 1.0) for quote in market_quotes if quote.get("spread", 0.0) > 0.0), default=1.0)
-    return (0, best_spread, midpoint_balance, -_safe_float(market.get("volume"), 0.0), _market_key(market))
+    return (crypto_priority, 0, best_spread, midpoint_balance, -_safe_float(market.get("volume"), 0.0), _market_key(market))
 
 
 _BATCH_QUOTE_TOKEN_CHUNK_SIZE = 200
@@ -1013,6 +1031,48 @@ class PolymarketIngestor:
             if len(page) < page_limit:
                 break
             fetched_budget += page_limit
+
+    def _iter_recent_event_market_pages(
+        self,
+        *,
+        limit: int,
+        endpoint_error_counts: Counter[str] | None = None,
+        endpoint_error_samples: dict[str, list[dict[str, str]]] | None = None,
+        schema_miss_counts: Counter[str] | None = None,
+    ):
+        getter = getattr(self.client, "get_recent_events", None)
+        if not callable(getter):
+            return
+        source_limit = _usable_target(limit)
+        if source_limit <= 0:
+            return
+        endpoint = "gamma_events_recent"
+        events = self._safe_call(
+            lambda: getter(limit=source_limit),
+            None,
+            endpoint=endpoint,
+            endpoint_error_counts=endpoint_error_counts,
+            endpoint_error_samples=endpoint_error_samples,
+        )
+        if not isinstance(events, list):
+            if events is not None:
+                self._record_schema_miss(schema_miss_counts, endpoint)
+            return
+        page: list[dict[str, Any]] = []
+        for event in events[:source_limit]:
+            if not isinstance(event, dict):
+                self._record_schema_miss(schema_miss_counts, endpoint)
+                continue
+            event_markets = event.get("markets", []) if isinstance(event.get("markets"), list) else []
+            for raw in event_markets:
+                if not isinstance(raw, dict):
+                    self._record_schema_miss(schema_miss_counts, endpoint)
+                    continue
+                parsed = self.client.parse_market(raw)
+                if _is_crypto_updown_market(parsed):
+                    page.append(parsed)
+        if page:
+            yield page
 
     def discover_markets(self, limit: int = 50) -> list[dict[str, Any]]:
         return self.discover_markets_with_report(limit=limit).markets
@@ -1591,6 +1651,18 @@ class PolymarketIngestor:
             return len(bundles) < target
 
         stop_primary = False
+        for market_page in self._iter_recent_event_market_pages(
+            limit=source_budget,
+            endpoint_error_counts=endpoint_error_counts,
+            endpoint_error_samples=endpoint_error_samples,
+            schema_miss_counts=schema_miss_counts,
+        ):
+            for market in market_page:
+                if not consider_market(market, "recent_event"):
+                    stop_primary = True
+                    break
+            if stop_primary:
+                break
         for market_page in self._iter_gamma_pages(
             source="markets",
             limit=source_budget,
@@ -1749,6 +1821,18 @@ class PolymarketIngestor:
             return candidate_rows_seen < discovery_budget
 
         stop_primary = False
+        for market_page in self._iter_recent_event_market_pages(
+            limit=discovery_budget,
+            endpoint_error_counts=endpoint_error_counts,
+            endpoint_error_samples=endpoint_error_samples,
+            schema_miss_counts=schema_miss_counts,
+        ):
+            for market in market_page:
+                if not record_market(market, "recent_event"):
+                    stop_primary = True
+                    break
+            if stop_primary or candidate_rows_seen >= discovery_budget:
+                break
         for market_page in self._iter_gamma_pages(
             source="markets",
             limit=discovery_budget,

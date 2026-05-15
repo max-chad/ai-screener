@@ -51,6 +51,25 @@ Updated: 2026-05-14
   - no deploy/live/canary/scale-up authorization leaked into the block artifact.
 - Missing/mismatched PR URL, missing PR merge, missing deploy approval, red gates, unsafe runtime defaults, `/exchange` leakage, secret access, or authorization leakage fail closed into explicit blockers.
 
+### Slice F.4 progress — recent Polymarket crypto up/down discovery
+
+Status: completed in this slice.
+
+Findings:
+- Gamma's default active-event ordering can leave current crypto up/down events far outside the small token-efficient discovery budget, even though `order=startDate&ascending=false` surfaces them immediately.
+- Blindly promoting all recent events would burn the probe budget on unrelated markets; the recent-event path is therefore filtered to crypto up/down rows and remains advisory-only.
+- Fresh observe probe after this slice collected current Polymarket crypto up/down rows, but exact cross-venue pairs are still zero because the available Hyperliquid public outcome was a BTC 1d priceBinary while current Polymarket rows are short-window Chainlink up/down contracts with mismatched expiry/target provenance. This is a real monetization blocker, not a parser failure.
+
+Changes:
+- Added `PolymarketClient.get_recent_events()` using active, open Gamma events ordered by `startDate` descending.
+- Added focused recent-event discovery before generic Gamma pages for ingest paths, filtered to crypto up/down markets.
+- Prioritized crypto up/down markets in cheap/batch probe ranking without changing exactness or runtime/live execution gates.
+- Added regressions proving current crypto up/down rows are probed first while generic recent events do not consume the focused path.
+
+Safety:
+- No signer/live-submit/cancel/replace/deploy/runtime policy path touched.
+- Exactness remains fail-closed; the fresh probe still reports `exact_cross_venue_pairs=0` and `live_submit_attempts_in_cycle=0`.
+
 ## Safety boundaries
 
 - No live submit/cancel/replace.

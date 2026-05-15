@@ -31,6 +31,16 @@ class _DiscoveryClient:
         return dict(market)
 
 
+class _RecentEventDiscoveryClient(_DiscoveryClient):
+    def __init__(self, markets: list[dict], recent_events: list[dict]) -> None:
+        super().__init__(markets=markets, events=[])
+        self.recent_events = recent_events
+
+    def get_recent_events(self, limit: int = 50, offset: int = 0) -> list[dict]:
+        self.calls.append(("recent_events", limit) if offset == 0 else ("recent_events", limit, offset))
+        return self.recent_events[offset : offset + limit]
+
+
 class _KeysetDiscoveryClient(_DiscoveryClient):
     def __init__(self, market_pages: list[tuple[list[dict], str]], event_pages: list[tuple[list[dict], str]] | None = None) -> None:
         super().__init__(markets=[], events=[])
@@ -73,6 +83,74 @@ class _BundleCollectingIngestor(PolymarketIngestor):
             "token_id": token_id,
             "token_data": {token_id: {"book": {"bids": []}}},
         }
+
+
+def test_recent_event_markets_are_probed_before_volume_sorted_primary_markets() -> None:
+    client = _RecentEventDiscoveryClient(
+        markets=[{"id": "old-volume", "clob_token_ids": ["tok-old"], "volume": "999999"}],
+        recent_events=[
+            {
+                "id": "current-crypto-event",
+                "markets": [
+                    {
+                        "id": "current-btc-updown",
+                        "question": "Bitcoin Up or Down - May 15, 6:35PM-6:40PM ET",
+                        "slug": "btc-updown-5m-1778884500",
+                        "clob_token_ids": ["tok-current"],
+                        "volume": "1",
+                    }
+                ],
+            }
+        ],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["current-btc-updown"]
+    assert ingestor.collected_market_ids == ["current-btc-updown"]
+    assert client.calls[0] == ("recent_events", 3)
+    assert report.source_by_market_id["current-btc-updown"] == "recent_event"
+
+
+
+def test_recent_event_source_skips_generic_recent_events_before_primary_markets() -> None:
+    client = _RecentEventDiscoveryClient(
+        markets=[{"id": "primary-good", "clob_token_ids": ["tok-primary"], "volume": "10"}],
+        recent_events=[
+            {
+                "id": "generic-recent-event",
+                "markets": [
+                    {
+                        "id": "recent-weather",
+                        "question": "Will it rain in NYC tomorrow?",
+                        "clob_token_ids": ["tok-weather"],
+                        "volume": "999999",
+                    }
+                ],
+            }
+        ],
+    )
+    ingestor = _BundleCollectingIngestor(client=client)
+
+    report = ingestor.ingest_with_report(limit=1)
+
+    assert [bundle["market"]["id"] for bundle in report.bundles] == ["primary-good"]
+    assert "recent-weather" not in report.source_by_market_id
+
+
+
+def test_discovery_rank_keys_prioritize_current_crypto_updown_before_generic_volume() -> None:
+    crypto = {
+        "id": "crypto-small",
+        "question": "Bitcoin Up or Down - May 15, 6:35PM-6:40PM ET",
+        "volume": "1",
+    }
+    generic = {"id": "generic-large", "question": "Will it rain in NYC?", "volume": "999999"}
+
+    assert _cheap_probe_rank_key(crypto) < _cheap_probe_rank_key(generic)
+    assert _batch_quote_rank_key(crypto, {}) < _batch_quote_rank_key(generic, {})
+
 
 
 def test_discovery_rank_keys_treat_nonfinite_and_bool_volume_as_untrusted() -> None:

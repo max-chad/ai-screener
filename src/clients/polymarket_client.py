@@ -492,6 +492,21 @@ class PolymarketClient:
         raw = self._request_json(url)
         return self._extract_items(raw, ("events", "data", "items"))
 
+    def get_recent_events(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {
+            "limit": limit,
+            "active": "true",
+            "closed": "false",
+            "order": "startDate",
+            "ascending": "false",
+        }
+        normalized_offset = _non_negative_int(offset)
+        if normalized_offset > 0:
+            params["offset"] = normalized_offset
+        url = f"{self.gamma_base}/events?{urlencode(params)}"
+        raw = self._request_json(url)
+        return self._extract_items(raw, ("events", "data", "items"))
+
     def get_markets_keyset(self, limit: int = 50, cursor: str | None = None) -> tuple[list[dict[str, Any]], str]:
         params: dict[str, Any] = {
             "limit": limit,
