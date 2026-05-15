@@ -85,6 +85,13 @@ Every slice in this plan must preserve:
 - Safety counters remain zero: no live submit attempts, no executions submitted.
 - If external API stalls are the cause, add timeout/error diagnostics rather than hiding them.
 
+**Slice status:** Implemented in PR #28 branch.
+
+- `deploy/scripts/live-canary-smoke.sh` now wraps `src.run_cycle` in a configurable `AI_SCREENER_CANARY_SMOKE_TIMEOUT_SECONDS` fail-closed timeout.
+- Timeout exits `124` with explicit safety-unknown diagnostics instead of letting the outer operator/session hang silently.
+- Smoke validation no longer requires stale allowlist-only keys that current `run_cycle` output no longer emits; core execution/safety counters remain required.
+- Verified bounded dry-run smoke cycle `1778874271` completed and wrote `cycle-1778874271.json`; live submit attempts/executions submitted stayed `0`.
+
 ### A1. Strict-FV calibration review artifact
 
 **Objective:** Convert shadow-calibrated candidates into a fail-closed review artifact that answers: “which candidates could become strict FV/probability rows if calibrated evidence passed?”

@@ -36,6 +36,16 @@ STORAGE_DIR="${AI_SCREENER_STORAGE_DIR:-/tmp/ai-screener-canary-${RUN_ID}/storag
 ARTIFACTS_DIR="${AI_SCREENER_ARTIFACTS_DIR:-/tmp/ai-screener-canary-${RUN_ID}/artifacts}"
 CYCLE_ID="${AI_SCREENER_CYCLE_ID:-$RUN_ID}"
 MARKET_LIMIT="${AI_SCREENER_MARKET_LIMIT:-25}"
+CANARY_SMOKE_TIMEOUT_SECONDS="${AI_SCREENER_CANARY_SMOKE_TIMEOUT_SECONDS:-300}"
+
+if ! [[ "$CANARY_SMOKE_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[smoke] ERROR: AI_SCREENER_CANARY_SMOKE_TIMEOUT_SECONDS must be a positive integer" >&2
+  exit 1
+fi
+if ! command -v timeout >/dev/null 2>&1; then
+  echo "[smoke] ERROR: timeout command not found in PATH" >&2
+  exit 1
+fi
 
 export AI_SCREENER_STORAGE_DIR="$STORAGE_DIR"
 export AI_SCREENER_ARTIFACTS_DIR="$ARTIFACTS_DIR"
@@ -45,7 +55,20 @@ export AI_SCREENER_MARKET_LIMIT="$MARKET_LIMIT"
 mkdir -p "$STORAGE_DIR" "$ARTIFACTS_DIR"
 
 echo "[smoke] running one canary cycle"
-RAW_OUTPUT="$(PYTHONPATH=. "$PYTHON_BIN" -m src.run_cycle)"
+cycle_stderr="$(mktemp "${STORAGE_DIR}/live-canary-stderr.XXXXXX.log")"
+set +e
+RAW_OUTPUT="$(timeout --kill-after=5s "${CANARY_SMOKE_TIMEOUT_SECONDS}s" env PYTHONPATH=. "$PYTHON_BIN" -m src.run_cycle 2>"$cycle_stderr")"
+cycle_status=$?
+set -e
+if [[ "$cycle_status" -eq 124 || "$cycle_status" -eq 137 ]]; then
+  echo "[smoke] ERROR: run_cycle timed out after ${CANARY_SMOKE_TIMEOUT_SECONDS}s; fail-closed with live_submit_attempts=unknown executions_submitted=unknown executor_dry_run=unknown; stderr preserved at $cycle_stderr" >&2
+  exit 124
+fi
+if [[ "$cycle_status" -ne 0 ]]; then
+  echo "[smoke] ERROR: run_cycle failed with exit status $cycle_status; stderr preserved at $cycle_stderr" >&2
+  exit "$cycle_status"
+fi
+rm -f "$cycle_stderr"
 echo "[smoke] cycle output: $RAW_OUTPUT"
 
 "$PYTHON_BIN" - <<'PY' "$RAW_OUTPUT" "$ARTIFACTS_DIR" "$CYCLE_ID"
@@ -72,9 +95,6 @@ required = [
     'executions_cycle_cap_blocked',
     'live_allowed',
     'live_blocked',
-    'promoted_live_allow_rate',
-    'allowlist_block_market_counts',
-    'allowlist_block_top_markets',
 ]
 missing = [k for k in required if k not in payload]
 if missing:
