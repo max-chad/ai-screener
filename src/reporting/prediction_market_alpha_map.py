@@ -16,21 +16,33 @@ _BLOCKERS = (
     "quote_freshness_not_ready",
     "fill_replay_missing",
     "ambiguous_resolution_rules",
+    "missing_risk_terms",
+    "manipulation_risk",
     "mnpi_or_sensitive_source_risk",
     "thin_book_or_exit_liquidity_risk",
     "edge_unavailable",
 )
+_RISK_STATUSES = {"clear", "low"}
+_ELEVATED_RISK_STATUSES = {"elevated", "high", "unknown", "blocked"}
 
 
 def build_prediction_market_alpha_map_artifact(
     *,
     cycle_id: int,
     candidates: Sequence[Mapping[str, Any]] = (),
+    no_edge_rows: Sequence[Mapping[str, Any]] = (),
+    shortlist_limit: int = 3,
 ) -> dict[str, Any]:
     rows = tuple(_normalize_candidate(row) for row in candidates)
+    ready_rows = sorted(
+        (row for row in rows if row.get("paper_review_candidate") is True),
+        key=lambda row: (_finite_number(row.get("alpha_score")) or 0.0, str(row.get("candidate_key", ""))),
+        reverse=True,
+    )
+    limit = min(max(0, int(shortlist_limit)), 3)
+    shortlist_candidates = [_shortlist_row(row) for row in ready_rows[:limit]]
     blocker_counts: Counter[str] = Counter()
     family_counts: Counter[str] = Counter()
-    ready_count = 0
     for row in rows:
         family = str(row.get("family", "") or "").strip()
         if family:
@@ -38,9 +50,10 @@ def build_prediction_market_alpha_map_artifact(
         blockers = row.get("blockers", ())
         if isinstance(blockers, Sequence) and not isinstance(blockers, (str, bytes, bytearray)):
             blocker_counts.update(str(blocker) for blocker in blockers)
-        if row.get("paper_review_candidate") is True:
-            ready_count += 1
 
+    no_edge_reason_counts = Counter(
+        _strict_text(row.get("reason")) or "unknown" for row in no_edge_rows if isinstance(row, Mapping)
+    )
     return {
         "schema_version": 1,
         "artifact_type": "prediction_market_alpha_map",
@@ -50,10 +63,23 @@ def build_prediction_market_alpha_map_artifact(
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
         "candidate_count": len(rows),
-        "paper_review_candidate_count": ready_count,
-        "blocked_candidate_count": len(rows) - ready_count,
+        "paper_review_candidate_count": len(ready_rows),
+        "blocked_candidate_count": len(rows) - len(ready_rows),
         "family_counts": _sorted_counts(family_counts),
         "blocker_counts": _sorted_counts(blocker_counts),
+        "top_alpha_score": shortlist_candidates[0]["alpha_score"] if shortlist_candidates else None,
+        "paper_review_shortlist": {
+            "ready": bool(shortlist_candidates),
+            "candidate_limit": limit,
+            "candidate_count": len(shortlist_candidates),
+            "candidates": shortlist_candidates,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        "falsified_no_edge_state": {
+            "no_edge_count": sum(no_edge_reason_counts.values()),
+            "no_edge_reason_counts": _sorted_counts(no_edge_reason_counts),
+        },
         "candidates": list(rows),
     }
 
@@ -73,8 +99,10 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
     quote_freshness_ready = row.get("quote_freshness_ready") is True
     fill_replay_ready = row.get("fill_replay_ready") is True
     resolution_risk_status = _strict_text(row.get("resolution_risk_status"))
+    manipulation_risk_status = _strict_text(row.get("manipulation_risk_status"))
     fee_slippage_ready = row.get("fee_slippage_ready", True) is True
-    mnpi_risk = row.get("mnpi_or_sensitive_source_risk") is True
+    mnpi_value = row.get("mnpi_or_sensitive_source_risk")
+    mnpi_risk = mnpi_value is True
 
     blockers: list[str] = []
     if not candidate_key:
@@ -95,8 +123,16 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
         blockers.append("quote_freshness_not_ready")
     if not fill_replay_ready:
         blockers.append("fill_replay_missing")
-    if resolution_risk_status and resolution_risk_status not in {"clear", "low"}:
+    if resolution_risk_status and resolution_risk_status not in _RISK_STATUSES:
         blockers.append("ambiguous_resolution_rules")
+    if not resolution_risk_status or resolution_risk_status not in _RISK_STATUSES:
+        blockers.append("missing_risk_terms")
+    if not manipulation_risk_status or manipulation_risk_status not in _RISK_STATUSES:
+        blockers.append("missing_risk_terms")
+    if not isinstance(mnpi_value, bool):
+        blockers.append("missing_risk_terms")
+    if manipulation_risk_status in _ELEVATED_RISK_STATUSES:
+        blockers.append("manipulation_risk")
     if mnpi_risk:
         blockers.append("mnpi_or_sensitive_source_risk")
     if depth_notional is None or depth_notional <= 0.0:
@@ -107,6 +143,16 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
     blockers.extend(_explicit_blockers(row.get("blockers")))
     unique_blockers = tuple(blocker for blocker in _BLOCKERS if blocker in set(blockers))
     candidate_ready = not unique_blockers
+    alpha_score, confidence_reasons = _alpha_score(
+        row,
+        family=family,
+        edge=expected_edge_after_costs,
+        edge_bps=expected_edge_after_costs_bps,
+        depth_notional=depth_notional,
+        resolution_risk_status=resolution_risk_status,
+        manipulation_risk_status=manipulation_risk_status,
+        mnpi_risk=mnpi_risk,
+    )
 
     normalized = dict(row)
     normalized.update(
@@ -121,8 +167,12 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
             "best_ask": best_ask,
             "depth_notional": depth_notional or 0.0,
             "blockers": list(unique_blockers),
+            "primary_blocker": unique_blockers[0] if unique_blockers else None,
             "candidate_ready": candidate_ready,
             "paper_review_candidate": candidate_ready,
+            "alpha_score": alpha_score,
+            "alpha_score_explanation": _score_explanation(family=family, edge_bps=expected_edge_after_costs_bps, depth_notional=depth_notional),
+            "confidence_lowered_reasons": confidence_reasons,
             "advisory_only": True,
             "not_for_runtime_policy": True,
             "paper_execution_authorized": False,
@@ -130,6 +180,84 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
         }
     )
     return normalized
+
+
+def _alpha_score(
+    row: Mapping[str, Any],
+    *,
+    family: str,
+    edge: float | None,
+    edge_bps: float | None,
+    depth_notional: float | None,
+    resolution_risk_status: str,
+    manipulation_risk_status: str,
+    mnpi_risk: bool,
+) -> tuple[float, list[str]]:
+    confidence_reasons: list[str] = []
+    logical_constraint = 1.0 if family == "constraint_violation" else 0.0
+    source_staleness = _bounded_score(row.get("public_source_staleness_score"))
+    if source_staleness is None:
+        source_staleness = 0.0
+        confidence_reasons.append("public_source_staleness_missing")
+    model_edge = _edge_score(edge=edge, edge_bps=edge_bps)
+    liquidity = min((depth_notional or 0.0) / 500.0, 1.0)
+    cross_venue = 1.0 if row.get("cross_venue_confirmed") is True else 0.0
+    resolution_penalty = 0.0 if resolution_risk_status in _RISK_STATUSES else 1.0
+    manipulation_penalty = 1.0 if manipulation_risk_status in _ELEVATED_RISK_STATUSES else 0.0
+    mnpi_penalty = 1.0 if mnpi_risk else 0.0
+    exit_liquidity_penalty = 0.0 if (depth_notional or 0.0) >= 100.0 else 1.0
+    score = (
+        2.0 * logical_constraint
+        + 1.5 * source_staleness
+        + 1.2 * model_edge
+        + 1.0 * liquidity
+        + 0.8 * cross_venue
+        - 1.5 * resolution_penalty
+        - 1.2 * manipulation_penalty
+        - 1.0 * mnpi_penalty
+        - 0.8 * exit_liquidity_penalty
+    )
+    return round(score, 6), confidence_reasons
+
+
+def _edge_score(*, edge: float | None, edge_bps: float | None) -> float:
+    if edge_bps is not None:
+        return max(0.0, min(edge_bps / 1_000.0, 1.0))
+    if edge is not None:
+        return max(0.0, min(edge / 0.10, 1.0))
+    return 0.0
+
+
+def _bounded_score(raw: Any) -> float | None:
+    value = _finite_number(raw)
+    if value is None:
+        return None
+    return max(0.0, min(value, 1.0))
+
+
+def _shortlist_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "candidate_key": row.get("candidate_key", ""),
+        "family": row.get("family", ""),
+        "venue": row.get("venue", ""),
+        "market_id": row.get("market_id", ""),
+        "outcome_id": row.get("outcome_id", ""),
+        "alpha_score": row.get("alpha_score"),
+        "expected_edge_after_costs_bps": row.get("expected_edge_after_costs_bps"),
+        "depth_notional": row.get("depth_notional"),
+        "confidence_lowered_reasons": row.get("confidence_lowered_reasons", []),
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
+def _score_explanation(*, family: str, edge_bps: float | None, depth_notional: float | None) -> dict[str, Any]:
+    return {
+        "triage_only_not_authorization": True,
+        "family": family,
+        "edge_bps": edge_bps,
+        "depth_notional": depth_notional or 0.0,
+    }
 
 
 def _strict_text(raw: Any) -> str:

@@ -937,6 +937,47 @@ def _build_single_venue_economics_governance_funnel(
     }
 
 
+def _build_prediction_market_alpha_map_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
+    shortlist = _as_dict(payload, "paper_review_shortlist")
+    falsified_no_edge_state = _as_dict(payload, "falsified_no_edge_state")
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "artifact_present": bool(payload),
+        "candidate_count": _as_int(payload, "candidate_count"),
+        "paper_review_candidate_count": _as_int(payload, "paper_review_candidate_count"),
+        "blocked_candidate_count": _as_int(payload, "blocked_candidate_count"),
+        "top_alpha_score": _as_float(payload, "top_alpha_score"),
+        "blocker_counts": _as_dict(payload, "blocker_counts"),
+        "paper_review_shortlist": {
+            "ready": bool(shortlist.get("ready", False)),
+            "candidate_limit": min(max(_as_int(shortlist, "candidate_limit"), 0), 3),
+            "candidate_count": _as_int(shortlist, "candidate_count"),
+            "candidates": [_alpha_map_shortlist_row(row) for row in shortlist.get("candidates", [])[:3]]
+            if isinstance(shortlist.get("candidates", []), list)
+            else [],
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        "falsified_no_edge_state": {
+            "no_edge_count": _as_int(falsified_no_edge_state, "no_edge_count"),
+            "no_edge_reason_counts": _as_dict(falsified_no_edge_state, "no_edge_reason_counts"),
+        },
+    }
+
+
+def _alpha_map_shortlist_row(row: Any) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {"paper_execution_authorized": False, "live_execution_authorized": False}
+    sanitized = dict(row)
+    sanitized["paper_execution_authorized"] = False
+    sanitized["live_execution_authorized"] = False
+    return sanitized
+
+
 def _build_fresh_cycle_analysis(
     *,
     cycle_summary: Mapping[str, Any],
@@ -1195,6 +1236,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     probability_path = _latest(artifacts_dir, "hyperliquid-probability-cycle-*.json")
     polymarket_outcome_parity_path = _latest(artifacts_dir, "polymarket-outcome-parity-cycle-*.json")
     hyperliquid_parity_path = _latest(artifacts_dir, "hyperliquid-parity-cycle-*.json")
+    prediction_market_alpha_map_path = _latest(artifacts_dir, "prediction-market-alpha-map-cycle-*.json")
     shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
     cycle_path = _latest_cycle_artifact(artifacts_dir)
 
@@ -1203,6 +1245,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     probability = _read_json(probability_path)
     polymarket_outcome_parity = _read_json(polymarket_outcome_parity_path)
     hyperliquid_parity = _read_json(hyperliquid_parity_path)
+    prediction_market_alpha_map_payload = _read_json(prediction_market_alpha_map_path)
     shadow_replay = _read_json(shadow_replay_path)
     cycle = _read_json(cycle_path)
     shadow_replay_summary = _as_dict(shadow_replay, "summary")
@@ -1345,6 +1388,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         decision_review=decision_review,
     )
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
+    prediction_market_alpha_map = _build_prediction_market_alpha_map_summary(prediction_market_alpha_map_payload)
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
         cycle_payload=cycle,
@@ -1359,6 +1403,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "hyperliquid_probability": probability_path.name if probability_path else None,
             "polymarket_outcome_parity": polymarket_outcome_parity_path.name if polymarket_outcome_parity_path else None,
             "hyperliquid_parity": hyperliquid_parity_path.name if hyperliquid_parity_path else None,
+            "prediction_market_alpha_map": prediction_market_alpha_map_path.name if prediction_market_alpha_map_path else None,
             "shadow_execution_replay": shadow_replay_path.name if shadow_replay_path else None,
         },
         "cross_venue_outcome_arbitrage": cross_venue_outcome_arbitrage,
@@ -1374,6 +1419,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "profit_blocker_research": profit_blocker_research,
         "fresh_cycle_analysis": fresh_cycle_analysis,
         "same_venue_candidate_audit": same_venue_candidate_audit,
+        "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
         "safety": {
             "advisory_only": True,

@@ -298,26 +298,26 @@ Steps:
 ## Implementation progress
 
 - Progress basis: 5 tracks / 5-day MVP sequence.
-- Complete: 4/5 (`80%`).
-- Current status: Day 1 + Day 2 + Day 3 + Day 4 MVP foundation implemented in PR #26:
+- Complete: 5/5 (`100%`).
+- Current status: Day 1 + Day 2 + Day 3 + Day 4 + Day 5 MVP foundation implemented in PR #26:
   - `src/reporting/prediction_market_alpha_map.py` adds the advisory candidate evidence contract and fail-closed artifact builder.
   - `src/signals/constraint_graph.py` adds the Polymarket constraint graph MVP for multi-outcome underround and threshold-monotonicity violations.
   - `src/signals/crypto_outcome_pricing.py` adds advisory Hyperliquid HIP-4 crypto timestamp/range pricing rows with explicit spot/vol/clock provenance, executable bid/ask/depth, settlement/expiry/target/side blockers, after-cost edge, and no-edge falsification.
   - `src/semantics/resolution_rules.py` adds the Day 4 rules/resolution-risk parser for deadline timezone, source classification, boundary operator, and verb semantics.
+  - `src/reporting/prediction_market_alpha_map.py` now scores advisory candidates, emits a max-3 paper-only shortlist, and reports no-edge falsification state without authorizing execution.
+  - `scripts/analyze_money_readiness_snapshot.py` surfaces the latest `prediction-market-alpha-map` shortlist/blockers in the money-readiness summary.
   - `src/reporting/hyperliquid_probability_artifacts.py` now carries executable price/depth and settlement fields needed by the crypto pricing candidate layer.
-  - `tests/reporting/test_prediction_market_alpha_map.py` covers missing public provenance, missing executable bid/ask, complete advisory candidates, and execution authorization staying false.
+  - `tests/reporting/test_prediction_market_alpha_map.py` covers missing public provenance, missing executable bid/ask, complete advisory candidates, max-3 alpha-score shortlist ranking, missing risk-term blockers, no-edge falsification state, and execution authorization staying false.
   - `tests/signals/test_constraint_graph.py` covers underround candidates, no-edge/falsification rows, missing executable-price blockers, and threshold monotonicity violations.
   - `tests/signals/test_crypto_outcome_pricing.py` covers after-cost candidates, missing provenance/probability, missing identity/settlement/side/target/expiry blockers, and no-edge falsification.
   - `tests/semantics/test_resolution_rules.py` covers precise public-source rule extraction, credible-reporting source ambiguity, missing timezone/boundary blockers, and artifact blocker summaries.
 
 ## Next slice recommendation
 
-Continue with **Day 5** as the next safe TDD slice:
+MVP loop is complete. Next work should be a hardening/integration pass rather than a new MVP day:
 
-- alpha score and unified shortlist over the existing advisory artifacts;
-- score is triage only, not authorization;
-- missing risk terms block or lower confidence, never default clean;
-- final shortlist max 1-3 candidates and remains paper-review only;
-- no live/runtime paths.
+- wire alpha-map artifact generation into the live cycle artifact path only if source artifacts are present and fail-closed;
+- add official-source staleness adapters as dry-run/watchlist rows;
+- keep all outputs advisory-only until a separate paper-trading authorization PR.
 
 This closes the MVP loop by ranking only evidence-complete advisory rows without turning scores into execution gates.

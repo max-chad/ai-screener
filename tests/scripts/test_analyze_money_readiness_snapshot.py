@@ -1239,3 +1239,52 @@ def test_single_venue_economics_governance_funnel_builds_paper_only_shortlist_wh
         "live_execution_authorized": False,
     }
     assert funnel["recommended_next_action"] == "build_paper_only_shortlist_review_package"
+
+
+def test_money_readiness_snapshot_surfaces_prediction_market_alpha_map_shortlist(tmp_path) -> None:
+    (tmp_path / "prediction-market-alpha-map-cycle-42.json").write_text(
+        json.dumps(
+            {
+                "candidate_count": 2,
+                "paper_review_candidate_count": 1,
+                "blocked_candidate_count": 1,
+                "top_alpha_score": 3.42,
+                "blocker_counts": {"missing_risk_terms": 1},
+                "paper_review_shortlist": {
+                    "ready": True,
+                    "candidate_limit": 3,
+                    "candidate_count": 1,
+                    "candidates": [
+                        {
+                            "candidate_key": "top",
+                            "alpha_score": 3.42,
+                            "paper_execution_authorized": False,
+                            "live_execution_authorized": True,
+                        }
+                    ],
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                },
+                "falsified_no_edge_state": {
+                    "no_edge_count": 2,
+                    "no_edge_reason_counts": {"true_no_model_edge_after_costs": 2},
+                },
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = _load_module().build_summary(tmp_path)
+
+    alpha_map = summary["prediction_market_alpha_map"]
+    assert summary["latest_artifacts"]["prediction_market_alpha_map"] == "prediction-market-alpha-map-cycle-42.json"
+    assert alpha_map["candidate_count"] == 2
+    assert alpha_map["paper_review_shortlist"]["ready"] is True
+    assert alpha_map["paper_review_shortlist"]["candidates"][0]["candidate_key"] == "top"
+    assert alpha_map["paper_review_shortlist"]["candidates"][0]["paper_execution_authorized"] is False
+    assert alpha_map["paper_review_shortlist"]["candidates"][0]["live_execution_authorized"] is False
+    assert alpha_map["paper_review_shortlist"]["paper_execution_authorized"] is False
+    assert alpha_map["paper_review_shortlist"]["live_execution_authorized"] is False
+    assert alpha_map["falsified_no_edge_state"]["no_edge_count"] == 2
