@@ -160,6 +160,30 @@ def _build_single_venue_inefficiency(
             polymarket_outcome_parity,
             "source_type_counts",
         ),
+        "polymarket_outcome_parity_scanned_rows": _as_int(
+            cycle_summary,
+            "polymarket_outcome_parity_scanned_row_count",
+        ),
+        "polymarket_outcome_parity_scanned_market_count": _as_int(
+            cycle_summary,
+            "polymarket_outcome_parity_scanned_market_count",
+        ),
+        "polymarket_outcome_parity_no_edge_row_count": _as_int(
+            cycle_summary,
+            "polymarket_outcome_parity_no_edge_row_count",
+        ),
+        "polymarket_outcome_parity_scan_max_abs_gap_bps": _as_float(
+            cycle_summary,
+            "polymarket_outcome_parity_scan_max_abs_gap_bps",
+        ),
+        "polymarket_outcome_parity_scan_total_book_depth_notional": _as_float(
+            cycle_summary,
+            "polymarket_outcome_parity_scan_total_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_scan_source_type_counts": _as_dict(
+            cycle_summary,
+            "polymarket_outcome_parity_scan_source_type_counts",
+        ),
         "polymarket_outcome_parity_evidence_quality_ready": bool(
             polymarket_outcome_parity.get("evidence_quality_ready", False)
         ),
@@ -241,6 +265,30 @@ def _build_single_venue_evidence_quality(single_venue_inefficiency: Mapping[str,
             single_venue_inefficiency,
             "polymarket_outcome_parity_source_type_counts",
         ),
+        "polymarket_outcome_parity_scanned_rows": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_scanned_rows",
+        ),
+        "polymarket_outcome_parity_scanned_market_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_scanned_market_count",
+        ),
+        "polymarket_outcome_parity_no_edge_row_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_no_edge_row_count",
+        ),
+        "polymarket_outcome_parity_scan_max_abs_gap_bps": _as_float(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_scan_max_abs_gap_bps",
+        ),
+        "polymarket_outcome_parity_scan_total_book_depth_notional": _as_float(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_scan_total_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_scan_source_type_counts": _as_dict(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_scan_source_type_counts",
+        ),
         "polymarket_outcome_parity_evidence_quality_ready": bool(
             single_venue_inefficiency.get("polymarket_outcome_parity_evidence_quality_ready", False)
         ),
@@ -303,6 +351,13 @@ def _build_single_venue_paper_review(
     blockers: list[str] = []
     if _as_int(single_venue_inefficiency, "candidate_rows") <= 0:
         blockers.append("no_single_venue_candidates")
+    if (
+        _as_int(single_venue_inefficiency, "polymarket_outcome_parity_scanned_rows") > 0
+        and _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows") <= 0
+        and _as_int(single_venue_inefficiency, "polymarket_outcome_parity_no_edge_row_count")
+        >= _as_int(single_venue_inefficiency, "polymarket_outcome_parity_scanned_rows")
+    ):
+        blockers.append("polymarket_outcome_parity_scan_no_edge")
     if _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows") > 0 and (
         not bool(single_venue_inefficiency.get("polymarket_outcome_parity_artifact_present", False))
         or not bool(single_venue_inefficiency.get("polymarket_outcome_parity_evidence_quality_ready", False))
@@ -325,6 +380,8 @@ def _build_single_venue_paper_review(
     status = "blocked_before_single_venue_paper_funnel_review" if blockers else "ready_for_single_venue_paper_funnel_review"
     if "unexpected_live_execution_activity" in blockers:
         recommended_next_action = "investigate_unexpected_live_execution_activity"
+    elif "no_single_venue_candidates" in blockers and "polymarket_outcome_parity_scan_no_edge" in blockers:
+        recommended_next_action = "expand_or_recalibrate_polymarket_parity_discovery"
     elif "no_single_venue_candidates" in blockers:
         recommended_next_action = "expand_single_venue_discovery"
     elif any(
@@ -510,6 +567,24 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "proposed_candidates": _as_int(cycle, "proposed"),
         "rejected_candidates": _as_int(cycle, "rejected"),
         "scan_family_counts": _as_dict(cycle, "scan_family_counts"),
+        "polymarket_outcome_parity_scanned_row_count": _as_int(
+            cycle, "polymarket_outcome_parity_scanned_row_count"
+        ),
+        "polymarket_outcome_parity_scanned_market_count": _as_int(
+            cycle, "polymarket_outcome_parity_scanned_market_count"
+        ),
+        "polymarket_outcome_parity_no_edge_row_count": _as_int(
+            cycle, "polymarket_outcome_parity_no_edge_row_count"
+        ),
+        "polymarket_outcome_parity_scan_max_abs_gap_bps": _as_float(
+            cycle, "polymarket_outcome_parity_scan_max_abs_gap_bps"
+        ),
+        "polymarket_outcome_parity_scan_total_book_depth_notional": _as_float(
+            cycle, "polymarket_outcome_parity_scan_total_book_depth_notional"
+        ),
+        "polymarket_outcome_parity_scan_source_type_counts": _as_dict(
+            cycle, "polymarket_outcome_parity_scan_source_type_counts"
+        ),
         "quote_book_freshness_ready": bool(cycle.get("quote_book_freshness_ready", False)),
         "quote_book_freshness_row_issue_counts": _as_dict(cycle, "quote_book_freshness_row_issue_counts"),
         "forecast_probability_available_count": _as_int(cycle, "advisory_forecast_probability_available_count"),

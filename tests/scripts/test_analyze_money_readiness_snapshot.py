@@ -204,6 +204,12 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
                 "proposed": 17,
                 "rejected": 17,
                 "scan_family_counts": {"outcome_parity_mispricing": 4, "spread_dislocation": 2},
+                "polymarket_outcome_parity_scanned_row_count": 8,
+                "polymarket_outcome_parity_scanned_market_count": 4,
+                "polymarket_outcome_parity_no_edge_row_count": 4,
+                "polymarket_outcome_parity_scan_max_abs_gap_bps": 140.0,
+                "polymarket_outcome_parity_scan_total_book_depth_notional": 67.0,
+                "polymarket_outcome_parity_scan_source_type_counts": {"gamma_recent_event": 6, "primary": 2},
                 "quote_book_freshness_ready": False,
                 "quote_book_freshness_row_issue_counts": {"stale_provider_book_timestamp": 4},
                 "execution_replay_total_count": 0,
@@ -296,6 +302,12 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "polymarket_outcome_parity_total_book_depth_notional": 33.5,
         "polymarket_outcome_parity_max_book_depth_notional": 15.0,
         "polymarket_outcome_parity_source_type_counts": {"gamma_recent_event": 3, "primary": 1},
+        "polymarket_outcome_parity_scanned_rows": 8,
+        "polymarket_outcome_parity_scanned_market_count": 4,
+        "polymarket_outcome_parity_no_edge_row_count": 4,
+        "polymarket_outcome_parity_scan_max_abs_gap_bps": 140.0,
+        "polymarket_outcome_parity_scan_total_book_depth_notional": 67.0,
+        "polymarket_outcome_parity_scan_source_type_counts": {"gamma_recent_event": 6, "primary": 2},
         "polymarket_outcome_parity_evidence_quality_ready": False,
         "polymarket_outcome_parity_evidence_quality_ready_count": 3,
         "polymarket_outcome_parity_evidence_quality_blocked_count": 1,
@@ -351,6 +363,12 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "polymarket_outcome_parity_total_book_depth_notional": 33.5,
         "polymarket_outcome_parity_max_book_depth_notional": 15.0,
         "polymarket_outcome_parity_source_type_counts": {"gamma_recent_event": 3, "primary": 1},
+        "polymarket_outcome_parity_scanned_rows": 8,
+        "polymarket_outcome_parity_scanned_market_count": 4,
+        "polymarket_outcome_parity_no_edge_row_count": 4,
+        "polymarket_outcome_parity_scan_max_abs_gap_bps": 140.0,
+        "polymarket_outcome_parity_scan_total_book_depth_notional": 67.0,
+        "polymarket_outcome_parity_scan_source_type_counts": {"gamma_recent_event": 6, "primary": 2},
         "polymarket_outcome_parity_evidence_quality_ready": False,
         "polymarket_outcome_parity_evidence_quality_ready_count": 3,
         "polymarket_outcome_parity_evidence_quality_blocked_count": 1,
@@ -380,6 +398,29 @@ def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_pat
         "single_venue_execution_replay_no_fill_qualified_rows",
     ]
     assert blocked["recommended_next_action"] == "expand_single_venue_discovery"
+
+    (tmp_path / "cycle-8.json").write_text(
+        json.dumps(
+            {
+                "polymarket_outcome_parity_scanned_row_count": 2,
+                "polymarket_outcome_parity_scanned_market_count": 1,
+                "polymarket_outcome_parity_no_edge_row_count": 2,
+                "polymarket_outcome_parity_scan_max_abs_gap_bps": 0.0,
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 1,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    no_edge = module.build_summary(tmp_path)["single_venue_paper_review"]
+    assert no_edge["blockers"] == [
+        "no_single_venue_candidates",
+        "polymarket_outcome_parity_scan_no_edge",
+    ]
+    assert no_edge["recommended_next_action"] == "expand_or_recalibrate_polymarket_parity_discovery"
+    (tmp_path / "cycle-8.json").unlink()
 
     (tmp_path / "cycle-11.json").write_text(
         json.dumps(

@@ -88,6 +88,7 @@ Changes:
 - Added Hyperliquid parity edge/capacity rollups (`opportunity_type_counts`, max after-cost edge bps, opportunity capacity, blocked capacity) and propagated them into cycle summaries and `single_venue_evidence_quality` for faster triage of same-venue monetization blockers.
 - Added an advisory Polymarket outcome parity artifact (`polymarket-outcome-parity-cycle-*.json`) with underround/overround counts, max gap bps, book-depth capacity rollups, and source-type counts; the artifact is generated from scan rows only and does not generate execution signals.
 - Added Polymarket parity evidence-quality diagnostics (`evidence_quality_ready`, ready/blocked row counts, and issue counts for missing market/token/outcome/source/depth) and surfaced `polymarket_outcome_parity_evidence_incomplete` as a fail-closed single-venue paper-review blocker.
+- Added Polymarket outcome parity scan/no-edge diagnostics in scanner/cycle/snapshot (`polymarket_outcome_parity_scanned_*`, no-edge counts, max scan gap bps, scan depth/source counts), plus a fail-closed paper-review blocker/action for scanned rows with no executable edge (`polymarket_outcome_parity_scan_no_edge` -> `expand_or_recalibrate_polymarket_parity_discovery`).
 - `single_venue_inefficiency` / `single_venue_evidence_quality` now prefer the Polymarket parity artifact rollups over raw scan-family counts when available, while preserving scan-count fallback for older artifacts.
 
 Safety:

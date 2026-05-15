@@ -3348,6 +3348,26 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "quote_book_freshness_ready": _safe_bool(
             getattr(scan_report, "quote_book_freshness_ready", False)
         ),
+        "polymarket_outcome_parity_scanned_row_count": _safe_count(
+            getattr(scan_report, "polymarket_outcome_parity_scanned_row_count", 0)
+        ),
+        "polymarket_outcome_parity_scanned_market_count": _safe_count(
+            getattr(scan_report, "polymarket_outcome_parity_scanned_market_count", 0)
+        ),
+        "polymarket_outcome_parity_no_edge_row_count": _safe_count(
+            getattr(scan_report, "polymarket_outcome_parity_no_edge_row_count", 0)
+        ),
+        "polymarket_outcome_parity_scan_max_abs_gap_bps": _safe_float(
+            getattr(scan_report, "polymarket_outcome_parity_scan_max_abs_gap_bps", 0.0),
+            0.0,
+        ),
+        "polymarket_outcome_parity_scan_total_book_depth_notional": _safe_float(
+            getattr(scan_report, "polymarket_outcome_parity_scan_total_book_depth_notional", 0.0),
+            0.0,
+        ),
+        "polymarket_outcome_parity_scan_source_type_counts": _coerce_count_mapping(
+            getattr(scan_report, "polymarket_outcome_parity_scan_source_type_counts", {})
+        ),
     }
 
 
