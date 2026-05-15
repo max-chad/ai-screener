@@ -463,6 +463,16 @@ def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_pat
         "scan_max_abs_gap_bps": 0.0,
         "scan_total_book_depth_notional": 0.0,
     }
+    profit_research = no_edge_summary["profit_blocker_research"]
+    assert profit_research["advisory_only"] is True
+    assert profit_research["not_for_runtime_policy"] is True
+    assert profit_research["blocker_assessments"]["no_single_venue_candidates"]["verdict"] == (
+        "real_profit_blocker"
+    )
+    assert profit_research["blocker_assessments"]["polymarket_outcome_parity_scan_no_edge"]["verdict"] == (
+        "real_for_current_pm_parity_definition"
+    )
+    assert "cross_venue_decision_review_blockers" in profit_research["likely_overcautious_for_single_venue_first"]
     (tmp_path / "cycle-8.json").unlink()
 
     (tmp_path / "cycle-8-legacy.json").write_text(

@@ -517,6 +517,86 @@ def _build_single_venue_paper_review(
     }
 
 
+def _build_profit_blocker_research(
+    *,
+    decision_review: Mapping[str, Any],
+    single_venue_paper_review: Mapping[str, Any],
+) -> dict[str, Any]:
+    single_details = _as_dict(single_venue_paper_review, "blocker_details")
+    decision_blockers = set(str(item) for item in decision_review.get("blockers", []) if isinstance(item, str))
+    single_blockers = set(str(item) for item in single_venue_paper_review.get("blockers", []) if isinstance(item, str))
+    assessments: dict[str, dict[str, Any]] = {}
+
+    if "no_single_venue_candidates" in single_blockers:
+        details = _as_dict(single_details, "no_single_venue_candidates")
+        assessments["no_single_venue_candidates"] = {
+            "verdict": "real_profit_blocker",
+            "scope": "single_venue_paper_funnel",
+            "evidence": details,
+            "why_it_matters": "paper monetization needs at least one fill-reviewable same-venue candidate",
+            "caveat": "discovery blocker, not proof that no market inefficiency exists",
+        }
+
+    if "polymarket_outcome_parity_scan_no_edge" in single_blockers:
+        details = _as_dict(single_details, "polymarket_outcome_parity_scan_no_edge")
+        assessments["polymarket_outcome_parity_scan_no_edge"] = {
+            "verdict": "real_for_current_pm_parity_definition",
+            "scope": "polymarket_outcome_parity_discovery",
+            "evidence": details,
+            "why_it_matters": "scanned PM markets did not produce executable underround/overround candidates",
+            "caveat": "may be a strategy-definition limitation if all executable complement sums are exactly neutral",
+        }
+
+    if "single_venue_quote_book_freshness_not_ready" in single_blockers:
+        details = _as_dict(single_details, "single_venue_quote_book_freshness_not_ready")
+        assessments["single_venue_quote_book_freshness_not_ready"] = {
+            "verdict": "real_evidence_quality_blocker",
+            "scope": "paper_funnel_safety",
+            "evidence": details,
+            "why_it_matters": "stale quote/book timestamps can turn apparent edge into unreplayable/illusory edge",
+            "caveat": "could clear after a fresh reprobe; not necessarily a durable market blocker",
+        }
+
+    if "single_venue_execution_replay_no_fill_qualified_rows" in single_blockers:
+        details = _as_dict(single_details, "single_venue_execution_replay_no_fill_qualified_rows")
+        assessments["single_venue_execution_replay_no_fill_qualified_rows"] = {
+            "verdict": "real_but_downstream_evidence_gap",
+            "scope": "paper_funnel_safety",
+            "evidence": details,
+            "why_it_matters": "paper review needs at least one deterministic fill-qualified replay row",
+            "caveat": "usually follows from no candidates or stale quotes; fix upstream discovery/freshness first",
+        }
+
+    cross_venue_only = sorted(
+        blocker
+        for blocker in decision_blockers
+        if blocker in {"no_exact_cross_venue_pairs", "no_trusted_probability_provenance", "fee_provenance_not_ready", "no_positive_after_cost_ev"}
+    )
+    if cross_venue_only:
+        assessments["cross_venue_decision_review_blockers"] = {
+            "verdict": "real_for_locked_cross_venue_arb_but_not_primary_single_venue_blocker",
+            "scope": "cross_venue_observe_tuning",
+            "evidence": {"blockers": cross_venue_only},
+            "why_it_matters": "locked PM↔HL arbitrage still needs exact equivalence, provenance, fees, and positive after-cost EV",
+            "caveat": "these should not block the current single-venue-first discovery track",
+        }
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "blocker_assessments": assessments,
+        "real_profit_blockers": [
+            key for key, value in assessments.items() if str(value.get("verdict", "")).startswith("real")
+        ],
+        "likely_overcautious_for_single_venue_first": [
+            key for key, value in assessments.items() if "not_primary_single_venue" in str(value.get("verdict", ""))
+        ],
+        "recommended_next_action": "expand_or_recalibrate_polymarket_parity_discovery",
+    }
+
+
 def _build_overcaution_audit_candidates(
     *,
     blockers: list[str],
@@ -743,6 +823,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         single_venue_inefficiency=single_venue_inefficiency,
         cycle_summary=cycle_summary,
     )
+    profit_blocker_research = _build_profit_blocker_research(
+        decision_review=decision_review,
+        single_venue_paper_review=single_venue_paper_review,
+    )
 
     return {
         "artifacts_dir": str(artifacts_dir),
@@ -765,6 +849,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "edge_funnel": edge_funnel,
         "single_venue_paper_review": single_venue_paper_review,
         "decision_review": decision_review,
+        "profit_blocker_research": profit_blocker_research,
         "safety": {
             "advisory_only": True,
             "live_authorized": False,
