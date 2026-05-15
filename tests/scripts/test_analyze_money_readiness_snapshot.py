@@ -418,13 +418,41 @@ def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_pat
         ),
         encoding="utf-8",
     )
-    no_edge = module.build_summary(tmp_path)["single_venue_paper_review"]
+    no_edge_summary = module.build_summary(tmp_path)
+    no_edge = no_edge_summary["single_venue_paper_review"]
+    assert no_edge_summary["single_venue_inefficiency"]["polymarket_outcome_parity_no_edge_reason_counts"] == {
+        "zero_executable_parity_gap": 2
+    }
     assert no_edge["blockers"] == [
         "no_single_venue_candidates",
         "polymarket_outcome_parity_scan_no_edge",
     ]
     assert no_edge["recommended_next_action"] == "expand_or_recalibrate_polymarket_parity_discovery"
     (tmp_path / "cycle-8.json").unlink()
+
+    (tmp_path / "cycle-8-legacy.json").write_text(
+        json.dumps(
+            {
+                "polymarket_outcome_parity_scanned_row_count": 2,
+                "polymarket_outcome_parity_scanned_market_count": 1,
+                "polymarket_outcome_parity_no_edge_row_count": 2,
+                "polymarket_outcome_parity_scan_max_abs_gap_bps": 0.0,
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 1,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    legacy_no_edge_summary = module.build_summary(tmp_path)
+    assert legacy_no_edge_summary["cycle_summary"]["polymarket_outcome_parity_no_edge_reason_counts"] == {
+        "legacy_zero_executable_parity_gap": 2
+    }
+    assert legacy_no_edge_summary["single_venue_paper_review"]["recommended_next_action"] == (
+        "expand_or_recalibrate_polymarket_parity_discovery"
+    )
+    (tmp_path / "cycle-8-legacy.json").unlink()
 
     (tmp_path / "cycle-11.json").write_text(
         json.dumps(

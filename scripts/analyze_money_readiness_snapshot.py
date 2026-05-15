@@ -52,6 +52,28 @@ def _as_dict(payload: Mapping[str, Any], key: str) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def _polymarket_no_edge_reason_counts(payload: Mapping[str, Any]) -> dict[str, int]:
+    explicit = _as_dict(payload, "polymarket_outcome_parity_no_edge_reason_counts")
+    counts = {
+        str(key): int(value)
+        for key, value in explicit.items()
+        if isinstance(value, int | float) and not isinstance(value, bool) and int(value) > 0
+    }
+    if counts:
+        return dict(sorted(counts.items()))
+
+    no_edge_rows = _as_int(payload, "polymarket_outcome_parity_no_edge_row_count")
+    scanned_rows = max(
+        _as_int(payload, "polymarket_outcome_parity_scanned_rows"),
+        _as_int(payload, "polymarket_outcome_parity_scanned_row_count"),
+    )
+    if no_edge_rows <= 0 or scanned_rows <= 0:
+        return {}
+    if _as_float(payload, "polymarket_outcome_parity_scan_max_abs_gap_bps") <= 0.0:
+        return {"legacy_zero_executable_parity_gap": no_edge_rows}
+    return {"legacy_no_edge_reason_unavailable": no_edge_rows}
+
+
 def _non_exact_reason_samples(payload: Mapping[str, Any]) -> dict[str, Any]:
     explicit = _as_dict(payload, "non_exact_reason_samples")
     if explicit:
@@ -172,9 +194,8 @@ def _build_single_venue_inefficiency(
             cycle_summary,
             "polymarket_outcome_parity_no_edge_row_count",
         ),
-        "polymarket_outcome_parity_no_edge_reason_counts": _as_dict(
-            cycle_summary,
-            "polymarket_outcome_parity_no_edge_reason_counts",
+        "polymarket_outcome_parity_no_edge_reason_counts": _polymarket_no_edge_reason_counts(
+            cycle_summary
         ),
         "polymarket_outcome_parity_scan_max_abs_gap_bps": _as_float(
             cycle_summary,
@@ -281,9 +302,8 @@ def _build_single_venue_evidence_quality(single_venue_inefficiency: Mapping[str,
             single_venue_inefficiency,
             "polymarket_outcome_parity_no_edge_row_count",
         ),
-        "polymarket_outcome_parity_no_edge_reason_counts": _as_dict(
-            single_venue_inefficiency,
-            "polymarket_outcome_parity_no_edge_reason_counts",
+        "polymarket_outcome_parity_no_edge_reason_counts": _polymarket_no_edge_reason_counts(
+            single_venue_inefficiency
         ),
         "polymarket_outcome_parity_scan_max_abs_gap_bps": _as_float(
             single_venue_inefficiency,
@@ -584,9 +604,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "polymarket_outcome_parity_no_edge_row_count": _as_int(
             cycle, "polymarket_outcome_parity_no_edge_row_count"
         ),
-        "polymarket_outcome_parity_no_edge_reason_counts": _as_dict(
-            cycle, "polymarket_outcome_parity_no_edge_reason_counts"
-        ),
+        "polymarket_outcome_parity_no_edge_reason_counts": _polymarket_no_edge_reason_counts(cycle),
         "polymarket_outcome_parity_scan_max_abs_gap_bps": _as_float(
             cycle, "polymarket_outcome_parity_scan_max_abs_gap_bps"
         ),
