@@ -4374,6 +4374,7 @@ def _broad_same_venue_reprobe_disabled_summary() -> dict[str, Any]:
         "broad_same_venue_reprobe_total_top_of_book_capacity_notional": 0.0,
         "broad_same_venue_reprobe_fair_value_unavailable_reason_counts": {},
         "broad_same_venue_reprobe_fair_value_repair_label_counts": {},
+        "broad_same_venue_reprobe_after_cost_segment_rollups": {},
         "broad_same_venue_reprobe_blocker_counts": {},
         "broad_same_venue_reprobe_endpoint_error_counts": {},
         "broad_same_venue_reprobe_paper_execution_authorized": False,
@@ -4415,6 +4416,10 @@ def _broad_same_venue_reprobe_candidates(
             "source_type": source_type,
             "adjusted_validation_score": _safe_float(row.get("adjusted_validation_score"), 0.0),
         }
+        for cost_key in ("slippage_bps", "adverse_selection_bps"):
+            cost_value = _safe_float(row.get(cost_key), math.nan)
+            if math.isfinite(cost_value) and cost_value >= 0.0:
+                candidate_payload[cost_key] = cost_value
         if taker_fee_bps is not None:
             candidate_payload["taker_fee_bps"] = max(0.0, _safe_float(taker_fee_bps, 0.0))
         candidate_payload.update(_fair_value_reprobe_payload(row))
@@ -4496,6 +4501,9 @@ def _build_broad_same_venue_reprobe_summary(
         ),
         "broad_same_venue_reprobe_fair_value_repair_label_counts": dict(
             artifact_payload.get("fair_value_repair_label_counts", {})
+        ),
+        "broad_same_venue_reprobe_after_cost_segment_rollups": dict(
+            artifact_payload.get("after_cost_segment_rollups", {})
         ),
         "broad_same_venue_reprobe_blocker_counts": dict(artifact_payload.get("blocker_counts", {})),
         "broad_same_venue_reprobe_endpoint_error_counts": dict(endpoint_error_counts),

@@ -1439,6 +1439,16 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "total_top_of_book_capacity_notional": 12.5,
                 "fair_value_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 1},
                 "fair_value_repair_label_counts": {"run_market_baseline_calibration_shadow_experiment_offline": 1},
+                "after_cost_segment_rollups": {
+                    "spread_dislocation_mean_reversion|buy": {
+                        "candidate_count": 1,
+                        "positive_after_cost_edge_count": 1,
+                        "mean_probability_margin_bps": 120.0,
+                        "mean_total_probability_cost_bps": 40.0,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                },
                 "blocker_counts": {"stale_quote_book": 1},
                 "rows": [
                     {
@@ -1520,6 +1530,16 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert reprobe["total_top_of_book_capacity_notional"] == 12.5
     assert reprobe["fair_value_unavailable_reason_counts"] == {"no_accepted_forecast_scorecard_segments": 1}
     assert reprobe["fair_value_repair_label_counts"] == {"run_market_baseline_calibration_shadow_experiment_offline": 1}
+    assert reprobe["after_cost_segment_rollups"] == {
+        "spread_dislocation_mean_reversion|buy": {
+            "candidate_count": 1,
+            "positive_after_cost_edge_count": 1,
+            "mean_probability_margin_bps": 120.0,
+            "mean_total_probability_cost_bps": 40.0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    }
     assert reprobe["blocker_counts"] == {"stale_quote_book": 1}
     assert reprobe["paper_execution_authorized"] is False
     assert reprobe["live_execution_authorized"] is False

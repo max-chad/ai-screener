@@ -1094,6 +1094,25 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         else [],
     }
 
+def _reprobe_after_cost_segment_rollups(payload: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    raw_rollups = payload.get("after_cost_segment_rollups", {})
+    if not isinstance(raw_rollups, Mapping):
+        return {}
+    sanitized: dict[str, dict[str, Any]] = {}
+    for raw_key, raw_value in raw_rollups.items():
+        if not isinstance(raw_value, Mapping):
+            continue
+        sanitized[str(raw_key)] = {
+            "candidate_count": _as_int(raw_value, "candidate_count"),
+            "positive_after_cost_edge_count": _as_int(raw_value, "positive_after_cost_edge_count"),
+            "mean_probability_margin_bps": _as_float(raw_value, "mean_probability_margin_bps"),
+            "mean_total_probability_cost_bps": _as_float(raw_value, "mean_total_probability_cost_bps"),
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    return {key: sanitized[key] for key in sorted(sanitized)}
+
+
 def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     rows = payload.get("rows", [])
     return {
@@ -1113,6 +1132,7 @@ def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[
         "total_top_of_book_capacity_notional": _as_float(payload, "total_top_of_book_capacity_notional"),
         "fair_value_unavailable_reason_counts": _as_dict(payload, "fair_value_unavailable_reason_counts"),
         "fair_value_repair_label_counts": _as_dict(payload, "fair_value_repair_label_counts"),
+        "after_cost_segment_rollups": _reprobe_after_cost_segment_rollups(payload),
         "blocker_counts": _as_dict(payload, "blocker_counts"),
         "rows": [_reprobe_row(row) for row in rows[:3]] if isinstance(rows, list) else [],
     }

@@ -9297,7 +9297,11 @@ def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_ar
     assert artifact["rows"][0]["fill_capacity_ready"] is True
     assert artifact["rows"][0]["top_of_book_capacity_notional"] == 1.32
     assert artifact["rows"][0]["after_cost_edge_available"] is False
-    assert artifact["rows"][0]["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert artifact["rows"][0]["diagnostic_blockers"] == [
+        "missing_fair_value_probability",
+        "missing_slippage_bps",
+        "missing_adverse_selection_bps",
+    ]
     assert artifact["rows"][0]["paper_execution_authorized"] is False
     assert artifact["rows"][0]["live_execution_authorized"] is False
 
@@ -9370,6 +9374,8 @@ def test_broad_same_venue_reprobe_attaches_explicit_advisory_fair_value_probabil
                 "trade_side": "buy",
                 "source_type": "official",
                 "adjusted_validation_score": 0.9,
+                "slippage_bps": 5,
+                "adverse_selection_bps": 10,
                 "forecast_probability_advisory": {
                     "available": True,
                     "probability": 0.50,
@@ -9390,6 +9396,14 @@ def test_broad_same_venue_reprobe_attaches_explicit_advisory_fair_value_probabil
     assert summary["broad_same_venue_reprobe_fair_value_available_count"] == 1
     assert summary["broad_same_venue_reprobe_after_cost_edge_available_count"] == 1
     assert summary["broad_same_venue_reprobe_positive_after_cost_edge_count"] == 1
+    assert summary["broad_same_venue_reprobe_after_cost_segment_rollups"] == {
+        "spread_dislocation_mean_reversion|buy": {
+            "candidate_count": 1,
+            "positive_after_cost_edge_count": 1,
+            "mean_probability_margin_bps": 680.760976,
+            "mean_total_probability_cost_bps": 283.902439,
+        }
+    }
     artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-91.json").read_text())
     row = artifact["rows"][0]
     assert row["fair_value_probability"] == 0.5
@@ -9442,7 +9456,11 @@ def test_broad_same_venue_reprobe_rejects_advisory_probability_without_provenanc
     assert row["fair_value_probability"] is None
     assert row["fair_value_probability_provenance_ready"] is False
     assert row["after_cost_edge_available"] is False
-    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert row["diagnostic_blockers"] == [
+        "missing_fair_value_probability",
+        "missing_slippage_bps",
+        "missing_adverse_selection_bps",
+    ]
 
 
 def test_broad_same_venue_reprobe_rejects_coerced_advisory_probability_flags(tmp_path) -> None:
@@ -9486,7 +9504,11 @@ def test_broad_same_venue_reprobe_rejects_coerced_advisory_probability_flags(tmp
     row = artifact["rows"][0]
     assert row["fair_value_probability_provenance_ready"] is False
     assert row["after_cost_edge_available"] is False
-    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert row["diagnostic_blockers"] == [
+        "missing_fair_value_probability",
+        "missing_slippage_bps",
+        "missing_adverse_selection_bps",
+    ]
 
 
 def test_broad_same_venue_reprobe_carries_unavailable_forecast_repair_diagnostics(tmp_path) -> None:

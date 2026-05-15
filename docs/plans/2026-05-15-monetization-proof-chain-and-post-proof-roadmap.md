@@ -135,6 +135,12 @@ Every slice in this plan must preserve:
 - Missing probability remains unavailable; no confidence/score fallback.
 - Aggregates by narrow segment/family for focused review.
 
+**Slice status:** Implemented in PR #28 branch.
+
+- Broad same-venue reprobe rows now require explicit finite `slippage_bps` and `adverse_selection_bps` in addition to strict FV/probability, fees, fresh top-of-book, and fill capacity before after-cost EV is available.
+- Rows now surface `spread_cost_bps`, `total_probability_cost_bps`, `break_even_probability`, `probability_margin_bps`, and `net_ev_per_share`; missing cost allowances fail closed with named blockers.
+- `after_cost_segment_rollups` aggregates available rows by family/side and snapshot summaries force paper/live authorization false, even if malformed source artifacts claim true.
+
 ### A3. Forecast-policy PnL counterfactuals
 
 **Objective:** Determine whether current forecast gates are filtering profitable candidates or correctly blocking harmful/noisy ones.
