@@ -95,8 +95,17 @@ Implemented in this PR branch as the second safe slice:
 - Current live artifact read after implementation: candidate identity is available with `1472` rows; top rows are still blocked by governance/economics/freshness, so paper review remains not ready.
 - Targeted validation: analyzer tests pass (`10 passed`).
 
+## Slice 3 status
+
+Implemented in this PR branch as the third safe slice:
+
+- Added `fresh_quote_reprobe_gate` to separate candidates that only need fresh quote evidence from candidates still blocked by governance/promotion/economics.
+- Added per-row `fresh_quote_reprobe_candidate` and freshness-first primary blocker (`freshness:quote_freshness_not_ready`) for candidates with complete economics but stale/missing quote evidence.
+- Kept reprobe advisory-only: it does not set fill replay, paper review, paper execution, or live authorization.
+- Current live artifact read after implementation: candidate identity is available with `1039` rows, but `fresh_quote_reprobe_gate.candidate_count=0`; all current candidates are still blocked before reprobe, mainly by `promotion_blocked` / `forecast_global_shadow_not_accepted`.
+- Targeted validation: analyzer tests pass (`12 passed`).
+
 ## Deferred slices
 
-1. Fresh quote reprobe for complete-economics candidates only.
-2. Fill-qualified replay with book-walk/partial-fill/capacity after fresh quote evidence exists.
-3. Paper-only shortlist package with max 1-3 review candidates and `paper_execution_authorized=false`.
+1. Fill-qualified replay with book-walk/partial-fill/capacity after fresh quote evidence exists.
+2. Paper-only shortlist package with max 1-3 review candidates and `paper_execution_authorized=false`.

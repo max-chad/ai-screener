@@ -874,6 +874,7 @@ def test_single_venue_economics_governance_funnel_exposes_candidate_readiness_ro
             "primary_blocker": "economics:missing_probability",
             "economics_skeleton_complete": False,
             "quote_freshness_ready": True,
+            "fresh_quote_reprobe_candidate": False,
             "fill_replay_eligible": False,
             "adjusted_validation_score": 0.81,
             "net_ev_bps": 12.5,
@@ -889,6 +890,7 @@ def test_single_venue_economics_governance_funnel_exposes_candidate_readiness_ro
             "primary_blocker": "governance:regime_halt",
             "economics_skeleton_complete": False,
             "quote_freshness_ready": False,
+            "fresh_quote_reprobe_candidate": False,
             "fill_replay_eligible": False,
             "adjusted_validation_score": 0.73,
             "net_ev_bps": None,
@@ -944,3 +946,81 @@ def test_single_venue_economics_governance_funnel_requires_explicit_candidate_ec
     assert row["economics_skeleton_complete"] is False
     assert row["primary_blocker"] == "economics:economics_evidence_incomplete"
     assert row["paper_review_candidate"] is False
+
+
+def test_single_venue_economics_governance_funnel_allows_reprobe_for_complete_stale_candidate(
+    tmp_path,
+) -> None:
+    (tmp_path / "cycle-18.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 18,
+                "proposed": 2,
+                "rejected": 2,
+                "promoted": 0,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 2},
+                "candidate_evidence_available": True,
+                "candidate_evidence_count": 2,
+                "candidate_evidence": [
+                    {
+                        "candidate_key": "candidate-ready-for-reprobe",
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m1",
+                        "token_id": "t1",
+                        "trade_side": "buy",
+                        "governance_reasons": [],
+                        "promotion_block_reasons": [],
+                        "adjusted_validation_score": 0.93,
+                        "expected_value_diagnostics": {
+                            "economic_input_blockers": ["stale_quote_freshness"],
+                            "economics_evidence_complete": True,
+                            "quote_freshness_ready": False,
+                            "net_ev_bps": 31.5,
+                            "capacity_notional": 75.0,
+                        },
+                    },
+                    {
+                        "candidate_key": "candidate-incomplete-economics",
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m2",
+                        "token_id": "t2",
+                        "trade_side": "sell",
+                        "governance_reasons": [],
+                        "promotion_block_reasons": [],
+                        "adjusted_validation_score": 0.91,
+                        "expected_value_diagnostics": {
+                            "economic_input_blockers": ["missing_probability"],
+                            "economics_evidence_complete": False,
+                            "quote_freshness_ready": False,
+                            "net_ev_bps": None,
+                            "capacity_notional": None,
+                        },
+                    },
+                ],
+                "phase4_ev_blocker_counts": {"missing_quote_freshness": 1, "missing_probability": 1},
+                "quote_book_freshness_ready": False,
+                "execution_replay_fill_qualified_count": 0,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert funnel["fresh_quote_reprobe_eligible"] is True
+    assert funnel["fill_replay_eligible"] is False
+    assert funnel["recommended_next_action"] == "run_fresh_quote_reprobe_for_complete_economics_candidates"
+    assert funnel["fresh_quote_reprobe_gate"] == {
+        "eligible": True,
+        "candidate_count": 1,
+        "candidate_limit": 3,
+        "candidate_keys": ["candidate-ready-for-reprobe"],
+        "blocked_reason_counts": {"incomplete_economics": 1},
+    }
+    ready_row = funnel["candidate_readiness_rows"][0]
+    assert ready_row["candidate_key"] == "candidate-ready-for-reprobe"
+    assert ready_row["fresh_quote_reprobe_candidate"] is True
+    assert ready_row["primary_blocker"] == "freshness:quote_freshness_not_ready"
+    assert ready_row["paper_review_candidate"] is False
