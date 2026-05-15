@@ -601,6 +601,88 @@ def _optional_float(payload: Mapping[str, Any], key: str) -> float | None:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
+def _broad_candidate_blocked_reason(row: Mapping[str, Any]) -> str | None:
+    candidate_key = _strict_text(row.get("candidate_key"))
+    market_id = _strict_text(row.get("market_id"))
+    token_id = _strict_text(row.get("token_id"))
+    if not candidate_key or not market_id or not token_id:
+        return "missing_stable_identity"
+    source_type = _strict_text(row.get("source_type"))
+    if source_type not in {"official", "platform"}:
+        return "non_primary_public_source"
+    return None
+
+
+def _broad_candidate_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    ev = row.get("expected_value_diagnostics")
+    ev_payload = ev if isinstance(ev, Mapping) else {}
+    return {
+        "candidate_key": _strict_text(row.get("candidate_key")),
+        "family": _text(row.get("family")),
+        "market_id": _strict_text(row.get("market_id")),
+        "token_id": _strict_text(row.get("token_id")),
+        "trade_side": _text(row.get("trade_side")),
+        "source_type": _strict_text(row.get("source_type")),
+        "adjusted_validation_score": _optional_float(row, "adjusted_validation_score"),
+        "price": _optional_float(ev_payload, "price"),
+        "spread_cost_bps": _optional_float(ev_payload, "spread_cost_bps"),
+        "governance_reasons": list(_texts(row.get("governance_reasons"))),
+        "promotion_block_reasons": list(_texts(row.get("promotion_block_reasons"))),
+        "economic_input_blockers": list(_texts(ev_payload.get("economic_input_blockers"))),
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
+def _build_broad_same_venue_discovery(cycle_payload: Mapping[str, Any], *, limit: int = 3) -> dict[str, Any]:
+    raw_rows = cycle_payload.get("candidate_evidence")
+    rows = [row for row in raw_rows if isinstance(row, Mapping)] if isinstance(raw_rows, list) else []
+    candidates: list[dict[str, Any]] = []
+    blocked_reason_counts: dict[str, int] = {}
+    source_type_counts: dict[str, int] = {}
+    for row in rows:
+        blocked_reason = _broad_candidate_blocked_reason(row)
+        if blocked_reason is not None:
+            blocked_reason_counts[blocked_reason] = blocked_reason_counts.get(blocked_reason, 0) + 1
+            continue
+        candidate = _broad_candidate_row(row)
+        candidates.append(candidate)
+        source_type = candidate["source_type"]
+        source_type_counts[source_type] = source_type_counts.get(source_type, 0) + 1
+    candidates.sort(
+        key=lambda row: (
+            row["adjusted_validation_score"] if row["adjusted_validation_score"] is not None else -1.0,
+            row["candidate_key"],
+        ),
+        reverse=True,
+    )
+    shortlist = candidates[: max(0, limit)]
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "candidate_count": len(candidates),
+        "candidate_limit": limit,
+        "source": "cycle.candidate_evidence" if rows else "unavailable",
+        "source_row_count": len(rows),
+        "source_type_counts": {key: source_type_counts[key] for key in sorted(source_type_counts)},
+        "blocked_reason_counts": {
+            key: blocked_reason_counts[key] for key in sorted(blocked_reason_counts) if blocked_reason_counts[key] > 0
+        },
+        "reprobe_shortlist": {
+            "ready": bool(shortlist),
+            "candidate_limit": limit,
+            "candidate_count": len(shortlist),
+            "candidates": shortlist,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
 def _candidate_row_primary_blocker(
     row: Mapping[str, Any],
     economic_blockers: tuple[str, ...],
@@ -693,12 +775,19 @@ def _build_candidate_readiness_rows(
             else:
                 blocked_reason = "missing_candidate_identity"
             reprobe_blocked_reason_counts[blocked_reason] = reprobe_blocked_reason_counts.get(blocked_reason, 0) + 1
+        paper_funnel_authorized = row.get("paper_funnel_authorized") is True
         if primary_blocker is None and not candidate_key:
             primary_blocker = "identity:missing_candidate_key"
         if primary_blocker is None and economics_skeleton_complete and quote_freshness_ready and not fill_replay_eligible:
             primary_blocker = "replay:fill_qualified_replay_missing"
+        if primary_blocker is None and economics_skeleton_complete and quote_freshness_ready and fill_replay_eligible and not paper_funnel_authorized:
+            primary_blocker = "paper:paper_funnel_authorization_missing"
         paper_review_candidate = (
-            primary_blocker is None and economics_skeleton_complete and quote_freshness_ready and fill_replay_eligible
+            paper_funnel_authorized
+            and primary_blocker is None
+            and economics_skeleton_complete
+            and quote_freshness_ready
+            and fill_replay_eligible
         )
         readiness_rows.append(
             {
@@ -1352,6 +1441,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "execution_replay_quote_freshness_reason_counts",
         ),
     }
+    broad_same_venue_discovery = _build_broad_same_venue_discovery(cycle)
     single_venue_inefficiency = _build_single_venue_inefficiency(
         cycle_summary=cycle_summary,
         polymarket_outcome_parity=polymarket_outcome_parity,
@@ -1419,6 +1509,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "profit_blocker_research": profit_blocker_research,
         "fresh_cycle_analysis": fresh_cycle_analysis,
         "same_venue_candidate_audit": same_venue_candidate_audit,
+        "broad_same_venue_discovery": broad_same_venue_discovery,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
         "safety": {
