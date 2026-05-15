@@ -580,6 +580,10 @@ def _text(value: Any) -> str:
     return str(value).strip() if value is not None else ""
 
 
+def _strict_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _texts(value: Any) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -667,7 +671,7 @@ def _build_candidate_readiness_rows(
         )
         governance_reasons = _texts(row.get("governance_reasons"))
         promotion_reasons = _texts(row.get("promotion_block_reasons"))
-        candidate_key = _text(row.get("candidate_key"))
+        candidate_key = _strict_text(row.get("candidate_key"))
         fresh_quote_reprobe_candidate = (
             bool(candidate_key)
             and economics_skeleton_complete
@@ -689,6 +693,10 @@ def _build_candidate_readiness_rows(
             else:
                 blocked_reason = "missing_candidate_identity"
             reprobe_blocked_reason_counts[blocked_reason] = reprobe_blocked_reason_counts.get(blocked_reason, 0) + 1
+        if primary_blocker is None and not candidate_key:
+            primary_blocker = "identity:missing_candidate_key"
+        if primary_blocker is None and economics_skeleton_complete and quote_freshness_ready and not fill_replay_eligible:
+            primary_blocker = "replay:fill_qualified_replay_missing"
         paper_review_candidate = (
             primary_blocker is None and economics_skeleton_complete and quote_freshness_ready and fill_replay_eligible
         )
@@ -818,9 +826,11 @@ def _build_single_venue_economics_governance_funnel(
         }
         for family, count in family_counts.items()
     ]
+    quote_book_freshness_ready = bool(cycle_summary.get("quote_book_freshness_ready", False))
     aggregate_fresh_quote_reprobe_eligible = (
         proposed > 0
         and economics_skeleton_complete
+        and not quote_book_freshness_ready
         and not safety_blockers
         and not full_governance_blockers
         and not full_promotion_blockers
@@ -832,31 +842,76 @@ def _build_single_venue_economics_governance_funnel(
     fresh_quote_reprobe_eligible = aggregate_fresh_quote_reprobe_eligible or (
         bool(fresh_quote_reprobe_gate.get("eligible", False)) and not safety_blockers
     )
-    fill_replay_eligible = (
-        fresh_quote_reprobe_eligible
-        and bool(cycle_summary.get("quote_book_freshness_ready", False))
+    fresh_candidates_ready_for_replay = (
+        proposed > 0
+        and economics_skeleton_complete
+        and quote_book_freshness_ready
+        and not safety_blockers
+        and not full_governance_blockers
+        and not full_promotion_blockers
         and not full_freshness_blockers
     )
-    paper_review_ready = fill_replay_eligible and _as_int(cycle_summary, "execution_replay_fill_qualified_count") > 0
+    fill_qualified_count = _as_int(cycle_summary, "execution_replay_fill_qualified_count")
+    fill_replay_eligible = fresh_candidates_ready_for_replay and fill_qualified_count > 0
     candidate_identity, candidate_readiness_rows, fresh_quote_reprobe_gate = _build_candidate_readiness_rows(
         cycle_payload or {},
         fill_replay_eligible=fill_replay_eligible,
     )
+    replay_ready_keys = [
+        row["candidate_key"]
+        for row in candidate_readiness_rows
+        if row.get("paper_review_candidate") is True and row.get("candidate_key")
+    ]
+    replay_blocked_reason_counts: dict[str, int] = {}
+    if fresh_candidates_ready_for_replay and not fill_replay_eligible:
+        replay_blocked_reason_counts["missing_fill_qualified_replay"] = max(1, len(candidate_readiness_rows))
+    elif not fresh_candidates_ready_for_replay and proposed > 0:
+        replay_blocked_reason_counts["fresh_candidates_not_ready"] = proposed
+    fill_replay_gate = {
+        "eligible": bool(replay_ready_keys),
+        "fill_qualified_count": fill_qualified_count,
+        "candidate_limit": 3,
+        "candidate_keys": replay_ready_keys[:3],
+        "blocked_reason_counts": replay_blocked_reason_counts,
+    }
+    shortlist_candidates = [
+        {
+            "candidate_key": row["candidate_key"],
+            "family": row["family"],
+            "market_id": row["market_id"],
+            "token_id": row["token_id"],
+            "trade_side": row["trade_side"],
+            "net_ev_bps": row["net_ev_bps"],
+            "capacity_notional": row["capacity_notional"],
+            "adjusted_validation_score": row["adjusted_validation_score"],
+        }
+        for row in candidate_readiness_rows
+        if row.get("paper_review_candidate") is True
+    ][:3]
+    paper_review_shortlist = {
+        "ready": bool(shortlist_candidates),
+        "candidate_limit": 3,
+        "candidate_count": len(shortlist_candidates),
+        "candidates": shortlist_candidates,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+    paper_review_ready = bool(shortlist_candidates)
 
     if safety_blockers:
         next_action = "investigate_unexpected_live_execution_activity"
     elif not proposed:
         next_action = "expand_same_venue_discovery_beyond_binary_complement_parity"
-    elif fresh_quote_reprobe_eligible and not fill_replay_eligible:
+    elif paper_review_ready:
+        next_action = "build_paper_only_shortlist_review_package"
+    elif fresh_candidates_ready_for_replay:
+        next_action = "add_fill_qualified_replay_for_fresh_candidates"
+    elif fresh_quote_reprobe_eligible:
         next_action = "run_fresh_quote_reprobe_for_complete_economics_candidates"
     elif not economics_skeleton_complete or full_governance_blockers or full_promotion_blockers:
         next_action = "classify_governance_and_economics_blockers_before_reprobe"
-    elif not fresh_quote_reprobe_eligible:
-        next_action = "review_same_venue_candidate_quality"
-    elif not paper_review_ready:
-        next_action = "add_fill_qualified_replay_for_fresh_candidates"
     else:
-        next_action = "build_paper_only_shortlist_review_package"
+        next_action = "review_same_venue_candidate_quality"
 
     return {
         "version": 1,
@@ -874,8 +929,10 @@ def _build_single_venue_economics_governance_funnel(
         "candidate_readiness_rows": candidate_readiness_rows,
         "fresh_quote_reprobe_eligible": fresh_quote_reprobe_eligible,
         "fresh_quote_reprobe_gate": fresh_quote_reprobe_gate,
+        "fill_replay_gate": fill_replay_gate,
         "fill_replay_eligible": fill_replay_eligible,
         "paper_review_ready": paper_review_ready,
+        "paper_review_shortlist": paper_review_shortlist,
         "recommended_next_action": next_action,
     }
 

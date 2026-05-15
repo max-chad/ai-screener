@@ -105,7 +105,16 @@ Implemented in this PR branch as the third safe slice:
 - Current live artifact read after implementation: candidate identity is available with `1039` rows, but `fresh_quote_reprobe_gate.candidate_count=0`; all current candidates are still blocked before reprobe, mainly by `promotion_blocked` / `forecast_global_shadow_not_accepted`.
 - Targeted validation: analyzer tests pass (`12 passed`).
 
+## Slice 4 status
+
+Implemented in this PR branch as the final planned safe slice:
+
+- Added `fill_replay_gate` so candidates with complete economics and fresh quotes are explicitly blocked by `replay:fill_qualified_replay_missing` until fill-qualified replay evidence exists.
+- Added `paper_review_shortlist` with max 3 ranked paper-review candidates, strict candidate-key identity, and explicit `paper_execution_authorized=false` / `live_execution_authorized=false`.
+- Fresh quote reprobe no longer stays eligible once quote freshness is already ready; the funnel advances to fill replay or paper-only shortlist review.
+- Regression coverage includes missing/malformed candidate identity, missing fill replay, and a positive shortlist case.
+- Targeted validation: analyzer tests pass (`15 passed`).
+
 ## Deferred slices
 
-1. Fill-qualified replay with book-walk/partial-fill/capacity after fresh quote evidence exists.
-2. Paper-only shortlist package with max 1-3 review candidates and `paper_execution_authorized=false`.
+No implementation slices remain for this plan. Future work moves from reporting-only funnel completion to upstream evidence generation: actual fresh quote probes and fill-qualified replay production for live observe artifacts.
