@@ -15,6 +15,7 @@ from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import (
     ForecastFamilyLeaderboardRow,
     ForecastScorecard,
+    ForecastScorecardCalibrationShadowExperiment,
     ForecastScorecardEvidenceDiagnostics,
     ForecastScorecardRecencyDiagnostics,
     ForecastScorecardSummary,
@@ -45,6 +46,7 @@ from src.run_cycle import (
     _build_forecast_gate_relaxation_summary,
     _build_hyperliquid_probability_comparison_summary,
     _build_hyperliquid_probability_summary,
+    _build_prediction_market_alpha_map_summary,
     _build_hypotheses,
     _build_phase4_ev_operator_closeout_summary,
     _build_monetization_candidate_distribution_summary,
@@ -1815,6 +1817,14 @@ def test_advisory_forecast_probability_summary_explains_zero_availability() -> N
                         "advisory_forecast_probability_advisory_only": "true",
                         "advisory_forecast_probability_compare_only": "true",
                         "advisory_forecast_probability_not_for_runtime_policy": "true",
+                        "shadow_calibrated_forecast_probability_candidate": "true",
+                        "shadow_calibrated_forecast_probability_source": "market_prior_only_bias",
+                        "shadow_calibrated_forecast_probability_segment": f"{family}@1",
+                        "shadow_calibrated_forecast_probability_gap_reduction": "0.057",
+                        "shadow_calibrated_forecast_probability_shadow_accepted": "true",
+                        "shadow_calibrated_forecast_probability_advisory_only": "true",
+                        "shadow_calibrated_forecast_probability_compare_only": "true",
+                        "shadow_calibrated_forecast_probability_not_for_runtime_policy": "true",
                     }
                 ),
             },
@@ -1860,6 +1870,12 @@ def test_advisory_forecast_probability_summary_explains_zero_availability() -> N
         family: 1,
         "other_family": 1,
     }
+    assert summary["shadow_calibrated_forecast_probability_candidate_count"] == 1
+    assert summary["shadow_calibrated_forecast_probability_shadow_accepted_count"] == 1
+    assert summary["shadow_calibrated_forecast_probability_source_counts"] == {"market_prior_only_bias": 1}
+    assert summary["shadow_calibrated_forecast_probability_segment_counts"] == {f"{family}@1": 1}
+    assert summary["shadow_calibrated_forecast_probability_gap_reduction_total"] == 0.057
+    assert summary["shadow_calibrated_forecast_probability_not_for_runtime_policy"] is True
     assert summary["advisory_forecast_probability_not_for_runtime_policy"] is True
 
 def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence() -> None:
@@ -2074,6 +2090,109 @@ def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence()
     )
     assert no_segments_map["h-forecast"]["forecast_probability_unavailable_reason"] == "no_forecast_scorecard_segments"
     assert no_segments_map["h-forecast"]["forecast_gate_reason"] == "no_forecast_scorecard_segments"
+
+    shadow_summary = ForecastScorecardSummary(
+        scorecards=(
+            ForecastScorecard(
+                family=family,
+                horizon=1,
+                rows=24,
+                evaluation=ForecastEvalResult(
+                    folds=(),
+                    mean_baseline_brier=0.21,
+                    mean_hybrid_brier=0.23,
+                    mean_baseline_log_loss=0.62,
+                    mean_hybrid_log_loss=0.66,
+                    mean_baseline_calibration_error=0.12,
+                    mean_hybrid_calibration_error=0.18,
+                    mean_baseline_net_pnl_bps=0.0,
+                    mean_hybrid_net_pnl_bps=-3.0,
+                    accepted=False,
+                    mean_brier_improvement=-0.02,
+                    mean_log_loss_improvement=-0.04,
+                    calibration_bucket_count=4,
+                ),
+                market_counts={"m1": 24},
+                recency=ForecastScorecardRecencyDiagnostics(
+                    recent_rows=24,
+                    legacy_rows=0,
+                    recent_row_share=1.0,
+                    sufficient_recent_rows=True,
+                ),
+                evidence=ForecastScorecardEvidenceDiagnostics(
+                    label_source_counts={"future_journal": 24},
+                    primary_label_source="future_journal",
+                    primary_label_source_share=1.0,
+                    future_journal_rows=24,
+                    future_journal_share=1.0,
+                    sufficient_future_journal_support=True,
+                ),
+                calibration_shadow_experiment=ForecastScorecardCalibrationShadowExperiment(
+                    family=family,
+                    horizon=1,
+                    candidate_label="market_prior_only_bias",
+                    current_brier_improvement_gap=0.02,
+                    shadow_brier_improvement_gap=0.001,
+                    current_log_loss_improvement_gap=0.04,
+                    shadow_log_loss_improvement_gap=0.002,
+                    current_net_pnl_delta_gap_bps=3.0,
+                    shadow_net_pnl_delta_gap_bps=0.0,
+                    shadow_brier_improvement=-0.001,
+                    shadow_log_loss_improvement=-0.002,
+                    shadow_net_pnl_delta_bps=0.0,
+                    shadow_accepted=True,
+                ),
+            ),
+        ),
+        skipped_slices=(),
+        family_consistency=(),
+        family_leaderboard=(),
+        accepted_segment_keys=(),
+        rejected_segment_keys=(f"{family}@1",),
+    )
+    shadow_map = _build_advisory_forecast_probability_map(
+        (hypothesis,),
+        historical_forecast_samples=samples,
+        forecast_scorecard_summary=shadow_summary,
+    )
+    shadow_payload = shadow_map["h-forecast"]
+    assert shadow_payload["forecast_accepted"] == "false"
+    assert shadow_payload["forecast_probability_unavailable_reason"] == "no_accepted_forecast_scorecard_segments"
+    assert "forecast_probability" not in shadow_payload
+    assert shadow_payload["shadow_calibrated_forecast_probability_candidate"] == "true"
+    assert shadow_payload["shadow_calibrated_forecast_probability_source"] == "market_prior_only_bias"
+    assert shadow_payload["shadow_calibrated_forecast_probability_segment"] == f"{family}@1"
+    assert shadow_payload["shadow_calibrated_forecast_probability_gap_reduction"] == "0.057"
+    assert shadow_payload["shadow_calibrated_forecast_probability_advisory_only"] == "true"
+    assert shadow_payload["shadow_calibrated_forecast_probability_compare_only"] == "true"
+    assert shadow_payload["shadow_calibrated_forecast_probability_not_for_runtime_policy"] == "true"
+    shadow_evidence = _build_candidate_evidence(
+        SimpleNamespace(
+            proposed=[hypothesis],
+            decision_traces=[
+                SimpleNamespace(
+                    hypothesis_id="h-forecast",
+                    market_id="m-forecast",
+                    governance_decision="monitor",
+                    validation_decision="monitor",
+                )
+            ],
+        ),
+        advisory_forecast_probability_by_id=shadow_map,
+    )[0]["forecast_probability_advisory"]
+    assert shadow_evidence["available"] is False
+    assert shadow_evidence["probability"] is None
+    assert shadow_evidence["shadow_calibrated_candidate"] == {
+        "available": True,
+        "advisory_only": True,
+        "compare_only": True,
+        "not_for_runtime_policy": True,
+        "source": "market_prior_only_bias",
+        "segment": f"{family}@1",
+        "gap_reduction": 0.057,
+        "shadow_accepted": True,
+    }
+
     explicit_probability_hypothesis = Hypothesis(
         hypothesis_id="h-explicit",
         title="Already explicit",
@@ -6183,6 +6302,38 @@ def test_apply_cli_overrides_preserves_hyperliquid_probability_comparison_margin
     assert overridden.hyperliquid_probability_comparison_uncertainty_margin_bps == 125.5
 
 
+def test_apply_cli_overrides_preserves_broad_same_venue_reprobe_controls(tmp_path) -> None:
+    base = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        broad_same_venue_reprobe_limit=7,
+        broad_same_venue_reprobe_max_quote_age_ms=45_000,
+    )
+    args = argparse.Namespace(
+        storage_dir=None,
+        artifacts_dir=None,
+        market_limit=None,
+        discovery_limit=None,
+        book_probe_limit=None,
+        book_probe_chunk_size=None,
+        book_probe_chunk_sleep_seconds=None,
+        cycle_id=None,
+        live_enabled=False,
+        disable_kill_switch=False,
+        max_order_notional=None,
+        allowed_markets=None,
+        execution_mode=None,
+        executor_no_dry_run=False,
+    )
+
+    overridden = apply_cli_overrides(base, args)
+
+    assert overridden.broad_same_venue_reprobe_enabled is True
+    assert overridden.broad_same_venue_reprobe_limit == 7
+    assert overridden.broad_same_venue_reprobe_max_quote_age_ms == 45_000
+
+
 def test_apply_cli_overrides_accepts_wide_discovery_controls(tmp_path) -> None:
     base = CycleRunnerConfig(
         storage_dir=tmp_path / "storage",
@@ -8964,3 +9115,422 @@ def test_load_config_from_env_rejects_malformed_cycle_id(monkeypatch, tmp_path) 
 
     with pytest.raises(ValueError, match="config_invalid_int:AI_SCREENER_CYCLE_ID"):
         run_cycle_module.load_config_from_env()
+
+
+def test_prediction_market_alpha_map_cycle_summary_writes_fail_closed_artifact(tmp_path) -> None:
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir()
+    _write_json_artifact_atomic(
+        artifacts_dir / "hyperliquid-probability-comparison-cycle-42.json",
+        {
+            "schema": "hyperliquid_probability_market_comparison_v1",
+            "advisory_only": True,
+            "compare_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "rows": [
+                {
+                    "venue": "hyperliquid",
+                    "venue_market_id": "hl-market",
+                    "venue_token_id": "hl-token",
+                    "asset_id": "asset-1",
+                    "status": "available",
+                    "best_bid": 0.41,
+                    "best_ask": 0.42,
+                    "after_cost_edge_bps": 12.5,
+                    "positive_after_cost": True,
+                    "price_source": "best_bid_ask_depth",
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                    "generates_signals": False,
+                    "all_mids_executable_evidence": False,
+                }
+            ],
+        },
+    )
+    config = CycleRunnerConfig(storage_dir=tmp_path / "storage", artifacts_dir=artifacts_dir)
+
+    summary = _build_prediction_market_alpha_map_summary(config, cycle_id=42)
+
+    assert summary["prediction_market_alpha_map_artifact_path"] == "prediction-market-alpha-map-cycle-42.json"
+    assert summary["prediction_market_alpha_map_advisory_only"] is True
+    assert summary["prediction_market_alpha_map_not_for_runtime_policy"] is True
+    assert summary["prediction_market_alpha_map_paper_execution_authorized"] is False
+    assert summary["prediction_market_alpha_map_live_execution_authorized"] is False
+    assert summary["prediction_market_alpha_map_candidate_count"] == 1
+    assert summary["prediction_market_alpha_map_blocked_candidate_count"] == 1
+    assert summary["prediction_market_alpha_map_blocker_counts"]["missing_risk_terms"] == 1
+
+    artifact = json.loads((artifacts_dir / "prediction-market-alpha-map-cycle-42.json").read_text(encoding="utf-8"))
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False
+    assert artifact["candidates"][0]["candidate_key"] == "hyperliquid_probability_comparison:asset-1"
+    assert artifact["candidates"][0]["paper_execution_authorized"] is False
+    assert artifact["candidates"][0]["live_execution_authorized"] is False
+
+
+def test_prediction_market_alpha_map_cycle_summary_skips_when_no_sources(tmp_path) -> None:
+    config = CycleRunnerConfig(storage_dir=tmp_path / "storage", artifacts_dir=tmp_path / "artifacts")
+    config.artifacts_dir.mkdir()
+
+    summary = _build_prediction_market_alpha_map_summary(config, cycle_id=7)
+
+    assert summary["prediction_market_alpha_map_artifact_path"] is None
+    assert summary["prediction_market_alpha_map_source_artifact_count"] == 0
+    assert summary["prediction_market_alpha_map_candidate_count"] == 0
+    assert not (config.artifacts_dir / "prediction-market-alpha-map-cycle-7.json").exists()
+
+
+def test_prediction_market_alpha_map_cycle_summary_skips_empty_source_artifacts(tmp_path) -> None:
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir()
+    _write_json_artifact_atomic(
+        artifacts_dir / "cross-venue-ev-cycle-9.json",
+        {
+            "schema": "cross_venue_ev_v1",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "rows": [],
+        },
+    )
+    config = CycleRunnerConfig(storage_dir=tmp_path / "storage", artifacts_dir=artifacts_dir)
+
+    summary = _build_prediction_market_alpha_map_summary(config, cycle_id=9)
+
+    assert summary["prediction_market_alpha_map_artifact_path"] is None
+    assert summary["prediction_market_alpha_map_source_artifact_count"] == 1
+    assert summary["prediction_market_alpha_map_candidate_count"] == 0
+    assert not (artifacts_dir / "prediction-market-alpha-map-cycle-9.json").exists()
+
+
+def test_prediction_market_alpha_map_cycle_summary_skips_malformed_source_rows(tmp_path) -> None:
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir()
+    _write_json_artifact_atomic(
+        artifacts_dir / "hyperliquid-probability-comparison-cycle-10.json",
+        {
+            "schema": "hyperliquid_probability_market_comparison_v1",
+            "advisory_only": True,
+            "compare_only": True,
+            "not_for_runtime_policy": True,
+            "generates_signals": False,
+            "all_mids_executable_evidence": False,
+            "rows": [{}],
+        },
+    )
+    config = CycleRunnerConfig(storage_dir=tmp_path / "storage", artifacts_dir=artifacts_dir)
+
+    summary = _build_prediction_market_alpha_map_summary(config, cycle_id=10)
+
+    assert summary["prediction_market_alpha_map_artifact_path"] is None
+    assert summary["prediction_market_alpha_map_source_artifact_count"] == 1
+    assert summary["prediction_market_alpha_map_candidate_count"] == 0
+    assert not (artifacts_dir / "prediction-market-alpha-map-cycle-10.json").exists()
+
+
+def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_artifact(tmp_path) -> None:
+    class FakeClient:
+        def __init__(self) -> None:
+            self.requested: list[str] = []
+
+        def get_book(self, token_id: str) -> dict[str, object]:
+            self.requested.append(token_id)
+            return {
+                "bids": [{"price": "0.30", "size": "5"}],
+                "asks": [{"price": "0.33", "size": "4"}],
+            }
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        broad_same_venue_reprobe_limit=1,
+        broad_same_venue_reprobe_max_quote_age_ms=30_000,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+    client = FakeClient()
+
+    summary = run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=88,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "family": "spread_dislocation_mean_reversion",
+                "trade_side": "buy",
+                "source_type": "official",
+                "adjusted_validation_score": 0.9,
+            },
+            {
+                "candidate_key": "c2",
+                "market_id": "m2",
+                "token_id": "t2",
+                "source_type": "social",
+                "adjusted_validation_score": 1.0,
+            },
+        ],
+        client=client,
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    assert client.requested == ["t1"]
+    assert summary["broad_same_venue_reprobe_artifact_path"] == "broad-same-venue-reprobe-cycle-88.json"
+    assert summary["broad_same_venue_reprobe_enabled"] is True
+    assert summary["broad_same_venue_reprobe_candidate_count"] == 1
+    assert summary["broad_same_venue_reprobe_fresh_quote_candidate_count"] == 1
+    assert summary["broad_same_venue_reprobe_fill_capacity_ready_count"] == 1
+    assert summary["broad_same_venue_reprobe_after_cost_edge_available_count"] == 0
+    assert summary["broad_same_venue_reprobe_positive_after_cost_edge_count"] == 0
+    assert summary["broad_same_venue_reprobe_total_top_of_book_capacity_notional"] == 1.32
+    assert summary["broad_same_venue_reprobe_paper_execution_authorized"] is False
+    assert summary["broad_same_venue_reprobe_live_execution_authorized"] is False
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-88.json").read_text())
+    assert artifact["rows"][0]["token_id"] == "t1"
+    assert artifact["rows"][0]["fresh_quote_ready"] is True
+    assert artifact["rows"][0]["taker_fee_bps"] == 4.0
+    assert artifact["rows"][0]["fill_capacity_ready"] is True
+    assert artifact["rows"][0]["top_of_book_capacity_notional"] == 1.32
+    assert artifact["rows"][0]["after_cost_edge_available"] is False
+    assert artifact["rows"][0]["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert artifact["rows"][0]["paper_execution_authorized"] is False
+    assert artifact["rows"][0]["live_execution_authorized"] is False
+
+
+def test_broad_same_venue_reprobe_summary_fails_closed_on_book_errors(tmp_path) -> None:
+    class FailingClient:
+        def get_book(self, token_id: str) -> dict[str, object]:
+            raise RuntimeError("boom")
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        broad_same_venue_reprobe_limit=3,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    summary = run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=89,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "source_type": "platform",
+            }
+        ],
+        client=FailingClient(),
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    assert summary["broad_same_venue_reprobe_candidate_count"] == 1
+    assert summary["broad_same_venue_reprobe_fresh_quote_candidate_count"] == 0
+    assert summary["broad_same_venue_reprobe_blocker_counts"] == {"missing_fresh_book": 1}
+    assert summary["broad_same_venue_reprobe_endpoint_error_counts"] == {"get_book:RuntimeError": 1}
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-89.json").read_text())
+    assert artifact["rows"][0]["blockers"] == ["missing_fresh_book"]
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False
+
+
+def test_broad_same_venue_reprobe_attaches_explicit_advisory_fair_value_probability(tmp_path) -> None:
+    class FakeClient:
+        def get_book(self, token_id: str) -> dict[str, object]:
+            assert token_id == "t1"
+            return {
+                "bids": [{"price": "0.40", "size": "5"}],
+                "asks": [{"price": "0.42", "size": "4"}],
+            }
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        broad_same_venue_reprobe_limit=1,
+        feedback_fee_bps=25,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    summary = run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=91,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "family": "spread_dislocation_mean_reversion",
+                "trade_side": "buy",
+                "source_type": "official",
+                "adjusted_validation_score": 0.9,
+                "forecast_probability_advisory": {
+                    "available": True,
+                    "probability": 0.50,
+                    "source": "accepted_forecast_scorecard_hybrid_model",
+                    "version": 1,
+                    "horizon": "60",
+                    "samples": 12,
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                },
+            }
+        ],
+        client=FakeClient(),
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    assert summary["broad_same_venue_reprobe_fair_value_available_count"] == 1
+    assert summary["broad_same_venue_reprobe_after_cost_edge_available_count"] == 1
+    assert summary["broad_same_venue_reprobe_positive_after_cost_edge_count"] == 1
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-91.json").read_text())
+    row = artifact["rows"][0]
+    assert row["fair_value_probability"] == 0.5
+    assert row["fair_value_probability_source"] == "accepted_forecast_scorecard_hybrid_model"
+    assert row["fair_value_probability_provenance_ready"] is True
+    assert row["net_after_cost_edge_bps"] > 0
+    assert row["paper_execution_authorized"] is False
+    assert row["live_execution_authorized"] is False
+
+
+def test_broad_same_venue_reprobe_rejects_advisory_probability_without_provenance_flags(tmp_path) -> None:
+    class FakeClient:
+        def get_book(self, token_id: str) -> dict[str, object]:
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.42", "size": "4"}]}
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        feedback_fee_bps=25,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=92,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "source_type": "official",
+                "forecast_probability_advisory": {
+                    "available": True,
+                    "probability": 0.50,
+                    "source": "accepted_forecast_scorecard_hybrid_model",
+                    "advisory_only": True,
+                    "compare_only": False,
+                    "not_for_runtime_policy": True,
+                },
+            }
+        ],
+        client=FakeClient(),
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-92.json").read_text())
+    row = artifact["rows"][0]
+    assert row["fair_value_probability"] is None
+    assert row["fair_value_probability_provenance_ready"] is False
+    assert row["after_cost_edge_available"] is False
+    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+
+
+def test_broad_same_venue_reprobe_rejects_coerced_advisory_probability_flags(tmp_path) -> None:
+    class FakeClient:
+        def get_book(self, token_id: str) -> dict[str, object]:
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.42", "size": "4"}]}
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        feedback_fee_bps=25,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=93,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "source_type": "official",
+                "forecast_probability_advisory": {
+                    "available": "true",
+                    "probability": 0.50,
+                    "source": "accepted_forecast_scorecard_hybrid_model",
+                    "advisory_only": "true",
+                    "compare_only": "true",
+                    "not_for_runtime_policy": "true",
+                },
+            }
+        ],
+        client=FakeClient(),
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-93.json").read_text())
+    row = artifact["rows"][0]
+    assert row["fair_value_probability_provenance_ready"] is False
+    assert row["after_cost_edge_available"] is False
+    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+
+
+def test_broad_same_venue_reprobe_carries_unavailable_forecast_repair_diagnostics(tmp_path) -> None:
+    class FakeClient:
+        def get_book(self, token_id: str) -> dict[str, object]:
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.42", "size": "4"}]}
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        feedback_fee_bps=25,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    summary = run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=94,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "source_type": "official",
+                "forecast_probability_advisory": {
+                    "available": False,
+                    "unavailable_reason": "no_accepted_forecast_scorecard_segments",
+                    "source": "missing",
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                },
+            }
+        ],
+        client=FakeClient(),
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    assert summary["broad_same_venue_reprobe_fair_value_unavailable_reason_counts"] == {
+        "no_accepted_forecast_scorecard_segments": 1
+    }
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-94.json").read_text())
+    row = artifact["rows"][0]
+    assert row["fair_value_probability_unavailable_reason"] == "no_accepted_forecast_scorecard_segments"
+    assert row["fair_value_probability_repair_label"] == "run_market_baseline_calibration_shadow_experiment_offline"
+    assert row["after_cost_edge_available"] is False

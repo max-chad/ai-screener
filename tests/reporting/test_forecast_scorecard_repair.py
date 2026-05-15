@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from src.reporting.forecast_scorecard_repair import build_forecast_scorecard_repair_artifact
+
+
+def _scorecard(
+    family: str,
+    horizon: int,
+    *,
+    rows: int = 6,
+    accepted: bool = False,
+    brier_improvement: float = -0.02,
+    log_loss_improvement: float = -0.01,
+    net_pnl_delta_bps: float = -4.0,
+    baseline_net_pnl_bps: float = 0.0,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        family=family,
+        horizon=horizon,
+        rows=rows,
+        evaluation=SimpleNamespace(
+            accepted=accepted,
+            mean_brier_improvement=brier_improvement,
+            mean_log_loss_improvement=log_loss_improvement,
+            mean_baseline_net_pnl_bps=baseline_net_pnl_bps,
+            mean_hybrid_net_pnl_bps=baseline_net_pnl_bps + net_pnl_delta_bps,
+        ),
+    )
+
+
+def test_forecast_scorecard_repair_artifact_recommends_market_baseline_shadow_when_no_segments_accepted() -> None:
+    summary = SimpleNamespace(
+        scorecards=(
+            _scorecard("official_source_freshness", 1, brier_improvement=-0.02, net_pnl_delta_bps=-3.0),
+            _scorecard("platform_liquidity_dislocation", 2, brier_improvement=0.01, net_pnl_delta_bps=-2.5),
+        ),
+        accepted_segment_keys=(),
+        rejected_segment_keys=("official_source_freshness@1", "platform_liquidity_dislocation@2"),
+        rejection_reason_counts={"non_positive_brier_improvement": 1, "non_positive_after_cost_net_pnl_delta": 2},
+        rejection_reasons_by_segment={
+            "official_source_freshness@1": ("non_positive_brier_improvement", "non_positive_after_cost_net_pnl_delta"),
+            "platform_liquidity_dislocation@2": ("non_positive_after_cost_net_pnl_delta",),
+        },
+    )
+
+    artifact = build_forecast_scorecard_repair_artifact(cycle_id=101, forecast_scorecard_summary=summary)
+
+    assert artifact["advisory_only"] is True
+    assert artifact["not_for_runtime_policy"] is True
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False
+    assert artifact["repair_experiment_recommended"] is True
+    assert artifact["recommended_repair_label"] == "run_market_baseline_calibration_shadow_experiment_offline"
+    assert artifact["accepted_segment_count"] == 0
+    assert artifact["rejected_segment_count"] == 2
+    assert artifact["rejection_reason_counts"] == {
+        "non_positive_after_cost_net_pnl_delta": 2,
+        "non_positive_brier_improvement": 1,
+    }
+    assert artifact["repair_label_counts"] == {"run_market_baseline_calibration_shadow_experiment_offline": 2}
+    assert artifact["repair_action_counts"] == {
+        "recalibrate_probability_then_after_cost_baseline_offline": 1,
+        "audit_after_cost_baseline_offline": 1,
+    }
+    assert artifact["top_repair_segments"] == [
+        "official_source_freshness@1",
+        "platform_liquidity_dislocation@2",
+    ]
+    assert artifact["repair_gap_totals"] == {
+        "brier_improvement_gap": 0.02,
+        "log_loss_improvement_gap": 0.02,
+        "net_pnl_delta_gap_bps": 5.5,
+    }
+    assert artifact["primary_repair_gap_counts"] == {
+        "net_pnl_delta_gap_bps": 2,
+    }
+    assert artifact["repair_rows"][0] == {
+        "segment": "official_source_freshness@1",
+        "family": "official_source_freshness",
+        "horizon": 1,
+        "rows": 6,
+        "rejection_reasons": ["non_positive_brier_improvement", "non_positive_after_cost_net_pnl_delta"],
+        "repair_label": "run_market_baseline_calibration_shadow_experiment_offline",
+        "repair_action": "recalibrate_probability_then_after_cost_baseline_offline",
+        "repair_focus": "probability_calibration_and_after_cost_economics",
+        "mean_brier_improvement": -0.02,
+        "mean_log_loss_improvement": -0.01,
+        "mean_baseline_net_pnl_bps": 0.0,
+        "mean_hybrid_net_pnl_bps": -3.0,
+        "net_pnl_delta_bps": -3.0,
+        "brier_improvement_gap": 0.02,
+        "log_loss_improvement_gap": 0.01,
+        "net_pnl_delta_gap_bps": 3.0,
+        "primary_repair_gap": "net_pnl_delta_gap_bps",
+    }
+
+
+def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() -> None:
+    summary = SimpleNamespace(
+        scorecards=(
+            SimpleNamespace(
+                family="miscalibrated_family",
+                horizon=1,
+                rows=12,
+                evaluation=SimpleNamespace(
+                    accepted=False,
+                    mean_brier_improvement=-0.2,
+                    mean_log_loss_improvement=-0.4,
+                    mean_baseline_net_pnl_bps=0.0,
+                    mean_hybrid_net_pnl_bps=-50.0,
+                ),
+                calibration_shadow_experiment=SimpleNamespace(
+                    candidate_label="market_prior_only_bias",
+                    current_brier_improvement_gap=0.2,
+                    shadow_brier_improvement_gap=0.02,
+                    current_log_loss_improvement_gap=0.4,
+                    shadow_log_loss_improvement_gap=0.03,
+                    current_net_pnl_delta_gap_bps=50.0,
+                    shadow_net_pnl_delta_gap_bps=5.0,
+                    shadow_accepted=False,
+                    advisory_only=True,
+                    not_for_runtime_policy=True,
+                    paper_execution_authorized=False,
+                    live_execution_authorized=False,
+                ),
+            ),
+        ),
+        accepted_segment_keys=(),
+        rejected_segment_keys=("miscalibrated_family@1",),
+        rejection_reason_counts={"non_positive_brier_improvement": 1},
+        rejection_reasons_by_segment={"miscalibrated_family@1": ("non_positive_brier_improvement",)},
+    )
+
+    artifact = build_forecast_scorecard_repair_artifact(cycle_id=103, forecast_scorecard_summary=summary)
+
+    assert artifact["shadow_calibration_candidate_count"] == 1
+    assert artifact["shadow_calibration_candidate_label_counts"] == {"market_prior_only_bias": 1}
+    assert artifact["shadow_calibration_gap_reduction_totals"] == {
+        "brier_improvement_gap_reduction": 0.18,
+        "log_loss_improvement_gap_reduction": 0.37,
+        "net_pnl_delta_gap_bps_reduction": 45.0,
+    }
+    assert artifact["repair_rows"][0]["shadow_calibration"] == {
+        "candidate_label": "market_prior_only_bias",
+        "accepted": False,
+        "brier_improvement_gap_reduction": 0.18,
+        "log_loss_improvement_gap_reduction": 0.37,
+        "net_pnl_delta_gap_bps_reduction": 45.0,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
+def test_forecast_scorecard_repair_artifact_does_not_recommend_repair_when_strict_segments_exist() -> None:
+    summary = SimpleNamespace(
+        scorecards=(_scorecard("alpha", 1, accepted=True, brier_improvement=0.02, net_pnl_delta_bps=3.0),),
+        accepted_segment_keys=("alpha@1",),
+        rejected_segment_keys=(),
+        rejection_reason_counts={},
+        rejection_reasons_by_segment={},
+    )
+
+    artifact = build_forecast_scorecard_repair_artifact(cycle_id=102, forecast_scorecard_summary=summary)
+
+    assert artifact["repair_experiment_recommended"] is False
+    assert artifact["recommended_repair_label"] is None
+    assert artifact["accepted_segment_count"] == 1
+    assert artifact["rejected_segment_count"] == 0
+    assert artifact["repair_rows"] == []
+    assert artifact["repair_action_counts"] == {}
+    assert artifact["repair_gap_totals"] == {}
+    assert artifact["primary_repair_gap_counts"] == {}
+    assert artifact["top_repair_segments"] == []
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False

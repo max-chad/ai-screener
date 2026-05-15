@@ -47,6 +47,9 @@ from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.hyperliquid_probability_artifacts import build_hyperliquid_probability_artifact
 from src.reporting.hyperliquid_probability_comparison_artifacts import build_hyperliquid_probability_comparison_artifact
 from src.reporting.metrics import HypothesisMetric
+from src.reporting.broad_same_venue_reprobe import build_broad_same_venue_reprobe_artifact
+from src.reporting.forecast_scorecard_repair import build_forecast_scorecard_repair_artifact
+from src.reporting.prediction_market_alpha_map import build_prediction_market_alpha_map_artifact
 from src.reporting.venue_artifacts import build_venue_evidence_artifact, normalize_venue_evidence_rows
 from src.signals.cross_venue_matching import build_cross_venue_equivalence_artifact
 from src.signals.cross_venue_outcome_arbitrage import build_cross_venue_outcome_arbitrage_artifact
@@ -375,6 +378,9 @@ class CycleRunnerConfig:
     cross_venue_fee_state: str = ""
     cross_venue_fee_source_url_or_artifact: str = ""
     cross_venue_fee_last_verified_at: str = ""
+    broad_same_venue_reprobe_enabled: bool = False
+    broad_same_venue_reprobe_limit: int = 3
+    broad_same_venue_reprobe_max_quote_age_ms: int = 30_000
 
 
 @dataclass(slots=True, frozen=True)
@@ -812,6 +818,18 @@ def load_config_from_env() -> CycleRunnerConfig:
         cross_venue_fee_last_verified_at=str(
             os.getenv("AI_SCREENER_CROSS_VENUE_FEE_LAST_VERIFIED_AT", "") or ""
         ).strip(),
+        broad_same_venue_reprobe_enabled=_parse_bool(
+            os.getenv("AI_SCREENER_BROAD_SAME_VENUE_REPROBE_ENABLED"),
+            False,
+        ),
+        broad_same_venue_reprobe_limit=_strict_positive_int_env(
+            "AI_SCREENER_BROAD_SAME_VENUE_REPROBE_LIMIT",
+            3,
+        ),
+        broad_same_venue_reprobe_max_quote_age_ms=_strict_positive_int_env(
+            "AI_SCREENER_BROAD_SAME_VENUE_REPROBE_MAX_QUOTE_AGE_MS",
+            30_000,
+        ),
     )
 
 
@@ -2062,10 +2080,52 @@ def _has_explicit_probability_metadata(metadata: Mapping[str, Any]) -> bool:
     return any(_unit_probability_present(metadata.get(field)) for field in _PROBABILITY_METADATA_FIELDS)
 
 
+def _shadow_calibration_probability_gap_reduction(shadow: object) -> float:
+    brier_current = _safe_float(getattr(shadow, "current_brier_improvement_gap", 0.0), 0.0)
+    brier_shadow = _safe_float(getattr(shadow, "shadow_brier_improvement_gap", 0.0), 0.0)
+    log_current = _safe_float(getattr(shadow, "current_log_loss_improvement_gap", 0.0), 0.0)
+    log_shadow = _safe_float(getattr(shadow, "shadow_log_loss_improvement_gap", 0.0), 0.0)
+    return round(max(0.0, brier_current - brier_shadow) + max(0.0, log_current - log_shadow), 8)
+
+
+def _shadow_calibrated_forecast_candidate_by_family(
+    forecast_scorecard_summary: ForecastScorecardSummary,
+) -> dict[str, dict[str, str]]:
+    candidates: dict[str, dict[str, str]] = {}
+    for scorecard in tuple(forecast_scorecard_summary.scorecards or ()):
+        family = str(getattr(scorecard, "family", "")).strip()
+        horizon = _safe_count(getattr(scorecard, "horizon", 0), 0)
+        shadow = getattr(scorecard, "calibration_shadow_experiment", None)
+        if not family or horizon <= 0 or shadow is None:
+            continue
+        gap_reduction = _shadow_calibration_probability_gap_reduction(shadow)
+        if gap_reduction <= 0.0:
+            continue
+        payload = {
+            "shadow_calibrated_forecast_probability_candidate": "true",
+            "shadow_calibrated_forecast_probability_source": str(getattr(shadow, "candidate_label", "")).strip(),
+            "shadow_calibrated_forecast_probability_segment": f"{family}@{horizon}",
+            "shadow_calibrated_forecast_probability_gap_reduction": str(round(gap_reduction, 8)),
+            "shadow_calibrated_forecast_probability_shadow_accepted": str(bool(getattr(shadow, "shadow_accepted", False))).lower(),
+            "shadow_calibrated_forecast_probability_advisory_only": "true",
+            "shadow_calibrated_forecast_probability_compare_only": "true",
+            "shadow_calibrated_forecast_probability_not_for_runtime_policy": "true",
+        }
+        existing = candidates.get(family)
+        if existing is None or gap_reduction > _safe_float(
+            existing.get("shadow_calibrated_forecast_probability_gap_reduction", 0.0), 0.0
+        ):
+            candidates[family] = payload
+    return candidates
+
+
 def _unavailable_advisory_forecast_probability_map(
-    hypotheses: tuple[Hypothesis, ...], reason: str
+    hypotheses: tuple[Hypothesis, ...],
+    reason: str,
+    shadow_candidates_by_family: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, dict[str, str]]:
     unavailable_by_id: dict[str, dict[str, str]] = {}
+    shadow_candidates = shadow_candidates_by_family or {}
     for hypothesis in hypotheses:
         hypothesis_id = str(hypothesis.hypothesis_id).strip()
         if not hypothesis_id:
@@ -2073,7 +2133,8 @@ def _unavailable_advisory_forecast_probability_map(
         metadata = hypothesis.metadata if isinstance(hypothesis.metadata, Mapping) else {}
         if _has_explicit_probability_metadata(metadata):
             continue
-        unavailable_by_id[hypothesis_id] = {
+        family = str(metadata.get("family", "")).strip()
+        unavailable_payload = {
             "forecast_probability_unavailable_reason": reason,
             "advisory_forecast_probability_unavailable_reason": reason,
             "forecast_gate_reason": reason,
@@ -2082,6 +2143,9 @@ def _unavailable_advisory_forecast_probability_map(
             "advisory_forecast_probability_compare_only": "true",
             "advisory_forecast_probability_not_for_runtime_policy": "true",
         }
+        if family and reason == "no_accepted_forecast_scorecard_segments":
+            unavailable_payload.update(dict(shadow_candidates.get(family, {})))
+        unavailable_by_id[hypothesis_id] = unavailable_payload
     return unavailable_by_id
 
 
@@ -2141,7 +2205,8 @@ def _build_advisory_forecast_probability_map(
     if not accepted_segments:
         rejected_segments = tuple(getattr(forecast_scorecard_summary, "rejected_segment_keys", ()) or ())
         reason = "no_accepted_forecast_scorecard_segments" if rejected_segments else "no_forecast_scorecard_segments"
-        return _unavailable_advisory_forecast_probability_map(hypotheses, reason)
+        shadow_candidates = _shadow_calibrated_forecast_candidate_by_family(forecast_scorecard_summary)
+        return _unavailable_advisory_forecast_probability_map(hypotheses, reason, shadow_candidates)
     if not historical_forecast_samples:
         return _unavailable_advisory_forecast_probability_map(hypotheses, "no_historical_forecast_samples")
 
@@ -2245,7 +2310,22 @@ def _optional_float(raw: Any) -> float | None:
 def _advisory_forecast_probability_evidence(metadata: Mapping[str, Any]) -> dict[str, Any]:
     probability = _safe_float(metadata.get("advisory_forecast_probability"), math.nan)
     available = math.isfinite(probability) and 0.0 <= probability <= 1.0
-    return {
+    shadow_candidate = _safe_bool(metadata.get("shadow_calibrated_forecast_probability_candidate", False), False)
+    shadow_payload = {
+        "available": shadow_candidate,
+        "advisory_only": _safe_bool(
+            metadata.get("shadow_calibrated_forecast_probability_advisory_only", True), True
+        ),
+        "compare_only": _safe_bool(metadata.get("shadow_calibrated_forecast_probability_compare_only", True), True),
+        "not_for_runtime_policy": _safe_bool(
+            metadata.get("shadow_calibrated_forecast_probability_not_for_runtime_policy", True), True
+        ),
+        "source": _candidate_evidence_text(metadata.get("shadow_calibrated_forecast_probability_source", "")),
+        "segment": _candidate_evidence_text(metadata.get("shadow_calibrated_forecast_probability_segment", "")),
+        "gap_reduction": _optional_float(metadata.get("shadow_calibrated_forecast_probability_gap_reduction")),
+        "shadow_accepted": _safe_bool(metadata.get("shadow_calibrated_forecast_probability_shadow_accepted", False), False),
+    }
+    evidence_payload = {
         "version": int(_safe_float(metadata.get("advisory_forecast_probability_version"), 1.0)),
         "available": available,
         "advisory_only": _safe_bool(metadata.get("advisory_forecast_probability_advisory_only", True), True),
@@ -2268,6 +2348,9 @@ def _advisory_forecast_probability_evidence(metadata: Mapping[str, Any]) -> dict
         "family_bias": _optional_float(metadata.get("advisory_forecast_probability_family_bias")),
         "global_bias": _optional_float(metadata.get("advisory_forecast_probability_global_bias")),
     }
+    if shadow_candidate:
+        evidence_payload["shadow_calibrated_candidate"] = shadow_payload
+    return evidence_payload
 
 
 def _build_advisory_forecast_probability_summary(
@@ -2284,6 +2367,11 @@ def _build_advisory_forecast_probability_summary(
     source_counts: dict[str, int] = {}
     unavailable_reason_counts: dict[str, int] = {}
     missing_by_family: dict[str, int] = {}
+    shadow_source_counts: dict[str, int] = {}
+    shadow_segment_counts: dict[str, int] = {}
+    shadow_candidate_count = 0
+    shadow_accepted_count = 0
+    shadow_gap_reduction_total = 0.0
     for row in available_rows:
         source = _candidate_evidence_text(row.get("source", "missing")) or "missing"
         source_counts[source] = source_counts.get(source, 0) + 1
@@ -2296,6 +2384,18 @@ def _build_advisory_forecast_probability_summary(
         unavailable_reason_counts[reason] = unavailable_reason_counts.get(reason, 0) + 1
         family = _candidate_evidence_text(candidate.get("family", "")) or "unknown"
         missing_by_family[family] = missing_by_family.get(family, 0) + 1
+        shadow = row.get("shadow_calibrated_candidate")
+        if isinstance(shadow, Mapping) and _safe_bool(shadow.get("available", False), False):
+            shadow_candidate_count += 1
+            if _safe_bool(shadow.get("shadow_accepted", False), False):
+                shadow_accepted_count += 1
+            shadow_source = _candidate_evidence_text(shadow.get("source", "")) or "missing"
+            shadow_segment = _candidate_evidence_text(shadow.get("segment", "")) or "missing"
+            shadow_source_counts[shadow_source] = shadow_source_counts.get(shadow_source, 0) + 1
+            shadow_segment_counts[shadow_segment] = shadow_segment_counts.get(shadow_segment, 0) + 1
+            gap_reduction = _safe_float(shadow.get("gap_reduction", 0.0), 0.0)
+            if math.isfinite(gap_reduction) and gap_reduction > 0.0:
+                shadow_gap_reduction_total += gap_reduction
     scorecard_sample_counts = _advisory_forecast_probability_scorecard_sample_counts(forecast_scorecard_summary)
     accepted_segments: list[str] = []
     rejected_segments: list[str] = []
@@ -2332,6 +2432,18 @@ def _build_advisory_forecast_probability_summary(
         "advisory_forecast_probability_accepted_segments": accepted_segments,
         "advisory_forecast_probability_rejected_segments": rejected_segments,
         "advisory_forecast_probability_scorecard_sample_counts": scorecard_sample_counts,
+        "shadow_calibrated_forecast_probability_candidate_count": shadow_candidate_count,
+        "shadow_calibrated_forecast_probability_shadow_accepted_count": shadow_accepted_count,
+        "shadow_calibrated_forecast_probability_source_counts": {
+            source: shadow_source_counts[source] for source in sorted(shadow_source_counts)
+        },
+        "shadow_calibrated_forecast_probability_segment_counts": {
+            segment: shadow_segment_counts[segment] for segment in sorted(shadow_segment_counts)
+        },
+        "shadow_calibrated_forecast_probability_gap_reduction_total": round(
+            shadow_gap_reduction_total, 8
+        ),
+        "shadow_calibrated_forecast_probability_not_for_runtime_policy": True,
     }
 
 
@@ -4190,12 +4302,395 @@ def _hyperliquid_probability_comparison_unavailable_summary(
     }
 
 
-def _load_probability_artifact_for_comparison(path: Path) -> Mapping[str, object] | None:
+def _load_json_artifact(path: Path) -> Mapping[str, object] | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     return payload if isinstance(payload, Mapping) else None
+
+
+def _source_artifact_rows(payload: Mapping[str, object] | None) -> list[Mapping[str, object]]:
+    if not isinstance(payload, Mapping):
+        return []
+    rows = payload.get("rows", [])
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, Mapping)]
+
+
+def _strict_reprobe_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _fair_value_reprobe_payload(row: Mapping[str, Any]) -> dict[str, Any]:
+    advisory = row.get("forecast_probability_advisory")
+    if not isinstance(advisory, Mapping):
+        return {}
+    probability = _safe_float(advisory.get("probability"), math.nan)
+    source = _strict_reprobe_text(advisory.get("source"))
+    unavailable_reason = _strict_reprobe_text(advisory.get("unavailable_reason"))
+    if advisory.get("available") is not True:
+        payload: dict[str, Any] = {}
+        if unavailable_reason:
+            payload["fair_value_probability_unavailable_reason"] = unavailable_reason
+        return payload
+    if (
+        not math.isfinite(probability)
+        or not 0.0 < probability < 1.0
+        or not source
+        or advisory.get("available") is not True
+        or advisory.get("advisory_only") is not True
+        or advisory.get("compare_only") is not True
+        or advisory.get("not_for_runtime_policy") is not True
+    ):
+        return {}
+    return {
+        "fair_value_probability": round(probability, 8),
+        "fair_value_probability_source": source,
+        "fair_value_probability_version": _strict_reprobe_text(advisory.get("version")),
+        "fair_value_probability_horizon": _strict_reprobe_text(advisory.get("horizon")),
+        "fair_value_probability_samples": max(0, _safe_count(advisory.get("samples", 0), 0)),
+        "fair_value_probability_available": True,
+        "fair_value_probability_advisory_only": True,
+        "fair_value_probability_compare_only": True,
+        "fair_value_probability_not_for_runtime_policy": True,
+    }
+
+
+def _broad_same_venue_reprobe_disabled_summary() -> dict[str, Any]:
+    return {
+        "broad_same_venue_reprobe_enabled": False,
+        "broad_same_venue_reprobe_artifact_path": None,
+        "broad_same_venue_reprobe_advisory_only": True,
+        "broad_same_venue_reprobe_not_for_runtime_policy": True,
+        "broad_same_venue_reprobe_candidate_count": 0,
+        "broad_same_venue_reprobe_fresh_quote_candidate_count": 0,
+        "broad_same_venue_reprobe_blocked_candidate_count": 0,
+        "broad_same_venue_reprobe_fill_capacity_ready_count": 0,
+        "broad_same_venue_reprobe_fair_value_available_count": 0,
+        "broad_same_venue_reprobe_after_cost_edge_available_count": 0,
+        "broad_same_venue_reprobe_positive_after_cost_edge_count": 0,
+        "broad_same_venue_reprobe_total_top_of_book_capacity_notional": 0.0,
+        "broad_same_venue_reprobe_fair_value_unavailable_reason_counts": {},
+        "broad_same_venue_reprobe_fair_value_repair_label_counts": {},
+        "broad_same_venue_reprobe_blocker_counts": {},
+        "broad_same_venue_reprobe_endpoint_error_counts": {},
+        "broad_same_venue_reprobe_paper_execution_authorized": False,
+        "broad_same_venue_reprobe_live_execution_authorized": False,
+    }
+
+
+def _broad_same_venue_reprobe_candidates(
+    candidate_evidence: Sequence[Mapping[str, Any]],
+    *,
+    limit: int,
+    taker_fee_bps: float | None = None,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    seen_tokens: set[str] = set()
+    sorted_candidates = sorted(
+        [row for row in candidate_evidence if isinstance(row, Mapping)],
+        key=lambda row: _safe_float(row.get("adjusted_validation_score"), 0.0),
+        reverse=True,
+    )
+    for row in sorted_candidates:
+        candidate_key = _strict_reprobe_text(row.get("candidate_key"))
+        market_id = _strict_reprobe_text(row.get("market_id"))
+        token_id = _strict_reprobe_text(row.get("token_id"))
+        source_type = _strict_reprobe_text(row.get("source_type"))
+        if not candidate_key or not market_id or not token_id:
+            continue
+        if source_type not in {"official", "platform"}:
+            continue
+        if token_id in seen_tokens:
+            continue
+        seen_tokens.add(token_id)
+        candidate_payload = {
+            "candidate_key": candidate_key,
+            "family": _strict_reprobe_text(row.get("family")),
+            "market_id": market_id,
+            "token_id": token_id,
+            "trade_side": _strict_reprobe_text(row.get("trade_side")),
+            "source_type": source_type,
+            "adjusted_validation_score": _safe_float(row.get("adjusted_validation_score"), 0.0),
+        }
+        if taker_fee_bps is not None:
+            candidate_payload["taker_fee_bps"] = max(0.0, _safe_float(taker_fee_bps, 0.0))
+        candidate_payload.update(_fair_value_reprobe_payload(row))
+        rows.append(candidate_payload)
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _build_broad_same_venue_reprobe_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    candidate_evidence: Sequence[Mapping[str, Any]],
+    client: Any | None = None,
+    observed_ts_ms: int | None = None,
+) -> dict[str, Any]:
+    if not config.broad_same_venue_reprobe_enabled:
+        return _broad_same_venue_reprobe_disabled_summary()
+    observed_ms = observed_ts_ms or int(_utc_now().timestamp() * 1000)
+    candidates = _broad_same_venue_reprobe_candidates(
+        candidate_evidence,
+        limit=max(1, int(config.broad_same_venue_reprobe_limit)),
+        taker_fee_bps=max(0.0, _safe_float(config.feedback_fee_bps, 0.0)),
+    )
+    book_client = client or PolymarketClient()
+    quote_books: dict[str, Mapping[str, Any]] = {}
+    endpoint_error_counts: dict[str, int] = {}
+    for candidate in candidates:
+        token_id = _strict_reprobe_text(candidate.get("token_id"))
+        try:
+            book = book_client.get_book(token_id)
+        except Exception as exc:  # pragma: no cover - network fail-closed guard
+            key = f"get_book:{type(exc).__name__}"
+            endpoint_error_counts[key] = endpoint_error_counts.get(key, 0) + 1
+            continue
+        if isinstance(book, Mapping):
+            stamped = dict(book)
+            stamped.setdefault("observed_ts_ms", observed_ms)
+            quote_books[token_id] = stamped
+    artifact_name = f"broad-same-venue-reprobe-cycle-{cycle_id}.json"
+    artifact_payload = build_broad_same_venue_reprobe_artifact(
+        cycle_id=cycle_id,
+        candidates=candidates,
+        quote_books=quote_books,
+        observed_ts_ms=observed_ms,
+        max_quote_age_ms=max(1, int(config.broad_same_venue_reprobe_max_quote_age_ms)),
+    )
+    artifact_payload["endpoint_error_counts"] = dict(endpoint_error_counts)
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    return {
+        "broad_same_venue_reprobe_enabled": True,
+        "broad_same_venue_reprobe_artifact_path": artifact_name,
+        "broad_same_venue_reprobe_advisory_only": True,
+        "broad_same_venue_reprobe_not_for_runtime_policy": True,
+        "broad_same_venue_reprobe_candidate_count": int(artifact_payload.get("candidate_count", 0)),
+        "broad_same_venue_reprobe_fresh_quote_candidate_count": int(
+            artifact_payload.get("fresh_quote_candidate_count", 0)
+        ),
+        "broad_same_venue_reprobe_blocked_candidate_count": int(artifact_payload.get("blocked_candidate_count", 0)),
+        "broad_same_venue_reprobe_fill_capacity_ready_count": int(
+            artifact_payload.get("fill_capacity_ready_count", 0)
+        ),
+        "broad_same_venue_reprobe_fair_value_available_count": int(
+            artifact_payload.get("fair_value_available_count", 0)
+        ),
+        "broad_same_venue_reprobe_after_cost_edge_available_count": int(
+            artifact_payload.get("after_cost_edge_available_count", 0)
+        ),
+        "broad_same_venue_reprobe_positive_after_cost_edge_count": int(
+            artifact_payload.get("positive_after_cost_edge_count", 0)
+        ),
+        "broad_same_venue_reprobe_total_top_of_book_capacity_notional": _safe_float(
+            artifact_payload.get("total_top_of_book_capacity_notional"),
+            0.0,
+        ),
+        "broad_same_venue_reprobe_fair_value_unavailable_reason_counts": dict(
+            artifact_payload.get("fair_value_unavailable_reason_counts", {})
+        ),
+        "broad_same_venue_reprobe_fair_value_repair_label_counts": dict(
+            artifact_payload.get("fair_value_repair_label_counts", {})
+        ),
+        "broad_same_venue_reprobe_blocker_counts": dict(artifact_payload.get("blocker_counts", {})),
+        "broad_same_venue_reprobe_endpoint_error_counts": dict(endpoint_error_counts),
+        "broad_same_venue_reprobe_paper_execution_authorized": False,
+        "broad_same_venue_reprobe_live_execution_authorized": False,
+    }
+
+
+def _build_forecast_scorecard_repair_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    forecast_scorecard_summary: ForecastScorecardSummary,
+) -> dict[str, Any]:
+    artifact_name = f"forecast-scorecard-repair-cycle-{cycle_id}.json"
+    artifact_payload = build_forecast_scorecard_repair_artifact(
+        cycle_id=cycle_id,
+        forecast_scorecard_summary=forecast_scorecard_summary,
+    )
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    return {
+        "forecast_scorecard_repair_artifact_path": artifact_name,
+        "forecast_scorecard_repair_advisory_only": True,
+        "forecast_scorecard_repair_not_for_runtime_policy": True,
+        "forecast_scorecard_repair_paper_execution_authorized": False,
+        "forecast_scorecard_repair_live_execution_authorized": False,
+        "forecast_scorecard_repair_experiment_recommended": bool(
+            artifact_payload.get("repair_experiment_recommended", False)
+        ),
+        "forecast_scorecard_repair_recommended_label": artifact_payload.get("recommended_repair_label"),
+        "forecast_scorecard_repair_label_counts": dict(artifact_payload.get("repair_label_counts", {})),
+        "forecast_scorecard_repair_action_counts": dict(artifact_payload.get("repair_action_counts", {})),
+        "forecast_scorecard_repair_gap_totals": dict(artifact_payload.get("repair_gap_totals", {})),
+        "forecast_scorecard_primary_repair_gap_counts": dict(artifact_payload.get("primary_repair_gap_counts", {})),
+        "forecast_scorecard_shadow_calibration_candidate_count": int(
+            artifact_payload.get("shadow_calibration_candidate_count", 0) or 0
+        ),
+        "forecast_scorecard_shadow_calibration_candidate_label_counts": dict(
+            artifact_payload.get("shadow_calibration_candidate_label_counts", {})
+        ),
+        "forecast_scorecard_shadow_calibration_gap_reduction_totals": dict(
+            artifact_payload.get("shadow_calibration_gap_reduction_totals", {})
+        ),
+        "forecast_scorecard_repair_top_segments": list(artifact_payload.get("top_repair_segments", []) or ()),
+        "forecast_scorecard_repair_rejection_reason_counts": dict(
+            artifact_payload.get("rejection_reason_counts", {})
+        ),
+        "forecast_scorecard_repair_row_count": len(tuple(artifact_payload.get("repair_rows", ()) or ())),
+    }
+
+
+def _prediction_market_alpha_map_disabled_summary() -> dict[str, Any]:
+    return {
+        "prediction_market_alpha_map_artifact_path": None,
+        "prediction_market_alpha_map_advisory_only": True,
+        "prediction_market_alpha_map_not_for_runtime_policy": True,
+        "prediction_market_alpha_map_paper_execution_authorized": False,
+        "prediction_market_alpha_map_live_execution_authorized": False,
+        "prediction_market_alpha_map_source_artifact_count": 0,
+        "prediction_market_alpha_map_candidate_count": 0,
+        "prediction_market_alpha_map_paper_review_candidate_count": 0,
+        "prediction_market_alpha_map_blocked_candidate_count": 0,
+        "prediction_market_alpha_map_blocker_counts": {},
+        "prediction_market_alpha_map_top_alpha_score": None,
+        "prediction_market_alpha_map_shortlist_count": 0,
+    }
+
+
+def _hyperliquid_probability_comparison_alpha_candidates(payload: Mapping[str, object] | None) -> list[dict[str, Any]]:
+    if not isinstance(payload, Mapping):
+        return []
+    source_guardrails_ok = (
+        payload.get("schema") == "hyperliquid_probability_market_comparison_v1"
+        and payload.get("advisory_only") is True
+        and payload.get("compare_only") is True
+        and payload.get("not_for_runtime_policy") is True
+        and payload.get("generates_signals") is False
+        and payload.get("all_mids_executable_evidence") is False
+    )
+    candidates: list[dict[str, Any]] = []
+    for row in _source_artifact_rows(payload):
+        asset_id = str(row.get("asset_id") or "").strip()
+        market_id = str(row.get("venue_market_id") or "").strip()
+        outcome_id = str(row.get("venue_token_id") or asset_id).strip()
+        if not asset_id or not market_id or not outcome_id or row.get("best_bid") is None or row.get("best_ask") is None:
+            continue
+        candidate_key = f"hyperliquid_probability_comparison:{asset_id}"
+        blockers = [] if source_guardrails_ok else ["missing_public_source_provenance"]
+        candidates.append(
+            {
+                "candidate_key": candidate_key,
+                "family": "prediction_market_probability_dislocation",
+                "venue": str(row.get("venue") or "hyperliquid"),
+                "market_id": market_id,
+                "outcome_id": outcome_id,
+                "public_source_provenance": "hyperliquid_probability_comparison_artifact" if source_guardrails_ok else "",
+                "best_bid": row.get("best_bid"),
+                "best_ask": row.get("best_ask"),
+                "depth_notional": row.get("capacity_notional", 0.0),
+                "expected_edge_after_costs_bps": row.get("after_cost_edge_bps"),
+                "fee_slippage_ready": row.get("status") == "available",
+                "quote_freshness_ready": row.get("status") == "available",
+                "fill_replay_ready": False,
+                "resolution_risk_status": "",
+                "manipulation_risk_status": "",
+                "mnpi_or_sensitive_source_risk": False,
+                "public_source_staleness_score": 0.0,
+                "cross_venue_confirmed": False,
+                "blockers": blockers,
+            }
+        )
+    return candidates
+
+
+def _cross_venue_ev_alpha_candidates(payload: Mapping[str, object] | None) -> list[dict[str, Any]]:
+    if not isinstance(payload, Mapping):
+        return []
+    source_guardrails_ok = (
+        payload.get("schema") == "cross_venue_ev_v1"
+        and payload.get("advisory_only") is True
+        and payload.get("not_for_runtime_policy") is True
+        and payload.get("generates_signals") is False
+        and payload.get("all_mids_executable_evidence") is False
+    )
+    candidates: list[dict[str, Any]] = []
+    for idx, row in enumerate(_source_artifact_rows(payload)):
+        market_id = str(row.get("equivalence_class") or "").strip()
+        outcome_id = str(row.get("arbitrage_type") or "").strip()
+        if not market_id or not outcome_id or row.get("buy_price") is None or row.get("sell_price") is None:
+            continue
+        candidates.append(
+            {
+                "candidate_key": f"cross_venue_ev:{idx}",
+                "family": "cross_venue_exact_equivalence_ev",
+                "venue": str(row.get("buy_venue") or "cross_venue"),
+                "market_id": market_id,
+                "outcome_id": outcome_id,
+                "public_source_provenance": "cross_venue_ev_artifact" if source_guardrails_ok else "",
+                "best_bid": row.get("buy_price"),
+                "best_ask": row.get("sell_price"),
+                "depth_notional": row.get("capacity_notional"),
+                "expected_edge_after_costs": row.get("after_cost_edge"),
+                "expected_edge_after_costs_bps": row.get("net_edge_bps"),
+                "fee_slippage_ready": row.get("fee_provenance_ready") is True,
+                "quote_freshness_ready": row.get("quote_freshness_ready") is True,
+                "fill_replay_ready": False,
+                "resolution_risk_status": "",
+                "manipulation_risk_status": "",
+                "mnpi_or_sensitive_source_risk": False,
+                "public_source_staleness_score": 0.0,
+                "cross_venue_confirmed": True,
+                "blockers": [] if source_guardrails_ok and row.get("ev_available") is True else ["edge_unavailable"],
+            }
+        )
+    return candidates
+
+
+def _build_prediction_market_alpha_map_summary(config: CycleRunnerConfig, *, cycle_id: int) -> dict[str, Any]:
+    hyperliquid_probability_comparison = _load_json_artifact(
+        config.artifacts_dir / f"hyperliquid-probability-comparison-cycle-{cycle_id}.json"
+    )
+    cross_venue_ev = _load_json_artifact(config.artifacts_dir / f"cross-venue-ev-cycle-{cycle_id}.json")
+    source_artifact_count = sum(1 for payload in (hyperliquid_probability_comparison, cross_venue_ev) if payload is not None)
+    candidates = [
+        *_hyperliquid_probability_comparison_alpha_candidates(hyperliquid_probability_comparison),
+        *_cross_venue_ev_alpha_candidates(cross_venue_ev),
+    ]
+    if source_artifact_count <= 0 or not candidates:
+        summary = _prediction_market_alpha_map_disabled_summary()
+        summary["prediction_market_alpha_map_source_artifact_count"] = source_artifact_count
+        return summary
+
+    artifact_name = f"prediction-market-alpha-map-cycle-{cycle_id}.json"
+    artifact_payload = build_prediction_market_alpha_map_artifact(cycle_id=cycle_id, candidates=candidates)
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    return {
+        "prediction_market_alpha_map_artifact_path": artifact_name,
+        "prediction_market_alpha_map_advisory_only": True,
+        "prediction_market_alpha_map_not_for_runtime_policy": True,
+        "prediction_market_alpha_map_paper_execution_authorized": False,
+        "prediction_market_alpha_map_live_execution_authorized": False,
+        "prediction_market_alpha_map_source_artifact_count": source_artifact_count,
+        "prediction_market_alpha_map_candidate_count": int(artifact_payload.get("candidate_count", 0)),
+        "prediction_market_alpha_map_paper_review_candidate_count": int(
+            artifact_payload.get("paper_review_candidate_count", 0)
+        ),
+        "prediction_market_alpha_map_blocked_candidate_count": int(artifact_payload.get("blocked_candidate_count", 0)),
+        "prediction_market_alpha_map_blocker_counts": dict(artifact_payload.get("blocker_counts", {})),
+        "prediction_market_alpha_map_top_alpha_score": artifact_payload.get("top_alpha_score"),
+        "prediction_market_alpha_map_shortlist_count": int(
+            (artifact_payload.get("paper_review_shortlist") or {}).get("candidate_count", 0)
+        )
+        if isinstance(artifact_payload.get("paper_review_shortlist"), Mapping)
+        else 0,
+    }
 
 
 def _build_hyperliquid_probability_comparison_summary(
@@ -4213,7 +4708,7 @@ def _build_hyperliquid_probability_comparison_summary(
         )
 
     probability_artifact_name = f"hyperliquid-probability-cycle-{cycle_id}.json"
-    probability_artifact = _load_probability_artifact_for_comparison(config.artifacts_dir / probability_artifact_name)
+    probability_artifact = _load_json_artifact(config.artifacts_dir / probability_artifact_name)
     if probability_artifact is None:
         return _hyperliquid_probability_comparison_unavailable_summary(
             "source_probability_artifact_missing",
@@ -5372,6 +5867,20 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             cycle_id=record.cycle_id,
             cross_venue_arbitrage_artifact=cross_venue_outcome_arbitrage_result["artifact_payload"],
         )
+        prediction_market_alpha_map_summary = _build_prediction_market_alpha_map_summary(
+            config,
+            cycle_id=record.cycle_id,
+        )
+        broad_same_venue_reprobe_summary = _build_broad_same_venue_reprobe_summary(
+            config,
+            cycle_id=record.cycle_id,
+            candidate_evidence=candidate_evidence,
+        )
+        forecast_scorecard_repair_summary = _build_forecast_scorecard_repair_summary(
+            config,
+            cycle_id=record.cycle_id,
+            forecast_scorecard_summary=forecast_scorecard_summary,
+        )
         hyperliquid_parity_summary = _build_hyperliquid_parity_summary(
             config,
             cycle_id=record.cycle_id,
@@ -5446,6 +5955,9 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **cross_venue_equivalence_summary,
             **cross_venue_outcome_arbitrage_summary,
             **cross_venue_ev_summary,
+            **prediction_market_alpha_map_summary,
+            **broad_same_venue_reprobe_summary,
+            **forecast_scorecard_repair_summary,
             **hyperliquid_parity_summary,
             **polymarket_outcome_parity_summary,
             **observe_sample_quality_summary,
@@ -6833,9 +7345,20 @@ def apply_cli_overrides(base: CycleRunnerConfig, args: argparse.Namespace) -> Cy
             base.hyperliquid_probability_comparison_uncertainty_margin_bps
         ),
         hyperliquid_probability_spot_price=base.hyperliquid_probability_spot_price,
+        hyperliquid_probability_spot_price_source=base.hyperliquid_probability_spot_price_source,
         hyperliquid_probability_annualized_volatility=base.hyperliquid_probability_annualized_volatility,
+        hyperliquid_probability_annualized_volatility_source=base.hyperliquid_probability_annualized_volatility_source,
         hyperliquid_probability_now_ts_utc=base.hyperliquid_probability_now_ts_utc,
+        hyperliquid_probability_now_ts_utc_source=base.hyperliquid_probability_now_ts_utc_source,
         hyperliquid_probability_drift=base.hyperliquid_probability_drift,
+        hyperliquid_probability_drift_source=base.hyperliquid_probability_drift_source,
+        cross_venue_taker_fee_bps=base.cross_venue_taker_fee_bps,
+        cross_venue_fee_state=base.cross_venue_fee_state,
+        cross_venue_fee_source_url_or_artifact=base.cross_venue_fee_source_url_or_artifact,
+        cross_venue_fee_last_verified_at=base.cross_venue_fee_last_verified_at,
+        broad_same_venue_reprobe_enabled=base.broad_same_venue_reprobe_enabled,
+        broad_same_venue_reprobe_limit=base.broad_same_venue_reprobe_limit,
+        broad_same_venue_reprobe_max_quote_age_ms=base.broad_same_venue_reprobe_max_quote_age_ms,
     )
 
 

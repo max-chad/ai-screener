@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+from src.signals.constraint_graph import build_polymarket_constraint_graph_artifact
+
+
+def _row(
+    *,
+    event_id: str = "event-btc-range",
+    market_id: str,
+    outcome_id: str,
+    best_bid: float | None,
+    best_ask: float | None,
+    depth_notional: float = 25.0,
+    relation_group: str = "btc-close-range",
+    threshold: float | None = None,
+) -> dict[str, object]:
+    return {
+        "venue": "polymarket",
+        "event_id": event_id,
+        "market_id": market_id,
+        "outcome_id": outcome_id,
+        "outcome_label": outcome_id,
+        "best_bid": best_bid,
+        "best_ask": best_ask,
+        "depth_notional": depth_notional,
+        "relation_group": relation_group,
+        "threshold": threshold,
+        "public_source_provenance": "polymarket_gamma_event",
+        "rules_source": "polymarket_gamma_market_rules",
+        "basket_complete": True,
+        "expected_outcome_count": 3,
+        "threshold_predicate": "gt",
+        "quote_freshness_ready": True,
+        "fill_replay_ready": False,
+        "resolution_risk_status": "clear",
+    }
+
+
+def test_constraint_graph_emits_basket_underround_from_executable_asks() -> None:
+    artifact = build_polymarket_constraint_graph_artifact(
+        cycle_id=201,
+        rows=[
+            _row(market_id="m-a", outcome_id="A", best_bid=0.28, best_ask=0.30),
+            _row(market_id="m-b", outcome_id="B", best_bid=0.31, best_ask=0.33),
+            _row(market_id="m-c", outcome_id="C", best_bid=0.29, best_ask=0.31),
+        ],
+        min_edge_bps=100.0,
+    )
+
+    assert artifact["advisory_only"] is True
+    assert artifact["not_for_runtime_policy"] is True
+    assert artifact["candidate_count"] == 1
+    candidate = artifact["candidates"][0]
+    assert candidate["family"] == "constraint_violation"
+    assert candidate["constraint_type"] == "multi_outcome_underround"
+    assert candidate["candidate_key"] == "constraint_violation|polymarket|event-btc-range|btc-close-range|multi_outcome_underround"
+    assert candidate["expected_edge_after_costs_bps"] == 600.0
+    assert candidate["price_source"] == "best_bid_ask_depth"
+    assert candidate["advisory_only"] is True
+    assert candidate["not_for_runtime_policy"] is True
+    assert candidate["paper_execution_authorized"] is False
+
+
+def test_constraint_graph_reports_no_edge_when_basket_is_clean_after_costs() -> None:
+    artifact = build_polymarket_constraint_graph_artifact(
+        cycle_id=202,
+        rows=[
+            _row(market_id="m-a", outcome_id="A", best_bid=0.31, best_ask=0.34),
+            _row(market_id="m-b", outcome_id="B", best_bid=0.32, best_ask=0.35),
+            _row(market_id="m-c", outcome_id="C", best_bid=0.30, best_ask=0.35),
+        ],
+        min_edge_bps=100.0,
+    )
+
+    assert artifact["candidate_count"] == 0
+    assert artifact["no_edge_count"] == 1
+    assert artifact["no_edge_reason_counts"] == {"true_no_constraint_violation_after_costs": 1}
+
+
+def test_constraint_graph_blocks_basket_with_missing_executable_price() -> None:
+    artifact = build_polymarket_constraint_graph_artifact(
+        cycle_id=203,
+        rows=[
+            _row(market_id="m-a", outcome_id="A", best_bid=0.28, best_ask=0.30),
+            _row(market_id="m-b", outcome_id="B", best_bid=0.31, best_ask=None),
+            _row(market_id="m-c", outcome_id="C", best_bid=0.29, best_ask=0.31),
+        ],
+        min_edge_bps=100.0,
+    )
+
+    assert artifact["candidate_count"] == 0
+    assert artifact["blocked_count"] == 1
+    assert artifact["blocker_counts"] == {"missing_executable_price": 1}
+
+
+def test_constraint_graph_emits_monotonic_threshold_violation() -> None:
+    artifact = build_polymarket_constraint_graph_artifact(
+        cycle_id=204,
+        rows=[
+            _row(
+                market_id="btc-100k",
+                outcome_id="BTC > 100k",
+                best_bid=0.54,
+                best_ask=0.57,
+                relation_group="btc-close-threshold",
+                threshold=100_000.0,
+            ),
+            _row(
+                market_id="btc-110k",
+                outcome_id="BTC > 110k",
+                best_bid=0.61,
+                best_ask=0.64,
+                relation_group="btc-close-threshold",
+                threshold=110_000.0,
+            ),
+        ],
+        min_edge_bps=100.0,
+    )
+
+    assert artifact["candidate_count"] == 1
+    candidate = artifact["candidates"][0]
+    assert candidate["constraint_type"] == "threshold_monotonicity_violation"
+    assert candidate["expected_edge_after_costs_bps"] == 400.0
+    assert candidate["long_market_id"] == "btc-100k"
+    assert candidate["short_market_id"] == "btc-110k"
+
+
+def test_constraint_graph_blocks_missing_identity_or_public_provenance() -> None:
+    missing_identity = _row(market_id="", outcome_id="A", best_bid=0.28, best_ask=0.30)
+    missing_provenance = dict(_row(market_id="m-b", outcome_id="B", best_bid=0.31, best_ask=0.33))
+    missing_provenance["public_source_provenance"] = ""
+    good = _row(market_id="m-c", outcome_id="C", best_bid=0.29, best_ask=0.31)
+
+    artifact = build_polymarket_constraint_graph_artifact(
+        cycle_id=205,
+        rows=[missing_identity, missing_provenance, good],
+        min_edge_bps=100.0,
+    )
+
+    assert artifact["candidate_count"] == 0
+    assert artifact["blocked_count"] == 1
+    assert artifact["blocker_counts"] == {"missing_candidate_identity": 1, "missing_public_source_provenance": 1}
+
+
+def test_constraint_graph_requires_complete_basket_metadata_before_underround_candidate() -> None:
+    partial_rows = [
+        dict(_row(market_id="m-a", outcome_id="A", best_bid=0.28, best_ask=0.30)),
+        dict(_row(market_id="m-b", outcome_id="B", best_bid=0.31, best_ask=0.33)),
+        dict(_row(market_id="m-c", outcome_id="C", best_bid=0.29, best_ask=0.31)),
+    ]
+    partial_rows[0]["basket_complete"] = False
+
+    artifact = build_polymarket_constraint_graph_artifact(
+        cycle_id=206,
+        rows=partial_rows,
+        min_edge_bps=100.0,
+    )
+
+    assert artifact["candidate_count"] == 0
+    assert artifact["blocked_count"] == 1
+    assert artifact["blocker_counts"] == {"constraint_not_exact": 1}
+
+
+def test_constraint_graph_requires_threshold_predicate_polarity() -> None:
+    artifact = build_polymarket_constraint_graph_artifact(
+        cycle_id=207,
+        rows=[
+            dict(
+                _row(
+                    market_id="btc-100k",
+                    outcome_id="BTC <= 100k",
+                    best_bid=0.54,
+                    best_ask=0.57,
+                    relation_group="btc-close-threshold",
+                    threshold=100_000.0,
+                ),
+                threshold_predicate="lte",
+            ),
+            dict(
+                _row(
+                    market_id="btc-110k",
+                    outcome_id="BTC <= 110k",
+                    best_bid=0.61,
+                    best_ask=0.64,
+                    relation_group="btc-close-threshold",
+                    threshold=110_000.0,
+                ),
+                threshold_predicate="lte",
+            ),
+        ],
+        min_edge_bps=100.0,
+    )
+
+    assert artifact["candidate_count"] == 0
+    assert artifact["blocked_count"] == 1
+    assert artifact["blocker_counts"] == {"side_polarity_unknown": 1}

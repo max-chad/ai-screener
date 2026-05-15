@@ -630,3 +630,902 @@ def test_money_readiness_snapshot_decision_review_allows_observe_tuning_only_whe
     assert review["live_execution_authorized"] is False
     assert review["blockers"] == []
     assert review["recommended_next_action"] == "review_thresholds_in_advisory_mode_only"
+
+
+def test_single_venue_economics_governance_funnel_blocks_reprobe_until_skeleton_complete(tmp_path) -> None:
+    (tmp_path / "cycle-13.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 13,
+                "proposed": 5,
+                "rejected": 5,
+                "promoted": 0,
+                "scan_family_counts": {
+                    "orderbook_imbalance_reversion": 3,
+                    "spread_dislocation_mean_reversion": 2,
+                },
+                "rejection_diagnostics_governance_reason_counts": {
+                    "regime_halt": 5,
+                    "robustness_failed": 4,
+                },
+                "rejection_diagnostics_promotion_block_reason_counts": {
+                    "forecast_global_shadow_not_accepted": 5,
+                },
+                "advisory_forecast_probability_unavailable_reason_counts": {
+                    "no_accepted_forecast_scorecard_segments": 5,
+                },
+                "phase4_ev_blocker_counts": {
+                    "missing_fee_model": 5,
+                    "missing_capacity": 4,
+                    "missing_probability": 5,
+                    "missing_adverse_selection_cost": 3,
+                    "missing_quote_freshness": 5,
+                },
+                "quote_book_freshness_ready": False,
+                "quote_book_freshness_row_issue_counts": {"stale_quote_book_timestamp": 2},
+                "execution_replay_fill_qualified_count": 0,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert funnel["advisory_only"] is True
+    assert funnel["not_for_runtime_policy"] is True
+    assert funnel["paper_execution_authorized"] is False
+    assert funnel["live_execution_authorized"] is False
+    assert funnel["candidate_counts"] == {"proposed": 5, "rejected": 5, "promoted": 0}
+    assert funnel["paper_review_candidate_limit"] == 3
+    assert funnel["candidate_level_economics_completeness"] == {
+        "fee_model": {"complete": False, "missing_count": 5},
+        "capacity": {"complete": False, "missing_count": 4},
+        "probability": {"complete": False, "missing_count": 5},
+        "adverse_selection_cost": {"complete": False, "missing_count": 3},
+        "quote_freshness": {"complete": False, "missing_count": 5},
+        "fill_replay_eligibility": {"complete": False, "missing_count": 5},
+    }
+    assert funnel["fresh_quote_reprobe_eligible"] is False
+    assert funnel["fill_replay_eligible"] is False
+    assert funnel["paper_review_ready"] is False
+    assert funnel["top_blocker_groups"] == {
+        "governance": {"regime_halt": 5, "robustness_failed": 4},
+        "promotion": {"forecast_global_shadow_not_accepted": 5},
+        "forecast_probability": {"no_accepted_forecast_scorecard_segments": 5},
+        "economics": {
+            "missing_fee_model": 5,
+            "missing_probability": 5,
+            "missing_quote_freshness": 5,
+            "missing_capacity": 4,
+            "missing_adverse_selection_cost": 3,
+        },
+        "freshness": {"stale_quote_book_timestamp": 2},
+        "replay": {"missing_fill_qualified_replay": 5},
+    }
+    assert funnel["family_readiness_rows"] == [
+        {
+            "family": "orderbook_imbalance_reversion",
+            "candidate_count": 3,
+            "paper_review_candidate": False,
+            "primary_blocker": "governance:regime_halt",
+            "economics_skeleton_complete": False,
+        },
+        {
+            "family": "spread_dislocation_mean_reversion",
+            "candidate_count": 2,
+            "paper_review_candidate": False,
+            "primary_blocker": "governance:regime_halt",
+            "economics_skeleton_complete": False,
+        },
+    ]
+    assert funnel["recommended_next_action"] == "classify_governance_and_economics_blockers_before_reprobe"
+
+
+def test_single_venue_economics_governance_funnel_fails_closed_on_safety_and_freshness_anomalies(
+    tmp_path,
+) -> None:
+    (tmp_path / "cycle-14.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 14,
+                "proposed": 2,
+                "rejected": 0,
+                "promoted": 2,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 2},
+                "phase4_ev_blocker_counts": {},
+                "quote_book_freshness_ready": True,
+                "quote_book_freshness_row_issue_counts": {"stale_quote_book_timestamp": 1},
+                "execution_replay_fill_qualified_count": 2,
+                "live_submit_attempts_in_cycle": 1,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert funnel["candidate_level_economics_completeness"]["quote_freshness"] == {
+        "complete": False,
+        "missing_count": 2,
+    }
+    assert funnel["top_blocker_groups"]["safety"] == {"unexpected_live_execution_activity": 1}
+    assert funnel["fresh_quote_reprobe_eligible"] is False
+    assert funnel["fill_replay_eligible"] is False
+    assert funnel["paper_review_ready"] is False
+    assert funnel["recommended_next_action"] == "investigate_unexpected_live_execution_activity"
+
+
+def test_single_venue_economics_governance_funnel_completeness_uses_full_blocker_counts(tmp_path) -> None:
+    (tmp_path / "cycle-15.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 15,
+                "proposed": 2,
+                "rejected": 0,
+                "promoted": 2,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 2},
+                "phase4_ev_blocker_counts": {
+                    "other_blocker_a": 10,
+                    "other_blocker_b": 9,
+                    "other_blocker_c": 8,
+                    "other_blocker_d": 7,
+                    "other_blocker_e": 6,
+                    "missing_fee_model": 1,
+                },
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 2,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert "missing_fee_model" not in funnel["top_blocker_groups"]["economics"]
+    assert funnel["candidate_level_economics_completeness"]["fee_model"] == {
+        "complete": False,
+        "missing_count": 1,
+    }
+    assert funnel["fresh_quote_reprobe_eligible"] is False
+    assert funnel["recommended_next_action"] == "classify_governance_and_economics_blockers_before_reprobe"
+
+
+def test_single_venue_economics_governance_funnel_exposes_candidate_readiness_rows(tmp_path) -> None:
+    (tmp_path / "cycle-16.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 16,
+                "proposed": 2,
+                "rejected": 2,
+                "promoted": 0,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 2},
+                "candidate_evidence_available": True,
+                "candidate_evidence_count": 2,
+                "candidate_evidence_truncated": False,
+                "candidate_evidence": [
+                    {
+                        "candidate_key": "candidate-a",
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m1",
+                        "token_id": "t1",
+                        "trade_side": "buy",
+                        "decision": "reject",
+                        "governance_reasons": ["regime_halt"],
+                        "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+                        "adjusted_validation_score": 0.73,
+                        "expected_value_diagnostics": {
+                            "economic_input_blockers": ["missing_fee_model", "missing_capacity"],
+                            "economics_evidence_complete": False,
+                            "quote_freshness_ready": False,
+                            "net_ev_bps": None,
+                            "capacity_notional": None,
+                        },
+                    },
+                    {
+                        "candidate_key": "candidate-b",
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m2",
+                        "token_id": "t2",
+                        "trade_side": "sell",
+                        "decision": "reject",
+                        "governance_reasons": [],
+                        "promotion_block_reasons": [],
+                        "adjusted_validation_score": 0.81,
+                        "expected_value_diagnostics": {
+                            "economic_input_blockers": ["missing_probability"],
+                            "economics_evidence_complete": False,
+                            "quote_freshness_ready": True,
+                            "net_ev_bps": 12.5,
+                            "capacity_notional": 100.0,
+                        },
+                    },
+                ],
+                "phase4_ev_blocker_counts": {"missing_probability": 1, "missing_fee_model": 1, "missing_capacity": 1},
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 0,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert funnel["candidate_identity"] == {
+        "available": True,
+        "row_count": 2,
+        "truncated": False,
+        "source": "cycle.candidate_evidence",
+    }
+    assert funnel["candidate_readiness_rows"] == [
+        {
+            "candidate_key": "candidate-b",
+            "family": "orderbook_imbalance_reversion",
+            "market_id": "m2",
+            "token_id": "t2",
+            "trade_side": "sell",
+            "paper_review_candidate": False,
+            "primary_blocker": "economics:missing_probability",
+            "economics_skeleton_complete": False,
+            "quote_freshness_ready": True,
+            "fresh_quote_reprobe_candidate": False,
+            "fill_replay_eligible": False,
+            "adjusted_validation_score": 0.81,
+            "net_ev_bps": 12.5,
+            "capacity_notional": 100.0,
+        },
+        {
+            "candidate_key": "candidate-a",
+            "family": "orderbook_imbalance_reversion",
+            "market_id": "m1",
+            "token_id": "t1",
+            "trade_side": "buy",
+            "paper_review_candidate": False,
+            "primary_blocker": "governance:regime_halt",
+            "economics_skeleton_complete": False,
+            "quote_freshness_ready": False,
+            "fresh_quote_reprobe_candidate": False,
+            "fill_replay_eligible": False,
+            "adjusted_validation_score": 0.73,
+            "net_ev_bps": None,
+            "capacity_notional": None,
+        },
+    ]
+
+
+def test_single_venue_economics_governance_funnel_requires_explicit_candidate_economics_complete(
+    tmp_path,
+) -> None:
+    (tmp_path / "cycle-17.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 17,
+                "proposed": 1,
+                "rejected": 0,
+                "promoted": 1,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 1},
+                "candidate_evidence_available": True,
+                "candidate_evidence_count": 1,
+                "candidate_evidence": [
+                    {
+                        "candidate_key": "candidate-missing-explicit-economics",
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m1",
+                        "token_id": "t1",
+                        "trade_side": "buy",
+                        "adjusted_validation_score": 0.9,
+                        "expected_value_diagnostics": {
+                            "economic_input_blockers": [],
+                            "economics_evidence_complete": False,
+                            "quote_freshness_ready": True,
+                            "net_ev_bps": 20.0,
+                            "capacity_notional": 50.0,
+                        },
+                    }
+                ],
+                "phase4_ev_blocker_counts": {},
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 1,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    row = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"][
+        "candidate_readiness_rows"
+    ][0]
+
+    assert row["economics_skeleton_complete"] is False
+    assert row["primary_blocker"] == "economics:economics_evidence_incomplete"
+    assert row["paper_review_candidate"] is False
+
+
+def test_single_venue_economics_governance_funnel_allows_reprobe_for_complete_stale_candidate(
+    tmp_path,
+) -> None:
+    (tmp_path / "cycle-18.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 18,
+                "proposed": 2,
+                "rejected": 2,
+                "promoted": 0,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 2},
+                "candidate_evidence_available": True,
+                "candidate_evidence_count": 2,
+                "candidate_evidence": [
+                    {
+                        "candidate_key": "candidate-ready-for-reprobe",
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m1",
+                        "token_id": "t1",
+                        "trade_side": "buy",
+                        "governance_reasons": [],
+                        "promotion_block_reasons": [],
+                        "adjusted_validation_score": 0.93,
+                        "expected_value_diagnostics": {
+                            "economic_input_blockers": ["stale_quote_freshness"],
+                            "economics_evidence_complete": True,
+                            "quote_freshness_ready": False,
+                            "net_ev_bps": 31.5,
+                            "capacity_notional": 75.0,
+                        },
+                    },
+                    {
+                        "candidate_key": "candidate-incomplete-economics",
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m2",
+                        "token_id": "t2",
+                        "trade_side": "sell",
+                        "governance_reasons": [],
+                        "promotion_block_reasons": [],
+                        "adjusted_validation_score": 0.91,
+                        "expected_value_diagnostics": {
+                            "economic_input_blockers": ["missing_probability"],
+                            "economics_evidence_complete": False,
+                            "quote_freshness_ready": False,
+                            "net_ev_bps": None,
+                            "capacity_notional": None,
+                        },
+                    },
+                ],
+                "phase4_ev_blocker_counts": {"missing_quote_freshness": 1, "missing_probability": 1},
+                "quote_book_freshness_ready": False,
+                "execution_replay_fill_qualified_count": 0,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert funnel["fresh_quote_reprobe_eligible"] is True
+    assert funnel["fill_replay_eligible"] is False
+    assert funnel["recommended_next_action"] == "run_fresh_quote_reprobe_for_complete_economics_candidates"
+    assert funnel["fresh_quote_reprobe_gate"] == {
+        "eligible": True,
+        "candidate_count": 1,
+        "candidate_limit": 3,
+        "candidate_keys": ["candidate-ready-for-reprobe"],
+        "blocked_reason_counts": {"incomplete_economics": 1},
+    }
+    ready_row = funnel["candidate_readiness_rows"][0]
+    assert ready_row["candidate_key"] == "candidate-ready-for-reprobe"
+    assert ready_row["fresh_quote_reprobe_candidate"] is True
+    assert ready_row["primary_blocker"] == "freshness:quote_freshness_not_ready"
+    assert ready_row["paper_review_candidate"] is False
+
+
+
+def test_single_venue_economics_governance_funnel_requires_fill_replay_before_paper_shortlist(
+    tmp_path,
+) -> None:
+    (tmp_path / "cycle-19.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 19,
+                "proposed": 1,
+                "rejected": 0,
+                "promoted": 1,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 1},
+                "candidate_evidence_available": True,
+                "candidate_evidence_count": 1,
+                "candidate_evidence": [
+                    {
+                        "candidate_key": "candidate-fresh-no-replay",
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m1",
+                        "token_id": "t1",
+                        "trade_side": "buy",
+                        "governance_reasons": [],
+                        "promotion_block_reasons": [],
+                        "adjusted_validation_score": 0.94,
+                        "expected_value_diagnostics": {
+                            "economic_input_blockers": [],
+                            "economics_evidence_complete": True,
+                            "quote_freshness_ready": True,
+                            "net_ev_bps": 25.0,
+                            "capacity_notional": 80.0,
+                        },
+                    }
+                ],
+                "phase4_ev_blocker_counts": {},
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 0,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert funnel["fresh_quote_reprobe_eligible"] is False
+    assert funnel["fill_replay_gate"] == {
+        "eligible": False,
+        "fill_qualified_count": 0,
+        "candidate_limit": 3,
+        "candidate_keys": [],
+        "blocked_reason_counts": {"missing_fill_qualified_replay": 1},
+    }
+    assert funnel["fill_replay_eligible"] is False
+    assert funnel["paper_review_ready"] is False
+    assert funnel["paper_review_shortlist"] == {
+        "ready": False,
+        "candidate_limit": 3,
+        "candidate_count": 0,
+        "candidates": [],
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+    assert funnel["candidate_readiness_rows"][0]["primary_blocker"] == "replay:fill_qualified_replay_missing"
+    assert funnel["recommended_next_action"] == "add_fill_qualified_replay_for_fresh_candidates"
+
+
+
+def test_single_venue_economics_governance_funnel_requires_candidate_identity_for_paper_shortlist(
+    tmp_path,
+) -> None:
+    (tmp_path / "cycle-21.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 21,
+                "proposed": 1,
+                "rejected": 0,
+                "promoted": 1,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 1},
+                "candidate_evidence_available": True,
+                "candidate_evidence_count": 1,
+                "candidate_evidence": [
+                    {
+                        "candidate_key": {"bad": "key"},
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m1",
+                        "token_id": "t1",
+                        "trade_side": "buy",
+                        "governance_reasons": [],
+                        "promotion_block_reasons": [],
+                        "adjusted_validation_score": 0.94,
+                        "expected_value_diagnostics": {
+                            "economic_input_blockers": [],
+                            "economics_evidence_complete": True,
+                            "quote_freshness_ready": True,
+                            "net_ev_bps": 25.0,
+                            "capacity_notional": 80.0,
+                        },
+                    }
+                ],
+                "phase4_ev_blocker_counts": {},
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 1,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert funnel["candidate_readiness_rows"][0]["primary_blocker"] == "identity:missing_candidate_key"
+    assert funnel["candidate_readiness_rows"][0]["paper_review_candidate"] is False
+    assert funnel["paper_review_shortlist"]["candidates"] == []
+    assert funnel["paper_review_ready"] is False
+
+
+def test_single_venue_economics_governance_funnel_builds_paper_only_shortlist_when_fill_ready(
+    tmp_path,
+) -> None:
+    candidates = []
+    for index, score in enumerate((0.91, 0.95, 0.93, 0.89), start=1):
+        candidates.append(
+            {
+                "candidate_key": f"candidate-ready-{index}",
+                "family": "orderbook_imbalance_reversion",
+                "market_id": f"m{index}",
+                "token_id": f"t{index}",
+                "trade_side": "buy",
+                "governance_reasons": [],
+                "promotion_block_reasons": [],
+                "adjusted_validation_score": score,
+                "paper_funnel_authorized": True,
+                "expected_value_diagnostics": {
+                    "economic_input_blockers": [],
+                    "economics_evidence_complete": True,
+                    "quote_freshness_ready": True,
+                    "net_ev_bps": 20.0 + index,
+                    "capacity_notional": 100.0 + index,
+                },
+            }
+        )
+    (tmp_path / "cycle-20.json").write_text(
+        json.dumps(
+            {
+                "cycle_id": 20,
+                "proposed": 4,
+                "rejected": 0,
+                "promoted": 4,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 4},
+                "candidate_evidence_available": True,
+                "candidate_evidence_count": 4,
+                "candidate_evidence": candidates,
+                "phase4_ev_blocker_counts": {},
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 4,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    funnel = _load_module().build_summary(tmp_path)["single_venue_economics_governance_funnel"]
+
+    assert funnel["fill_replay_gate"] == {
+        "eligible": True,
+        "fill_qualified_count": 4,
+        "candidate_limit": 3,
+        "candidate_keys": ["candidate-ready-2", "candidate-ready-3", "candidate-ready-1"],
+        "blocked_reason_counts": {},
+    }
+    assert funnel["paper_review_ready"] is True
+    assert funnel["paper_review_shortlist"] == {
+        "ready": True,
+        "candidate_limit": 3,
+        "candidate_count": 3,
+        "candidates": [
+            {
+                "candidate_key": "candidate-ready-2",
+                "family": "orderbook_imbalance_reversion",
+                "market_id": "m2",
+                "token_id": "t2",
+                "trade_side": "buy",
+                "net_ev_bps": 22.0,
+                "capacity_notional": 102.0,
+                "adjusted_validation_score": 0.95,
+            },
+            {
+                "candidate_key": "candidate-ready-3",
+                "family": "orderbook_imbalance_reversion",
+                "market_id": "m3",
+                "token_id": "t3",
+                "trade_side": "buy",
+                "net_ev_bps": 23.0,
+                "capacity_notional": 103.0,
+                "adjusted_validation_score": 0.93,
+            },
+            {
+                "candidate_key": "candidate-ready-1",
+                "family": "orderbook_imbalance_reversion",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "net_ev_bps": 21.0,
+                "capacity_notional": 101.0,
+                "adjusted_validation_score": 0.91,
+            },
+        ],
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+    assert funnel["recommended_next_action"] == "build_paper_only_shortlist_review_package"
+
+
+def test_money_readiness_snapshot_surfaces_prediction_market_alpha_map_shortlist(tmp_path) -> None:
+    (tmp_path / "prediction-market-alpha-map-cycle-42.json").write_text(
+        json.dumps(
+            {
+                "candidate_count": 2,
+                "paper_review_candidate_count": 1,
+                "blocked_candidate_count": 1,
+                "top_alpha_score": 3.42,
+                "blocker_counts": {"missing_risk_terms": 1},
+                "paper_review_shortlist": {
+                    "ready": True,
+                    "candidate_limit": 3,
+                    "candidate_count": 1,
+                    "candidates": [
+                        {
+                            "candidate_key": "top",
+                            "alpha_score": 3.42,
+                            "paper_execution_authorized": False,
+                            "live_execution_authorized": True,
+                        }
+                    ],
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                },
+                "falsified_no_edge_state": {
+                    "no_edge_count": 2,
+                    "no_edge_reason_counts": {"true_no_model_edge_after_costs": 2},
+                },
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = _load_module().build_summary(tmp_path)
+
+    alpha_map = summary["prediction_market_alpha_map"]
+    assert summary["latest_artifacts"]["prediction_market_alpha_map"] == "prediction-market-alpha-map-cycle-42.json"
+    assert alpha_map["candidate_count"] == 2
+    assert alpha_map["paper_review_shortlist"]["ready"] is True
+    assert alpha_map["paper_review_shortlist"]["candidates"][0]["candidate_key"] == "top"
+    assert alpha_map["paper_review_shortlist"]["candidates"][0]["paper_execution_authorized"] is False
+    assert alpha_map["paper_review_shortlist"]["candidates"][0]["live_execution_authorized"] is False
+    assert alpha_map["paper_review_shortlist"]["paper_execution_authorized"] is False
+    assert alpha_map["paper_review_shortlist"]["live_execution_authorized"] is False
+    assert alpha_map["falsified_no_edge_state"]["no_edge_count"] == 2
+
+
+def test_money_readiness_snapshot_surfaces_broad_same_venue_candidates_without_paper_authorization(tmp_path) -> None:
+    (tmp_path / "cycle-51.json").write_text(
+        json.dumps(
+            {
+                "proposed_candidates": 4,
+                "rejected_candidates": 4,
+                "promoted_candidates": 0,
+                "scan_family_counts": {"liquidity_vacuum_dislocation": 2, "orderbook_imbalance_reversion": 1},
+                "quote_book_freshness_ready": False,
+                "execution_replay_fill_qualified_count": 0,
+                "candidate_evidence": [
+                    {
+                        "candidate_key": "stable-2",
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m2",
+                        "token_id": "t2",
+                        "trade_side": "buy",
+                        "source_type": "platform",
+                        "adjusted_validation_score": 0.92,
+                        "governance_reasons": ["regime_halt"],
+                        "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+                        "expected_value_diagnostics": {
+                            "economics_evidence_complete": False,
+                            "economic_input_blockers": ["missing_probability", "missing_quote_freshness"],
+                            "price": 0.42,
+                            "spread_cost_bps": 9.0,
+                        },
+                    },
+                    {
+                        "candidate_key": "stable-1",
+                        "family": "liquidity_vacuum_dislocation",
+                        "market_id": "m1",
+                        "token_id": "t1",
+                        "trade_side": "sell",
+                        "source_type": "official",
+                        "adjusted_validation_score": 0.81,
+                        "governance_reasons": ["robustness_failed"],
+                        "promotion_block_reasons": [],
+                        "expected_value_diagnostics": {
+                            "economics_evidence_complete": False,
+                            "economic_input_blockers": ["missing_capacity"],
+                            "price": 0.12,
+                            "spread_cost_bps": 12.0,
+                        },
+                    },
+                    {
+                        "candidate_key": 123,
+                        "family": "liquidity_vacuum_dislocation",
+                        "market_id": "bad",
+                        "token_id": "bad-token",
+                        "source_type": "official",
+                        "adjusted_validation_score": 0.99,
+                    },
+                    {
+                        "candidate_key": "media-row",
+                        "family": "semantic_resolution_risk_monitor",
+                        "market_id": "m3",
+                        "token_id": "t3",
+                        "source_type": "media_or_other",
+                        "adjusted_validation_score": 0.95,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = _load_module().build_summary(tmp_path)
+
+    broad = summary["broad_same_venue_discovery"]
+    assert broad["candidate_count"] == 2
+    assert broad["candidate_limit"] == 3
+    assert broad["paper_execution_authorized"] is False
+    assert broad["live_execution_authorized"] is False
+    assert broad["source_type_counts"] == {"official": 1, "platform": 1}
+    assert broad["blocked_reason_counts"] == {"missing_stable_identity": 1, "non_primary_public_source": 1}
+    assert broad["reprobe_shortlist"]["ready"] is True
+    assert broad["reprobe_shortlist"]["candidates"][0]["candidate_key"] == "stable-2"
+    assert broad["reprobe_shortlist"]["candidates"][0]["paper_execution_authorized"] is False
+    assert broad["reprobe_shortlist"]["candidates"][0]["live_execution_authorized"] is False
+    assert summary["single_venue_inefficiency"]["candidate_rows"] == 0
+    assert "no_single_venue_candidates" in summary["single_venue_paper_review"]["blockers"]
+    assert summary["single_venue_paper_review"]["can_review_single_venue_paper_funnel"] is False
+
+
+def test_broad_same_venue_discovery_complete_rows_do_not_enter_paper_funnel_without_authorization(tmp_path) -> None:
+    (tmp_path / "cycle-52.json").write_text(
+        json.dumps(
+            {
+                "proposed": 1,
+                "rejected": 0,
+                "promoted": 1,
+                "scan_family_counts": {"orderbook_imbalance_reversion": 1},
+                "quote_book_freshness_ready": True,
+                "execution_replay_fill_qualified_count": 1,
+                "live_submit_attempts_in_cycle": 0,
+                "executions_submitted": 0,
+                "candidate_evidence": [
+                    {
+                        "candidate_key": "complete-broad-row",
+                        "family": "orderbook_imbalance_reversion",
+                        "market_id": "m1",
+                        "token_id": "t1",
+                        "trade_side": "buy",
+                        "source_type": "official",
+                        "adjusted_validation_score": 0.99,
+                        "governance_reasons": [],
+                        "promotion_block_reasons": [],
+                        "expected_value_diagnostics": {
+                            "economics_evidence_complete": True,
+                            "economic_input_blockers": [],
+                            "quote_freshness_ready": True,
+                            "net_ev_bps": 25.0,
+                            "capacity_notional": 200.0,
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = _load_module().build_summary(tmp_path)
+    funnel = summary["single_venue_economics_governance_funnel"]
+
+    assert summary["broad_same_venue_discovery"]["candidate_count"] == 1
+    assert summary["broad_same_venue_discovery"]["reprobe_shortlist"]["ready"] is True
+    assert funnel["paper_review_ready"] is False
+    assert funnel["paper_review_shortlist"]["candidates"] == []
+    assert funnel["candidate_readiness_rows"][0]["primary_blocker"] == "paper:paper_funnel_authorization_missing"
+    assert funnel["paper_review_shortlist"]["paper_execution_authorized"] is False
+    assert funnel["paper_review_shortlist"]["live_execution_authorized"] is False
+
+
+def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fail_closed(tmp_path) -> None:
+    (tmp_path / "broad-same-venue-reprobe-cycle-53.json").write_text(
+        json.dumps(
+            {
+                "candidate_count": 2,
+                "fresh_quote_candidate_count": 1,
+                "blocked_candidate_count": 1,
+                "fill_capacity_ready_count": 1,
+                "fair_value_available_count": 1,
+                "after_cost_edge_available_count": 1,
+                "positive_after_cost_edge_count": 1,
+                "total_top_of_book_capacity_notional": 12.5,
+                "fair_value_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 1},
+                "fair_value_repair_label_counts": {"run_market_baseline_calibration_shadow_experiment_offline": 1},
+                "blocker_counts": {"stale_quote_book": 1},
+                "rows": [
+                    {
+                        "candidate_key": "fresh",
+                        "fresh_quote_ready": True,
+                        "spread_bps": 100.0,
+                        "top_of_book_capacity_notional": 12.5,
+                        "net_after_cost_edge_bps": 50.0,
+                        "after_cost_edge_positive": True,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    },
+                    {
+                        "candidate_key": "stale",
+                        "fresh_quote_ready": False,
+                        "blockers": ["stale_quote_book"],
+                    },
+                ],
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "forecast-scorecard-repair-cycle-53.json").write_text(
+        json.dumps(
+            {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+                "repair_experiment_recommended": True,
+                "recommended_repair_label": "run_market_baseline_calibration_shadow_experiment_offline",
+                "accepted_segment_count": 0,
+                "rejected_segment_count": 2,
+                "rejection_reason_counts": {"non_positive_after_cost_net_pnl_delta": 2},
+                "repair_label_counts": {"run_market_baseline_calibration_shadow_experiment_offline": 2},
+                "repair_action_counts": {"recalibrate_probability_then_after_cost_baseline_offline": 2},
+                "repair_gap_totals": {"brier_improvement_gap": 0.1, "net_pnl_delta_gap_bps": 4.0},
+                "primary_repair_gap_counts": {"net_pnl_delta_gap_bps": 2},
+                "shadow_calibration_candidate_count": 2,
+                "shadow_calibration_candidate_label_counts": {"market_prior_only_bias": 2},
+                "shadow_calibration_gap_reduction_totals": {"log_loss_improvement_gap_reduction": 0.2},
+                "top_repair_segments": ["alpha@1", "beta@2"],
+                "repair_rows": [{"segment": "alpha@1"}, {"segment": "beta@2"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = _load_module().build_summary(tmp_path)
+
+    reprobe = summary["broad_same_venue_reprobe"]
+    assert summary["latest_artifacts"]["broad_same_venue_reprobe"] == "broad-same-venue-reprobe-cycle-53.json"
+    assert summary["latest_artifacts"]["forecast_scorecard_repair"] == "forecast-scorecard-repair-cycle-53.json"
+    assert reprobe["artifact_present"] is True
+    assert reprobe["candidate_count"] == 2
+    assert reprobe["fresh_quote_candidate_count"] == 1
+    assert reprobe["blocked_candidate_count"] == 1
+    assert reprobe["fill_capacity_ready_count"] == 1
+    assert reprobe["fair_value_available_count"] == 1
+    assert reprobe["after_cost_edge_available_count"] == 1
+    assert reprobe["positive_after_cost_edge_count"] == 1
+    assert reprobe["total_top_of_book_capacity_notional"] == 12.5
+    assert reprobe["fair_value_unavailable_reason_counts"] == {"no_accepted_forecast_scorecard_segments": 1}
+    assert reprobe["fair_value_repair_label_counts"] == {"run_market_baseline_calibration_shadow_experiment_offline": 1}
+    assert reprobe["blocker_counts"] == {"stale_quote_book": 1}
+    assert reprobe["paper_execution_authorized"] is False
+    assert reprobe["live_execution_authorized"] is False
+    assert reprobe["rows"][0]["candidate_key"] == "fresh"
+    assert reprobe["rows"][0]["paper_execution_authorized"] is False
+    assert reprobe["rows"][0]["live_execution_authorized"] is False
+    repair = summary["forecast_scorecard_repair"]
+    assert repair["artifact_available"] is True
+    assert repair["repair_experiment_recommended"] is True
+    assert repair["recommended_repair_label"] == "run_market_baseline_calibration_shadow_experiment_offline"
+    assert repair["accepted_segment_count"] == 0
+    assert repair["rejected_segment_count"] == 2
+    assert repair["repair_row_count"] == 2
+    assert repair["rejection_reason_counts"] == {"non_positive_after_cost_net_pnl_delta": 2}
+    assert repair["repair_label_counts"] == {"run_market_baseline_calibration_shadow_experiment_offline": 2}
+    assert repair["repair_action_counts"] == {"recalibrate_probability_then_after_cost_baseline_offline": 2}
+    assert repair["repair_gap_totals"] == {"brier_improvement_gap": 0.1, "net_pnl_delta_gap_bps": 4.0}
+    assert repair["primary_repair_gap_counts"] == {"net_pnl_delta_gap_bps": 2}
+    assert repair["shadow_calibration_candidate_count"] == 2
+    assert repair["shadow_calibration_candidate_label_counts"] == {"market_prior_only_bias": 2}
+    assert repair["shadow_calibration_gap_reduction_totals"] == {"log_loss_improvement_gap_reduction": 0.2}
+    assert repair["top_repair_segments"] == ["alpha@1", "beta@2"]
+    assert repair["paper_execution_authorized"] is False
+    assert repair["live_execution_authorized"] is False

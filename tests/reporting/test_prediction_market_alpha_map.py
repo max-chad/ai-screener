@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+from src.reporting.prediction_market_alpha_map import build_prediction_market_alpha_map_artifact
+
+
+def test_alpha_map_blocks_candidate_without_public_source_provenance() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=101,
+        candidates=[
+            {
+                "candidate_key": "constraint|event-1|basket",
+                "family": "constraint_violation",
+                "venue": "polymarket",
+                "market_id": "m-1",
+                "outcome_id": "basket",
+                "best_bid": 0.41,
+                "best_ask": 0.44,
+                "depth_notional": 20.0,
+                "public_source_provenance": "",
+                "expected_edge_after_costs": 0.02,
+            }
+        ],
+    )
+
+    row = artifact["candidates"][0]
+    assert artifact["advisory_only"] is True
+    assert artifact["not_for_runtime_policy"] is True
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False
+    assert artifact["candidate_count"] == 1
+    assert artifact["paper_review_candidate_count"] == 0
+    assert row["candidate_ready"] is False
+    assert "missing_public_source_provenance" in row["blockers"]
+
+
+def test_alpha_map_blocks_candidate_without_executable_bid_ask() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=102,
+        candidates=[
+            {
+                "candidate_key": "constraint|event-2|basket",
+                "family": "constraint_violation",
+                "venue": "polymarket",
+                "market_id": "m-2",
+                "outcome_id": "basket",
+                "best_bid": None,
+                "best_ask": 0.66,
+                "depth_notional": 20.0,
+                "public_source_provenance": "polymarket_gamma_event",
+                "expected_edge_after_costs": 0.03,
+            }
+        ],
+    )
+
+    row = artifact["candidates"][0]
+    assert row["candidate_ready"] is False
+    assert "missing_executable_price" in row["blockers"]
+    assert artifact["blocker_counts"]["missing_executable_price"] == 1
+
+
+def test_alpha_map_accepts_complete_advisory_candidate_but_does_not_authorize_execution() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=103,
+        candidates=[
+            {
+                "candidate_key": "constraint|event-3|basket",
+                "family": "constraint_violation",
+                "venue": "polymarket",
+                "market_id": "m-3",
+                "outcome_id": "basket",
+                "best_bid": 0.91,
+                "best_ask": 0.94,
+                "depth_notional": 50.0,
+                "public_source_provenance": "polymarket_gamma_event",
+                "expected_edge_after_costs": 0.04,
+                "quote_freshness_ready": True,
+                "fill_replay_ready": True,
+                "resolution_risk_status": "clear",
+                "manipulation_risk_status": "low",
+                "mnpi_or_sensitive_source_risk": False,
+            }
+        ],
+    )
+
+    row = artifact["candidates"][0]
+    assert row["candidate_ready"] is True
+    assert row["paper_review_candidate"] is True
+    assert artifact["paper_review_candidate_count"] == 1
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False
+    assert artifact["paper_review_shortlist"]["ready"] is True
+    assert artifact["paper_review_shortlist"]["candidates"][0]["candidate_key"] == "constraint|event-3|basket"
+
+
+def _complete_candidate(candidate_key: str, *, edge_bps: float, depth_notional: float, family: str = "model_edge_after_costs") -> dict[str, object]:
+    return {
+        "candidate_key": candidate_key,
+        "family": family,
+        "venue": "hyperliquid",
+        "market_id": f"m-{candidate_key}",
+        "outcome_id": f"o-{candidate_key}",
+        "best_bid": 0.42,
+        "best_ask": 0.45,
+        "depth_notional": depth_notional,
+        "public_source_provenance": "coinbase|deribit|system_clock",
+        "expected_edge_after_costs_bps": edge_bps,
+        "quote_freshness_ready": True,
+        "fill_replay_ready": True,
+        "resolution_risk_status": "clear",
+        "manipulation_risk_status": "low",
+        "mnpi_or_sensitive_source_risk": False,
+    }
+
+
+def test_alpha_map_ranks_top_three_paper_only_shortlist_by_alpha_score() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=104,
+        candidates=[
+            _complete_candidate("low", edge_bps=120.0, depth_notional=50.0),
+            _complete_candidate("top", edge_bps=900.0, depth_notional=500.0, family="constraint_violation"),
+            _complete_candidate("mid", edge_bps=450.0, depth_notional=250.0),
+            _complete_candidate("fourth", edge_bps=300.0, depth_notional=100.0),
+        ],
+    )
+
+    shortlist = artifact["paper_review_shortlist"]
+    assert shortlist["ready"] is True
+    assert shortlist["candidate_limit"] == 3
+    assert shortlist["candidate_count"] == 3
+    assert [row["candidate_key"] for row in shortlist["candidates"]] == ["top", "mid", "fourth"]
+    assert all(row["paper_execution_authorized"] is False for row in shortlist["candidates"])
+    assert all(row["live_execution_authorized"] is False for row in shortlist["candidates"])
+    assert artifact["top_alpha_score"] == shortlist["candidates"][0]["alpha_score"]
+
+
+def test_alpha_map_blocks_unrecognized_manipulation_risk_status() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=106,
+        candidates=[_complete_candidate("bad-risk", edge_bps=500.0, depth_notional=500.0) | {"manipulation_risk_status": "medium"}],
+    )
+
+    row = artifact["candidates"][0]
+    assert row["paper_review_candidate"] is False
+    assert row["primary_blocker"] == "missing_risk_terms"
+    assert artifact["paper_review_shortlist"]["candidates"] == []
+
+
+def test_alpha_map_blocks_missing_risk_terms_and_reports_no_edge_state() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=105,
+        candidates=[
+            {
+                "candidate_key": "missing-risk",
+                "family": "model_edge_after_costs",
+                "venue": "hyperliquid",
+                "market_id": "m-risk",
+                "outcome_id": "o-risk",
+                "best_bid": 0.42,
+                "best_ask": 0.45,
+                "depth_notional": 50.0,
+                "public_source_provenance": "coinbase|deribit|system_clock",
+                "expected_edge_after_costs_bps": 350.0,
+                "quote_freshness_ready": True,
+                "fill_replay_ready": True,
+                "resolution_risk_status": "clear",
+            }
+        ],
+        no_edge_rows=[{"reason": "true_no_model_edge_after_costs"}],
+    )
+
+    row = artifact["candidates"][0]
+    assert row["paper_review_candidate"] is False
+    assert row["primary_blocker"] == "missing_risk_terms"
+    assert artifact["paper_review_shortlist"] == {
+        "ready": False,
+        "candidate_limit": 3,
+        "candidate_count": 0,
+        "candidates": [],
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+    assert artifact["falsified_no_edge_state"] == {
+        "no_edge_count": 1,
+        "no_edge_reason_counts": {"true_no_model_edge_after_costs": 1},
+    }

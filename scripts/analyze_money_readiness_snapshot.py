@@ -563,6 +563,570 @@ def _build_same_venue_candidate_audit(cycle_summary: Mapping[str, Any]) -> dict[
     }
 
 
+def _missing_field_status(*, missing_count: int, proposed: int) -> dict[str, Any]:
+    return {"complete": proposed > 0 and missing_count <= 0, "missing_count": max(missing_count, 0)}
+
+
+def _primary_blocker(blocker_groups: Mapping[str, Mapping[str, Any]]) -> str | None:
+    for group_name in ("safety", "governance", "promotion", "forecast_probability", "economics", "freshness", "replay"):
+        group = blocker_groups.get(group_name, {})
+        if group:
+            reason = next(iter(group))
+            return f"{group_name}:{reason}"
+    return None
+
+
+def _text(value: Any) -> str:
+    return str(value).strip() if value is not None else ""
+
+
+def _strict_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _texts(value: Any) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        values = (value,)
+    elif isinstance(value, list | tuple):
+        values = tuple(value)
+    else:
+        values = (value,)
+    return tuple(text for text in (_text(item) for item in values) if text)
+
+
+def _optional_float(payload: Mapping[str, Any], key: str) -> float | None:
+    value = payload.get(key)
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def _broad_candidate_blocked_reason(row: Mapping[str, Any]) -> str | None:
+    candidate_key = _strict_text(row.get("candidate_key"))
+    market_id = _strict_text(row.get("market_id"))
+    token_id = _strict_text(row.get("token_id"))
+    if not candidate_key or not market_id or not token_id:
+        return "missing_stable_identity"
+    source_type = _strict_text(row.get("source_type"))
+    if source_type not in {"official", "platform"}:
+        return "non_primary_public_source"
+    return None
+
+
+def _broad_candidate_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    ev = row.get("expected_value_diagnostics")
+    ev_payload = ev if isinstance(ev, Mapping) else {}
+    return {
+        "candidate_key": _strict_text(row.get("candidate_key")),
+        "family": _text(row.get("family")),
+        "market_id": _strict_text(row.get("market_id")),
+        "token_id": _strict_text(row.get("token_id")),
+        "trade_side": _text(row.get("trade_side")),
+        "source_type": _strict_text(row.get("source_type")),
+        "adjusted_validation_score": _optional_float(row, "adjusted_validation_score"),
+        "price": _optional_float(ev_payload, "price"),
+        "spread_cost_bps": _optional_float(ev_payload, "spread_cost_bps"),
+        "governance_reasons": list(_texts(row.get("governance_reasons"))),
+        "promotion_block_reasons": list(_texts(row.get("promotion_block_reasons"))),
+        "economic_input_blockers": list(_texts(ev_payload.get("economic_input_blockers"))),
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
+def _build_broad_same_venue_discovery(cycle_payload: Mapping[str, Any], *, limit: int = 3) -> dict[str, Any]:
+    raw_rows = cycle_payload.get("candidate_evidence")
+    rows = [row for row in raw_rows if isinstance(row, Mapping)] if isinstance(raw_rows, list) else []
+    candidates: list[dict[str, Any]] = []
+    blocked_reason_counts: dict[str, int] = {}
+    source_type_counts: dict[str, int] = {}
+    for row in rows:
+        blocked_reason = _broad_candidate_blocked_reason(row)
+        if blocked_reason is not None:
+            blocked_reason_counts[blocked_reason] = blocked_reason_counts.get(blocked_reason, 0) + 1
+            continue
+        candidate = _broad_candidate_row(row)
+        candidates.append(candidate)
+        source_type = candidate["source_type"]
+        source_type_counts[source_type] = source_type_counts.get(source_type, 0) + 1
+    candidates.sort(
+        key=lambda row: (
+            row["adjusted_validation_score"] if row["adjusted_validation_score"] is not None else -1.0,
+            row["candidate_key"],
+        ),
+        reverse=True,
+    )
+    shortlist = candidates[: max(0, limit)]
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "candidate_count": len(candidates),
+        "candidate_limit": limit,
+        "source": "cycle.candidate_evidence" if rows else "unavailable",
+        "source_row_count": len(rows),
+        "source_type_counts": {key: source_type_counts[key] for key in sorted(source_type_counts)},
+        "blocked_reason_counts": {
+            key: blocked_reason_counts[key] for key in sorted(blocked_reason_counts) if blocked_reason_counts[key] > 0
+        },
+        "reprobe_shortlist": {
+            "ready": bool(shortlist),
+            "candidate_limit": limit,
+            "candidate_count": len(shortlist),
+            "candidates": shortlist,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
+def _candidate_row_primary_blocker(
+    row: Mapping[str, Any],
+    economic_blockers: tuple[str, ...],
+    *,
+    quote_freshness_ready: bool,
+    economics_skeleton_complete: bool,
+) -> str | None:
+    governance_reasons = _texts(row.get("governance_reasons"))
+    if governance_reasons:
+        return f"governance:{governance_reasons[0]}"
+    promotion_reasons = _texts(row.get("promotion_block_reasons"))
+    if promotion_reasons:
+        return f"promotion:{promotion_reasons[0]}"
+    if economic_blockers:
+        return f"economics:{economic_blockers[0]}"
+    if economics_skeleton_complete and not quote_freshness_ready:
+        return "freshness:quote_freshness_not_ready"
+    return None
+
+
+def _build_candidate_readiness_rows(
+    cycle_payload: Mapping[str, Any],
+    *,
+    fill_replay_eligible: bool,
+    limit: int = 3,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    raw_rows = cycle_payload.get("candidate_evidence")
+    rows = [row for row in raw_rows if isinstance(row, Mapping)] if isinstance(raw_rows, list) else []
+    identity = {
+        "available": bool(rows),
+        "row_count": len(rows),
+        "truncated": bool(cycle_payload.get("candidate_evidence_truncated", False)) if isinstance(raw_rows, list) else False,
+        "source": "cycle.candidate_evidence" if rows else "unavailable",
+    }
+    readiness_rows: list[dict[str, Any]] = []
+    reprobe_candidate_keys: list[str] = []
+    reprobe_blocked_reason_counts: dict[str, int] = {}
+    for row in rows:
+        ev = row.get("expected_value_diagnostics")
+        ev_payload = ev if isinstance(ev, Mapping) else {}
+        economic_blockers = _texts(ev_payload.get("economic_input_blockers"))
+        explicit_economics_complete = ev_payload.get("economics_evidence_complete") is True
+        required_input_blocked = any(
+            blocker
+            in {
+                "missing_fee_model",
+                "missing_capacity",
+                "missing_probability",
+                "missing_adverse_selection_cost",
+            }
+            for blocker in economic_blockers
+        )
+        economics_skeleton_complete = explicit_economics_complete and not required_input_blocked
+        quote_freshness_ready = bool(ev_payload.get("quote_freshness_ready", False))
+        row_economic_blockers = economic_blockers
+        if not explicit_economics_complete and not row_economic_blockers:
+            row_economic_blockers = ("economics_evidence_incomplete",)
+        non_freshness_economic_blockers = tuple(
+            blocker
+            for blocker in row_economic_blockers
+            if blocker not in {"missing_quote_freshness", "stale_quote_freshness"}
+        )
+        primary_blocker = _candidate_row_primary_blocker(
+            row,
+            non_freshness_economic_blockers,
+            quote_freshness_ready=quote_freshness_ready,
+            economics_skeleton_complete=economics_skeleton_complete,
+        )
+        governance_reasons = _texts(row.get("governance_reasons"))
+        promotion_reasons = _texts(row.get("promotion_block_reasons"))
+        candidate_key = _strict_text(row.get("candidate_key"))
+        fresh_quote_reprobe_candidate = (
+            bool(candidate_key)
+            and economics_skeleton_complete
+            and not governance_reasons
+            and not promotion_reasons
+            and not quote_freshness_ready
+        )
+        if fresh_quote_reprobe_candidate:
+            reprobe_candidate_keys.append(candidate_key)
+        else:
+            if governance_reasons:
+                blocked_reason = "governance_blocked"
+            elif promotion_reasons:
+                blocked_reason = "promotion_blocked"
+            elif not economics_skeleton_complete:
+                blocked_reason = "incomplete_economics"
+            elif quote_freshness_ready:
+                blocked_reason = "quote_freshness_already_ready"
+            else:
+                blocked_reason = "missing_candidate_identity"
+            reprobe_blocked_reason_counts[blocked_reason] = reprobe_blocked_reason_counts.get(blocked_reason, 0) + 1
+        paper_funnel_authorized = row.get("paper_funnel_authorized") is True
+        if primary_blocker is None and not candidate_key:
+            primary_blocker = "identity:missing_candidate_key"
+        if primary_blocker is None and economics_skeleton_complete and quote_freshness_ready and not fill_replay_eligible:
+            primary_blocker = "replay:fill_qualified_replay_missing"
+        if primary_blocker is None and economics_skeleton_complete and quote_freshness_ready and fill_replay_eligible and not paper_funnel_authorized:
+            primary_blocker = "paper:paper_funnel_authorization_missing"
+        paper_review_candidate = (
+            paper_funnel_authorized
+            and primary_blocker is None
+            and economics_skeleton_complete
+            and quote_freshness_ready
+            and fill_replay_eligible
+        )
+        readiness_rows.append(
+            {
+                "candidate_key": candidate_key,
+                "family": _text(row.get("family")),
+                "market_id": _text(row.get("market_id")),
+                "token_id": _text(row.get("token_id")),
+                "trade_side": _text(row.get("trade_side")),
+                "paper_review_candidate": paper_review_candidate,
+                "primary_blocker": primary_blocker,
+                "economics_skeleton_complete": economics_skeleton_complete,
+                "quote_freshness_ready": quote_freshness_ready,
+                "fresh_quote_reprobe_candidate": fresh_quote_reprobe_candidate,
+                "fill_replay_eligible": fill_replay_eligible,
+                "adjusted_validation_score": _optional_float(row, "adjusted_validation_score"),
+                "net_ev_bps": _optional_float(ev_payload, "net_ev_bps"),
+                "capacity_notional": _optional_float(ev_payload, "capacity_notional"),
+            }
+        )
+    readiness_rows.sort(
+        key=lambda row: (
+            row["paper_review_candidate"] is True,
+            row["adjusted_validation_score"] if row["adjusted_validation_score"] is not None else -1.0,
+            row["net_ev_bps"] if row["net_ev_bps"] is not None else -1.0,
+            row["candidate_key"],
+        ),
+        reverse=True,
+    )
+    reprobe_gate = {
+        "eligible": bool(reprobe_candidate_keys),
+        "candidate_count": len(reprobe_candidate_keys),
+        "candidate_limit": limit,
+        "candidate_keys": reprobe_candidate_keys[: max(0, limit)],
+        "blocked_reason_counts": {
+            key: value for key, value in sorted(reprobe_blocked_reason_counts.items()) if value > 0
+        },
+    }
+    return identity, readiness_rows[: max(0, limit)], reprobe_gate
+
+
+def _build_single_venue_economics_governance_funnel(
+    cycle_summary: Mapping[str, Any],
+    *,
+    cycle_payload: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    proposed = _as_int(cycle_summary, "proposed_candidates")
+    rejected = _as_int(cycle_summary, "rejected_candidates")
+    promoted = _as_int(cycle_summary, "promoted_candidates")
+    family_counts = _top_counts(cycle_summary, "scan_family_counts")
+
+    full_governance_blockers = _as_dict(cycle_summary, "rejection_diagnostics_governance_reason_counts")
+    full_promotion_blockers = _as_dict(cycle_summary, "rejection_diagnostics_promotion_block_reason_counts")
+    full_forecast_blockers = _as_dict(cycle_summary, "forecast_probability_unavailable_reason_counts")
+    full_economics_blockers = _as_dict(cycle_summary, "phase4_ev_blocker_counts")
+    full_freshness_blockers = _as_dict(cycle_summary, "quote_book_freshness_row_issue_counts")
+
+    display_blocker_groups: dict[str, dict[str, Any]] = {
+        "governance": _top_counts(cycle_summary, "rejection_diagnostics_governance_reason_counts"),
+        "promotion": _top_counts(cycle_summary, "rejection_diagnostics_promotion_block_reason_counts"),
+        "forecast_probability": _top_counts(cycle_summary, "forecast_probability_unavailable_reason_counts"),
+        "economics": _top_counts(cycle_summary, "phase4_ev_blocker_counts"),
+        "freshness": _top_counts(cycle_summary, "quote_book_freshness_row_issue_counts"),
+    }
+    safety_blockers = (
+        {
+            "unexpected_live_execution_activity": max(
+                _as_int(cycle_summary, "live_submit_attempts_in_cycle"),
+                _as_int(cycle_summary, "executions_submitted"),
+            )
+        }
+        if _as_int(cycle_summary, "live_submit_attempts_in_cycle") > 0
+        or _as_int(cycle_summary, "executions_submitted") > 0
+        else {}
+    )
+    replay_blockers = (
+        {"missing_fill_qualified_replay": proposed}
+        if proposed > 0 and _as_int(cycle_summary, "execution_replay_fill_qualified_count") <= 0
+        else {}
+    )
+    display_blocker_groups["safety"] = safety_blockers
+    display_blocker_groups["replay"] = replay_blockers
+
+    forecast_missing_count = sum(_as_int({"value": value}, "value") for value in full_forecast_blockers.values())
+    quote_freshness_missing_count = max(
+        _as_int(full_economics_blockers, "missing_quote_freshness"),
+        proposed
+        if proposed > 0
+        and (full_freshness_blockers or not bool(cycle_summary.get("quote_book_freshness_ready", False)))
+        else 0,
+    )
+    completeness = {
+        "fee_model": _missing_field_status(
+            missing_count=_as_int(full_economics_blockers, "missing_fee_model"), proposed=proposed
+        ),
+        "capacity": _missing_field_status(
+            missing_count=_as_int(full_economics_blockers, "missing_capacity"), proposed=proposed
+        ),
+        "probability": _missing_field_status(
+            missing_count=max(_as_int(full_economics_blockers, "missing_probability"), forecast_missing_count),
+            proposed=proposed,
+        ),
+        "adverse_selection_cost": _missing_field_status(
+            missing_count=_as_int(full_economics_blockers, "missing_adverse_selection_cost"), proposed=proposed
+        ),
+        "quote_freshness": _missing_field_status(missing_count=quote_freshness_missing_count, proposed=proposed),
+        "fill_replay_eligibility": _missing_field_status(
+            missing_count=proposed
+            if proposed > 0 and _as_int(cycle_summary, "execution_replay_fill_qualified_count") <= 0
+            else 0,
+            proposed=proposed,
+        ),
+    }
+    economics_skeleton_complete = all(
+        completeness[field]["complete"]
+        for field in ("fee_model", "capacity", "probability", "adverse_selection_cost")
+    )
+    primary = _primary_blocker(display_blocker_groups)
+    family_rows = [
+        {
+            "family": str(family),
+            "candidate_count": _as_int({"value": count}, "value"),
+            "paper_review_candidate": False,
+            "primary_blocker": primary,
+            "economics_skeleton_complete": economics_skeleton_complete,
+        }
+        for family, count in family_counts.items()
+    ]
+    quote_book_freshness_ready = bool(cycle_summary.get("quote_book_freshness_ready", False))
+    aggregate_fresh_quote_reprobe_eligible = (
+        proposed > 0
+        and economics_skeleton_complete
+        and not quote_book_freshness_ready
+        and not safety_blockers
+        and not full_governance_blockers
+        and not full_promotion_blockers
+    )
+    _preliminary_candidate_identity, _preliminary_candidate_rows, fresh_quote_reprobe_gate = _build_candidate_readiness_rows(
+        cycle_payload or {},
+        fill_replay_eligible=False,
+    )
+    fresh_quote_reprobe_eligible = aggregate_fresh_quote_reprobe_eligible or (
+        bool(fresh_quote_reprobe_gate.get("eligible", False)) and not safety_blockers
+    )
+    fresh_candidates_ready_for_replay = (
+        proposed > 0
+        and economics_skeleton_complete
+        and quote_book_freshness_ready
+        and not safety_blockers
+        and not full_governance_blockers
+        and not full_promotion_blockers
+        and not full_freshness_blockers
+    )
+    fill_qualified_count = _as_int(cycle_summary, "execution_replay_fill_qualified_count")
+    fill_replay_eligible = fresh_candidates_ready_for_replay and fill_qualified_count > 0
+    candidate_identity, candidate_readiness_rows, fresh_quote_reprobe_gate = _build_candidate_readiness_rows(
+        cycle_payload or {},
+        fill_replay_eligible=fill_replay_eligible,
+    )
+    replay_ready_keys = [
+        row["candidate_key"]
+        for row in candidate_readiness_rows
+        if row.get("paper_review_candidate") is True and row.get("candidate_key")
+    ]
+    replay_blocked_reason_counts: dict[str, int] = {}
+    if fresh_candidates_ready_for_replay and not fill_replay_eligible:
+        replay_blocked_reason_counts["missing_fill_qualified_replay"] = max(1, len(candidate_readiness_rows))
+    elif not fresh_candidates_ready_for_replay and proposed > 0:
+        replay_blocked_reason_counts["fresh_candidates_not_ready"] = proposed
+    fill_replay_gate = {
+        "eligible": bool(replay_ready_keys),
+        "fill_qualified_count": fill_qualified_count,
+        "candidate_limit": 3,
+        "candidate_keys": replay_ready_keys[:3],
+        "blocked_reason_counts": replay_blocked_reason_counts,
+    }
+    shortlist_candidates = [
+        {
+            "candidate_key": row["candidate_key"],
+            "family": row["family"],
+            "market_id": row["market_id"],
+            "token_id": row["token_id"],
+            "trade_side": row["trade_side"],
+            "net_ev_bps": row["net_ev_bps"],
+            "capacity_notional": row["capacity_notional"],
+            "adjusted_validation_score": row["adjusted_validation_score"],
+        }
+        for row in candidate_readiness_rows
+        if row.get("paper_review_candidate") is True
+    ][:3]
+    paper_review_shortlist = {
+        "ready": bool(shortlist_candidates),
+        "candidate_limit": 3,
+        "candidate_count": len(shortlist_candidates),
+        "candidates": shortlist_candidates,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+    paper_review_ready = bool(shortlist_candidates)
+
+    if safety_blockers:
+        next_action = "investigate_unexpected_live_execution_activity"
+    elif not proposed:
+        next_action = "expand_same_venue_discovery_beyond_binary_complement_parity"
+    elif paper_review_ready:
+        next_action = "build_paper_only_shortlist_review_package"
+    elif fresh_candidates_ready_for_replay:
+        next_action = "add_fill_qualified_replay_for_fresh_candidates"
+    elif fresh_quote_reprobe_eligible:
+        next_action = "run_fresh_quote_reprobe_for_complete_economics_candidates"
+    elif not economics_skeleton_complete or full_governance_blockers or full_promotion_blockers:
+        next_action = "classify_governance_and_economics_blockers_before_reprobe"
+    else:
+        next_action = "review_same_venue_candidate_quality"
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_counts": {"proposed": proposed, "rejected": rejected, "promoted": promoted},
+        "paper_review_candidate_limit": 3,
+        "candidate_level_economics_completeness": completeness,
+        "top_blocker_groups": {key: value for key, value in display_blocker_groups.items() if value},
+        "family_readiness_rows": family_rows,
+        "candidate_identity": candidate_identity,
+        "candidate_readiness_rows": candidate_readiness_rows,
+        "fresh_quote_reprobe_eligible": fresh_quote_reprobe_eligible,
+        "fresh_quote_reprobe_gate": fresh_quote_reprobe_gate,
+        "fill_replay_gate": fill_replay_gate,
+        "fill_replay_eligible": fill_replay_eligible,
+        "paper_review_ready": paper_review_ready,
+        "paper_review_shortlist": paper_review_shortlist,
+        "recommended_next_action": next_action,
+    }
+
+
+def _reprobe_row(row: Any) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {"paper_execution_authorized": False, "live_execution_authorized": False}
+    sanitized = dict(row)
+    sanitized["paper_execution_authorized"] = False
+    sanitized["live_execution_authorized"] = False
+    return sanitized
+
+
+def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
+    rows = payload.get("repair_rows", [])
+    rows_count = len(rows) if isinstance(rows, list) else 0
+    return {
+        "artifact_available": bool(payload),
+        "advisory_only": bool(payload.get("advisory_only", False)),
+        "not_for_runtime_policy": bool(payload.get("not_for_runtime_policy", False)),
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "repair_experiment_recommended": bool(payload.get("repair_experiment_recommended", False)),
+        "recommended_repair_label": str(payload.get("recommended_repair_label", "") or ""),
+        "accepted_segment_count": _as_int(payload, "accepted_segment_count"),
+        "rejected_segment_count": _as_int(payload, "rejected_segment_count"),
+        "repair_row_count": rows_count,
+        "rejection_reason_counts": _as_dict(payload, "rejection_reason_counts"),
+        "repair_label_counts": _as_dict(payload, "repair_label_counts"),
+        "repair_action_counts": _as_dict(payload, "repair_action_counts"),
+        "repair_gap_totals": _as_dict(payload, "repair_gap_totals"),
+        "primary_repair_gap_counts": _as_dict(payload, "primary_repair_gap_counts"),
+        "shadow_calibration_candidate_count": _as_int(payload, "shadow_calibration_candidate_count"),
+        "shadow_calibration_candidate_label_counts": _as_dict(payload, "shadow_calibration_candidate_label_counts"),
+        "shadow_calibration_gap_reduction_totals": _as_dict(payload, "shadow_calibration_gap_reduction_totals"),
+        "top_repair_segments": [str(segment) for segment in payload.get("top_repair_segments", [])]
+        if isinstance(payload.get("top_repair_segments"), list)
+        else [],
+    }
+
+def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
+    rows = payload.get("rows", [])
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "artifact_present": bool(payload),
+        "candidate_count": _as_int(payload, "candidate_count"),
+        "fresh_quote_candidate_count": _as_int(payload, "fresh_quote_candidate_count"),
+        "blocked_candidate_count": _as_int(payload, "blocked_candidate_count"),
+        "fill_capacity_ready_count": _as_int(payload, "fill_capacity_ready_count"),
+        "fair_value_available_count": _as_int(payload, "fair_value_available_count"),
+        "after_cost_edge_available_count": _as_int(payload, "after_cost_edge_available_count"),
+        "positive_after_cost_edge_count": _as_int(payload, "positive_after_cost_edge_count"),
+        "total_top_of_book_capacity_notional": _as_float(payload, "total_top_of_book_capacity_notional"),
+        "fair_value_unavailable_reason_counts": _as_dict(payload, "fair_value_unavailable_reason_counts"),
+        "fair_value_repair_label_counts": _as_dict(payload, "fair_value_repair_label_counts"),
+        "blocker_counts": _as_dict(payload, "blocker_counts"),
+        "rows": [_reprobe_row(row) for row in rows[:3]] if isinstance(rows, list) else [],
+    }
+
+
+def _build_prediction_market_alpha_map_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
+    shortlist = _as_dict(payload, "paper_review_shortlist")
+    falsified_no_edge_state = _as_dict(payload, "falsified_no_edge_state")
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "artifact_present": bool(payload),
+        "candidate_count": _as_int(payload, "candidate_count"),
+        "paper_review_candidate_count": _as_int(payload, "paper_review_candidate_count"),
+        "blocked_candidate_count": _as_int(payload, "blocked_candidate_count"),
+        "top_alpha_score": _as_float(payload, "top_alpha_score"),
+        "blocker_counts": _as_dict(payload, "blocker_counts"),
+        "paper_review_shortlist": {
+            "ready": bool(shortlist.get("ready", False)),
+            "candidate_limit": min(max(_as_int(shortlist, "candidate_limit"), 0), 3),
+            "candidate_count": _as_int(shortlist, "candidate_count"),
+            "candidates": [_alpha_map_shortlist_row(row) for row in shortlist.get("candidates", [])[:3]]
+            if isinstance(shortlist.get("candidates", []), list)
+            else [],
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        "falsified_no_edge_state": {
+            "no_edge_count": _as_int(falsified_no_edge_state, "no_edge_count"),
+            "no_edge_reason_counts": _as_dict(falsified_no_edge_state, "no_edge_reason_counts"),
+        },
+    }
+
+
+def _alpha_map_shortlist_row(row: Any) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {"paper_execution_authorized": False, "live_execution_authorized": False}
+    sanitized = dict(row)
+    sanitized["paper_execution_authorized"] = False
+    sanitized["live_execution_authorized"] = False
+    return sanitized
+
+
 def _build_fresh_cycle_analysis(
     *,
     cycle_summary: Mapping[str, Any],
@@ -821,6 +1385,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     probability_path = _latest(artifacts_dir, "hyperliquid-probability-cycle-*.json")
     polymarket_outcome_parity_path = _latest(artifacts_dir, "polymarket-outcome-parity-cycle-*.json")
     hyperliquid_parity_path = _latest(artifacts_dir, "hyperliquid-parity-cycle-*.json")
+    prediction_market_alpha_map_path = _latest(artifacts_dir, "prediction-market-alpha-map-cycle-*.json")
+    broad_same_venue_reprobe_path = _latest(artifacts_dir, "broad-same-venue-reprobe-cycle-*.json")
+    forecast_scorecard_repair_path = _latest(artifacts_dir, "forecast-scorecard-repair-cycle-*.json")
     shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
     cycle_path = _latest_cycle_artifact(artifacts_dir)
 
@@ -829,6 +1396,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     probability = _read_json(probability_path)
     polymarket_outcome_parity = _read_json(polymarket_outcome_parity_path)
     hyperliquid_parity = _read_json(hyperliquid_parity_path)
+    prediction_market_alpha_map_payload = _read_json(prediction_market_alpha_map_path)
+    broad_same_venue_reprobe_payload = _read_json(broad_same_venue_reprobe_path)
+    forecast_scorecard_repair_payload = _read_json(forecast_scorecard_repair_path)
     shadow_replay = _read_json(shadow_replay_path)
     cycle = _read_json(cycle_path)
     shadow_replay_summary = _as_dict(shadow_replay, "summary")
@@ -935,6 +1505,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "execution_replay_quote_freshness_reason_counts",
         ),
     }
+    broad_same_venue_discovery = _build_broad_same_venue_discovery(cycle)
     single_venue_inefficiency = _build_single_venue_inefficiency(
         cycle_summary=cycle_summary,
         polymarket_outcome_parity=polymarket_outcome_parity,
@@ -971,6 +1542,13 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         decision_review=decision_review,
     )
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
+    prediction_market_alpha_map = _build_prediction_market_alpha_map_summary(prediction_market_alpha_map_payload)
+    broad_same_venue_reprobe = _build_broad_same_venue_reprobe_summary(broad_same_venue_reprobe_payload)
+    forecast_scorecard_repair = _build_forecast_scorecard_repair_summary(forecast_scorecard_repair_payload)
+    single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
+        cycle_summary,
+        cycle_payload=cycle,
+    )
 
     return {
         "artifacts_dir": str(artifacts_dir),
@@ -981,6 +1559,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "hyperliquid_probability": probability_path.name if probability_path else None,
             "polymarket_outcome_parity": polymarket_outcome_parity_path.name if polymarket_outcome_parity_path else None,
             "hyperliquid_parity": hyperliquid_parity_path.name if hyperliquid_parity_path else None,
+            "prediction_market_alpha_map": prediction_market_alpha_map_path.name if prediction_market_alpha_map_path else None,
+            "broad_same_venue_reprobe": broad_same_venue_reprobe_path.name if broad_same_venue_reprobe_path else None,
+            "forecast_scorecard_repair": forecast_scorecard_repair_path.name if forecast_scorecard_repair_path else None,
             "shadow_execution_replay": shadow_replay_path.name if shadow_replay_path else None,
         },
         "cross_venue_outcome_arbitrage": cross_venue_outcome_arbitrage,
@@ -996,6 +1577,11 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "profit_blocker_research": profit_blocker_research,
         "fresh_cycle_analysis": fresh_cycle_analysis,
         "same_venue_candidate_audit": same_venue_candidate_audit,
+        "broad_same_venue_discovery": broad_same_venue_discovery,
+        "broad_same_venue_reprobe": broad_same_venue_reprobe,
+        "forecast_scorecard_repair": forecast_scorecard_repair,
+        "prediction_market_alpha_map": prediction_market_alpha_map,
+        "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
         "safety": {
             "advisory_only": True,
             "live_authorized": False,
