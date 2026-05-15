@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import math
+from typing import Any, Mapping
+
+_REPAIR_LABEL = "run_market_baseline_calibration_shadow_experiment_offline"
+
+
+def _safe_text(raw: object) -> str:
+    return str(raw or "").strip()
+
+
+def _safe_int(raw: object, default: int = 0) -> int:
+    try:
+        return int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(raw: object) -> float | None:
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return round(value, 6)
+
+
+def _segment_key(family: str, horizon: int) -> str:
+    return f"{family}@{horizon}"
+
+
+def _scorecard_metric(scorecard: object, name: str) -> float | None:
+    evaluation = getattr(scorecard, "evaluation", None)
+    if evaluation is None:
+        return None
+    return _safe_float(getattr(evaluation, name, None))
+
+
+def _reason_counts(summary: object) -> dict[str, int]:
+    raw = getattr(summary, "rejection_reason_counts", {}) or {}
+    if not isinstance(raw, Mapping):
+        return {}
+    counts: dict[str, int] = {}
+    for key, value in raw.items():
+        reason = _safe_text(key)
+        count = _safe_int(value)
+        if reason and count > 0:
+            counts[reason] = count
+    return {key: counts[key] for key in sorted(counts)}
+
+
+def _reasons_by_segment(summary: object) -> dict[str, tuple[str, ...]]:
+    raw = getattr(summary, "rejection_reasons_by_segment", {}) or {}
+    if not isinstance(raw, Mapping):
+        return {}
+    parsed: dict[str, tuple[str, ...]] = {}
+    for key, values in raw.items():
+        segment = _safe_text(key)
+        if not segment:
+            continue
+        reasons = tuple(_safe_text(value) for value in tuple(values or ()) if _safe_text(value))
+        if reasons:
+            parsed[segment] = reasons
+    return parsed
+
+
+def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecard_summary: object) -> dict[str, Any]:
+    accepted_segments = tuple(
+        _safe_text(segment) for segment in tuple(getattr(forecast_scorecard_summary, "accepted_segment_keys", ()) or ())
+    )
+    rejected_segments = tuple(
+        _safe_text(segment) for segment in tuple(getattr(forecast_scorecard_summary, "rejected_segment_keys", ()) or ())
+    )
+    accepted_segment_set = {segment for segment in accepted_segments if segment}
+    rejected_segment_set = {segment for segment in rejected_segments if segment}
+    reasons_by_segment = _reasons_by_segment(forecast_scorecard_summary)
+
+    repair_rows: list[dict[str, Any]] = []
+    for scorecard in tuple(getattr(forecast_scorecard_summary, "scorecards", ()) or ()):
+        family = _safe_text(getattr(scorecard, "family", ""))
+        horizon = _safe_int(getattr(scorecard, "horizon", 0))
+        if not family or horizon <= 0:
+            continue
+        segment = _segment_key(family, horizon)
+        if segment in accepted_segment_set:
+            continue
+        reasons = reasons_by_segment.get(segment, ())
+        if segment not in rejected_segment_set and not reasons:
+            continue
+        repair_rows.append(
+            {
+                "segment": segment,
+                "family": family,
+                "horizon": horizon,
+                "rows": max(0, _safe_int(getattr(scorecard, "rows", 0))),
+                "rejection_reasons": list(reasons),
+                "repair_label": _REPAIR_LABEL,
+                "mean_brier_improvement": _scorecard_metric(scorecard, "mean_brier_improvement"),
+                "mean_log_loss_improvement": _scorecard_metric(scorecard, "mean_log_loss_improvement"),
+                "mean_hybrid_net_pnl_bps": _scorecard_metric(scorecard, "mean_hybrid_net_pnl_bps"),
+            }
+        )
+
+    repair_rows.sort(key=lambda row: (str(row["family"]), int(row["horizon"])))
+    repair_label_counts = {_REPAIR_LABEL: len(repair_rows)} if repair_rows else {}
+    return {
+        "schema_version": 1,
+        "cycle_id": int(cycle_id),
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "accepted_segment_count": len(accepted_segment_set),
+        "rejected_segment_count": len(rejected_segment_set),
+        "rejection_reason_counts": _reason_counts(forecast_scorecard_summary),
+        "repair_experiment_recommended": len(accepted_segment_set) == 0 and bool(repair_rows),
+        "recommended_repair_label": _REPAIR_LABEL if len(accepted_segment_set) == 0 and repair_rows else None,
+        "repair_label_counts": repair_label_counts,
+        "repair_rows": repair_rows,
+    }

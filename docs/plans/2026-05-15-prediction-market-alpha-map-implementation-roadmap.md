@@ -308,7 +308,8 @@ Steps:
   - `scripts/analyze_money_readiness_snapshot.py` now surfaces a separate broad same-venue discovery/reprobe layer from stable public `candidate_evidence` rows, without promoting those rows into paper-funnel readiness.
   - `src/run_cycle.py` now wires the artifact contract to a bounded, opt-in, read-only Polymarket CLOB `get_book` collector (`AI_SCREENER_BROAD_SAME_VENUE_REPROBE_ENABLED`, default off) over stable official/platform broad rows.
   - `src/reporting/broad_same_venue_reprobe.py` adds the advisory fresh-quote reprobe artifact builder for bounded broad same-venue rows, with bid/ask/spread/freshness blockers, top-of-book fill-capacity diagnostics, explicit-provenance fair-value probability attachment, fair-value unavailable reason/repair-label diagnostics, fail-closed after-cost edge diagnostics, and execution authorization forced false.
-  - `scripts/analyze_money_readiness_snapshot.py` now surfaces `broad-same-venue-reprobe-cycle-*.json` artifacts fail-closed next to broad discovery, including fill-capacity, fair-value, fair-value repair-label, and after-cost diagnostic counts.
+  - `src/reporting/forecast_scorecard_repair.py` adds the advisory-only forecast-scorecard repair artifact (`forecast-scorecard-repair-cycle-*.json`) so no-accepted-segment states become an explicit offline market-baseline calibration experiment queue rather than an implicit blocker.
+  - `scripts/analyze_money_readiness_snapshot.py` now surfaces `broad-same-venue-reprobe-cycle-*.json` artifacts fail-closed next to broad discovery, including fill-capacity, fair-value, fair-value repair-label, and after-cost diagnostic counts, plus the forecast-scorecard repair artifact and repair-label/rejection-reason counts.
   - `src/reporting/hyperliquid_probability_artifacts.py` now carries executable price/depth and settlement fields needed by the crypto pricing candidate layer.
   - `tests/reporting/test_prediction_market_alpha_map.py` covers missing public provenance, missing executable bid/ask, complete advisory candidates, max-3 alpha-score shortlist ranking, missing risk-term blockers, no-edge falsification state, and execution authorization staying false.
   - `tests/signals/test_constraint_graph.py` covers underround candidates, no-edge/falsification rows, missing executable-price blockers, and threshold monotonicity violations.
@@ -321,7 +322,7 @@ Steps:
 
 MVP loop is complete. Next work should be a hardening/integration pass rather than a new MVP day:
 
-- run another bounded canary and use fair-value unavailable reason/repair-label counts to choose the next forecast-scorecard repair experiment;
+- run another bounded canary and inspect the explicit forecast-scorecard repair artifact to choose the next offline market-baseline calibration slice;
 - add official-source staleness adapters as dry-run/watchlist rows;
 - add artifact-lineage assertions for the alpha-map path if needed by downstream reports;
 - keep all outputs advisory-only until a separate paper-trading authorization PR.

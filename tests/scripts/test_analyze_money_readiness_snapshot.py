@@ -1463,11 +1463,30 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         ),
         encoding="utf-8",
     )
+    (tmp_path / "forecast-scorecard-repair-cycle-53.json").write_text(
+        json.dumps(
+            {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+                "repair_experiment_recommended": True,
+                "recommended_repair_label": "run_market_baseline_calibration_shadow_experiment_offline",
+                "accepted_segment_count": 0,
+                "rejected_segment_count": 2,
+                "rejection_reason_counts": {"non_positive_after_cost_net_pnl_delta": 2},
+                "repair_label_counts": {"run_market_baseline_calibration_shadow_experiment_offline": 2},
+                "repair_rows": [{"segment": "alpha@1"}, {"segment": "beta@2"}],
+            }
+        ),
+        encoding="utf-8",
+    )
 
     summary = _load_module().build_summary(tmp_path)
 
     reprobe = summary["broad_same_venue_reprobe"]
     assert summary["latest_artifacts"]["broad_same_venue_reprobe"] == "broad-same-venue-reprobe-cycle-53.json"
+    assert summary["latest_artifacts"]["forecast_scorecard_repair"] == "forecast-scorecard-repair-cycle-53.json"
     assert reprobe["artifact_present"] is True
     assert reprobe["candidate_count"] == 2
     assert reprobe["fresh_quote_candidate_count"] == 1
@@ -1485,3 +1504,14 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert reprobe["rows"][0]["candidate_key"] == "fresh"
     assert reprobe["rows"][0]["paper_execution_authorized"] is False
     assert reprobe["rows"][0]["live_execution_authorized"] is False
+    repair = summary["forecast_scorecard_repair"]
+    assert repair["artifact_available"] is True
+    assert repair["repair_experiment_recommended"] is True
+    assert repair["recommended_repair_label"] == "run_market_baseline_calibration_shadow_experiment_offline"
+    assert repair["accepted_segment_count"] == 0
+    assert repair["rejected_segment_count"] == 2
+    assert repair["repair_row_count"] == 2
+    assert repair["rejection_reason_counts"] == {"non_positive_after_cost_net_pnl_delta": 2}
+    assert repair["repair_label_counts"] == {"run_market_baseline_calibration_shadow_experiment_offline": 2}
+    assert repair["paper_execution_authorized"] is False
+    assert repair["live_execution_authorized"] is False

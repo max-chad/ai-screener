@@ -1035,6 +1035,24 @@ def _reprobe_row(row: Any) -> dict[str, Any]:
     return sanitized
 
 
+def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
+    rows = payload.get("repair_rows", [])
+    rows_count = len(rows) if isinstance(rows, list) else 0
+    return {
+        "artifact_available": bool(payload),
+        "advisory_only": bool(payload.get("advisory_only", False)),
+        "not_for_runtime_policy": bool(payload.get("not_for_runtime_policy", False)),
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "repair_experiment_recommended": bool(payload.get("repair_experiment_recommended", False)),
+        "recommended_repair_label": str(payload.get("recommended_repair_label", "") or ""),
+        "accepted_segment_count": _as_int(payload, "accepted_segment_count"),
+        "rejected_segment_count": _as_int(payload, "rejected_segment_count"),
+        "repair_row_count": rows_count,
+        "rejection_reason_counts": _as_dict(payload, "rejection_reason_counts"),
+        "repair_label_counts": _as_dict(payload, "repair_label_counts"),
+    }
+
 def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     rows = payload.get("rows", [])
     return {
@@ -1360,6 +1378,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     hyperliquid_parity_path = _latest(artifacts_dir, "hyperliquid-parity-cycle-*.json")
     prediction_market_alpha_map_path = _latest(artifacts_dir, "prediction-market-alpha-map-cycle-*.json")
     broad_same_venue_reprobe_path = _latest(artifacts_dir, "broad-same-venue-reprobe-cycle-*.json")
+    forecast_scorecard_repair_path = _latest(artifacts_dir, "forecast-scorecard-repair-cycle-*.json")
     shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
     cycle_path = _latest_cycle_artifact(artifacts_dir)
 
@@ -1370,6 +1389,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     hyperliquid_parity = _read_json(hyperliquid_parity_path)
     prediction_market_alpha_map_payload = _read_json(prediction_market_alpha_map_path)
     broad_same_venue_reprobe_payload = _read_json(broad_same_venue_reprobe_path)
+    forecast_scorecard_repair_payload = _read_json(forecast_scorecard_repair_path)
     shadow_replay = _read_json(shadow_replay_path)
     cycle = _read_json(cycle_path)
     shadow_replay_summary = _as_dict(shadow_replay, "summary")
@@ -1515,6 +1535,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
     prediction_market_alpha_map = _build_prediction_market_alpha_map_summary(prediction_market_alpha_map_payload)
     broad_same_venue_reprobe = _build_broad_same_venue_reprobe_summary(broad_same_venue_reprobe_payload)
+    forecast_scorecard_repair = _build_forecast_scorecard_repair_summary(forecast_scorecard_repair_payload)
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
         cycle_payload=cycle,
@@ -1531,6 +1552,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "hyperliquid_parity": hyperliquid_parity_path.name if hyperliquid_parity_path else None,
             "prediction_market_alpha_map": prediction_market_alpha_map_path.name if prediction_market_alpha_map_path else None,
             "broad_same_venue_reprobe": broad_same_venue_reprobe_path.name if broad_same_venue_reprobe_path else None,
+            "forecast_scorecard_repair": forecast_scorecard_repair_path.name if forecast_scorecard_repair_path else None,
             "shadow_execution_replay": shadow_replay_path.name if shadow_replay_path else None,
         },
         "cross_venue_outcome_arbitrage": cross_venue_outcome_arbitrage,
@@ -1548,6 +1570,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "same_venue_candidate_audit": same_venue_candidate_audit,
         "broad_same_venue_discovery": broad_same_venue_discovery,
         "broad_same_venue_reprobe": broad_same_venue_reprobe,
+        "forecast_scorecard_repair": forecast_scorecard_repair,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
         "safety": {

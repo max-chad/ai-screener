@@ -48,6 +48,7 @@ from src.reporting.hyperliquid_probability_artifacts import build_hyperliquid_pr
 from src.reporting.hyperliquid_probability_comparison_artifacts import build_hyperliquid_probability_comparison_artifact
 from src.reporting.metrics import HypothesisMetric
 from src.reporting.broad_same_venue_reprobe import build_broad_same_venue_reprobe_artifact
+from src.reporting.forecast_scorecard_repair import build_forecast_scorecard_repair_artifact
 from src.reporting.prediction_market_alpha_map import build_prediction_market_alpha_map_artifact
 from src.reporting.venue_artifacts import build_venue_evidence_artifact, normalize_venue_evidence_rows
 from src.signals.cross_venue_matching import build_cross_venue_equivalence_artifact
@@ -4409,6 +4410,36 @@ def _build_broad_same_venue_reprobe_summary(
     }
 
 
+def _build_forecast_scorecard_repair_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    forecast_scorecard_summary: ForecastScorecardSummary,
+) -> dict[str, Any]:
+    artifact_name = f"forecast-scorecard-repair-cycle-{cycle_id}.json"
+    artifact_payload = build_forecast_scorecard_repair_artifact(
+        cycle_id=cycle_id,
+        forecast_scorecard_summary=forecast_scorecard_summary,
+    )
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    return {
+        "forecast_scorecard_repair_artifact_path": artifact_name,
+        "forecast_scorecard_repair_advisory_only": True,
+        "forecast_scorecard_repair_not_for_runtime_policy": True,
+        "forecast_scorecard_repair_paper_execution_authorized": False,
+        "forecast_scorecard_repair_live_execution_authorized": False,
+        "forecast_scorecard_repair_experiment_recommended": bool(
+            artifact_payload.get("repair_experiment_recommended", False)
+        ),
+        "forecast_scorecard_repair_recommended_label": artifact_payload.get("recommended_repair_label"),
+        "forecast_scorecard_repair_label_counts": dict(artifact_payload.get("repair_label_counts", {})),
+        "forecast_scorecard_repair_rejection_reason_counts": dict(
+            artifact_payload.get("rejection_reason_counts", {})
+        ),
+        "forecast_scorecard_repair_row_count": len(tuple(artifact_payload.get("repair_rows", ()) or ())),
+    }
+
+
 def _prediction_market_alpha_map_disabled_summary() -> dict[str, Any]:
     return {
         "prediction_market_alpha_map_artifact_path": None,
@@ -5738,6 +5769,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             cycle_id=record.cycle_id,
             candidate_evidence=candidate_evidence,
         )
+        forecast_scorecard_repair_summary = _build_forecast_scorecard_repair_summary(
+            config,
+            cycle_id=record.cycle_id,
+            forecast_scorecard_summary=forecast_scorecard_summary,
+        )
         hyperliquid_parity_summary = _build_hyperliquid_parity_summary(
             config,
             cycle_id=record.cycle_id,
@@ -5814,6 +5850,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **cross_venue_ev_summary,
             **prediction_market_alpha_map_summary,
             **broad_same_venue_reprobe_summary,
+            **forecast_scorecard_repair_summary,
             **hyperliquid_parity_summary,
             **polymarket_outcome_parity_summary,
             **observe_sample_quality_summary,
