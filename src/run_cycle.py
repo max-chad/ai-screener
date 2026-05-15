@@ -3357,6 +3357,9 @@ def _build_scan_volume_summary(scanned: list[dict[str, Any]], scan_report: Any) 
         "polymarket_outcome_parity_no_edge_row_count": _safe_count(
             getattr(scan_report, "polymarket_outcome_parity_no_edge_row_count", 0)
         ),
+        "polymarket_outcome_parity_no_edge_reason_counts": _coerce_count_mapping(
+            getattr(scan_report, "polymarket_outcome_parity_no_edge_reason_counts", {})
+        ),
         "polymarket_outcome_parity_scan_max_abs_gap_bps": _safe_float(
             getattr(scan_report, "polymarket_outcome_parity_scan_max_abs_gap_bps", 0.0),
             0.0,

@@ -84,6 +84,7 @@ class ScanReport:
     polymarket_outcome_parity_scanned_row_count: int = 0
     polymarket_outcome_parity_scanned_market_count: int = 0
     polymarket_outcome_parity_no_edge_row_count: int = 0
+    polymarket_outcome_parity_no_edge_reason_counts: dict[str, int] | None = None
     polymarket_outcome_parity_scan_max_abs_gap_bps: float = 0.0
     polymarket_outcome_parity_scan_total_book_depth_notional: float = 0.0
     polymarket_outcome_parity_scan_source_type_counts: dict[str, int] = field(default_factory=dict)
@@ -217,18 +218,33 @@ def _polymarket_outcome_parity_scan_diagnostics(features: list[Any]) -> dict[str
     max_abs_gap_bps = 0.0
     total_depth = 0.0
     no_edge_count = 0
+    no_edge_reason_counts: Counter[str] = Counter()
     for feature in rows:
         gap = abs(_coerce_float(getattr(feature, "outcome_parity_gap_bps", 0.0), 0.0))
         max_abs_gap_bps = max(max_abs_gap_bps, gap)
-        total_depth += max(0.0, _coerce_float(getattr(feature, "book_depth_notional", 0.0), 0.0))
+        depth = max(0.0, _coerce_float(getattr(feature, "book_depth_notional", 0.0), 0.0))
+        total_depth += depth
         if gap < 30.0:
             no_edge_count += 1
+            if gap <= 0.0:
+                no_edge_reason_counts["zero_executable_parity_gap"] += 1
+            else:
+                no_edge_reason_counts["below_min_edge_threshold"] += 1
+            if not tuple(getattr(feature, "bid_book_levels", ()) or ()):
+                no_edge_reason_counts["missing_bid_book_levels"] += 1
+            if not tuple(getattr(feature, "ask_book_levels", ()) or ()):
+                no_edge_reason_counts["missing_ask_book_levels"] += 1
+            if depth <= 0.0:
+                no_edge_reason_counts["zero_book_depth"] += 1
         source = _coerce_text(getattr(feature, "source_type", "missing")) or "missing"
         source_counts[source] += 1
     return {
         "polymarket_outcome_parity_scanned_row_count": len(rows),
         "polymarket_outcome_parity_scanned_market_count": len(market_ids),
         "polymarket_outcome_parity_no_edge_row_count": no_edge_count,
+        "polymarket_outcome_parity_no_edge_reason_counts": {
+            key: no_edge_reason_counts[key] for key in sorted(no_edge_reason_counts)
+        },
         "polymarket_outcome_parity_scan_max_abs_gap_bps": round(max_abs_gap_bps, 6),
         "polymarket_outcome_parity_scan_total_book_depth_notional": round(total_depth, 6),
         "polymarket_outcome_parity_scan_source_type_counts": {key: source_counts[key] for key in sorted(source_counts)},
@@ -515,6 +531,9 @@ class InefficiencyScanner:
             ],
             polymarket_outcome_parity_no_edge_row_count=parity_scan_diagnostics[
                 "polymarket_outcome_parity_no_edge_row_count"
+            ],
+            polymarket_outcome_parity_no_edge_reason_counts=parity_scan_diagnostics[
+                "polymarket_outcome_parity_no_edge_reason_counts"
             ],
             polymarket_outcome_parity_scan_max_abs_gap_bps=parity_scan_diagnostics[
                 "polymarket_outcome_parity_scan_max_abs_gap_bps"

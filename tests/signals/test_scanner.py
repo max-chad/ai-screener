@@ -357,6 +357,12 @@ def test_scanner_reports_polymarket_outcome_parity_scan_diagnostics_without_edge
     assert scanner.last_scan_report.polymarket_outcome_parity_no_edge_row_count == 2
     assert scanner.last_scan_report.polymarket_outcome_parity_scan_max_abs_gap_bps == 0.0
     assert scanner.last_scan_report.polymarket_outcome_parity_scan_total_book_depth_notional == 0.0
+    assert scanner.last_scan_report.polymarket_outcome_parity_no_edge_reason_counts == {
+        "missing_ask_book_levels": 2,
+        "missing_bid_book_levels": 2,
+        "zero_book_depth": 2,
+        "zero_executable_parity_gap": 2,
+    }
     assert scanner.last_scan_report.polymarket_outcome_parity_scan_source_type_counts == {"missing": 2}
 
 
