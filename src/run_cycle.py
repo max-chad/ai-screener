@@ -47,6 +47,7 @@ from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.hyperliquid_probability_artifacts import build_hyperliquid_probability_artifact
 from src.reporting.hyperliquid_probability_comparison_artifacts import build_hyperliquid_probability_comparison_artifact
 from src.reporting.metrics import HypothesisMetric
+from src.reporting.broad_same_venue_reprobe import build_broad_same_venue_reprobe_artifact
 from src.reporting.prediction_market_alpha_map import build_prediction_market_alpha_map_artifact
 from src.reporting.venue_artifacts import build_venue_evidence_artifact, normalize_venue_evidence_rows
 from src.signals.cross_venue_matching import build_cross_venue_equivalence_artifact
@@ -376,6 +377,9 @@ class CycleRunnerConfig:
     cross_venue_fee_state: str = ""
     cross_venue_fee_source_url_or_artifact: str = ""
     cross_venue_fee_last_verified_at: str = ""
+    broad_same_venue_reprobe_enabled: bool = False
+    broad_same_venue_reprobe_limit: int = 3
+    broad_same_venue_reprobe_max_quote_age_ms: int = 30_000
 
 
 @dataclass(slots=True, frozen=True)
@@ -813,6 +817,18 @@ def load_config_from_env() -> CycleRunnerConfig:
         cross_venue_fee_last_verified_at=str(
             os.getenv("AI_SCREENER_CROSS_VENUE_FEE_LAST_VERIFIED_AT", "") or ""
         ).strip(),
+        broad_same_venue_reprobe_enabled=_parse_bool(
+            os.getenv("AI_SCREENER_BROAD_SAME_VENUE_REPROBE_ENABLED"),
+            False,
+        ),
+        broad_same_venue_reprobe_limit=_strict_positive_int_env(
+            "AI_SCREENER_BROAD_SAME_VENUE_REPROBE_LIMIT",
+            3,
+        ),
+        broad_same_venue_reprobe_max_quote_age_ms=_strict_positive_int_env(
+            "AI_SCREENER_BROAD_SAME_VENUE_REPROBE_MAX_QUOTE_AGE_MS",
+            30_000,
+        ),
     )
 
 
@@ -4208,6 +4224,123 @@ def _source_artifact_rows(payload: Mapping[str, object] | None) -> list[Mapping[
     return [row for row in rows if isinstance(row, Mapping)]
 
 
+def _strict_reprobe_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _broad_same_venue_reprobe_disabled_summary() -> dict[str, Any]:
+    return {
+        "broad_same_venue_reprobe_enabled": False,
+        "broad_same_venue_reprobe_artifact_path": None,
+        "broad_same_venue_reprobe_advisory_only": True,
+        "broad_same_venue_reprobe_not_for_runtime_policy": True,
+        "broad_same_venue_reprobe_candidate_count": 0,
+        "broad_same_venue_reprobe_fresh_quote_candidate_count": 0,
+        "broad_same_venue_reprobe_blocked_candidate_count": 0,
+        "broad_same_venue_reprobe_blocker_counts": {},
+        "broad_same_venue_reprobe_endpoint_error_counts": {},
+        "broad_same_venue_reprobe_paper_execution_authorized": False,
+        "broad_same_venue_reprobe_live_execution_authorized": False,
+    }
+
+
+def _broad_same_venue_reprobe_candidates(
+    candidate_evidence: Sequence[Mapping[str, Any]],
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    seen_tokens: set[str] = set()
+    sorted_candidates = sorted(
+        [row for row in candidate_evidence if isinstance(row, Mapping)],
+        key=lambda row: _safe_float(row.get("adjusted_validation_score"), 0.0),
+        reverse=True,
+    )
+    for row in sorted_candidates:
+        candidate_key = _strict_reprobe_text(row.get("candidate_key"))
+        market_id = _strict_reprobe_text(row.get("market_id"))
+        token_id = _strict_reprobe_text(row.get("token_id"))
+        source_type = _strict_reprobe_text(row.get("source_type"))
+        if not candidate_key or not market_id or not token_id:
+            continue
+        if source_type not in {"official", "platform"}:
+            continue
+        if token_id in seen_tokens:
+            continue
+        seen_tokens.add(token_id)
+        rows.append(
+            {
+                "candidate_key": candidate_key,
+                "family": _strict_reprobe_text(row.get("family")),
+                "market_id": market_id,
+                "token_id": token_id,
+                "trade_side": _strict_reprobe_text(row.get("trade_side")),
+                "source_type": source_type,
+                "adjusted_validation_score": _safe_float(row.get("adjusted_validation_score"), 0.0),
+            }
+        )
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _build_broad_same_venue_reprobe_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    candidate_evidence: Sequence[Mapping[str, Any]],
+    client: Any | None = None,
+    observed_ts_ms: int | None = None,
+) -> dict[str, Any]:
+    if not config.broad_same_venue_reprobe_enabled:
+        return _broad_same_venue_reprobe_disabled_summary()
+    observed_ms = observed_ts_ms or int(_utc_now().timestamp() * 1000)
+    candidates = _broad_same_venue_reprobe_candidates(
+        candidate_evidence,
+        limit=max(1, int(config.broad_same_venue_reprobe_limit)),
+    )
+    book_client = client or PolymarketClient()
+    quote_books: dict[str, Mapping[str, Any]] = {}
+    endpoint_error_counts: dict[str, int] = {}
+    for candidate in candidates:
+        token_id = _strict_reprobe_text(candidate.get("token_id"))
+        try:
+            book = book_client.get_book(token_id)
+        except Exception as exc:  # pragma: no cover - network fail-closed guard
+            key = f"get_book:{type(exc).__name__}"
+            endpoint_error_counts[key] = endpoint_error_counts.get(key, 0) + 1
+            continue
+        if isinstance(book, Mapping):
+            stamped = dict(book)
+            stamped.setdefault("observed_ts_ms", observed_ms)
+            quote_books[token_id] = stamped
+    artifact_name = f"broad-same-venue-reprobe-cycle-{cycle_id}.json"
+    artifact_payload = build_broad_same_venue_reprobe_artifact(
+        cycle_id=cycle_id,
+        candidates=candidates,
+        quote_books=quote_books,
+        observed_ts_ms=observed_ms,
+        max_quote_age_ms=max(1, int(config.broad_same_venue_reprobe_max_quote_age_ms)),
+    )
+    artifact_payload["endpoint_error_counts"] = dict(endpoint_error_counts)
+    _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    return {
+        "broad_same_venue_reprobe_enabled": True,
+        "broad_same_venue_reprobe_artifact_path": artifact_name,
+        "broad_same_venue_reprobe_advisory_only": True,
+        "broad_same_venue_reprobe_not_for_runtime_policy": True,
+        "broad_same_venue_reprobe_candidate_count": int(artifact_payload.get("candidate_count", 0)),
+        "broad_same_venue_reprobe_fresh_quote_candidate_count": int(
+            artifact_payload.get("fresh_quote_candidate_count", 0)
+        ),
+        "broad_same_venue_reprobe_blocked_candidate_count": int(artifact_payload.get("blocked_candidate_count", 0)),
+        "broad_same_venue_reprobe_blocker_counts": dict(artifact_payload.get("blocker_counts", {})),
+        "broad_same_venue_reprobe_endpoint_error_counts": dict(endpoint_error_counts),
+        "broad_same_venue_reprobe_paper_execution_authorized": False,
+        "broad_same_venue_reprobe_live_execution_authorized": False,
+    }
+
+
 def _prediction_market_alpha_map_disabled_summary() -> dict[str, Any]:
     return {
         "prediction_market_alpha_map_artifact_path": None,
@@ -5532,6 +5665,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             config,
             cycle_id=record.cycle_id,
         )
+        broad_same_venue_reprobe_summary = _build_broad_same_venue_reprobe_summary(
+            config,
+            cycle_id=record.cycle_id,
+            candidate_evidence=candidate_evidence,
+        )
         hyperliquid_parity_summary = _build_hyperliquid_parity_summary(
             config,
             cycle_id=record.cycle_id,
@@ -5607,6 +5745,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **cross_venue_outcome_arbitrage_summary,
             **cross_venue_ev_summary,
             **prediction_market_alpha_map_summary,
+            **broad_same_venue_reprobe_summary,
             **hyperliquid_parity_summary,
             **polymarket_outcome_parity_summary,
             **observe_sample_quality_summary,

@@ -9080,3 +9080,101 @@ def test_prediction_market_alpha_map_cycle_summary_skips_malformed_source_rows(t
     assert summary["prediction_market_alpha_map_source_artifact_count"] == 1
     assert summary["prediction_market_alpha_map_candidate_count"] == 0
     assert not (artifacts_dir / "prediction-market-alpha-map-cycle-10.json").exists()
+
+
+def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_artifact(tmp_path) -> None:
+    class FakeClient:
+        def __init__(self) -> None:
+            self.requested: list[str] = []
+
+        def get_book(self, token_id: str) -> dict[str, object]:
+            self.requested.append(token_id)
+            return {
+                "bids": [{"price": "0.30", "size": "5"}],
+                "asks": [{"price": "0.33", "size": "4"}],
+            }
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        broad_same_venue_reprobe_limit=1,
+        broad_same_venue_reprobe_max_quote_age_ms=30_000,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+    client = FakeClient()
+
+    summary = run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=88,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "family": "spread_dislocation_mean_reversion",
+                "source_type": "official",
+                "adjusted_validation_score": 0.9,
+            },
+            {
+                "candidate_key": "c2",
+                "market_id": "m2",
+                "token_id": "t2",
+                "source_type": "social",
+                "adjusted_validation_score": 1.0,
+            },
+        ],
+        client=client,
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    assert client.requested == ["t1"]
+    assert summary["broad_same_venue_reprobe_artifact_path"] == "broad-same-venue-reprobe-cycle-88.json"
+    assert summary["broad_same_venue_reprobe_enabled"] is True
+    assert summary["broad_same_venue_reprobe_candidate_count"] == 1
+    assert summary["broad_same_venue_reprobe_fresh_quote_candidate_count"] == 1
+    assert summary["broad_same_venue_reprobe_paper_execution_authorized"] is False
+    assert summary["broad_same_venue_reprobe_live_execution_authorized"] is False
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-88.json").read_text())
+    assert artifact["rows"][0]["token_id"] == "t1"
+    assert artifact["rows"][0]["fresh_quote_ready"] is True
+    assert artifact["rows"][0]["paper_execution_authorized"] is False
+    assert artifact["rows"][0]["live_execution_authorized"] is False
+
+
+def test_broad_same_venue_reprobe_summary_fails_closed_on_book_errors(tmp_path) -> None:
+    class FailingClient:
+        def get_book(self, token_id: str) -> dict[str, object]:
+            raise RuntimeError("boom")
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        broad_same_venue_reprobe_limit=3,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    summary = run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=89,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "source_type": "platform",
+            }
+        ],
+        client=FailingClient(),
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    assert summary["broad_same_venue_reprobe_candidate_count"] == 1
+    assert summary["broad_same_venue_reprobe_fresh_quote_candidate_count"] == 0
+    assert summary["broad_same_venue_reprobe_blocker_counts"] == {"missing_fresh_book": 1}
+    assert summary["broad_same_venue_reprobe_endpoint_error_counts"] == {"get_book:RuntimeError": 1}
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-89.json").read_text())
+    assert artifact["rows"][0]["blockers"] == ["missing_fresh_book"]
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False
