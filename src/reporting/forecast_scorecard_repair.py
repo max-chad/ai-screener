@@ -38,6 +38,23 @@ def _scorecard_metric(scorecard: object, name: str) -> float | None:
     return _safe_float(getattr(evaluation, name, None))
 
 
+def _repair_classification(reasons: tuple[str, ...]) -> tuple[str, str]:
+    probability_blocked = any(reason in {"non_positive_brier_improvement", "non_positive_log_loss_improvement"} for reason in reasons)
+    economics_blocked = any(
+        reason in {"non_positive_after_cost_net_pnl_delta", "non_positive_net_pnl_delta"} for reason in reasons
+    )
+    if probability_blocked and economics_blocked:
+        return (
+            "recalibrate_probability_then_after_cost_baseline_offline",
+            "probability_calibration_and_after_cost_economics",
+        )
+    if probability_blocked:
+        return ("recalibrate_probability_baseline_offline", "probability_calibration")
+    if economics_blocked:
+        return ("audit_after_cost_baseline_offline", "after_cost_economics")
+    return ("inspect_forecast_segment_evidence_offline", "segment_evidence")
+
+
 def _reason_counts(summary: object) -> dict[str, int]:
     raw = getattr(summary, "rejection_reason_counts", {}) or {}
     if not isinstance(raw, Mapping):
@@ -89,6 +106,7 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
         reasons = reasons_by_segment.get(segment, ())
         if segment not in rejected_segment_set and not reasons:
             continue
+        repair_action, repair_focus = _repair_classification(reasons)
         repair_rows.append(
             {
                 "segment": segment,
@@ -97,6 +115,8 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
                 "rows": max(0, _safe_int(getattr(scorecard, "rows", 0))),
                 "rejection_reasons": list(reasons),
                 "repair_label": _REPAIR_LABEL,
+                "repair_action": repair_action,
+                "repair_focus": repair_focus,
                 "mean_brier_improvement": _scorecard_metric(scorecard, "mean_brier_improvement"),
                 "mean_log_loss_improvement": _scorecard_metric(scorecard, "mean_log_loss_improvement"),
                 "mean_hybrid_net_pnl_bps": _scorecard_metric(scorecard, "mean_hybrid_net_pnl_bps"),
@@ -105,6 +125,22 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
 
     repair_rows.sort(key=lambda row: (str(row["family"]), int(row["horizon"])))
     repair_label_counts = {_REPAIR_LABEL: len(repair_rows)} if repair_rows else {}
+    repair_action_counts: dict[str, int] = {}
+    for row in repair_rows:
+        action = _safe_text(row.get("repair_action"))
+        if action:
+            repair_action_counts[action] = repair_action_counts.get(action, 0) + 1
+    top_repair_segments = [
+        str(row["segment"])
+        for row in sorted(
+            repair_rows,
+            key=lambda row: (
+                -len(tuple(row.get("rejection_reasons", ()) or ())),
+                str(row.get("family", "")),
+                int(row.get("horizon", 0) or 0),
+            ),
+        )[:5]
+    ]
     return {
         "schema_version": 1,
         "cycle_id": int(cycle_id),
@@ -118,5 +154,7 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
         "repair_experiment_recommended": len(accepted_segment_set) == 0 and bool(repair_rows),
         "recommended_repair_label": _REPAIR_LABEL if len(accepted_segment_set) == 0 and repair_rows else None,
         "repair_label_counts": repair_label_counts,
+        "repair_action_counts": {key: repair_action_counts[key] for key in sorted(repair_action_counts)},
+        "top_repair_segments": top_repair_segments,
         "repair_rows": repair_rows,
     }

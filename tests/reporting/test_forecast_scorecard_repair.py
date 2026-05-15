@@ -58,6 +58,14 @@ def test_forecast_scorecard_repair_artifact_recommends_market_baseline_shadow_wh
         "non_positive_brier_improvement": 1,
     }
     assert artifact["repair_label_counts"] == {"run_market_baseline_calibration_shadow_experiment_offline": 2}
+    assert artifact["repair_action_counts"] == {
+        "recalibrate_probability_then_after_cost_baseline_offline": 1,
+        "audit_after_cost_baseline_offline": 1,
+    }
+    assert artifact["top_repair_segments"] == [
+        "official_source_freshness@1",
+        "platform_liquidity_dislocation@2",
+    ]
     assert artifact["repair_rows"][0] == {
         "segment": "official_source_freshness@1",
         "family": "official_source_freshness",
@@ -65,6 +73,8 @@ def test_forecast_scorecard_repair_artifact_recommends_market_baseline_shadow_wh
         "rows": 6,
         "rejection_reasons": ["non_positive_brier_improvement", "non_positive_after_cost_net_pnl_delta"],
         "repair_label": "run_market_baseline_calibration_shadow_experiment_offline",
+        "repair_action": "recalibrate_probability_then_after_cost_baseline_offline",
+        "repair_focus": "probability_calibration_and_after_cost_economics",
         "mean_brier_improvement": -0.02,
         "mean_log_loss_improvement": -0.01,
         "mean_hybrid_net_pnl_bps": -3.0,
@@ -87,5 +97,7 @@ def test_forecast_scorecard_repair_artifact_does_not_recommend_repair_when_stric
     assert artifact["accepted_segment_count"] == 1
     assert artifact["rejected_segment_count"] == 0
     assert artifact["repair_rows"] == []
+    assert artifact["repair_action_counts"] == {}
+    assert artifact["top_repair_segments"] == []
     assert artifact["paper_execution_authorized"] is False
     assert artifact["live_execution_authorized"] is False

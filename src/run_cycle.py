@@ -4433,6 +4433,8 @@ def _build_forecast_scorecard_repair_summary(
         ),
         "forecast_scorecard_repair_recommended_label": artifact_payload.get("recommended_repair_label"),
         "forecast_scorecard_repair_label_counts": dict(artifact_payload.get("repair_label_counts", {})),
+        "forecast_scorecard_repair_action_counts": dict(artifact_payload.get("repair_action_counts", {})),
+        "forecast_scorecard_repair_top_segments": list(artifact_payload.get("top_repair_segments", []) or ()),
         "forecast_scorecard_repair_rejection_reason_counts": dict(
             artifact_payload.get("rejection_reason_counts", {})
         ),

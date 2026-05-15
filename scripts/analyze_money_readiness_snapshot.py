@@ -1051,6 +1051,10 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "repair_row_count": rows_count,
         "rejection_reason_counts": _as_dict(payload, "rejection_reason_counts"),
         "repair_label_counts": _as_dict(payload, "repair_label_counts"),
+        "repair_action_counts": _as_dict(payload, "repair_action_counts"),
+        "top_repair_segments": [str(segment) for segment in payload.get("top_repair_segments", [])]
+        if isinstance(payload.get("top_repair_segments"), list)
+        else [],
     }
 
 def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
