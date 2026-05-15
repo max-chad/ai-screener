@@ -155,6 +155,87 @@ def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() 
     }
 
 
+def test_forecast_scorecard_repair_artifact_emits_strict_fv_calibration_review_blockers() -> None:
+    summary = SimpleNamespace(
+        scorecards=(
+            SimpleNamespace(
+                family="miscalibrated_family",
+                horizon=1,
+                rows=12,
+                evaluation=SimpleNamespace(
+                    accepted=False,
+                    mean_brier_improvement=-0.2,
+                    mean_log_loss_improvement=-0.4,
+                    mean_baseline_net_pnl_bps=0.0,
+                    mean_hybrid_net_pnl_bps=-50.0,
+                ),
+                calibration_shadow_experiment=SimpleNamespace(
+                    candidate_label="market_prior_only_bias",
+                    current_brier_improvement_gap=0.2,
+                    shadow_brier_improvement_gap=0.0,
+                    current_log_loss_improvement_gap=0.4,
+                    shadow_log_loss_improvement_gap=0.0,
+                    current_net_pnl_delta_gap_bps=50.0,
+                    shadow_net_pnl_delta_gap_bps=0.0,
+                    shadow_accepted=True,
+                ),
+            ),
+            _scorecard("thin_oos_family", 2, rows=1, brier_improvement=0.1, log_loss_improvement=0.1, net_pnl_delta_bps=3.0),
+        ),
+        accepted_segment_keys=(),
+        rejected_segment_keys=("miscalibrated_family@1", "thin_oos_family@2"),
+        rejection_reason_counts={
+            "non_positive_brier_improvement": 1,
+            "non_positive_log_loss_improvement": 1,
+            "non_positive_after_cost_net_pnl_delta": 1,
+            "insufficient_independent_days": 1,
+        },
+        rejection_reasons_by_segment={
+            "miscalibrated_family@1": (
+                "non_positive_brier_improvement",
+                "non_positive_log_loss_improvement",
+                "non_positive_after_cost_net_pnl_delta",
+            ),
+            "thin_oos_family@2": ("insufficient_independent_days",),
+        },
+    )
+
+    artifact = build_forecast_scorecard_repair_artifact(cycle_id=104, forecast_scorecard_summary=summary)
+
+    review = artifact["strict_fv_calibration_review"]
+    assert review["advisory_only"] is True
+    assert review["not_for_runtime_policy"] is True
+    assert review["paper_execution_authorized"] is False
+    assert review["live_execution_authorized"] is False
+    assert review["candidate_count"] == 2
+    assert review["shadow_calibration_candidate_count"] == 1
+    assert review["shadow_calibration_shadow_accepted_count"] == 1
+    assert review["strict_fv_ready_count"] == 0
+    assert review["blocker_counts"] == {
+        "insufficient_oos_evidence": 1,
+        "missing_accepted_scorecard": 2,
+        "missing_fv_provenance": 2,
+        "missing_market_baseline_improvement": 1,
+        "net_pnl_gap": 1,
+    }
+    assert review["candidate_rows"][0] == {
+        "segment": "miscalibrated_family@1",
+        "family": "miscalibrated_family",
+        "horizon": 1,
+        "strict_fv_ready": False,
+        "shadow_calibration_candidate": True,
+        "shadow_calibration_shadow_accepted": True,
+        "blockers": [
+            "missing_accepted_scorecard",
+            "missing_market_baseline_improvement",
+            "missing_fv_provenance",
+            "net_pnl_gap",
+        ],
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
 def test_forecast_scorecard_repair_artifact_does_not_recommend_repair_when_strict_segments_exist() -> None:
     summary = SimpleNamespace(
         scorecards=(_scorecard("alpha", 1, accepted=True, brier_improvement=0.02, net_pnl_delta_bps=3.0),),

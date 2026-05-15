@@ -4516,6 +4516,9 @@ def _build_forecast_scorecard_repair_summary(
         forecast_scorecard_summary=forecast_scorecard_summary,
     )
     _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    strict_fv_review = artifact_payload.get("strict_fv_calibration_review", {})
+    if not isinstance(strict_fv_review, Mapping):
+        strict_fv_review = {}
     return {
         "forecast_scorecard_repair_artifact_path": artifact_name,
         "forecast_scorecard_repair_advisory_only": True,
@@ -4538,6 +4541,18 @@ def _build_forecast_scorecard_repair_summary(
         ),
         "forecast_scorecard_shadow_calibration_gap_reduction_totals": dict(
             artifact_payload.get("shadow_calibration_gap_reduction_totals", {})
+        ),
+        "forecast_scorecard_strict_fv_calibration_review_candidate_count": int(
+            strict_fv_review.get("candidate_count", 0) or 0
+        ),
+        "forecast_scorecard_strict_fv_calibration_review_ready_count": int(
+            strict_fv_review.get("strict_fv_ready_count", 0) or 0
+        ),
+        "forecast_scorecard_strict_fv_calibration_review_shadow_accepted_count": int(
+            strict_fv_review.get("shadow_calibration_shadow_accepted_count", 0) or 0
+        ),
+        "forecast_scorecard_strict_fv_calibration_review_blocker_counts": dict(
+            strict_fv_review.get("blocker_counts", {})
         ),
         "forecast_scorecard_repair_top_segments": list(artifact_payload.get("top_repair_segments", []) or ()),
         "forecast_scorecard_repair_rejection_reason_counts": dict(

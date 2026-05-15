@@ -1038,6 +1038,37 @@ def _reprobe_row(row: Any) -> dict[str, Any]:
 def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     rows = payload.get("repair_rows", [])
     rows_count = len(rows) if isinstance(rows, list) else 0
+    strict_fv_review_raw = payload.get("strict_fv_calibration_review", {})
+    strict_fv_review: dict[str, Any] = {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_count": 0,
+        "strict_fv_ready_count": 0,
+        "shadow_calibration_candidate_count": 0,
+        "shadow_calibration_shadow_accepted_count": 0,
+        "blocker_counts": {},
+        "candidate_rows": [],
+    }
+    if isinstance(strict_fv_review_raw, Mapping):
+        candidate_rows = strict_fv_review_raw.get("candidate_rows", [])
+        strict_fv_review.update(
+            {
+                "candidate_count": _as_int(strict_fv_review_raw, "candidate_count"),
+                "strict_fv_ready_count": _as_int(strict_fv_review_raw, "strict_fv_ready_count"),
+                "shadow_calibration_candidate_count": _as_int(
+                    strict_fv_review_raw, "shadow_calibration_candidate_count"
+                ),
+                "shadow_calibration_shadow_accepted_count": _as_int(
+                    strict_fv_review_raw, "shadow_calibration_shadow_accepted_count"
+                ),
+                "blocker_counts": _as_dict(strict_fv_review_raw, "blocker_counts"),
+                "candidate_rows": [_reprobe_row(row) for row in candidate_rows]
+                if isinstance(candidate_rows, list)
+                else [],
+            }
+        )
     return {
         "artifact_available": bool(payload),
         "advisory_only": bool(payload.get("advisory_only", False)),
@@ -1057,6 +1088,7 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_calibration_candidate_count": _as_int(payload, "shadow_calibration_candidate_count"),
         "shadow_calibration_candidate_label_counts": _as_dict(payload, "shadow_calibration_candidate_label_counts"),
         "shadow_calibration_gap_reduction_totals": _as_dict(payload, "shadow_calibration_gap_reduction_totals"),
+        "strict_fv_calibration_review": strict_fv_review,
         "top_repair_segments": [str(segment) for segment in payload.get("top_repair_segments", [])]
         if isinstance(payload.get("top_repair_segments"), list)
         else [],

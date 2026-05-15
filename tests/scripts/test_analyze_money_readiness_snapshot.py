@@ -1482,6 +1482,21 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "shadow_calibration_candidate_count": 2,
                 "shadow_calibration_candidate_label_counts": {"market_prior_only_bias": 2},
                 "shadow_calibration_gap_reduction_totals": {"log_loss_improvement_gap_reduction": 0.2},
+                "strict_fv_calibration_review": {
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "candidate_count": 2,
+                    "strict_fv_ready_count": 0,
+                    "shadow_calibration_candidate_count": 2,
+                    "shadow_calibration_shadow_accepted_count": 1,
+                    "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
+                    "candidate_rows": [
+                        {"segment": "alpha@1", "paper_execution_authorized": True, "live_execution_authorized": True},
+                        {"segment": "beta@2", "paper_execution_authorized": True, "live_execution_authorized": True},
+                    ],
+                },
                 "top_repair_segments": ["alpha@1", "beta@2"],
                 "repair_rows": [{"segment": "alpha@1"}, {"segment": "beta@2"}],
             }
@@ -1526,6 +1541,21 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert repair["shadow_calibration_candidate_count"] == 2
     assert repair["shadow_calibration_candidate_label_counts"] == {"market_prior_only_bias": 2}
     assert repair["shadow_calibration_gap_reduction_totals"] == {"log_loss_improvement_gap_reduction": 0.2}
+    assert repair["strict_fv_calibration_review"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_count": 2,
+        "strict_fv_ready_count": 0,
+        "shadow_calibration_candidate_count": 2,
+        "shadow_calibration_shadow_accepted_count": 1,
+        "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
+        "candidate_rows": [
+            {"segment": "alpha@1", "paper_execution_authorized": False, "live_execution_authorized": False},
+            {"segment": "beta@2", "paper_execution_authorized": False, "live_execution_authorized": False},
+        ],
+    }
     assert repair["top_repair_segments"] == ["alpha@1", "beta@2"]
     assert repair["paper_execution_authorized"] is False
     assert repair["live_execution_authorized"] is False

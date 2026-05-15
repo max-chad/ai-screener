@@ -110,6 +110,13 @@ Every slice in this plan must preserve:
 - No candidate sets `forecast_probability` unless strict accepted evidence already exists.
 - No runtime policy changes.
 
+**Slice status:** Implemented in PR #28 branch.
+
+- `forecast-scorecard-repair-cycle-*.json` now includes `strict_fv_calibration_review` as an advisory-only/not-runtime nested review block.
+- The review counts candidate rows by strict-FV blocker: missing accepted scorecard, insufficient OOS evidence, missing market-baseline improvement, missing FV provenance, and net-PnL gap.
+- Shadow-calibrated candidates are counted separately, including shadow-accepted diagnostics, but `strict_fv_ready_count` remains `0` for rejected repair rows.
+- Snapshot and run-cycle summaries surface compact blocker/count fields while forcing paper/live authorization false, even if malformed source artifacts claim true.
+
 ### A2. Hardened after-cost EV diagnostics
 
 **Objective:** Compute EV only where trusted probability/FV exists; otherwise emit explicit missing-probability blockers.
