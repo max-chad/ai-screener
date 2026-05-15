@@ -20,6 +20,10 @@ def build_hyperliquid_binary_price_probability(
     now_ts_utc: object,
     side: str = "above",
     drift: object = 0.0,
+    spot_price_source: object = "explicit_input",
+    annualized_volatility_source: object = "explicit_input",
+    now_ts_utc_source: object = "explicit_input",
+    drift_source: object = "default_zero_drift",
 ) -> dict[str, object]:
     """Build an advisory-only lognormal probability diagnostic for HIP-4 price binaries.
 
@@ -37,21 +41,35 @@ def build_hyperliquid_binary_price_probability(
     now_ts = _finite_float(now_ts_utc)
     drift_value = _finite_float(drift)
     normalized_side = str(side or "").strip().lower()
+    provenance = {
+        "spot_price_source": _text(spot_price_source),
+        "annualized_volatility_source": _text(annualized_volatility_source),
+        "now_ts_utc_source": _text(now_ts_utc_source),
+        "drift_source": _text(drift_source),
+    }
 
     unavailable_reasons: list[str] = []
     if contract_class != "priceBinary" or normalized_side not in _VALID_SIDES or target_price is None:
         unavailable_reasons.append("invalid_contract_class_or_side")
     if spot is None:
         unavailable_reasons.append("invalid_spot_price")
+    elif not provenance["spot_price_source"]:
+        unavailable_reasons.append("missing_spot_price_source")
     if volatility is None:
         unavailable_reasons.append("invalid_annualized_volatility")
+    elif not provenance["annualized_volatility_source"]:
+        unavailable_reasons.append("missing_annualized_volatility_source")
     if drift_value is None:
         unavailable_reasons.append("invalid_drift")
+    elif not provenance["drift_source"]:
+        unavailable_reasons.append("missing_drift_source")
 
     time_to_expiry_seconds: int | None = None
     time_to_expiry_years: float | None = None
     if expiry_ts is None or now_ts is None:
         unavailable_reasons.append("invalid_time_inputs")
+    elif not provenance["now_ts_utc_source"]:
+        unavailable_reasons.append("missing_now_ts_utc_source")
     else:
         seconds = expiry_ts - now_ts
         if seconds <= 0:
@@ -89,10 +107,13 @@ def build_hyperliquid_binary_price_probability(
         "all_mids_executable_evidence": False,
         "status": "available" if available else "unavailable",
         "probability_available": available,
+        "probability_provenance_ready": available,
         "probability_source": "lognormal_binary_baseline" if available else "missing",
         "forecast_probability": forecast_probability,
+        "forecast_probability_not_for_runtime_policy": True,
         "probability": forecast_probability,
         "unavailable_reasons": unavailable_reasons,
+        "input_provenance": provenance,
         "side": normalized_side,
         "contract_class": contract_class,
         "underlying": _text(_get(spec, "underlying")),
@@ -134,7 +155,7 @@ def _text(value: object) -> str:
     return str(value or "").strip()
 
 
-def _finite_float(value: object) -> float | None:
+def _finite_float(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
     try:

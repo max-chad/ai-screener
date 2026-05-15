@@ -108,6 +108,7 @@ def test_parse_market_extracts_semantic_metadata_and_event_fallbacks() -> None:
     )
 
     assert parsed["slug"] == "market-sem"
+    assert parsed["title"] == "Event title"
     assert parsed["question"] == "Will X happen?"
     assert parsed["rules_text"] == "Official market rules text"
     assert parsed["resolution_source"] == "Official source feed"
@@ -117,6 +118,21 @@ def test_parse_market_extracts_semantic_metadata_and_event_fallbacks() -> None:
     assert parsed["event_title"] == "Event title"
     assert parsed["neg_risk"] is True
     assert parsed["neg_risk_augmented"] is False
+
+
+def test_parse_market_preserves_market_title_before_event_title_fallback() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+    parsed = client.parse_market(
+        {
+            "id": "m-title",
+            "title": "Bitcoin above or below $80,000 on May 15?",
+            "question": "Will this market resolve Yes?",
+            "events": [{"title": "Crypto intraday markets"}],
+        }
+    )
+
+    assert parsed["title"] == "Bitcoin above or below $80,000 on May 15?"
+    assert parsed["event_title"] == "Crypto intraday markets"
 
 
 def test_parse_market_preserves_market_boolean_metadata_over_event_fallbacks() -> None:
@@ -168,6 +184,120 @@ def test_parse_market_preserves_tradability_metadata_and_raw_token_mapping() -> 
         "tok-yes": {"outcome": "Yes", "outcome_index": 0, "outcome_price": 0.55},
         "tok-no": {"outcome": "No", "outcome_index": 1, "outcome_price": 0.45},
     }
+
+
+
+def test_parse_market_reports_schema_miss_counts_for_critical_defaulted_fields() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "schema-miss",
+            "outcomes": '["Yes"]',
+            "outcomePrices": '["not-a-price"]',
+            "clobTokenIds": "[]",
+            "acceptingOrders": "definitely",
+            "liquidity": "not-liquid",
+            "volume": "NaN",
+            "volume24hr": True,
+            "updatedAt": "",
+        }
+    )
+
+    assert parsed["clob_token_ids"] == []
+    assert parsed["token_outcome_map"] == {}
+    assert parsed["accepting_orders"] is True
+    assert parsed["liquidity"] == 0.0
+    assert parsed["volume"] == 0.0
+    assert parsed["schema_miss_counts"] == {
+        "accepting_orders": 1,
+        "clob_token_ids": 1,
+        "liquidity": 1,
+        "outcome_prices": 1,
+        "updated_at": 1,
+        "volume": 1,
+        "volume_24hr": 1,
+    }
+
+
+def test_parse_market_reports_schema_miss_counts_for_mismatched_outcome_names() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "outcome-mismatch",
+            "outcomes": '["Yes"]',
+            "outcomePrices": '["0.55", "0.45"]',
+            "clobTokenIds": '["tok-yes", "tok-no"]',
+            "acceptingOrders": True,
+            "liquidity": "1",
+            "volume": "10",
+            "volume24hr": "2",
+            "updatedAt": "2026-05-14T00:00:00Z",
+        }
+    )
+
+    assert parsed["schema_miss_counts"] == {"outcomes": 1}
+
+
+def test_parse_market_reports_schema_miss_counts_for_missing_numeric_fields() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "missing-numerics",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.55", "0.45"]',
+            "clobTokenIds": '["tok-yes", "tok-no"]',
+            "acceptingOrders": True,
+            "updatedAt": "2026-05-14T00:00:00Z",
+        }
+    )
+
+    assert parsed["schema_miss_counts"] == {"liquidity": 1, "volume": 1, "volume_24hr": 1}
+
+
+
+
+
+def test_parse_market_reports_schema_miss_counts_for_duplicate_clob_token_ids() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "duplicate-token",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.55", "0.45"]',
+            "clobTokenIds": '["tok-dup", "tok-dup"]',
+            "acceptingOrders": True,
+            "liquidity": "1",
+            "volume": "10",
+            "volume24hr": "2",
+            "updatedAt": "2026-05-14T00:00:00Z",
+        }
+    )
+
+    assert parsed["schema_miss_counts"] == {"duplicate_clob_token_ids": 1}
+
+
+def test_parse_market_keeps_schema_miss_counts_empty_for_complete_critical_fields() -> None:
+    client = PolymarketClient(requester=lambda *_: {})
+
+    parsed = client.parse_market(
+        {
+            "id": "complete",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.55", "0.45"]',
+            "clobTokenIds": '["tok-yes", "tok-no"]',
+            "acceptingOrders": False,
+            "liquidity": "10.5",
+            "volume": "100",
+            "volume24hr": "11",
+            "updatedAt": "2026-05-14T00:00:00Z",
+        }
+    )
+
+    assert parsed["schema_miss_counts"] == {}
 
 
 def test_client_rejects_bool_quote_payloads_without_promoting_them_to_one_zero() -> None:

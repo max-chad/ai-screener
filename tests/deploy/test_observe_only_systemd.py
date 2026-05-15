@@ -139,6 +139,88 @@ def test_observe_only_effective_env_defaults_heartbeat_interval_to_600() -> None
     assert payload["AI_SCREENER_HEARTBEAT_INTERVAL_SECONDS"] == "600"
 
 
+def test_observe_only_effective_env_enables_public_hyperliquid_observe_by_default() -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    env = os.environ.copy()
+    env.update(
+        {
+            "AI_SCREENER_HYPERLIQUID_OBSERVE_ENABLED": "false",
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_ENABLED": "true",
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED": "true",
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE": '{"BTC":1}',
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS": "999",
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC": "1234567890",
+            "AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT": "0.42",
+        }
+    )
+    env.pop("AI_SCREENER_OBSERVE_HYPERLIQUID_OBSERVE_ENABLED", None)
+    env.pop("AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_ENABLED", None)
+    env.pop("AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED", None)
+    env.pop("AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_SPOT_PRICE", None)
+
+    result = subprocess.run(
+        [str(script), "--print-effective-env"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+
+    payload = json.loads(result.stdout)
+    assert payload["AI_SCREENER_HYPERLIQUID_OBSERVE_ENABLED"] == "true"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_ENABLED"] == "false"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED"] == "false"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS"] == "0"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE"] == ""
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC"] == ""
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT"] == "0"
+
+
+def test_observe_only_effective_env_accepts_hyperliquid_probability_observe_overrides() -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    env = os.environ.copy()
+    env.update(
+        {
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_OBSERVE_ENABLED": "false",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_ENABLED": "true",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED": "true",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS": "12.5",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_SPOT_PRICE": '{"BTC":100000}',
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_SPOT_PRICE_SOURCE": '{"BTC":"manual_probe"}',
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY": '{"BTC":0.55}',
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY_SOURCE": '{"BTC":"manual_vol"}',
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_NOW_TS_UTC": "1234567890",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_NOW_TS_UTC_SOURCE": "fixture_now",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_DRIFT": "0.01",
+            "AI_SCREENER_OBSERVE_HYPERLIQUID_PROBABILITY_DRIFT_SOURCE": "fixture_drift",
+        }
+    )
+
+    result = subprocess.run(
+        [str(script), "--print-effective-env"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+
+    payload = json.loads(result.stdout)
+    assert payload["AI_SCREENER_HYPERLIQUID_OBSERVE_ENABLED"] == "false"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_ENABLED"] == "true"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_ENABLED"] == "true"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_COMPARISON_UNCERTAINTY_MARGIN_BPS"] == "12.5"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE"] == '{"BTC":100000}'
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE_SOURCE"] == '{"BTC":"manual_probe"}'
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY"] == '{"BTC":0.55}'
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY_SOURCE"] == '{"BTC":"manual_vol"}'
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC"] == "1234567890"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_NOW_TS_UTC_SOURCE"] == "fixture_now"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT"] == "0.01"
+    assert payload["AI_SCREENER_HYPERLIQUID_PROBABILITY_DRIFT_SOURCE"] == "fixture_drift"
+
+
 def test_observe_only_preflight_reports_heartbeat_interval(tmp_path: Path) -> None:
     script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
     env = os.environ.copy()
@@ -344,6 +426,98 @@ def test_observe_only_run_preserves_failed_temp_stdout_and_child_status(
     assert preserved_payload["candidate_evidence"][0]["secret"] == "raw-candidate-evidence"
 
 
+def test_observe_only_run_skips_when_active_lock_owner_is_alive(tmp_path: Path) -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    fake_python = _write_fake_python_for_run_cycle(tmp_path)
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    lock_path = storage / ".observe-only-cycle.lock"
+    ready_path = tmp_path / "flock-ready"
+    holder = subprocess.Popen(
+        ["flock", str(lock_path), "bash", "-c", f"touch {shlex.quote(str(ready_path))}; sleep 30"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(50):
+            if ready_path.exists():
+                break
+            subprocess.run([sys.executable, "-c", "import time; time.sleep(0.05)"], check=True)
+        assert ready_path.exists()
+        (Path(f"{lock_path}.owner")).write_text(f"{holder.pid}\n", encoding="utf-8")
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "AI_SCREENER_PYTHON_BIN": str(fake_python),
+                "AI_SCREENER_OBSERVE_STORAGE_DIR": str(storage),
+                "FAKE_RUN_CYCLE_STATUS": "9",
+            }
+        )
+
+        result = subprocess.run(
+            [str(script), "--run"],
+            cwd=ROOT,
+            env=env,
+            check=True,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+
+        payload = json.loads(result.stdout)
+        assert payload == {
+            "observe_run_skipped": True,
+            "reason": "skipped_due_to_active_observe",
+            "lock_dir": str(lock_path),
+            "owner_pid": str(holder.pid),
+        }
+        assert "cycle_id" not in result.stdout
+    finally:
+        holder.terminate()
+        try:
+            holder.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait(timeout=5)
+
+
+def test_observe_only_run_reclaims_dead_lock_owner_and_runs_cycle(tmp_path: Path) -> None:
+    script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
+    fake_python = _write_fake_python_for_run_cycle(tmp_path)
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    lock_path = storage / ".observe-only-cycle.lock"
+    lock_path.write_text("", encoding="utf-8")
+    (Path(f"{lock_path}.owner")).write_text("999999999\n", encoding="utf-8")
+    (Path(f"{lock_path}.created_at")).write_text("stale\n", encoding="utf-8")
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "AI_SCREENER_PYTHON_BIN": str(fake_python),
+            "AI_SCREENER_OBSERVE_STORAGE_DIR": str(storage),
+        }
+    )
+
+    result = subprocess.run(
+        [str(script), "--run"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+    summary = json.loads(result.stdout)
+    assert summary["cycle_id"] == 77
+    assert summary["observe_output_summarized"] is True
+    assert lock_path.exists()
+    assert not Path(f"{lock_path}.owner").exists()
+    assert not Path(f"{lock_path}.created_at").exists()
+
+
 def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> None:
     service = (ROOT / "deploy" / "systemd" / "ai-screener-observe.service").read_text()
     timer = (ROOT / "deploy" / "systemd" / "ai-screener-observe.timer").read_text()
@@ -362,7 +536,7 @@ def test_observe_only_systemd_units_are_separate_from_live_canary_timer() -> Non
     assert "ReadWritePaths=/var/lib/ai-screener-observe" in service
     assert "ai-screener-cycle.service" not in timer
     assert "Unit=ai-screener-observe.service" in timer
-    assert "OnUnitActiveSec=30min" in timer
+    assert "OnUnitActiveSec=60min" in timer
     assert "Persistent=true" in timer
 
 

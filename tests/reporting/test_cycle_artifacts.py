@@ -309,6 +309,46 @@ def test_rollup_rejects_completion_marker_with_stale_hash_or_escaped_path(tmp_pa
     assert "incomplete_cycle_artifact:cycle-10.json" in rollup.skipped_artifact_files
     assert "incomplete_cycle_artifact:cycle-11.json" in rollup.skipped_artifact_files
 
+
+def test_rollup_reports_corrupt_and_partial_artifact_reasons(tmp_path: Path) -> None:
+    (tmp_path / "cycle-1.json").write_text('{"cycle_id": 1, "cycle_complete": true', encoding="utf-8")
+    _write_artifact(
+        tmp_path / "cycle-2.json",
+        _complete_artifact(
+            2,
+            cycle_complete=True,
+            cycle_completion_marker_path="cycle-2.complete.json",
+            cycle_completion_marker_schema="cycle_completion_marker_v1",
+        ),
+    )
+    _write_artifact(tmp_path / "cycle-3.json", _complete_artifact(3, discovery_budget_exhausted="false"))
+    _write_artifact(tmp_path / "cycle-4.json", _complete_artifact(4, promoted="NaN"))
+
+    rollup = rollup_cycle_artifacts(tmp_path)
+
+    assert rollup.evidence_complete is False
+    assert rollup.cycle_ids == (3, 4)
+    assert "invalid_cycle_artifact:malformed_json:cycle-1.json" in rollup.skipped_artifact_files
+    assert "incomplete_cycle_artifact:cycle-2.json" in rollup.skipped_artifact_files
+    assert rollup.incomplete_cycle_artifact_skipped_count == 1
+    assert rollup.invalid_fields_by_cycle[3] == ("discovery_budget_exhausted",)
+    assert rollup.invalid_fields_by_cycle[4] == ("promoted",)
+    assert rollup.to_dict()["profitability_gate_dashboard"]["gate_blockers"][0] == "cycle_rollup_evidence_incomplete"
+
+
+def test_rollup_reports_duplicate_cycle_ids_as_incomplete_evidence() -> None:
+    rollup = build_cycle_artifact_rollup(
+        [
+            _complete_artifact(8, promoted=1),
+            _complete_artifact(8, monitored=1),
+        ]
+    )
+
+    assert rollup.evidence_complete is False
+    assert rollup.duplicate_cycle_ids == (8,)
+    assert rollup.to_dict()["profitability_gate_dashboard"]["gate_blockers"][0] == "cycle_rollup_evidence_incomplete"
+
+
 def test_load_canary_evidence_manifests_returns_validated_latest_manifests(tmp_path: Path) -> None:
     valid_old = {
         "schema_version": 1,
@@ -783,6 +823,86 @@ def test_rollup_emits_profitability_gate_dashboard_for_coverage_funnel(tmp_path:
     assert dashboard["gate_blockers"] == ["no_positive_after_cost_evidence"]
 
 
+
+def test_profitability_gate_dashboard_preserves_zero_ev_primary_reason_taxonomy(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            hyperliquid_observe_row_count=10,
+            cross_venue_ev_row_count=5,
+            cross_venue_ev_available_count=0,
+            cross_venue_ev_unavailable_count=5,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_source_pair_count=5,
+            cross_venue_ev_source_exact_pair_count=5,
+            cross_venue_ev_source_opportunity_count=5,
+            cross_venue_ev_blocked_reason_counts={"missing_fee": 3, "stale_quote": 2},
+            cross_venue_ev_coverage_reason_counts={"missing_fee": 3, "stale_quote": 2},
+        ),
+    )
+
+    zero_ev = rollup_cycle_artifacts(tmp_path).to_dict()["profitability_gate_dashboard"]["zero_ev_summary"]
+
+    assert zero_ev["primary_reason"] == "fee_missing_or_fallback"
+    assert zero_ev["secondary_blockers"] == ["missing_fee", "stale_quote"]
+    assert zero_ev["reason_counts"] == {"fee_missing_or_fallback": 6, "quote_stale_or_future": 4}
+    assert zero_ev["true_no_edge_after_complete_evidence"] is False
+
+
+
+def test_profitability_gate_dashboard_maps_no_ev_available_to_probability_unavailable(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            hyperliquid_observe_row_count=10,
+            cross_venue_ev_row_count=5,
+            cross_venue_ev_available_count=0,
+            cross_venue_ev_unavailable_count=5,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_source_pair_count=5,
+            cross_venue_ev_source_exact_pair_count=5,
+            cross_venue_ev_source_opportunity_count=5,
+            cross_venue_ev_blocked_reason_counts={},
+            cross_venue_ev_coverage_reason_counts={},
+        ),
+    )
+
+    zero_ev = rollup_cycle_artifacts(tmp_path).to_dict()["profitability_gate_dashboard"]["zero_ev_summary"]
+
+    assert zero_ev["primary_reason"] == "probability_unavailable"
+    assert zero_ev["reason_counts"] == {"probability_unavailable": 1, "after_cost_ev_nonpositive": 1}
+    assert zero_ev["true_no_edge_after_complete_evidence"] is False
+
+
+def test_profitability_gate_dashboard_uses_true_no_edge_only_after_complete_evidence(tmp_path: Path) -> None:
+    _write_artifact(
+        tmp_path / "cycle-1.json",
+        _complete_artifact(
+            1,
+            hyperliquid_observe_row_count=500,
+            cross_venue_ev_row_count=20,
+            cross_venue_ev_available_count=20,
+            cross_venue_ev_unavailable_count=0,
+            cross_venue_ev_positive_after_cost_count=0,
+            cross_venue_ev_blocked_count=0,
+            cross_venue_ev_source_pair_count=100,
+            cross_venue_ev_source_exact_pair_count=100,
+            cross_venue_ev_source_opportunity_count=20,
+            cross_venue_ev_blocked_reason_counts={},
+            cross_venue_ev_coverage_reason_counts={},
+        ),
+    )
+
+    zero_ev = rollup_cycle_artifacts(tmp_path).to_dict()["profitability_gate_dashboard"]["zero_ev_summary"]
+
+    assert zero_ev["primary_reason"] == "true_no_edge_after_complete_evidence"
+    assert zero_ev["secondary_blockers"] == []
+    assert zero_ev["reason_counts"] == {"true_no_edge_after_complete_evidence": 20}
+    assert zero_ev["true_no_edge_after_complete_evidence"] is True
+
+
 def test_rollup_aggregates_alpha_factory_coverage_diagnostics_across_cycles(tmp_path: Path) -> None:
     _write_artifact(
         tmp_path / "cycle-1.json",
@@ -959,9 +1079,9 @@ def test_rollup_marks_skipped_or_mismatched_artifact_files_as_incomplete_window(
     assert payload["cycle_ids"] == [1]
     assert payload["evidence_complete"] is False
     assert payload["skipped_artifact_files"] == [
-        "cycle-2.json",
-        "cycle-4.json",
         "cycle-draft.json",
+        "cycle_id_mismatch_artifact:cycle-2.json",
+        "invalid_cycle_artifact:malformed_json:cycle-4.json",
     ]
 
 

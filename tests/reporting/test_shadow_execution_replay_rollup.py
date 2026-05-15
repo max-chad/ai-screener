@@ -741,3 +741,79 @@ def test_rollup_cli_is_deterministic_and_read_only(tmp_path: Path) -> None:
     payload = json.loads(first.stdout)
     assert payload == rollup_shadow_execution_replay_artifacts(tmp_path, latest_n=2).to_dict()
     assert payload["cycle_ids"] == [50, 51]
+
+
+def test_rollup_emits_required_opportunity_lifecycle_statuses(tmp_path: Path) -> None:
+    payloads: dict[int, dict[str, object]] = {}
+
+    entry_blocked = _artifact(80, [_replay_row(cycle_id=80, family="life", fill_ratio=0.0, requested_notional=10.0)])
+    entry_blocked["rows"][0]["fill_qualified"] = False
+    payloads[80] = entry_blocked
+
+    evaporated = _artifact(81, [_replay_row(cycle_id=81, family="life", fill_ratio=1.0, requested_notional=10.0)])
+    evaporated["rows"][0]["net_markout_after_entry_cost_bps_by_horizon"] = {"5m": -2.0}
+    evaporated["rows"][0]["markout_status_by_horizon"] = {"5m": "observed"}
+    evaporated["rows"][0]["observed_markout_bps_by_horizon"] = {"5m": -2.0}
+    evaporated["rows"][0]["observed_markout_horizon_count"] = 1
+    payloads[81] = evaporated
+
+    survived = _artifact(82, [_replay_row(cycle_id=82, family="life", fill_ratio=1.0, requested_notional=10.0)])
+    survived["rows"][0]["net_markout_after_entry_cost_bps_by_horizon"] = {"5m": 3.0}
+    survived["rows"][0]["markout_status_by_horizon"] = {"5m": "observed"}
+    survived["rows"][0]["observed_markout_bps_by_horizon"] = {"5m": 3.0}
+    survived["rows"][0]["observed_markout_horizon_count"] = 1
+    payloads[82] = survived
+
+    closeout_available = _artifact(83, [_replay_row(cycle_id=83, family="life", fill_ratio=1.0, requested_notional=10.0)])
+    closeout_available["rows"][0]["closeout_status"] = "available"
+    closeout_available["rows"][0]["estimated_closeout_pnl_after_fees"] = 0.15
+    payloads[83] = closeout_available
+
+    closeout_unavailable = _artifact(84, [_replay_row(cycle_id=84, family="life", fill_ratio=1.0, requested_notional=10.0)])
+    closeout_unavailable["rows"][0]["net_markout_after_entry_cost_bps_by_horizon"] = {"5m": 4.0}
+    closeout_unavailable["rows"][0]["markout_status_by_horizon"] = {"5m": "observed"}
+    closeout_unavailable["rows"][0]["observed_markout_bps_by_horizon"] = {"5m": 4.0}
+    closeout_unavailable["rows"][0]["observed_markout_horizon_count"] = 1
+    closeout_unavailable["rows"][0]["closeout_status"] = "unavailable"
+    payloads[84] = closeout_unavailable
+
+    payloads[85] = _resolved_payload(85, family="life", net_pnl=0.2, markout_bps=6.0)
+    payloads[86] = _resolved_payload(86, family="life", net_pnl=-0.2, markout_bps=6.0)
+
+    for cycle_id, payload in payloads.items():
+        _write(tmp_path / f"shadow-execution-replay-cycle-{cycle_id}.json", payload)
+
+    payload = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+
+    assert payload["opportunity_lifecycle_status_counts"] == {
+        "entry_not_executable": 1,
+        "entry_executable_but_ev_evaporated": 1,
+        "survived_to_markout": 1,
+        "closeout_available": 1,
+        "closeout_unavailable": 1,
+        "resolved_positive_after_cost": 1,
+        "resolved_nonpositive_after_cost": 1,
+    }
+    assert payload["opportunity_lifecycle_monetizable_after_closeout_or_resolution_count"] == 2
+    assert payload["opportunity_lifecycle_monetizable_requires_positive_closeout_or_resolution_pnl"] is True
+    assert payload["opportunity_lifecycle_advisory_only"] is True
+    assert payload["opportunity_lifecycle_not_for_runtime_policy"] is True
+    assert set(payload["opportunity_lifecycle_required_statuses"]) == set(payload["opportunity_lifecycle_status_counts"])
+    assert payload["opportunity_lifecycle_blocker_counts"] == {
+        "closeout_unavailable": 1,
+        "entry_executable_but_ev_evaporated": 1,
+        "entry_not_executable": 1,
+        "resolved_nonpositive_after_cost": 1,
+    }
+
+
+def test_lifecycle_available_closeout_without_positive_pnl_is_not_monetizable(tmp_path: Path) -> None:
+    payload = _artifact(90, [_replay_row(cycle_id=90, family="life", fill_ratio=1.0, requested_notional=10.0)])
+    payload["rows"][0]["closeout_status"] = "available"
+    _write(tmp_path / "shadow-execution-replay-cycle-90.json", payload)
+
+    rollup = rollup_shadow_execution_replay_artifacts(tmp_path).to_dict()
+
+    assert rollup["opportunity_lifecycle_status_counts"] == {"closeout_unavailable": 1}
+    assert rollup["opportunity_lifecycle_monetizable_after_closeout_or_resolution_count"] == 0
+    assert rollup["opportunity_lifecycle_blocker_counts"] == {"closeout_unavailable": 1}

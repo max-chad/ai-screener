@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat as stat_module
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,20 +37,22 @@ def _parse_datetime(raw: str | None) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def _latest_cycle_artifact(artifacts_dir: Path) -> Path | None:
+def _latest_cycle_artifact(artifacts_dir: Path) -> tuple[Path, float] | None:
     candidates: list[tuple[float, Path]] = []
     for path in artifacts_dir.glob("cycle-*.json"):
         if path.name.endswith(".complete.json"):
             continue
         try:
-            if not path.is_file():
-                continue
-            candidates.append((path.stat().st_mtime, path))
+            stat = path.stat()
         except OSError:
             continue
+        if not stat_module.S_ISREG(stat.st_mode):
+            continue
+        candidates.append((stat.st_mtime, path))
     if not candidates:
         return None
-    return max(candidates, key=lambda item: item[0])[1]
+    mtime, path = max(candidates, key=lambda item: item[0])
+    return path, mtime
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -167,8 +170,8 @@ def _artifact_findings(
     max_artifact_age_seconds: int,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     artifacts_dir = storage_dir / "artifacts"
-    latest_path = _latest_cycle_artifact(artifacts_dir)
-    if latest_path is None:
+    latest_artifact = _latest_cycle_artifact(artifacts_dir)
+    if latest_artifact is None:
         return {
             "available": False,
             "observe_storage_dir": str(storage_dir),
@@ -181,23 +184,9 @@ def _artifact_findings(
             }
         ]
 
-    try:
-        payload = _read_json(latest_path)
-        mtime = datetime.fromtimestamp(latest_path.stat().st_mtime, tz=timezone.utc)
-    except OSError as exc:
-        return {
-            "available": False,
-            "observe_storage_dir": str(storage_dir),
-            "artifacts_dir": str(artifacts_dir),
-            "path": str(latest_path),
-        }, [
-            {
-                "code": "latest_artifact_unavailable",
-                "severity": "critical",
-                "path": str(latest_path),
-                "error": str(exc),
-            }
-        ]
+    latest_path, latest_mtime = latest_artifact
+    payload = _read_json(latest_path)
+    mtime = datetime.fromtimestamp(latest_mtime, tz=timezone.utc)
     age_seconds = int(max(0.0, (now - mtime).total_seconds()))
     latest = {
         "available": True,

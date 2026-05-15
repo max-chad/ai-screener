@@ -165,6 +165,55 @@ def test_build_forecast_training_samples_requires_exact_token_match_for_current_
     assert samples == ()
 
 
+def test_build_forecast_training_samples_never_uses_same_cycle_repeats_as_future_labels() -> None:
+    entries = [
+        DecisionJournalEntry(
+            cycle_id=1,
+            hypothesis_id="h-pos-1",
+            market_id="m-pos",
+            decision="monitor",
+            decision_reason="ok",
+            validation_score=0.60,
+            adjusted_score=0.61,
+            regime_state="ok",
+            live_allowed=False,
+            family="neutral_family",
+            token_id="tok-pos",
+            reference_price=0.58,
+            decision_ts=1.0,
+        ),
+        DecisionJournalEntry(
+            cycle_id=1,
+            hypothesis_id="h-pos-2",
+            market_id="m-pos",
+            decision="monitor",
+            decision_reason="ok",
+            validation_score=0.62,
+            adjusted_score=0.63,
+            regime_state="ok",
+            live_allowed=False,
+            family="neutral_family",
+            token_id="tok-pos",
+            reference_price=0.72,
+            decision_ts=2.0,
+        ),
+    ]
+
+    samples = build_forecast_training_samples(
+        entries,
+        current_scan_rows=[],
+        horizons=(1,),
+        include_current_scan_fallback=False,
+    )
+    summary = summarize_forecast_training_input_coverage(entries, horizons=(1,))
+
+    assert samples == ()
+    assert summary.journal_entry_count == 2
+    assert summary.multi_entry_key_group_count == 1
+    assert summary.potential_future_label_count == 0
+    assert summary.warning_codes == ("no_future_horizon_labels",)
+
+
 def test_summarize_forecast_training_input_coverage_explains_empty_dataset() -> None:
     entries = [
         DecisionJournalEntry(

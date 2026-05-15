@@ -96,6 +96,16 @@ def build_hyperliquid_parity_artifact(
             )
 
     opportunity_count = sum(1 for row in artifact_rows if row["paper_trade_allowed"])
+    opportunity_rows = [row for row in artifact_rows if row["paper_trade_allowed"]]
+    blocked_rows = [row for row in artifact_rows if not row["paper_trade_allowed"]]
+    opportunity_type_counts = Counter(str(row.get("parity_type")) for row in opportunity_rows)
+    opportunity_edges = [float(row["after_cost_edge"]) for row in opportunity_rows if isinstance(row.get("after_cost_edge"), int | float)]
+    opportunity_capacities = [
+        float(row["capacity_notional"]) for row in opportunity_rows if isinstance(row.get("capacity_notional"), int | float)
+    ]
+    blocked_capacities = [
+        float(row["capacity_notional"]) for row in blocked_rows if isinstance(row.get("capacity_notional"), int | float)
+    ]
     return {
         "schema": "hyperliquid_parity_v1",
         "advisory_only": True,
@@ -106,8 +116,14 @@ def build_hyperliquid_parity_artifact(
         "pair_count": len(pairs),
         "row_count": len(artifact_rows),
         "opportunity_count": opportunity_count,
+        "opportunity_type_counts": dict(sorted(opportunity_type_counts.items())),
+        "max_after_cost_edge_bps": round(max(opportunity_edges, default=0.0) * 10_000.0, 6),
+        "total_opportunity_capacity_notional": round(sum(opportunity_capacities), 12),
+        "max_opportunity_capacity_notional": round(max(opportunity_capacities, default=0.0), 12),
         "blocked_count": sum(blocked_reasons.values()),
         "blocked_reason_counts": dict(sorted(blocked_reasons.items())),
+        "blocked_capacity_notional_min": round(min(blocked_capacities), 12) if blocked_capacities else 0.0,
+        "blocked_capacity_notional_max": round(max(blocked_capacities), 12) if blocked_capacities else 0.0,
         "min_notional": float(min_notional),
         "max_spread_bps": float(max_spread_bps),
         "max_quote_age_ms": int(max_quote_age_ms),

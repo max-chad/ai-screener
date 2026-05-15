@@ -239,6 +239,7 @@ class MonetizationOperatorReport:
     phase3_governance_summary: Mapping[str, object]
     phase3_ev_governance_summary: Mapping[str, object]
     phase4_ev_promotion_summary: Mapping[str, object]
+    phase5_paper_monetization_summary: Mapping[str, object]
     development_status: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
@@ -341,6 +342,12 @@ class MonetizationOperatorReport:
                 key: value
                 for key, value in dict(self.phase4_ev_promotion_summary).items()
                 if key.startswith("phase4_ev_")
+            },
+            "phase5_paper_monetization_summary": dict(self.phase5_paper_monetization_summary),
+            **{
+                key: value
+                for key, value in dict(self.phase5_paper_monetization_summary).items()
+                if key.startswith("phase5_")
             },
         }
 
@@ -2478,6 +2485,12 @@ def _empty_execution_replay_oos_summary() -> dict[str, object]:
         "execution_replay_oos_survival_funnel_rates": {},
         "execution_replay_oos_survival_stage_skip_blocker_counts": {},
         "execution_replay_oos_survival_label_rollups": [],
+        "execution_replay_oos_opportunity_lifecycle_status_counts": {},
+        "execution_replay_oos_opportunity_lifecycle_blocker_counts": {},
+        "execution_replay_oos_opportunity_lifecycle_rollups": [],
+        "execution_replay_oos_opportunity_lifecycle_monetizable_after_closeout_or_resolution_count": 0,
+        "execution_replay_oos_opportunity_lifecycle_advisory_only": True,
+        "execution_replay_oos_opportunity_lifecycle_not_for_runtime_policy": True,
         "execution_replay_oos_survival_label_advisory_only": True,
         "execution_replay_oos_survival_label_not_for_runtime_policy": True,
         "execution_replay_oos_survival_blocker_advisory_only": True,
@@ -2587,6 +2600,8 @@ def _build_execution_replay_oos_summary_from_payload(
                     "outcome_sources": list(_string_list(raw_row.get("outcome_sources"))),
                     "resolved_outcome_advisory_only": raw_row.get("resolved_outcome_advisory_only") is True,
                     "resolved_outcome_not_for_runtime_policy": raw_row.get("resolved_outcome_not_for_runtime_policy") is True,
+                    "opportunity_lifecycle_status_counts": dict(raw_row.get("opportunity_lifecycle_status_counts", {})),
+                    "opportunity_lifecycle_monetizable_after_closeout_or_resolution_count": _safe_int(raw_row.get("opportunity_lifecycle_monetizable_after_closeout_or_resolution_count")),
                 }
             )
 
@@ -2667,6 +2682,18 @@ def _build_execution_replay_oos_summary_from_payload(
             for row in payload.get("survival_label_rollups", [])
             if isinstance(row, Mapping)
         ),
+        "execution_replay_oos_opportunity_lifecycle_status_counts": dict(payload.get("opportunity_lifecycle_status_counts", {})),
+        "execution_replay_oos_opportunity_lifecycle_blocker_counts": dict(payload.get("opportunity_lifecycle_blocker_counts", {})),
+        "execution_replay_oos_opportunity_lifecycle_rollups": tuple(
+            dict(row)
+            for row in payload.get("opportunity_lifecycle_rollups", [])
+            if isinstance(row, Mapping)
+        ),
+        "execution_replay_oos_opportunity_lifecycle_monetizable_after_closeout_or_resolution_count": _safe_int(
+            payload.get("opportunity_lifecycle_monetizable_after_closeout_or_resolution_count")
+        ),
+        "execution_replay_oos_opportunity_lifecycle_advisory_only": payload.get("opportunity_lifecycle_advisory_only") is True,
+        "execution_replay_oos_opportunity_lifecycle_not_for_runtime_policy": payload.get("opportunity_lifecycle_not_for_runtime_policy") is True,
         "execution_replay_oos_survival_label_advisory_only": payload.get("survival_label_advisory_only") is True,
         "execution_replay_oos_survival_label_not_for_runtime_policy": payload.get(
             "survival_label_not_for_runtime_policy"
@@ -3109,6 +3136,12 @@ def _build_phase4_ev_promotion_summary(
             payload.get("phase4_ev_positive_not_promoted_count")
         )
         totals["mismatch_count"] += _safe_int(payload.get("phase4_ev_mismatch_count"))
+        for gate in _PHASE5_REQUIRED_COVERAGE_GATES:
+            totals[f"phase5_{gate}"] += _safe_int(payload.get(f"phase5_{gate}"))
+            totals[f"phase4_ev_{gate}"] += _safe_int(payload.get(f"phase4_ev_{gate}"))
+        totals["phase5_distinct_market_session_or_event_cycle_count"] += _safe_int(
+            payload.get("phase5_distinct_market_session_or_event_cycle_count")
+        )
         for key, value in _mapping(payload.get("phase4_ev_blocker_counts")).items():
             count = _safe_int(value)
             if count > 0:
@@ -3308,6 +3341,8 @@ def _build_phase4_ev_promotion_summary(
         "phase4_ev_current_promoted_ev_negative_count": totals["current_promoted_ev_negative_count"],
         "phase4_ev_positive_not_promoted_count": totals["positive_not_promoted_count"],
         "phase4_ev_mismatch_count": totals["mismatch_count"],
+        **{f"phase5_{gate}": totals[f"phase5_{gate}"] + totals[f"phase4_ev_{gate}"] for gate in _PHASE5_REQUIRED_COVERAGE_GATES},
+        "phase5_distinct_market_session_or_event_cycle_count": totals["phase5_distinct_market_session_or_event_cycle_count"],
         "phase4_ev_blocker_counts": _sorted_counter(blocker_counts),
         "phase4_ev_positive_family_counts": _sorted_counter(positive_family_counts),
         "phase4_ev_source_status_counts": _sorted_counter(Counter(status_values)),
@@ -3353,6 +3388,8 @@ def _build_phase4_ev_promotion_summary(
             "current_promoted_ev_negative_count": totals["current_promoted_ev_negative_count"],
             "positive_not_promoted_count": totals["positive_not_promoted_count"],
             "mismatch_count": totals["mismatch_count"],
+            **{f"phase5_{gate}": totals[f"phase5_{gate}"] + totals[f"phase4_ev_{gate}"] for gate in _PHASE5_REQUIRED_COVERAGE_GATES},
+            "phase5_distinct_market_session_or_event_cycle_count": totals["phase5_distinct_market_session_or_event_cycle_count"],
             "blocker_counts": _sorted_counter(blocker_counts),
             "positive_family_counts": _sorted_counter(positive_family_counts),
             "reviewer_examples": reviewer_examples,
@@ -3493,6 +3530,324 @@ def _build_phase3_governance_summaries(
 
 
 
+_PHASE5_REQUIRED_COVERAGE_GATES = (
+    "exact_equivalence_count",
+    "probability_provenance_ready_count",
+    "fee_provenance_ready_count",
+    "fresh_quote_count",
+    "capacity_ready_count",
+    "fill_qualified_replay_count",
+    "after_cost_ev_ready_count",
+)
+
+_PHASE5_OBSERVE_THRESHOLDS = {
+    "min_observe_cycle_count": 7,
+    "min_distinct_market_session_or_event_cycle_count": 3,
+    "min_complete_ev_rows": 1,
+    "min_fill_qualified_replay_rows": 1,
+}
+_PHASE5_REGIME_DIMENSIONS = (
+    "liquidity",
+    "volatility",
+    "time_to_resolution",
+    "event_context",
+    "spread",
+    "freshness_risk",
+    "venue_overlap",
+)
+_PHASE5_LEADERBOARD_CONTROL_GATES = (
+    "pre_registered_segment_definitions",
+    "train_observe_holdout_separation",
+    "frozen_metrics_before_evaluation",
+    "no_losing_row_removal_after_inspection",
+    "all_tested_segments_reported",
+    "multiple_hypothesis_warning",
+    "minimum_sample_size_per_segment",
+    "uncertainty_interval_reported",
+    "oos_expiry_or_refresh_policy",
+    "excluded_row_notes_complete",
+    "holdout_positive_after_cost_complete_evidence",
+)
+
+
+def _phase5_blocker_count(blockers: Mapping[str, object], tokens: Sequence[str]) -> int:
+    total = 0
+    for key, value in blockers.items():
+        lowered = str(key).lower()
+        if any(token in lowered for token in tokens):
+            total += _safe_int(value)
+    return total
+
+
+def _phase5_regime_rows(cycles: Sequence[Mapping[str, object]]) -> tuple[dict[str, object], ...]:
+    rows: list[dict[str, object]] = []
+    for payload in cycles:
+        cycle_id = _safe_int(payload.get("cycle_id"))
+        for key in ("phase5_market_regime_segments", "phase5_regime_segments"):
+            raw_rows = payload.get(key)
+            if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes, bytearray)):
+                continue
+            for raw_row in raw_rows:
+                if not isinstance(raw_row, Mapping):
+                    continue
+                row = dict(raw_row)
+                row.setdefault("cycle_id", cycle_id)
+                rows.append(row)
+    return tuple(rows)
+
+
+def _phase5_row_bool(row: Mapping[str, object], *keys: str) -> bool:
+    return any(row.get(key) is True for key in keys)
+
+
+def _phase5_market_regime_summary(cycles: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    rows = _phase5_regime_rows(cycles)
+    dimension_values: dict[str, set[str]] = {dimension: set() for dimension in _PHASE5_REGIME_DIMENSIONS}
+    blocker_counts: Counter[str] = Counter()
+    complete_positive_rows = 0
+    for row in rows:
+        for dimension in _PHASE5_REGIME_DIMENSIONS:
+            raw_value = row.get(dimension)
+            if raw_value is None and dimension == "time_to_resolution":
+                raw_value = row.get("resolution_distance")
+            value = str(raw_value or "").strip()
+            if value:
+                dimension_values[dimension].add(value)
+        complete_evidence = _phase5_row_bool(row, "complete_evidence", "evidence_complete")
+        positive_after_cost = _phase5_row_bool(row, "positive_after_cost", "holdout_positive_after_cost") or _safe_float(
+            row.get("net_after_cost_ev_bps")
+        ) is not None and (_safe_float(row.get("net_after_cost_ev_bps")) or 0.0) > 0.0
+        fee_ready = _phase5_row_bool(row, "fee_provenance_ready", "fee_ready")
+        fresh_ready = _phase5_row_bool(row, "quote_freshness_ready", "fresh_quote_ready")
+        capacity_ready = _phase5_row_bool(row, "capacity_ready")
+        fill_count = _safe_int(row.get("fill_qualified_replay_count"))
+        after_cost_count = _safe_int(row.get("after_cost_ev_ready_count"))
+        if positive_after_cost and complete_evidence and fee_ready and fresh_ready and capacity_ready and fill_count > 0 and after_cost_count > 0:
+            complete_positive_rows += 1
+        elif positive_after_cost:
+            if not complete_evidence:
+                blocker_counts["positive_regime_incomplete_evidence"] += 1
+            if not fee_ready:
+                blocker_counts["positive_regime_fee_provenance_incomplete"] += 1
+            if not fresh_ready:
+                blocker_counts["positive_regime_quote_freshness_incomplete"] += 1
+            if not capacity_ready:
+                blocker_counts["positive_regime_capacity_incomplete"] += 1
+            if fill_count <= 0:
+                blocker_counts["positive_regime_fill_replay_unqualified"] += 1
+            if after_cost_count <= 0:
+                blocker_counts["positive_regime_after_cost_ev_incomplete"] += 1
+    missing_dimensions = tuple(
+        dimension for dimension, values in dimension_values.items() if not values
+    )
+    if not rows:
+        blocker_counts["phase5_market_regime_segments_missing"] += 1
+    for dimension in missing_dimensions:
+        blocker_counts[f"phase5_market_regime_dimension_missing:{dimension}"] += 1
+    if rows and complete_positive_rows <= 0:
+        blocker_counts["phase5_market_regime_no_complete_positive_after_cost_row"] += 1
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "row_count": len(rows),
+        "required_dimensions": list(_PHASE5_REGIME_DIMENSIONS),
+        "dimension_value_counts": {dimension: len(values) for dimension, values in dimension_values.items()},
+        "missing_dimensions": list(missing_dimensions),
+        "complete_positive_after_cost_row_count": complete_positive_rows,
+        "blockers": list(_sorted_counter(blocker_counts).keys()),
+        "blocker_counts": _sorted_counter(blocker_counts),
+    }
+
+
+def _phase5_leaderboard_control_summary(cycles: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    latest: Mapping[str, object] = {}
+    for payload in cycles:
+        raw = payload.get("phase5_alpha_leaderboard_controls") or payload.get("phase5_alpha_leaderboard_control")
+        if isinstance(raw, Mapping):
+            latest = raw
+    missing_or_failed = [gate for gate in _PHASE5_LEADERBOARD_CONTROL_GATES if latest.get(gate) is not True]
+    blockers = [f"phase5_leaderboard_control_missing_or_failed:{gate}" for gate in missing_or_failed]
+    if not latest:
+        blockers.insert(0, "phase5_alpha_leaderboard_controls_missing")
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "required_gates": list(_PHASE5_LEADERBOARD_CONTROL_GATES),
+        "gate_status": {gate: latest.get(gate) is True for gate in _PHASE5_LEADERBOARD_CONTROL_GATES},
+        "missing_or_failed_gates": missing_or_failed,
+        "blockers": blockers,
+        "promotion_authorized": False,
+        "live_execution_authorized": False,
+        "next_action": "complete_alpha_leaderboard_governance_before_paper_canary_discussion" if blockers else "human_review_top_two_paper_segments_only",
+    }
+
+
+def _build_phase5_paper_monetization_summary(
+    *,
+    cycle_ids: Sequence[int],
+    cycles: Sequence[Mapping[str, object]],
+    phase4_ev_promotion_summary: Mapping[str, object],
+    execution_replay_oos_summary: Mapping[str, object],
+) -> dict[str, object]:
+    phase4_outer = _mapping(phase4_ev_promotion_summary)
+    phase4 = _mapping(phase4_outer.get("phase4_ev_promotion_summary")) or phase4_outer
+    replay = _mapping(execution_replay_oos_summary)
+    blocker_counts = _mapping(phase4.get("blocker_counts")) or _mapping(phase4_outer.get("phase4_ev_blocker_counts"))
+    trusted_ev_rows = _safe_int(phase4.get("trusted_ev_row_count"))
+    fill_qualified_rows = _safe_int(_mapping(replay.get("execution_replay_oos_survival_funnel_counts")).get("book_walk_fill_qualified"))
+    lifecycle_monetizable_count = _safe_int(
+        replay.get("execution_replay_oos_opportunity_lifecycle_monetizable_after_closeout_or_resolution_count")
+    )
+    positive_closeout_count = _safe_int(
+        _mapping(replay.get("execution_replay_oos_survival_funnel_counts")).get("positive_closeout_after_markout")
+    )
+
+    missing_exact = _phase5_blocker_count(blocker_counts, ("non_exact", "exact", "equivalence"))
+    missing_probability = _phase5_blocker_count(blocker_counts, ("probability",))
+    missing_fee = _phase5_blocker_count(blocker_counts, ("fee",))
+    missing_freshness = _phase5_blocker_count(blocker_counts, ("fresh", "stale", "future", "quote"))
+    missing_capacity = _phase5_blocker_count(blocker_counts, ("capacity", "depth"))
+
+    explicit_coverage_counts = {
+        gate: _safe_int(phase4.get(f"phase5_{gate}")) or _safe_int(phase4_outer.get(f"phase5_{gate}"))
+        for gate in _PHASE5_REQUIRED_COVERAGE_GATES
+    }
+    coverage_counts = {
+        "exact_equivalence_count": explicit_coverage_counts["exact_equivalence_count"] if missing_exact <= 0 else 0,
+        "probability_provenance_ready_count": explicit_coverage_counts["probability_provenance_ready_count"] if missing_probability <= 0 else 0,
+        "fee_provenance_ready_count": explicit_coverage_counts["fee_provenance_ready_count"] if missing_fee <= 0 else 0,
+        "fresh_quote_count": explicit_coverage_counts["fresh_quote_count"] if missing_freshness <= 0 else 0,
+        "capacity_ready_count": explicit_coverage_counts["capacity_ready_count"] if missing_capacity <= 0 else 0,
+        "fill_qualified_replay_count": explicit_coverage_counts["fill_qualified_replay_count"],
+        "after_cost_ev_ready_count": explicit_coverage_counts["after_cost_ev_ready_count"],
+    }
+    zero_coverage_gates = tuple(gate for gate in _PHASE5_REQUIRED_COVERAGE_GATES if coverage_counts.get(gate, 0) <= 0)
+
+    observe_cycle_count = max(len(set(int(cycle_id) for cycle_id in cycle_ids)), _safe_int(replay.get("execution_replay_oos_cycle_count")))
+    distinct_market_session_or_event_cycle_count = max(
+        _safe_int(replay.get("execution_replay_oos_distinct_market_session_or_event_cycle_count")),
+        _safe_int(phase4.get("phase5_distinct_market_session_or_event_cycle_count")),
+        _safe_int(phase4_outer.get("phase5_distinct_market_session_or_event_cycle_count")),
+    )
+    artifact_integrity_blockers: list[str] = []
+    if _safe_int(replay.get("execution_replay_oos_artifact_skipped_row_count")) > 0:
+        artifact_integrity_blockers.append("execution_replay_artifact_skipped_rows_present")
+    if replay.get("execution_replay_oos_artifact_row_counter_mismatch") is True:
+        artifact_integrity_blockers.append("execution_replay_artifact_row_counter_mismatch")
+    if _safe_int(phase4.get("untrusted_or_missing_row_count")) > 0:
+        artifact_integrity_blockers.append("phase4_untrusted_or_missing_ev_rows_present")
+
+    observe_blockers: list[str] = []
+    thresholds = dict(_PHASE5_OBSERVE_THRESHOLDS)
+    if observe_cycle_count < int(thresholds["min_observe_cycle_count"]):
+        observe_blockers.append("min_observe_cycle_count")
+    if distinct_market_session_or_event_cycle_count < int(thresholds["min_distinct_market_session_or_event_cycle_count"]):
+        observe_blockers.append("min_distinct_market_session_or_event_cycle_count")
+    if trusted_ev_rows < int(thresholds["min_complete_ev_rows"]):
+        observe_blockers.append("min_complete_ev_rows")
+    if fill_qualified_rows < int(thresholds["min_fill_qualified_replay_rows"]):
+        observe_blockers.append("min_fill_qualified_replay_rows")
+    observe_blockers.extend(artifact_integrity_blockers)
+
+    regime_summary = _phase5_market_regime_summary(cycles)
+    leaderboard_control_summary = _phase5_leaderboard_control_summary(cycles)
+    regime_blockers = tuple(_string_list(regime_summary.get("blockers")))
+    leaderboard_blockers = tuple(_string_list(leaderboard_control_summary.get("blockers")))
+
+    if zero_coverage_gates:
+        status = "blocked_no_coverage"
+        next_action = "repair_phase5_upstream_evidence_coverage_before_drilldown"
+    elif observe_blockers:
+        status = "insufficient_observe_window"
+        next_action = "continue_paper_observe_window_before_monetization_drilldown"
+    elif lifecycle_monetizable_count <= 0:
+        status = "blocked_no_positive_closeout_or_resolution_pnl"
+        next_action = "collect_lifecycle_closeout_or_resolution_pnl_before_monetization_claim"
+    elif regime_blockers or leaderboard_blockers:
+        status = "blocked_phase5_segment_governance"
+        next_action = "complete_market_regime_and_alpha_leaderboard_controls_before_paper_canary_discussion"
+    else:
+        status = "focused_paper_monetization_review_only"
+        next_action = "rank_at_most_two_focused_paper_segments_for_human_review"
+
+    blocker_ladder: list[dict[str, object]] = []
+    for gate in _PHASE5_REQUIRED_COVERAGE_GATES:
+        count = coverage_counts.get(gate, 0)
+        blocker_ladder.append({
+            "gate": gate,
+            "count": count,
+            "status": "pass" if count > 0 else "blocked_no_coverage",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        })
+    for blocker in observe_blockers:
+        blocker_ladder.append({
+            "gate": blocker,
+            "count": 0,
+            "status": "insufficient_observe_window",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        })
+    if lifecycle_monetizable_count <= 0:
+        blocker_ladder.append({
+            "gate": "positive_closeout_or_resolution_pnl",
+            "count": 0,
+            "status": "blocked_no_positive_closeout_or_resolution_pnl",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        })
+    for blocker in regime_blockers:
+        blocker_ladder.append({
+            "gate": blocker,
+            "count": 0,
+            "status": "blocked_phase5_segment_governance",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        })
+    for blocker in leaderboard_blockers:
+        blocker_ladder.append({
+            "gate": blocker,
+            "count": 0,
+            "status": "blocked_phase5_segment_governance",
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+        })
+
+    return {
+        "phase5_version": 1,
+        "phase5_status": status,
+        "phase5_next_action": next_action,
+        "phase5_advisory_only": True,
+        "phase5_paper_only": True,
+        "phase5_not_for_runtime_policy": True,
+        "phase5_live_canary_allowed": False,
+        "phase5_live_execution_authorized": False,
+        "phase5_promotion_authorized": False,
+        "phase5_clob_submission_authorized": False,
+        "phase5_max_focused_segments": 2,
+        "phase5_required_coverage_gates": list(_PHASE5_REQUIRED_COVERAGE_GATES),
+        "phase5_coverage_counts": coverage_counts,
+        "phase5_zero_coverage_gates": list(zero_coverage_gates),
+        "phase5_observe_window_thresholds": thresholds,
+        "phase5_observe_cycle_count": observe_cycle_count,
+        "phase5_distinct_market_session_or_event_cycle_count": distinct_market_session_or_event_cycle_count,
+        "phase5_observe_window_blockers": sorted(dict.fromkeys(observe_blockers)),
+        "phase5_artifact_integrity_blockers": sorted(dict.fromkeys(artifact_integrity_blockers)),
+        "phase5_positive_closeout_after_markout_count": positive_closeout_count,
+        "phase5_monetizable_after_closeout_or_resolution_count": lifecycle_monetizable_count,
+        "phase5_market_regime_summary": regime_summary,
+        "phase5_market_regime_blockers": list(regime_blockers),
+        "phase5_alpha_leaderboard_control_summary": leaderboard_control_summary,
+        "phase5_alpha_leaderboard_control_blockers": list(leaderboard_blockers),
+        "phase5_blocker_ladder": blocker_ladder,
+        "phase5_acceptance_rule": "positive_watch_or_paper_canary_requires_complete_evidence_positive_after_cost_closeout_or_resolution_pnl_market_regime_segmentation_and_leaderboard_governance",
+    }
+
+
 def build_monetization_operator_report(
     cycles: Iterable[CycleArtifact | Mapping[str, Any]],
     *,
@@ -3599,6 +3954,12 @@ def build_monetization_operator_report(
             _mapping(phase3_governance_summary),
             _mapping(phase3_ev_governance_summary),
         ),
+    )
+    phase5_paper_monetization_summary = _build_phase5_paper_monetization_summary(
+        cycle_ids=cycle_ids,
+        cycles=normalized_cycles,
+        phase4_ev_promotion_summary=phase4_ev_promotion_summary,
+        execution_replay_oos_summary=_mapping(execution_replay_oos_summary),
     )
     development_status = _build_development_status(
         action_plan=action_plan,
@@ -3738,6 +4099,7 @@ def build_monetization_operator_report(
         phase3_governance_summary=phase3_governance_summary,
         phase3_ev_governance_summary=phase3_ev_governance_summary,
         phase4_ev_promotion_summary=phase4_ev_promotion_summary,
+        phase5_paper_monetization_summary=phase5_paper_monetization_summary,
     )
 
 

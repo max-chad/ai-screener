@@ -13,6 +13,8 @@ def _market(
     settlement_source: str | None = "official_exchange_settlement",
     rules_text: str = "Resolves against the official exchange mark at expiry.",
     rules_source: str = "official_rules",
+    underlying: str | None = "HYPE",
+    contract_class: str | None = "priceBinary",
     target: float | None = 34.5,
 ) -> NormalizedOutcomeMarket:
     asset_id = f"{venue}-{side}"
@@ -29,11 +31,11 @@ def _market(
         venue_token_id=asset_id,
         normalized_event_id=f"{venue}:HYPE:20260310-1100:34.5",
         side=side,
-        underlying="HYPE",
+        underlying=underlying,
         expiry_ts_utc=1_773_133_200,
         target_price=target,
         settlement_source=settlement_source,
-        contract_class="priceBinary",
+        contract_class=contract_class,
         asset_id=asset_id,
     )
     return NormalizedOutcomeMarket.from_contract_key(
@@ -56,6 +58,8 @@ def test_cross_venue_outcome_arbitrage_reports_exact_buy_low_sell_high_only() ->
         as_of_ts_ms=1_773_133_110_000,
         taker_fee_bps=25.0,
         fee_state="market_fee",
+        fee_source_url_or_artifact="artifacts/fees/polymarket-market-fees.json",
+        fee_last_verified_at="2026-05-14T00:00:00Z",
     )
 
     assert artifact["schema"] == "cross_venue_outcome_arbitrage_v1"
@@ -81,7 +85,13 @@ def test_cross_venue_outcome_arbitrage_reports_exact_buy_low_sell_high_only() ->
     assert row["equivalence_class"] == "EXACT"
     assert row["price_source"] == "best_bid_ask_depth"
     assert row["fee_state"] == "market_fee"
+    assert row["fee_bps"] == 25.0
+    assert row["fee_source"] == "artifacts/fees/polymarket-market-fees.json"
     assert row["fee_provenance_ready"] is True
+    assert row["fee_provenance_reason"] == "ready"
+    assert row["fee_mechanics"]["fee_side"] == "taker"
+    assert row["fee_mechanics"]["fee_source_url_or_artifact"] == "artifacts/fees/polymarket-market-fees.json"
+    assert row["fee_mechanics"]["fee_last_verified_at"] == "2026-05-14T00:00:00Z"
     assert row["quote_freshness_ready"] is True
     assert row["quote_age_seconds"] == 10.0
     assert row["max_quote_age_seconds"] == 120.0
@@ -109,7 +119,46 @@ def test_cross_venue_outcome_arbitrage_fallback_fee_blocks_opportunity_readiness
     assert row["paper_trade_allowed"] is False
     assert row["blocked_reason"] == "fallback_fee"
     assert row["fee_state"] == "fallback_fee"
+    assert row["fee_source"] == "fallback_config"
     assert row["fee_provenance_ready"] is False
+    assert row["fee_provenance_reason"] == "fallback_fee_blocks_ev"
+
+
+def test_cross_venue_outcome_arbitrage_reports_non_exact_reason_samples() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48)
+    hyperliquid = _market(
+        venue="hyperliquid",
+        side="side_0",
+        bid=0.52,
+        ask=0.53,
+        underlying=None,
+        target=None,
+        settlement_source=None,
+    )
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+        fee_state="market_fee",
+        fee_source_url_or_artifact="artifacts/fees/polymarket-market-fees.json",
+        fee_last_verified_at="2026-05-14T00:00:00Z",
+    )
+
+    samples = artifact["non_exact_reason_samples"]
+    assert set(samples) >= {"missing_underlying", "missing_target_price", "missing_settlement_source"}
+    sample = samples["missing_underlying"][0]
+    assert sample["advisory_only"] is True
+    assert sample["not_for_runtime_policy"] is True
+    assert sample["reason"] == "missing_underlying"
+    assert sample["left"]["venue"] == "polymarket"
+    assert sample["right"]["venue"] == "hyperliquid"
+    assert sample["right"]["underlying"] is None
+    assert "rules_text" not in sample["left"]
+    assert len(samples["missing_target_price"]) == 1
 
 
 def test_cross_venue_outcome_arbitrage_missing_fee_default_blocks_opportunity_readiness() -> None:
@@ -134,6 +183,32 @@ def test_cross_venue_outcome_arbitrage_missing_fee_default_blocks_opportunity_re
     assert row["blocked_reason"] == "missing_fee"
 
 
+def test_cross_venue_outcome_arbitrage_rejects_malformed_fee_source_or_timestamp() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48)
+    hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53)
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+        fee_state="market_fee",
+        fee_source_url_or_artifact="not-a-url-or-artifact",
+        fee_last_verified_at="not-a-timestamp",
+    )
+
+    assert artifact["fee_provenance_ready"] is False
+    assert artifact["opportunity_count"] == 0
+    assert artifact["blocked_reason_counts"] == {"market_fee": 1}
+    [row] = artifact["rows"]
+    assert row["paper_trade_allowed"] is False
+    assert row["blocked_reason"] == "market_fee"
+    assert row["fee_provenance_ready"] is False
+    assert row["fee_provenance_reason"] == "fee_metadata_missing_or_unverified"
+
+
 def test_cross_venue_outcome_arbitrage_price_aware_fee_does_not_charge_on_units_only() -> None:
     polymarket = _market(venue="polymarket", side="yes", bid=0.01, ask=0.02, depth=10_000.0)
     hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.04, ask=0.05, depth=10_000.0)
@@ -146,6 +221,8 @@ def test_cross_venue_outcome_arbitrage_price_aware_fee_does_not_charge_on_units_
         as_of_ts_ms=1_773_133_110_000,
         taker_fee_bps=100.0,
         fee_state="market_fee",
+        fee_source_url_or_artifact="artifacts/fees/polymarket-market-fees.json",
+        fee_last_verified_at="2026-05-14T00:00:00Z",
     )
 
     [row] = artifact["rows"]
@@ -189,11 +266,12 @@ def test_cross_venue_outcome_arbitrage_blocks_non_exact_equivalence_even_when_pr
 
     assert artifact["opportunity_count"] == 0
     assert artifact["blocked_count"] == 1
-    assert artifact["blocked_reason_counts"] == {"non_exact_equivalence": 1}
+    assert artifact["blocked_reason_counts"] == {"settlement_source_mismatch": 1}
+    assert artifact["non_exact_reason_counts"] == {"settlement_source_mismatch": 1}
     [row] = artifact["rows"]
     assert row["paper_trade_allowed"] is False
     assert row["equivalence_class"] == "SOURCE_MISMATCH"
-    assert row["blocked_reason"] == "non_exact_equivalence"
+    assert row["blocked_reason"] == "settlement_source_mismatch"
 
 
 def test_cross_venue_outcome_arbitrage_prioritizes_equivalence_for_diagnostics() -> None:
@@ -224,10 +302,104 @@ def test_cross_venue_outcome_arbitrage_prioritizes_equivalence_for_diagnostics()
     )
 
     assert artifact["opportunity_count"] == 0
-    assert artifact["blocked_reason_counts"] == {"non_exact_equivalence": 1}
+    assert artifact["blocked_reason_counts"] == {"settlement_source_mismatch": 1}
     [row] = artifact["rows"]
     assert row["equivalence_class"] == "SOURCE_MISMATCH"
-    assert row["blocked_reason"] == "non_exact_equivalence"
+    assert row["blocked_reason"] == "settlement_source_mismatch"
+
+
+def test_cross_venue_outcome_arbitrage_reports_specific_non_exact_reasons() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48, settlement_source=None)
+    hyperliquid = _market(venue="hyperliquid", side="side_0", bid=0.52, ask=0.53)
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+    )
+
+    assert artifact["opportunity_count"] == 0
+    assert artifact["blocked_reason_counts"] == {"missing_settlement_source": 1}
+    assert artifact["non_exact_reason_counts"] == {"missing_settlement_source": 1}
+    [row] = artifact["rows"]
+    assert row["blocked_reason"] == "missing_settlement_source"
+    assert row["equivalence_class"] == "SOURCE_MISMATCH"
+
+
+def test_cross_venue_outcome_arbitrage_prefilters_known_implausible_pairs_but_preserves_missing_diagnostics() -> None:
+    polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48, underlying="HYPE")
+    hyperliquid_known_mismatch = _market(
+        venue="hyperliquid",
+        side="side_0",
+        bid=0.52,
+        ask=0.53,
+        underlying="BTC",
+    )
+    hyperliquid_missing_underlying = _market(
+        venue="hyperliquid",
+        side="side_0",
+        bid=0.52,
+        ask=0.53,
+        underlying=None,
+    )
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid_known_mismatch, hyperliquid_missing_underlying],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+    )
+
+    assert artifact["candidate_pair_count"] == 2
+    assert artifact["pair_count"] == 1
+    assert artifact["prefiltered_pair_count"] == 1
+    assert artifact["prefilter_blocker_counts"] == {"prefilter_underlying_mismatch": 1}
+    assert artifact["prefilter_preserves_diagnostics"] is True
+    assert artifact["blocked_reason_counts"] == {"missing_underlying": 1}
+    assert artifact["non_exact_reason_counts"] == {"missing_underlying": 1}
+    [row] = artifact["rows"]
+    assert row["blocked_reason"] == "missing_underlying"
+
+
+def test_cross_venue_outcome_arbitrage_prefilter_respects_contract_class_aliases() -> None:
+    polymarket = _market(
+        venue="polymarket",
+        side="yes",
+        bid=0.47,
+        ask=0.48,
+        contract_class="priceBinary",
+    )
+    hyperliquid = _market(
+        venue="hyperliquid",
+        side="side_0",
+        bid=0.52,
+        ask=0.53,
+        contract_class="price_binary",
+    )
+
+    artifact = build_cross_venue_outcome_arbitrage_artifact(
+        [polymarket, hyperliquid],
+        min_notional=20.0,
+        max_spread_bps=1_000.0,
+        max_quote_age_ms=120_000,
+        as_of_ts_ms=1_773_133_110_000,
+        taker_fee_bps=25.0,
+        fee_state="market_fee",
+        fee_source_url_or_artifact="artifacts/fees/polymarket-market-fees.json",
+        fee_last_verified_at="2026-05-14T00:00:00Z",
+    )
+
+    assert artifact["candidate_pair_count"] == 1
+    assert artifact["prefiltered_pair_count"] == 0
+    assert artifact["prefilter_blocker_counts"] == {}
+    assert artifact["pair_count"] == 1
+    assert artifact["exact_pair_count"] == 1
+    assert artifact["opportunity_count"] == 1
 
 
 def test_cross_venue_outcome_arbitrage_blocks_missing_stale_wide_or_low_capacity_books() -> None:
@@ -296,5 +468,7 @@ def test_cross_venue_outcome_arbitrage_ignores_same_venue_pairs_and_non_positive
 
     assert artifact["pair_count"] == 2
     assert artifact["opportunity_count"] == 0
-    assert artifact["blocked_count"] == 0
-    assert artifact["rows"] == []
+    assert artifact["blocked_count"] == 1
+    assert artifact["blocked_reason_counts"] == {"side_polarity_mismatch": 1}
+    assert len(artifact["rows"]) == 1
+    assert artifact["rows"][0]["blocked_reason"] == "side_polarity_mismatch"

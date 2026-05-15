@@ -115,6 +115,61 @@ _ALL_COUNT_MAP_FIELDS = (*_COUNT_MAP_FIELDS, *_OPTIONAL_COUNT_MAP_FIELDS)
 
 _BOOL_FIELDS = ("discovery_budget_exhausted",)
 _REQUIRED_SLICE_FIELDS = tuple(sorted({*_NUMERIC_TOTAL_FIELDS, *_BOOL_FIELDS, *_COUNT_MAP_FIELDS}))
+_ZERO_EV_TAXONOMY_PRECEDENCE = (
+    "artifact_invalid",
+    "market_data_missing",
+    "schema_invalid",
+    "settlement_not_exact",
+    "side_polarity_unknown",
+    "probability_unavailable",
+    "fee_missing_or_fallback",
+    "spread_missing_or_invalid",
+    "adverse_selection_missing_or_invalid",
+    "capacity_missing_or_nonpositive",
+    "quote_stale_or_future",
+    "fill_replay_unqualified",
+    "closeout_pnl_unavailable",
+    "after_cost_ev_nonpositive",
+    "true_no_edge_after_complete_evidence",
+)
+_ZERO_EV_BLOCKER_REASON_MAP = {
+    "cycle_rollup_evidence_incomplete": "artifact_invalid",
+    "no_hyperliquid_rows": "market_data_missing",
+    "no_source_pairs": "market_data_missing",
+    "no_cross_venue_opportunities": "market_data_missing",
+    "no_cross_venue_ev_rows": "market_data_missing",
+    "insufficient_cross_venue_ev_rows": "market_data_missing",
+    "no_ev_available_evidence": "probability_unavailable",
+    "schema_invalid": "schema_invalid",
+    "schema_miss": "schema_invalid",
+    "non_exact_equivalence": "settlement_not_exact",
+    "no_exact_equivalence": "settlement_not_exact",
+    "missing_underlying": "settlement_not_exact",
+    "missing_target_price": "settlement_not_exact",
+    "side_polarity_unknown": "side_polarity_unknown",
+    "missing_probability": "probability_unavailable",
+    "probability_unavailable": "probability_unavailable",
+    "invalid_spot_price": "probability_unavailable",
+    "invalid_annualized_volatility": "probability_unavailable",
+    "missing_fee": "fee_missing_or_fallback",
+    "fee_missing": "fee_missing_or_fallback",
+    "fallback_fee": "fee_missing_or_fallback",
+    "spread_missing": "spread_missing_or_invalid",
+    "invalid_spread": "spread_missing_or_invalid",
+    "one_sided_book": "spread_missing_or_invalid",
+    "too_wide_spread": "spread_missing_or_invalid",
+    "missing_capacity": "capacity_missing_or_nonpositive",
+    "capacity_missing": "capacity_missing_or_nonpositive",
+    "capacity_nonpositive": "capacity_missing_or_nonpositive",
+    "stale_quote": "quote_stale_or_future",
+    "future_quote": "quote_stale_or_future",
+    "stale_quote_book_timestamp": "quote_stale_or_future",
+    "fill_replay_unqualified": "fill_replay_unqualified",
+    "closeout_pnl_unavailable": "closeout_pnl_unavailable",
+    "negative_after_cost_edge": "after_cost_ev_nonpositive",
+    "after_cost_ev_nonpositive": "after_cost_ev_nonpositive",
+    "no_positive_after_cost_evidence": "after_cost_ev_nonpositive",
+}
 
 
 _CANDIDATE_COUNT_FIELDS = (
@@ -338,6 +393,49 @@ def _rate(numerator: int, denominator: int) -> float:
     return numerator / denominator
 
 
+def _zero_ev_reason_for_blocker(blocker: str) -> str:
+    return _ZERO_EV_BLOCKER_REASON_MAP.get(str(blocker), "schema_invalid")
+
+
+def _zero_ev_summary(rollup: CycleArtifactRollup, gate_blockers: Sequence[str], blocker_counts: Counter[str]) -> dict[str, object]:
+    reason_counts: Counter[str] = Counter()
+    for blocker, count in blocker_counts.items():
+        reason_counts[_zero_ev_reason_for_blocker(str(blocker))] += int(count)
+    if not blocker_counts:
+        for blocker in gate_blockers:
+            reason = _zero_ev_reason_for_blocker(str(blocker))
+            if reason not in reason_counts:
+                reason_counts[reason] += 1
+
+    if (
+        rollup.evidence_complete
+        and rollup.cross_venue_ev_available_count > 0
+        and rollup.cross_venue_ev_positive_after_cost_count <= 0
+        and not blocker_counts
+    ):
+        reason_counts.clear()
+        reason_counts["true_no_edge_after_complete_evidence"] = rollup.cross_venue_ev_available_count
+
+    if not reason_counts:
+        if rollup.cross_venue_ev_row_count <= 0:
+            reason_counts["market_data_missing"] = 1
+        elif rollup.cross_venue_ev_available_count <= 0:
+            reason_counts["probability_unavailable"] = 1
+        else:
+            reason_counts["after_cost_ev_nonpositive"] = max(1, rollup.cross_venue_ev_available_count)
+
+    primary_reason = next(
+        reason for reason in _ZERO_EV_TAXONOMY_PRECEDENCE if reason_counts.get(reason, 0) > 0
+    )
+    return {
+        "primary_reason": primary_reason,
+        "secondary_blockers": sorted(str(blocker) for blocker, count in blocker_counts.items() if int(count) > 0),
+        "reason_counts": _sorted_positive_counts(reason_counts),
+        "taxonomy_precedence": list(_ZERO_EV_TAXONOMY_PRECEDENCE),
+        "true_no_edge_after_complete_evidence": primary_reason == "true_no_edge_after_complete_evidence",
+    }
+
+
 def _build_production_quality_requirements(rollup: CycleArtifactRollup, *, hyperliquid_rows: int) -> dict[str, dict[str, object]]:
     independent_day_count = _independent_utc_day_count(rollup.cycle_ids)
     return {
@@ -498,6 +596,7 @@ def _build_profitability_gate_dashboard(rollup: CycleArtifactRollup) -> dict[str
             ),
         },
         "top_blockers": _sorted_positive_counts(blocker_counts),
+        "zero_ev_summary": _zero_ev_summary(rollup, gate_blockers, blocker_counts),
     }
 
 
@@ -506,6 +605,12 @@ class _CycleArtifactLoadResult:
     artifacts: tuple[CycleArtifact, ...]
     skipped_artifact_files: tuple[str, ...]
     incomplete_cycle_artifact_skipped_count: int = 0
+
+
+@dataclass(slots=True, frozen=True)
+class _JsonObjectLoadResult:
+    payload: dict[str, Any] | None
+    error_reason: str | None = None
 
 
 def load_cycle_artifacts(artifacts_dir: str | Path, *, latest_n: int | None = None) -> tuple[CycleArtifact, ...]:
@@ -751,14 +856,15 @@ def _load_cycle_artifacts_with_skips(artifacts_dir: str | Path, *, latest_n: int
             skipped_files.append(artifact_path.name)
             continue
 
-        payload = _load_json_object(artifact_path)
+        payload_result = _load_json_object_with_reason(artifact_path)
+        payload = payload_result.payload
         if payload is None:
-            skipped_files.append(artifact_path.name)
+            skipped_files.append(f"invalid_cycle_artifact:{payload_result.error_reason or 'invalid_json'}:{artifact_path.name}")
             continue
 
         payload_cycle_id = _coerce_optional_int(payload.get("cycle_id"))
         if payload_cycle_id is not None and payload_cycle_id != filename_cycle_id:
-            skipped_files.append(artifact_path.name)
+            skipped_files.append(f"cycle_id_mismatch_artifact:{artifact_path.name}")
             continue
         if _cycle_artifact_incomplete(artifact_path, filename_cycle_id, payload):
             skipped_files.append(f"incomplete_cycle_artifact:{artifact_path.name}")
@@ -809,13 +915,23 @@ def _cycle_artifact_incomplete(artifact_path: Path, cycle_id: int, payload: Mapp
 
 
 def _load_json_object(path: Path) -> dict[str, Any] | None:
+    return _load_json_object_with_reason(path).payload
+
+
+def _load_json_object_with_reason(path: Path) -> _JsonObjectLoadResult:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError:
+        return _JsonObjectLoadResult(payload=None, error_reason="read_error")
+    except UnicodeDecodeError:
+        return _JsonObjectLoadResult(payload=None, error_reason="unicode_decode_error")
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError:
+        return _JsonObjectLoadResult(payload=None, error_reason="malformed_json")
     if not isinstance(payload, dict):
-        return None
-    return payload
+        return _JsonObjectLoadResult(payload=None, error_reason="non_object_json")
+    return _JsonObjectLoadResult(payload=payload)
 
 
 def _filename_cycle_id(path: Path) -> int | None:
@@ -1103,7 +1219,7 @@ def _field_evidence_gaps(payload: Mapping[str, Any]) -> tuple[tuple[str, ...], t
         if field in payload and not _is_count_value(payload[field]):
             invalid_fields.append(field)
     for field in _BOOL_FIELDS:
-        if field in payload and not _is_bool_value(payload[field]):
+        if field in payload and not isinstance(payload[field], bool):
             invalid_fields.append(field)
     for field in _ALL_COUNT_MAP_FIELDS:
         if field in payload and not _is_count_mapping(payload[field]):

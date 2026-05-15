@@ -89,3 +89,29 @@ def test_build_hyperliquid_binary_price_probability_fails_closed_without_valid_i
     assert diagnostic["probability_source"] == "missing"
     assert diagnostic["advisory_only"] is True
     assert diagnostic["not_for_runtime_policy"] is True
+
+
+
+def test_hyperliquid_probability_requires_input_source_provenance() -> None:
+    diagnostic = build_hyperliquid_binary_price_probability(
+        _spec(),
+        spot_price=105.0,
+        spot_price_source="",
+        annualized_volatility=0.80,
+        annualized_volatility_source="volatility_snapshot:btc",
+        now_ts_utc=1_700_000_000,
+        now_ts_utc_source="collector_clock",
+        side="above",
+    )
+
+    assert diagnostic["status"] == "unavailable"
+    assert diagnostic["probability_available"] is False
+    assert diagnostic["probability_provenance_ready"] is False
+    assert diagnostic["unavailable_reasons"] == ["missing_spot_price_source"]
+    assert diagnostic["input_provenance"] == {
+        "spot_price_source": "",
+        "annualized_volatility_source": "volatility_snapshot:btc",
+        "now_ts_utc_source": "collector_clock",
+        "drift_source": "default_zero_drift",
+    }
+    assert diagnostic["forecast_probability_not_for_runtime_policy"] is True

@@ -55,6 +55,7 @@ class HypothesisRule:
     bid_depth_notional: float
     ask_depth_notional: float
     book_depth_notional: float
+    outcome_parity_gap_bps: float
     bid_book_levels: tuple[tuple[float, float], ...]
     ask_book_levels: tuple[tuple[float, float], ...]
     liquidity_score: float
@@ -220,6 +221,7 @@ def _append_rule(
             bid_depth_notional=float(feature.bid_depth_notional or 0.0),
             ask_depth_notional=float(feature.ask_depth_notional or 0.0),
             book_depth_notional=float(feature.book_depth_notional or 0.0),
+            outcome_parity_gap_bps=float(feature.outcome_parity_gap_bps or 0.0),
             bid_book_levels=feature.bid_book_levels,
             ask_book_levels=feature.ask_book_levels,
             liquidity_score=float(feature.liquidity_score or 0.0),
@@ -426,6 +428,7 @@ def generate_hypotheses(features: list[MarketFeature]) -> list[dict[str, Any]]:
             "bid_depth_notional": h.bid_depth_notional,
             "ask_depth_notional": h.ask_depth_notional,
             "book_depth_notional": h.book_depth_notional,
+            "outcome_parity_gap_bps": round(h.outcome_parity_gap_bps, 6),
             "bid_book_levels": [list(level) for level in h.bid_book_levels],
             "ask_book_levels": [list(level) for level in h.ask_book_levels],
             "liquidity_score": h.liquidity_score,

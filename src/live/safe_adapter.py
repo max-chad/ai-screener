@@ -86,7 +86,9 @@ def evaluate_live_order(request: LiveOrderRequest, config: LiveSafetyConfig) -> 
         reasons.append("live_trading_disabled")
     if config.kill_switch:
         reasons.append("kill_switch_enabled")
-    if config.allowed_markets and request.market_id not in set(config.allowed_markets):
+    if not config.allowed_markets:
+        reasons.append("market_allowlist_empty")
+    elif request.market_id not in set(config.allowed_markets):
         reasons.append("market_not_allowlisted")
     if not math.isfinite(config.max_order_notional) or config.max_order_notional <= 0:
         reasons.append("invalid_max_order_notional_config")

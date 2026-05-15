@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from types import MappingProxyType
 from typing import Iterable, Mapping
@@ -381,8 +381,8 @@ class ForecastScorecardSummary:
     family_leaderboard: tuple[ForecastFamilyLeaderboardRow, ...]
     accepted_segment_keys: tuple[str, ...]
     rejected_segment_keys: tuple[str, ...]
-    rejection_reason_counts: Mapping[str, int] = MappingProxyType({})
-    rejection_reasons_by_segment: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    rejection_reason_counts: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
+    rejection_reasons_by_segment: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
     dominance_warning_segments: tuple[str, ...] = ()
     market_rollup_segments: tuple[str, ...] = ()
     recent_support_segments: tuple[str, ...] = ()

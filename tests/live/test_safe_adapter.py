@@ -28,6 +28,16 @@ def test_live_adapter_rejects_non_allowlisted_market_and_size() -> None:
     assert "order_notional_too_large" in decision.reasons
 
 
+
+def test_live_adapter_blocks_empty_allowlist_when_live_is_otherwise_enabled() -> None:
+    decision = evaluate_live_order(
+        LiveOrderRequest(market_id="m-safe", side="buy", notional=1.0),
+        LiveSafetyConfig(enabled=True, kill_switch=False, allowed_markets=(), max_order_notional=100.0),
+    )
+
+    assert decision.allowed is False
+    assert decision.reasons == ("market_allowlist_empty",)
+
 def test_live_adapter_allows_order_only_when_all_guards_pass() -> None:
     decision = evaluate_live_order(
         LiveOrderRequest(market_id="m-safe", side="sell", notional=80.0),

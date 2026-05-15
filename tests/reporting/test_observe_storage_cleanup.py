@@ -69,3 +69,56 @@ def test_observe_storage_cleanup_refuses_when_observe_process_active(tmp_path: P
 
     with pytest.raises(RuntimeError, match="observe/run_cycle process is active"):
         cleanup_observe_storage(storage, active_process_checker=lambda: True)
+
+
+
+def test_observe_storage_cleanup_preserves_artifacts_referenced_by_complete_cycle_manifest(tmp_path: Path) -> None:
+    storage = tmp_path / "observe"
+    artifacts = storage / "artifacts"
+    artifacts.mkdir(parents=True)
+    support = artifacts / "cross-venue-ev-cycle-2.json"
+    support.write_text(json.dumps({"cycle_id": 2, "status": "retained"}, sort_keys=True), encoding="utf-8")
+    cycle = artifacts / "cycle-2.json"
+    cycle.write_text(
+        json.dumps(
+            {
+                "cycle_id": 2,
+                "cycle_complete": True,
+                "cycle_completion_marker_path": "cycle-2.complete.json",
+                "artifact_lineage_ready": True,
+                "artifact_lineage_rows": [
+                    {
+                        "artifact_path": support.name,
+                        "artifact_provenance": "observed_file_hash",
+                    }
+                ],
+            },
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    marker = artifacts / "cycle-2.complete.json"
+    marker.write_text(json.dumps({"cycle_id": 2, "cycle_artifact_path": cycle.name}, sort_keys=True), encoding="utf-8")
+    stale = artifacts / "stale-cycle-1.json"
+    stale.write_text("{}", encoding="utf-8")
+    (storage / "decision_journal.jsonl").write_text("{}\n", encoding="utf-8")
+
+    payload = cleanup_observe_storage(storage, dry_run=False, active_process_checker=lambda: False)
+
+    assert payload["retention_policy"] == "protect_complete_cycle_manifest_references_v1"
+    assert payload["protected_referenced_artifact_count"] == 3
+    assert payload["protected_referenced_artifacts"] == [
+        "artifacts/cross-venue-ev-cycle-2.json",
+        "artifacts/cycle-2.complete.json",
+        "artifacts/cycle-2.json",
+    ]
+    assert (support).exists()
+    assert (cycle).exists()
+    assert (marker).exists()
+    assert not stale.exists()
+    assert not (storage / "decision_journal.jsonl").exists()
+    report_path = storage / "retention_cleanup_report.json"
+    assert report_path.exists()
+    report_payload = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report_payload["deleted_count"] == payload["deleted_count"]
+    assert report_payload["protected_referenced_artifacts"] == payload["protected_referenced_artifacts"]

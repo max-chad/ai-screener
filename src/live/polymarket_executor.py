@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Literal
 
 from src.live.order_manager import OrderManager
@@ -71,7 +72,11 @@ class PolymarketExecutionConfig:
     submit_backoff_seconds: float = 0.1
     reconcile_backoff_seconds: float = 0.1
     fallback_taker_fee_bps: float = 4.0
+    runtime_state_dir: str = "runtime"
     pre_submit_intent_path: str = "runtime/pre_submit_intents.jsonl"
+    allow_pre_submit_intent_path_override: bool = False
+    max_data_age_seconds: float = 300.0
+    max_future_data_age_seconds: float = 5.0
 
 
 @dataclass(slots=True)
@@ -92,6 +97,7 @@ class ExecutionRequest:
     client_order_id: str
     limit_price: float | None = None
     taker_base_fee: float | None = None
+    freshness_timestamp: float | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -152,6 +158,51 @@ def _normalize_side(raw_side: Any) -> str:
     if side not in {"buy", "sell"}:
         return ""
     return side
+
+
+
+def _live_freshness_reasons(request: ExecutionRequest, config: PolymarketExecutionConfig, *, now_ts: float) -> tuple[str, ...]:
+    raw_timestamp = request.freshness_timestamp
+    if raw_timestamp is None:
+        return ("freshness_timestamp_missing",)
+    if isinstance(raw_timestamp, bool):
+        return ("freshness_timestamp_invalid",)
+    try:
+        timestamp = float(raw_timestamp)
+    except (TypeError, ValueError):
+        return ("freshness_timestamp_invalid",)
+    if not math.isfinite(timestamp):
+        return ("freshness_timestamp_invalid",)
+
+    max_data_age_seconds = float(config.max_data_age_seconds)
+    if not math.isfinite(max_data_age_seconds) or max_data_age_seconds <= 0.0:
+        return ("invalid_max_data_age_seconds_config",)
+    max_future_data_age_seconds = float(config.max_future_data_age_seconds)
+    if not math.isfinite(max_future_data_age_seconds) or max_future_data_age_seconds < 0.0:
+        return ("invalid_max_future_data_age_seconds_config",)
+
+    age_seconds = float(now_ts) - timestamp
+    if age_seconds < -max_future_data_age_seconds:
+        return ("freshness_timestamp_future",)
+    if age_seconds > max_data_age_seconds:
+        return ("freshness_timestamp_stale",)
+    return ()
+
+
+def _pre_submit_ledger_path_reasons(config: PolymarketExecutionConfig) -> tuple[str, ...]:
+    if config.allow_pre_submit_intent_path_override:
+        return ()
+    raw_path = str(config.pre_submit_intent_path or "").strip()
+    raw_runtime_dir = str(config.runtime_state_dir or "").strip()
+    if not raw_path or not raw_runtime_dir:
+        return ()
+    try:
+        ledger_path = Path(raw_path).expanduser().resolve()
+        runtime_dir = Path(raw_runtime_dir).expanduser().resolve()
+        ledger_path.relative_to(runtime_dir)
+    except (OSError, RuntimeError, ValueError):
+        return ("pre_submit_intent_path_outside_runtime_state_dir",)
+    return ()
 
 
 def _build_submitter_config(config: PolymarketExecutionConfig) -> PolymarketSubmitterConfig:
@@ -237,7 +288,7 @@ def execute_live_order(
     force_block: bool = False,
 ) -> ExecutionResult:
     reasons: list[str] = []
-    ts = float(now_ts) if now_ts is not None else time.monotonic()
+    ts = float(now_ts) if now_ts is not None else time.time()
 
     if force_block:
         return ExecutionResult(submitted=False, status="blocked", reasons=("execution_kill_switch_forced",))
@@ -267,31 +318,30 @@ def execute_live_order(
     if reasons:
         return ExecutionResult(submitted=False, status="blocked", reasons=tuple(reasons))
 
-    if config.mode == "paper":
-        return ExecutionResult(submitted=False, status="paper_mode", reasons=("paper_mode",))
-
     token_id = _normalize_token_id(request.token_id)
     if not token_id:
         return ExecutionResult(submitted=False, status="blocked", reasons=("token_id_missing",))
-
-    if config.dry_run:
-        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
-    if config.require_resting_order_lifecycle_readiness and not config.resting_order_lifecycle_ready:
-        return ExecutionResult(submitted=False, status="blocked", reasons=("resting_order_mode_unsupported",))
-
-    if config.adapter_kind == "legacy":
-        return ExecutionResult(submitted=False, status="blocked", reasons=("legacy_adapter_retired",))
 
     side = _normalize_side(request.side)
     if not side:
         return ExecutionResult(submitted=False, status="blocked", reasons=("trade_side_invalid",))
 
-    if config.require_runtime_control_plane_readiness:
-        if runtime_control_plane is None:
-            return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
-        runtime_readiness_reasons = runtime_control_plane.readiness_blockers(now_ts=ts)
-        if runtime_readiness_reasons:
-            return ExecutionResult(submitted=False, status="blocked", reasons=runtime_readiness_reasons)
+    if config.mode == "paper":
+        if request.limit_price is None:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("limit_price_required",))
+        if (
+            isinstance(request.limit_price, bool)
+            or not math.isfinite(request.limit_price)
+            or request.limit_price <= 0.0
+            or request.limit_price >= 1.0
+        ):
+            return ExecutionResult(submitted=False, status="blocked", reasons=("limit_price_invalid",))
+        return ExecutionResult(submitted=False, status="paper_mode", reasons=("paper_mode",))
+
+    if config.dry_run:
+        return ExecutionResult(submitted=False, status="dry_run", reasons=("dry_run",))
+    if config.require_resting_order_lifecycle_readiness and not config.resting_order_lifecycle_ready:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("resting_order_mode_unsupported",))
 
     if (
         not config.api_key
@@ -310,6 +360,43 @@ def execute_live_order(
             return ExecutionResult(submitted=False, status="blocked", reasons=("funder_address_missing",))
         if normalized_funder == normalized_signer:
             return ExecutionResult(submitted=False, status="blocked", reasons=("funder_matches_signer",))
+
+    if config.adapter_kind == "legacy":
+        return ExecutionResult(submitted=False, status="blocked", reasons=("legacy_adapter_retired",))
+
+    real_submit_path = submitter is None
+    if runtime_control_plane is None and real_submit_path:
+        return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
+
+    if runtime_control_plane is not None or real_submit_path:
+        ledger_path_reasons = _pre_submit_ledger_path_reasons(config)
+        if ledger_path_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=ledger_path_reasons)
+
+    if runtime_control_plane is not None or real_submit_path:
+        freshness_reasons = _live_freshness_reasons(request, config, now_ts=ts)
+        if freshness_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=freshness_reasons)
+
+    if real_submit_path:
+        if runtime_control_plane is None:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
+        recovery_summary = runtime_control_plane.recover_pre_submit_intents(
+            config.pre_submit_intent_path,
+            observed_at=ts,
+            require_existing=True,
+        )
+        if recovery_summary.blockers:
+            return ExecutionResult(submitted=False, status="blocked", reasons=recovery_summary.blockers)
+        runtime_readiness_reasons = runtime_control_plane.readiness_blockers(now_ts=ts)
+        if runtime_readiness_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=runtime_readiness_reasons)
+    elif config.require_runtime_control_plane_readiness:
+        if runtime_control_plane is None:
+            return ExecutionResult(submitted=False, status="blocked", reasons=("runtime_control_plane_missing",))
+        runtime_readiness_reasons = runtime_control_plane.readiness_blockers(now_ts=ts)
+        if runtime_readiness_reasons:
+            return ExecutionResult(submitted=False, status="blocked", reasons=runtime_readiness_reasons)
 
     runtime_intent: RuntimeOrderIntent | None = None
     if runtime_control_plane is not None:

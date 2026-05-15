@@ -58,6 +58,10 @@ def test_hyperliquid_parity_reports_buy_all_underround_from_executable_asks_only
     assert artifact["generates_signals"] is False
     assert artifact["all_mids_executable_evidence"] is False
     assert artifact["opportunity_count"] == 1
+    assert artifact["opportunity_type_counts"] == {"buy_all_underround": 1}
+    assert artifact["max_after_cost_edge_bps"] == 175.5
+    assert artifact["total_opportunity_capacity_notional"] == 48.0
+    assert artifact["max_opportunity_capacity_notional"] == 48.0
     assert artifact["blocked_count"] == 0
     [row] = artifact["rows"]
     assert row["parity_type"] == "buy_all_underround"
@@ -107,6 +111,8 @@ def test_hyperliquid_parity_blocks_low_price_books_by_notional_not_units() -> No
 
     assert artifact["opportunity_count"] == 0
     assert artifact["blocked_reason_counts"] == {"insufficient_capacity": 1}
+    assert artifact["blocked_capacity_notional_min"] == 14.0
+    assert artifact["blocked_capacity_notional_max"] == 14.0
     [row] = artifact["rows"]
     assert row["capacity_notional"] == 14.0
 

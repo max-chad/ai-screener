@@ -29,7 +29,7 @@ from src.validation.shadow_execution_replay import (
     build_shadow_execution_replay_artifact,
     shadow_execution_replay_row_to_dict,
 )
-from src.venues.models import NormalizedOrderBook, OutcomeContractKey
+from src.venues.models import NormalizedOrderBook, NormalizedOutcomeMarket, OutcomeContractKey
 from src.reporting.cycle_artifacts import rollup_cycle_artifacts
 from src.reporting.shadow_execution_replay_rollup import rollup_shadow_execution_replay_artifacts
 from src.reporting.monetization_report import main as monetization_report_main
@@ -38,9 +38,13 @@ from src.run_cycle import (
     _FAMILY_CONFIDENCE,
     CycleRunnerConfig,
     _build_advisory_forecast_probability_map,
+    _build_advisory_forecast_probability_summary,
+    _advisory_forecast_probability_evidence,
     _build_candidate_evidence,
+    _build_cross_venue_outcome_arbitrage_summary,
     _build_forecast_gate_relaxation_summary,
     _build_hyperliquid_probability_comparison_summary,
+    _build_hyperliquid_probability_summary,
     _build_hypotheses,
     _build_phase4_ev_operator_closeout_summary,
     _build_monetization_candidate_distribution_summary,
@@ -109,7 +113,10 @@ def test_artifact_writer_uses_atomic_replace_and_reports_lineage(tmp_path) -> No
     assert summary["artifact_lineage_rows"][0]["artifact_path"] == "observe-sample-quality-cycle-7.json"
     assert summary["artifact_lineage_rows"][0]["artifact_sha256"] == lineage["artifact_sha256"]
     assert summary["artifact_lineage_rows"][0]["artifact_provenance"] == "observed_file_hash"
+    assert summary["artifact_lineage_rows"][0]["artifact_hash_current_cycle"] is True
     assert summary["artifact_lineage_rows"][0]["artifact_atomic_write_verified"] is False
+    assert summary["artifact_writer_manifest_verified"] is True
+    assert summary["artifact_lineage_is_provenance_only"] is True
     assert summary["artifact_lineage_current_cycle_only"] is True
     assert summary["artifact_lineage_current_summary_excluded"] is True
 
@@ -277,6 +284,22 @@ def test_load_config_pre_submit_path_honors_runtime_state_dir_override(monkeypat
 
     assert config.runtime_state_dir == runtime_dir
     assert config.pre_submit_intent_path == str(runtime_dir / "pre_submit_intents.jsonl")
+    assert config.allow_pre_submit_intent_path_override is False
+
+
+def test_load_config_allows_explicit_pre_submit_path_override_flag(monkeypatch, tmp_path) -> None:
+    storage_dir = tmp_path / "storage"
+    external_ledger = tmp_path / "external" / "pre_submit_intents.jsonl"
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(storage_dir))
+    monkeypatch.setenv("AI_SCREENER_PRE_SUBMIT_INTENT_PATH", str(external_ledger))
+    monkeypatch.setenv("AI_SCREENER_ALLOW_PRE_SUBMIT_INTENT_PATH_OVERRIDE", "true")
+
+    config = load_config_from_env()
+
+    assert config.runtime_state_dir == storage_dir / "runtime"
+    assert config.pre_submit_intent_path == str(external_ledger)
+    assert config.allow_pre_submit_intent_path_override is True
+
 
 def test_load_config_rejects_invalid_safety_boolean_env(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
@@ -284,6 +307,86 @@ def test_load_config_rejects_invalid_safety_boolean_env(monkeypatch, tmp_path) -
 
     with pytest.raises(ValueError, match="boolean env value"):
         load_config_from_env()
+
+
+def test_load_config_from_env_parses_cross_venue_fee_provenance(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("AI_SCREENER_CROSS_VENUE_TAKER_FEE_BPS", "25")
+    monkeypatch.setenv("AI_SCREENER_CROSS_VENUE_FEE_STATE", "market_fee")
+    monkeypatch.setenv(
+        "AI_SCREENER_CROSS_VENUE_FEE_SOURCE_URL_OR_ARTIFACT",
+        "artifacts/fees/polymarket-market-fees.json",
+    )
+    monkeypatch.setenv("AI_SCREENER_CROSS_VENUE_FEE_LAST_VERIFIED_AT", "2026-05-14T00:00:00Z")
+
+    config = load_config_from_env()
+
+    assert config.cross_venue_taker_fee_bps == 25.0
+    assert config.cross_venue_fee_state == "market_fee"
+    assert config.cross_venue_fee_source_url_or_artifact == "artifacts/fees/polymarket-market-fees.json"
+    assert config.cross_venue_fee_last_verified_at == "2026-05-14T00:00:00Z"
+
+
+def test_cross_venue_outcome_arbitrage_summary_uses_verified_market_fee_config(monkeypatch, tmp_path) -> None:
+    def market(venue: str, side: str, bid: float, ask: float) -> NormalizedOutcomeMarket:
+        asset_id = f"{venue}-{side}"
+        book = NormalizedOrderBook.from_levels(
+            venue=venue,
+            asset_id=asset_id,
+            bids=[{"price": str(bid), "size": "100"}],
+            asks=[{"price": str(ask), "size": "100"}],
+            snapshot_ts_ms=1_773_133_100_000,
+        )
+        key = OutcomeContractKey(
+            venue=venue,
+            venue_market_id=f"{venue}-market",
+            venue_token_id=asset_id,
+            normalized_event_id=f"{venue}:HYPE:20260310-1100:34.5",
+            side=side,
+            underlying="HYPE",
+            expiry_ts_utc=1_773_133_200,
+            target_price=34.5,
+            settlement_source="official_exchange_settlement",
+            contract_class="priceBinary",
+            asset_id=asset_id,
+        )
+        return NormalizedOutcomeMarket.from_contract_key(
+            contract_key=key,
+            book=book,
+            rules_text="Resolves against the official exchange mark at expiry.",
+            rules_source="official_rules",
+        )
+
+    normalized_rows = [market("polymarket", "yes", 0.47, 0.48), market("hyperliquid", "side_0", 0.52, 0.53)]
+    monkeypatch.setattr(run_cycle_module, "normalize_venue_evidence_rows", lambda **_: normalized_rows)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cross_venue_taker_fee_bps=25.0,
+        cross_venue_fee_state="market_fee",
+        cross_venue_fee_source_url_or_artifact="artifacts/fees/polymarket-market-fees.json",
+        cross_venue_fee_last_verified_at="2026-05-14T00:00:00Z",
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    result = _build_cross_venue_outcome_arbitrage_summary(
+        config,
+        cycle_id=42,
+        polymarket_bundles=[],
+        hyperliquid_report=None,
+    )
+
+    summary = result["summary"]
+    assert summary["cross_venue_outcome_arbitrage_opportunity_count"] == 1
+    assert summary["cross_venue_outcome_arbitrage_fee_state"] == "market_fee"
+    assert summary["cross_venue_outcome_arbitrage_fee_source"] == "artifacts/fees/polymarket-market-fees.json"
+    assert summary["cross_venue_outcome_arbitrage_fee_provenance_ready"] is True
+    assert summary["cross_venue_outcome_arbitrage_fee_provenance_blocked_count"] == 0
+    [row] = result["artifact_payload"]["rows"]
+    assert row["paper_trade_allowed"] is True
+    assert row["fee_provenance_ready"] is True
+    assert row["fee_mechanics"]["fee_last_verified_at"] == "2026-05-14T00:00:00Z"
 
 
 def test_candidate_evidence_helpers_are_deterministic_and_escape_key_material() -> None:
@@ -1636,6 +1739,7 @@ def test_build_candidate_evidence_applies_advisory_forecast_probability_compare_
         "compare_only": True,
         "not_for_runtime_policy": True,
         "source": "accepted_forecast_scorecard_hybrid_model",
+        "unavailable_reason": "",
         "probability": 0.55,
         "horizon": "1",
         "samples": 6,
@@ -1645,6 +1749,118 @@ def test_build_candidate_evidence_applies_advisory_forecast_probability_compare_
         "global_bias": None,
     }
 
+
+
+def test_advisory_forecast_probability_summary_explains_zero_availability() -> None:
+    family = "spread_dislocation_mean_reversion"
+    scorecard = ForecastScorecard(
+        family=family,
+        horizon=1,
+        rows=24,
+        evaluation=ForecastEvalResult(
+            folds=(
+                ForecastFoldMetrics(
+                    train_size=12,
+                    test_size=7,
+                    baseline_brier=0.21,
+                    hybrid_brier=0.22,
+                    baseline_log_loss=0.62,
+                    hybrid_log_loss=0.66,
+                    baseline_calibration_error=0.12,
+                    hybrid_calibration_error=0.19,
+                    baseline_net_pnl_bps=0.0,
+                    hybrid_net_pnl_bps=-2.0,
+                    brier_improvement=-0.01,
+                    log_loss_improvement=-0.04,
+                    calibration_bucket_count=4,
+                ),
+            ),
+            mean_baseline_brier=0.21,
+            mean_hybrid_brier=0.22,
+            mean_baseline_log_loss=0.62,
+            mean_hybrid_log_loss=0.66,
+            mean_baseline_calibration_error=0.12,
+            mean_hybrid_calibration_error=0.19,
+            mean_baseline_net_pnl_bps=0.0,
+            mean_hybrid_net_pnl_bps=-2.0,
+            accepted=False,
+            mean_brier_improvement=-0.01,
+            mean_log_loss_improvement=-0.04,
+            calibration_bucket_count=4,
+        ),
+        market_counts={"m1": 24},
+        recency=ForecastScorecardRecencyDiagnostics(
+            recent_rows=24,
+            legacy_rows=0,
+            recent_row_share=1.0,
+            sufficient_recent_rows=True,
+        ),
+        evidence=ForecastScorecardEvidenceDiagnostics(
+            label_source_counts={"future_journal": 24},
+            primary_label_source="future_journal",
+            primary_label_source_share=1.0,
+            future_journal_rows=24,
+            future_journal_share=1.0,
+            sufficient_future_journal_support=True,
+        ),
+    )
+    summary = _build_advisory_forecast_probability_summary(
+        [
+            {
+                "family": family,
+                "forecast_probability_advisory": _advisory_forecast_probability_evidence(
+                    {
+                        "advisory_forecast_probability_unavailable_reason": "",
+                        "forecast_probability_unavailable_reason": "no_accepted_forecast_scorecard_segments",
+                        "advisory_forecast_probability_advisory_only": "true",
+                        "advisory_forecast_probability_compare_only": "true",
+                        "advisory_forecast_probability_not_for_runtime_policy": "true",
+                    }
+                ),
+            },
+            {
+                "family": "other_family",
+                "forecast_probability_advisory": _advisory_forecast_probability_evidence(
+                    {
+                        "advisory_forecast_probability_unavailable_reason": "no_accepted_forecast_scorecard_segments",
+                        "advisory_forecast_probability_advisory_only": "true",
+                        "advisory_forecast_probability_compare_only": "true",
+                        "advisory_forecast_probability_not_for_runtime_policy": "true",
+                    }
+                ),
+            },
+        ],
+        forecast_scorecard_summary=ForecastScorecardSummary(
+            scorecards=(scorecard,),
+            skipped_slices=(),
+            family_consistency=(),
+            family_leaderboard=(),
+            accepted_segment_keys=(),
+            rejected_segment_keys=(f"{family}@1",),
+        ),
+    )
+
+    assert summary["advisory_forecast_probability_available_count"] == 0
+    assert summary["advisory_forecast_probability_unavailable_reason_counts"] == {
+        "no_accepted_forecast_scorecard_segments": 2,
+    }
+    assert summary["advisory_forecast_probability_accepted_segments"] == []
+    assert summary["advisory_forecast_probability_rejected_segments"] == [f"{family}@1"]
+    assert summary["advisory_forecast_probability_scorecard_sample_counts"] == [
+        {
+            "family": family,
+            "horizon": 1,
+            "segment": f"{family}@1",
+            "rows": 24,
+            "forecast_metric_sample_count": 7,
+            "accepted": False,
+        }
+    ]
+    assert summary["advisory_forecast_probability_missing_by_family"] == {
+        family: 1,
+        "other_family": 1,
+    }
+    assert summary["advisory_forecast_probability_not_for_runtime_policy"] is True
 
 def test_advisory_forecast_probability_map_requires_accepted_forecast_evidence() -> None:
     family = "spread_dislocation_mean_reversion"
@@ -2190,6 +2406,12 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert summary["discovery_budget_exhausted"] is False
     assert summary["discovery_exhaustion_reason_counts"] == {}
     assert summary["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
+    assert summary["polymarket_outcome_parity_artifact_path"] == "polymarket-outcome-parity-cycle-42.json"
+    assert summary["polymarket_outcome_parity_advisory_only"] is True
+    assert summary["polymarket_outcome_parity_not_for_runtime_policy"] is True
+    assert summary["polymarket_outcome_parity_generates_signals"] is False
+    assert summary["polymarket_outcome_parity_row_count"] == 0
+    assert summary["polymarket_outcome_parity_max_abs_gap_bps"] == 0.0
     assert summary["scan_source_counts"] == {}
     assert summary["shadow_counterfactual_current_promotes"] == summary["promoted"]
     assert summary["shadow_counterfactual_no_global_gate_promotes"] == summary["promoted"]
@@ -2210,6 +2432,34 @@ def test_run_single_cycle_writes_artifact_and_journal(tmp_path, monkeypatch) -> 
     assert payload["cycle_id"] == 42
     assert "regime_state" in payload
     assert payload["scan_family_counts"] == {"spread_dislocation_mean_reversion": 1}
+    assert payload["polymarket_outcome_parity_artifact_path"] == "polymarket-outcome-parity-cycle-42.json"
+    parity_payload = json.loads(
+        (config.artifacts_dir / "polymarket-outcome-parity-cycle-42.json").read_text(encoding="utf-8")
+    )
+    assert parity_payload == {
+        "schema": "polymarket_outcome_parity_v1",
+        "cycle_id": 42,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "generates_signals": False,
+        "paper_trade_authorized": False,
+        "live_execution_authorized": False,
+        "row_count": 0,
+        "market_count": 0,
+        "underround_count": 0,
+        "overround_count": 0,
+        "max_abs_gap_bps": 0.0,
+        "max_underround_gap_bps": 0.0,
+        "max_overround_gap_bps": 0.0,
+        "total_book_depth_notional": 0.0,
+        "max_book_depth_notional": 0.0,
+        "source_type_counts": {},
+        "evidence_quality_ready_count": 0,
+        "evidence_quality_blocked_count": 0,
+        "evidence_issue_counts": {},
+        "evidence_quality_ready": False,
+        "rows": [],
+    }
     assert payload["scan_source_counts"] == {}
     assert payload["shadow_counterfactual_current_promotes"] == summary["shadow_counterfactual_current_promotes"]
     assert payload["shadow_counterfactual_no_global_gate_promotes"] == summary["shadow_counterfactual_no_global_gate_promotes"]
@@ -2522,6 +2772,7 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
                 "get_trades": 2,
             },
             endpoint_error_counts={"get_book": 1},
+            endpoint_error_samples={"get_book": ({"endpoint": "get_book", "error_type": "TimeoutError", "message": "book timed out [REDACTED]"},)},
             schema_miss_counts={"get_clob_market_info": 1},
             degraded=True,
             degradation_reasons=("endpoint_error:get_book", "schema_miss:get_clob_market_info"),
@@ -2609,6 +2860,9 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
         "get_trades": 2,
     }
     assert summary["endpoint_error_counts"] == {"get_book": 1}
+    assert summary["endpoint_error_samples"] == {
+        "get_book": ({"endpoint": "get_book", "error_type": "TimeoutError", "message": "book timed out [REDACTED]"},)
+    }
     assert summary["schema_miss_counts"] == {"get_clob_market_info": 1}
     assert summary["degraded"] is True
     assert summary["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
@@ -2677,6 +2931,9 @@ def test_run_single_cycle_emits_scan_volume_report_fields(tmp_path, monkeypatch)
         "get_trades": 2,
     }
     assert payload["endpoint_error_counts"] == {"get_book": 1}
+    assert payload["endpoint_error_samples"] == {
+        "get_book": [{"endpoint": "get_book", "error_type": "TimeoutError", "message": "book timed out [REDACTED]"}]
+    }
     assert payload["schema_miss_counts"] == {"get_clob_market_info": 1}
     assert payload["degraded"] is True
     assert payload["degradation_reasons"] == ["endpoint_error:get_book", "schema_miss:get_clob_market_info"]
@@ -4535,6 +4792,7 @@ def test_run_single_cycle_reports_pre_submit_intent_recovery_counters_and_blocke
             "status": "submitted",
             "order_id": "ord-recovered",
             "terminal": False,
+            "status_sequence": 1,
         },
     ]
     intent_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -7745,6 +8003,13 @@ def test_run_single_cycle_writes_advisory_hyperliquid_probability_artifact_when_
     assert summary["hyperliquid_probability_not_for_runtime_policy"] is True
     assert summary["hyperliquid_probability_available_count"] == 1
     assert summary["hyperliquid_probability_unavailable_count"] == 0
+    assert summary["hyperliquid_probability_provenance_ready_count"] == 1
+    assert summary["hyperliquid_probability_runtime_policy_probability_bridge_enabled"] is False
+    assert summary["hyperliquid_probability_input_source_counts"] == {
+        "annualized_volatility_source:explicit_input": 1,
+        "now_ts_utc_source:explicit_input": 1,
+        "spot_price_source:explicit_input": 1,
+    }
     assert summary["hyperliquid_probability_generates_signals"] is False
 
     payload = json.loads((config.artifacts_dir / "hyperliquid-probability-cycle-841.json").read_text(encoding="utf-8"))
@@ -7765,6 +8030,70 @@ def test_run_single_cycle_writes_advisory_hyperliquid_probability_artifact_when_
     cycle_payload = json.loads((config.artifacts_dir / "cycle-841.json").read_text(encoding="utf-8"))
     assert cycle_payload["hyperliquid_probability_artifact_path"] == "hyperliquid-probability-cycle-841.json"
     assert cycle_payload["hyperliquid_probability_available_count"] == 1
+
+
+def test_hyperliquid_probability_summary_defaults_clock_to_cycle_started_at(tmp_path, monkeypatch) -> None:
+    key = OutcomeContractKey.for_hyperliquid_outcome(
+        outcome_id=42,
+        side=0,
+        normalized_event_id="hyperliquid:HYPE:20260310-1100:34.5:3m",
+        underlying="HYPE",
+        expiry_ts_utc=1773133200,
+        target_price=34.5,
+        settlement_source="hyperliquid_outcome_meta",
+        contract_class="priceBinary",
+    )
+    report = HyperliquidOutcomeIngestReport(
+        rows=[HyperliquidOutcomeRow(contract_key=key, book=None, executable_evidence=True)],
+        hyperliquid_outcomes_seen=1,
+        hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_books_valid=1,
+        hyperliquid_books_one_sided=0,
+        hyperliquid_books_schema_miss=0,
+        endpoint_error_counts={},
+        schema_miss_counts={},
+        hyperliquid_degraded=False,
+        hyperliquid_degradation_reasons=(),
+    )
+    monkeypatch.setattr(run_cycle_module, "_utc_now", lambda: dt.datetime.fromtimestamp(1773046800.0, tz=dt.timezone.utc))
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        hyperliquid_probability_enabled=True,
+        hyperliquid_probability_spot_price={"HYPE": 35.0},
+        hyperliquid_probability_spot_price_source={"HYPE": "oracle_snapshot:hype"},
+        hyperliquid_probability_annualized_volatility={"HYPE": 0.8},
+        hyperliquid_probability_annualized_volatility_source={"HYPE": "realized_volatility:hype:7d"},
+    )
+
+    summary = _build_hyperliquid_probability_summary(config, cycle_id=843, report=report)
+
+    assert summary["hyperliquid_probability_available_count"] == 1
+    assert summary["hyperliquid_probability_provenance_ready_count"] == 1
+    assert summary["hyperliquid_probability_input_source_counts"] == {
+        "annualized_volatility_source:realized_volatility:hype:7d": 1,
+        "now_ts_utc_source:cycle_started_at": 1,
+        "spot_price_source:oracle_snapshot:hype": 1,
+    }
+    payload = json.loads((config.artifacts_dir / "hyperliquid-probability-cycle-843.json").read_text(encoding="utf-8"))
+    assert payload["rows"][0]["probability_input_provenance"]["now_ts_utc_source"] == "cycle_started_at"
+
+
+def test_load_config_from_env_parses_hyperliquid_probability_maps_and_sources(monkeypatch) -> None:
+    monkeypatch.setenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE", '{"hype": 35.0, "btc": 100000}')
+    monkeypatch.setenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_SPOT_PRICE_SOURCE", '{"hype": "oracle_snapshot:hype"}')
+    monkeypatch.setenv("AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY", '{"hype": 0.8}')
+    monkeypatch.setenv(
+        "AI_SCREENER_HYPERLIQUID_PROBABILITY_ANNUALIZED_VOLATILITY_SOURCE",
+        '{"hype": "realized_volatility:hype:7d"}',
+    )
+
+    config = load_config_from_env()
+
+    assert config.hyperliquid_probability_spot_price == {"HYPE": 35.0, "BTC": 100000.0}
+    assert config.hyperliquid_probability_spot_price_source == {"HYPE": "oracle_snapshot:hype"}
+    assert config.hyperliquid_probability_annualized_volatility == {"HYPE": 0.8}
+    assert config.hyperliquid_probability_annualized_volatility_source == {"HYPE": "realized_volatility:hype:7d"}
 
 
 def test_run_single_cycle_keeps_hyperliquid_probability_disabled_by_default(tmp_path, monkeypatch) -> None:
@@ -8227,6 +8556,131 @@ def test_run_single_cycle_writes_advisory_cross_venue_equivalence_artifact(tmp_p
     assert cycle_payload["cross_venue_equivalence_exact_pair_count"] == 1
 
 
+
+def test_run_single_cycle_writes_advisory_polymarket_outcome_parity_artifact(tmp_path, monkeypatch) -> None:
+    def _fake_scan(self, limit: int = 50) -> list[dict]:
+        self.last_ingest_bundles = []
+        return [
+            {
+                "id": "parity-gap:m-pm-under:tok-yes",
+                "family": "outcome_parity_mispricing",
+                "market_id": "m-pm-under",
+                "token_id": "tok-yes",
+                "market_slug": "pm-under",
+                "question": "PM underround?",
+                "outcome": "Yes",
+                "outcome_index": 0,
+                "outcome_side": "yes",
+                "outcome_parity_gap_bps": -110.0,
+                "book_depth_notional": 42.5,
+                "signal_strength": 1.0,
+                "source_type": "gamma_recent_event",
+                "rule": {"all": [{"feature": "abs(outcome_parity_gap_bps)", "op": ">=", "value": 30}]},
+            },
+            {
+                "id": "parity-gap:m-pm-over:tok-no",
+                "family": "outcome_parity_mispricing",
+                "market_id": "m-pm-over",
+                "token_id": "tok-no",
+                "market_slug": "pm-over",
+                "question": "PM overround?",
+                "outcome": "No",
+                "outcome_index": 1,
+                "outcome_side": "no",
+                "outcome_parity_gap_bps": 75.0,
+                "book_depth_notional": 10.0,
+                "signal_strength": 0.8,
+                "source_type": "primary",
+                "rule": {"all": [{"feature": "abs(outcome_parity_gap_bps)", "op": ">=", "value": 30}]},
+            },
+            {
+                "id": "pm-parity-incomplete",
+                "family": "outcome_parity_mispricing",
+                "market_id": "",
+                "token_id": "",
+                "market_slug": "pm-incomplete",
+                "question": "PM incomplete?",
+                "outcome": "",
+                "outcome_index": -1,
+                "outcome_side": "",
+                "outcome_parity_gap_bps": -45.0,
+                "book_depth_notional": 0.0,
+                "signal_strength": 0.4,
+                "source_type": "",
+                "rule": {"all": [{"feature": "abs(outcome_parity_gap_bps)", "op": ">=", "value": 30}]},
+            },
+        ]
+
+    monkeypatch.setattr("src.run_cycle.InefficiencyScanner.scan", _fake_scan)
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        cycle_id=93,
+        enable_live=False,
+        kill_switch=True,
+        max_order_notional=2.0,
+    )
+
+    summary = run_single_cycle(config)
+
+    assert summary["polymarket_outcome_parity_artifact_path"] == "polymarket-outcome-parity-cycle-93.json"
+    assert summary["polymarket_outcome_parity_advisory_only"] is True
+    assert summary["polymarket_outcome_parity_not_for_runtime_policy"] is True
+    assert summary["polymarket_outcome_parity_generates_signals"] is False
+    assert summary["polymarket_outcome_parity_paper_trade_authorized"] is False
+    assert summary["polymarket_outcome_parity_live_execution_authorized"] is False
+    assert summary["polymarket_outcome_parity_row_count"] == 3
+    assert summary["polymarket_outcome_parity_market_count"] == 2
+    assert summary["polymarket_outcome_parity_underround_count"] == 2
+    assert summary["polymarket_outcome_parity_overround_count"] == 1
+    assert summary["polymarket_outcome_parity_max_abs_gap_bps"] == 110.0
+    assert summary["polymarket_outcome_parity_total_book_depth_notional"] == 52.5
+    assert summary["polymarket_outcome_parity_evidence_quality_ready"] is False
+    assert summary["polymarket_outcome_parity_evidence_quality_ready_count"] == 2
+    assert summary["polymarket_outcome_parity_evidence_quality_blocked_count"] == 1
+    assert summary["polymarket_outcome_parity_evidence_issue_counts"] == {
+        "missing_market_id": 1,
+        "missing_outcome": 1,
+        "missing_source_type": 1,
+        "missing_token_id": 1,
+        "zero_or_missing_book_depth": 1,
+    }
+    assert summary["polymarket_outcome_parity_source_type_counts"] == {
+        "gamma_recent_event": 1,
+        "missing": 1,
+        "primary": 1,
+    }
+
+    payload = json.loads((config.artifacts_dir / "polymarket-outcome-parity-cycle-93.json").read_text())
+    assert payload["schema"] == "polymarket_outcome_parity_v1"
+    assert payload["advisory_only"] is True
+    assert payload["not_for_runtime_policy"] is True
+    assert payload["paper_trade_authorized"] is False
+    assert payload["live_execution_authorized"] is False
+    assert payload["row_count"] == 3
+    assert payload["max_underround_gap_bps"] == -110.0
+    assert payload["evidence_quality_ready"] is False
+    assert payload["evidence_quality_ready_count"] == 2
+    assert payload["evidence_quality_blocked_count"] == 1
+    assert payload["evidence_issue_counts"] == {
+        "missing_market_id": 1,
+        "missing_outcome": 1,
+        "missing_source_type": 1,
+        "missing_token_id": 1,
+        "zero_or_missing_book_depth": 1,
+    }
+    assert payload["max_overround_gap_bps"] == 75.0
+    assert payload["rows"][0]["parity_type"] == "buy_all_underround"
+    assert payload["rows"][1]["parity_type"] == "sell_all_overround"
+    assert payload["rows"][2]["evidence_quality_ready"] is False
+    assert payload["rows"][2]["evidence_issue_reasons"] == [
+        "missing_market_id",
+        "missing_token_id",
+        "missing_outcome",
+        "missing_source_type",
+        "zero_or_missing_book_depth",
+    ]
+
 def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, monkeypatch) -> None:
     def _fake_scan(self, limit: int = 50) -> list[dict]:
         self.last_ingest_bundles = []
@@ -8312,6 +8766,9 @@ def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, 
     assert summary["hyperliquid_parity_all_mids_executable_evidence"] is False
     assert summary["hyperliquid_parity_pair_count"] == 1
     assert summary["hyperliquid_parity_opportunity_count"] == 1
+    assert summary["hyperliquid_parity_opportunity_type_counts"] == {"buy_all_underround": 1}
+    assert summary["hyperliquid_parity_max_after_cost_edge_bps"] == 175.5
+    assert summary["hyperliquid_parity_total_opportunity_capacity_notional"] == 48.0
     assert summary["hyperliquid_parity_blocked_count"] == 0
 
     payload = json.loads((config.artifacts_dir / "hyperliquid-parity-cycle-88.json").read_text(encoding="utf-8"))
@@ -8321,6 +8778,10 @@ def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, 
     assert payload["generates_signals"] is False
     assert payload["all_mids_executable_evidence"] is False
     assert payload["opportunity_count"] == 1
+    assert payload["opportunity_type_counts"] == {"buy_all_underround": 1}
+    assert payload["max_after_cost_edge_bps"] == 175.5
+    assert payload["total_opportunity_capacity_notional"] == 48.0
+    assert payload["max_opportunity_capacity_notional"] == 48.0
     assert payload["rows"][0]["parity_type"] == "buy_all_underround"
     assert payload["rows"][0]["paper_trade_allowed"] is True
     assert payload["rows"][0]["after_cost_edge"] == 0.01755
@@ -8328,6 +8789,7 @@ def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, 
     cycle_payload = json.loads((config.artifacts_dir / "cycle-88.json").read_text(encoding="utf-8"))
     assert cycle_payload["hyperliquid_parity_artifact_path"] == "hyperliquid-parity-cycle-88.json"
     assert cycle_payload["hyperliquid_parity_opportunity_count"] == 1
+    assert cycle_payload["hyperliquid_parity_max_after_cost_edge_bps"] == 175.5
 
 
 def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact(tmp_path, monkeypatch) -> None:
@@ -8420,9 +8882,11 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert summary["cross_venue_outcome_arbitrage_pair_count"] == 1
     assert summary["cross_venue_outcome_arbitrage_exact_pair_count"] == 1
     assert summary["cross_venue_outcome_arbitrage_opportunity_count"] == 0
-    assert summary["cross_venue_outcome_arbitrage_fee_state"] == "missing_fee"
+    assert summary["cross_venue_outcome_arbitrage_fee_state"] == "fallback_fee"
+    assert summary["cross_venue_outcome_arbitrage_fee_source"] == "fallback_config"
+    assert summary["cross_venue_outcome_arbitrage_fee_provenance_reason"] == "fallback_fee_blocks_ev"
     assert summary["cross_venue_outcome_arbitrage_fee_provenance_ready"] is False
-    assert summary["cross_venue_outcome_arbitrage_fee_state_counts"] == {"missing_fee": 1}
+    assert summary["cross_venue_outcome_arbitrage_fee_state_counts"] == {"fallback_fee": 1}
     assert summary["cross_venue_outcome_arbitrage_fee_provenance_blocked_count"] == 1
     assert summary["cross_venue_outcome_arbitrage_blocked_count"] == 1
     assert summary["cross_venue_ev_artifact_path"] == "cross-venue-ev-cycle-89.json"
@@ -8432,7 +8896,7 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert summary["cross_venue_ev_all_mids_executable_evidence"] is False
     assert summary["cross_venue_ev_available_count"] == 0
     assert summary["cross_venue_ev_positive_after_cost_count"] == 0
-    assert summary["cross_venue_ev_fee_state_counts"] == {"missing_fee": 1}
+    assert summary["cross_venue_ev_fee_state_counts"] == {"fallback_fee": 1}
     assert summary["cross_venue_ev_fee_provenance_blocked_count"] == 1
     assert summary["cross_venue_ev_requires_fee_provenance"] is True
     assert summary["cross_venue_ev_blocked_count"] == 1
@@ -8444,13 +8908,15 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert payload["generates_signals"] is False
     assert payload["all_mids_executable_evidence"] is False
     assert payload["requires_exact_equivalence"] is True
-    assert payload["fee_state"] == "missing_fee"
+    assert payload["fee_state"] == "fallback_fee"
+    assert payload["fee_source"] == "fallback_config"
+    assert payload["fee_provenance_reason"] == "fallback_fee_blocks_ev"
     assert payload["fee_provenance_ready"] is False
     assert payload["opportunity_count"] == 0
-    assert payload["blocked_reason_counts"] == {"missing_fee": 1}
+    assert payload["blocked_reason_counts"] == {"fallback_fee": 1}
     assert payload["rows"][0]["paper_trade_allowed"] is False
     assert payload["rows"][0]["arbitrage_type"] == "blocked"
-    assert payload["rows"][0]["blocked_reason"] == "missing_fee"
+    assert payload["rows"][0]["blocked_reason"] == "fallback_fee"
     assert payload["rows"][0]["capacity_notional"] == 37.6
 
     ev_payload = json.loads((config.artifacts_dir / "cross-venue-ev-cycle-89.json").read_text(encoding="utf-8"))
@@ -8460,11 +8926,11 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert ev_payload["generates_signals"] is False
     assert ev_payload["all_mids_executable_evidence"] is False
     assert ev_payload["requires_fee_provenance"] is True
-    assert ev_payload["fee_state_counts"] == {"missing_fee": 1}
+    assert ev_payload["fee_state_counts"] == {"fallback_fee": 1}
     assert ev_payload["fee_provenance_blocked_count"] == 1
     assert ev_payload["ev_available_count"] == 0
     assert ev_payload["positive_after_cost_count"] == 0
-    assert ev_payload["blocked_reason_counts"] == {"missing_fee": 1}
+    assert ev_payload["blocked_reason_counts"] == {"fallback_fee": 1}
     assert ev_payload["rows"][0]["net_edge_bps"] is None
     assert ev_payload["rows"][0]["expected_net_notional_edge"] is None
 
@@ -8473,3 +8939,28 @@ def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact
     assert cycle_payload["cross_venue_outcome_arbitrage_opportunity_count"] == 0
     assert cycle_payload["cross_venue_ev_artifact_path"] == "cross-venue-ev-cycle-89.json"
     assert cycle_payload["cross_venue_ev_positive_after_cost_count"] == 0
+
+
+
+def test_load_config_from_env_rejects_malformed_numeric_values(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_MARKET_LIMIT", "not-an-int")
+
+    with pytest.raises(ValueError, match="config_invalid_int:AI_SCREENER_MARKET_LIMIT"):
+        run_cycle_module.load_config_from_env()
+
+
+def test_load_config_from_env_rejects_nonfinite_float_values(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_FEEDBACK_FEE_BPS", "NaN")
+
+    with pytest.raises(ValueError, match="config_invalid_float:AI_SCREENER_FEEDBACK_FEE_BPS"):
+        run_cycle_module.load_config_from_env()
+
+
+def test_load_config_from_env_rejects_malformed_cycle_id(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AI_SCREENER_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AI_SCREENER_CYCLE_ID", "cycle-seven")
+
+    with pytest.raises(ValueError, match="config_invalid_int:AI_SCREENER_CYCLE_ID"):
+        run_cycle_module.load_config_from_env()

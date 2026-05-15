@@ -1,0 +1,1018 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+
+def _latest(root: Path, pattern: str) -> Path | None:
+    candidates = [path for path in root.glob(pattern) if path.is_file()]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: (path.stat().st_mtime_ns, path.name))
+
+
+def _latest_cycle_artifact(root: Path) -> Path | None:
+    candidates = [
+        path
+        for path in root.glob("cycle-*.json")
+        if path.is_file() and not path.name.endswith(".complete.json")
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: (path.stat().st_mtime_ns, path.name))
+
+
+def _read_json(path: Path | None) -> Mapping[str, Any]:
+    if path is None:
+        return {}
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return {"_read_error": str(path)}
+    return payload if isinstance(payload, Mapping) else {}
+
+
+def _as_int(payload: Mapping[str, Any], key: str) -> int:
+    value = payload.get(key, 0)
+    return int(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0
+
+
+def _as_float(payload: Mapping[str, Any], key: str) -> float:
+    value = payload.get(key, 0.0)
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
+
+
+def _as_dict(payload: Mapping[str, Any], key: str) -> dict[str, Any]:
+    value = payload.get(key, {})
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _polymarket_no_edge_reason_counts(payload: Mapping[str, Any]) -> dict[str, int]:
+    explicit = _as_dict(payload, "polymarket_outcome_parity_no_edge_reason_counts")
+    counts = {
+        str(key): int(value)
+        for key, value in explicit.items()
+        if isinstance(value, int | float) and not isinstance(value, bool) and int(value) > 0
+    }
+    if counts:
+        return dict(sorted(counts.items()))
+
+    no_edge_rows = _as_int(payload, "polymarket_outcome_parity_no_edge_row_count")
+    scanned_rows = max(
+        _as_int(payload, "polymarket_outcome_parity_scanned_rows"),
+        _as_int(payload, "polymarket_outcome_parity_scanned_row_count"),
+    )
+    if no_edge_rows <= 0 or scanned_rows <= 0:
+        return {}
+    if _as_float(payload, "polymarket_outcome_parity_scan_max_abs_gap_bps") <= 0.0:
+        return {"legacy_zero_executable_parity_gap": no_edge_rows}
+    return {"legacy_no_edge_reason_unavailable": no_edge_rows}
+
+
+def _non_exact_reason_samples(payload: Mapping[str, Any]) -> dict[str, Any]:
+    explicit = _as_dict(payload, "non_exact_reason_samples")
+    if explicit:
+        return explicit
+    samples: dict[str, list[dict[str, Any]]] = {}
+    rows = payload.get("rows")
+    if not isinstance(rows, list):
+        return {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        reasons = row.get("equivalence_reasons")
+        if not isinstance(reasons, list | tuple):
+            continue
+        for reason in reasons:
+            reason_text = str(reason)
+            if len(samples.get(reason_text, [])) >= 3:
+                continue
+            samples.setdefault(reason_text, []).append(
+                {
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "reason": reason_text,
+                    "left": row.get("left") if isinstance(row.get("left"), Mapping) else {},
+                    "right": row.get("right") if isinstance(row.get("right"), Mapping) else {},
+                }
+            )
+    return {reason: rows for reason, rows in sorted(samples.items())}
+
+
+def _build_edge_funnel(
+    *,
+    cross_venue_outcome_arbitrage: Mapping[str, Any],
+    cross_venue_ev: Mapping[str, Any],
+    hyperliquid_probability: Mapping[str, Any],
+    single_venue_inefficiency: Mapping[str, Any],
+    cycle_summary: Mapping[str, Any],
+) -> dict[str, Any]:
+    fee_blocked_rows = max(
+        _as_int(cross_venue_outcome_arbitrage, "fee_provenance_blocked_count"),
+        _as_int(cross_venue_ev, "fee_provenance_blocked_count"),
+    )
+    fee_ready_rows = 0
+    if bool(cross_venue_outcome_arbitrage.get("fee_provenance_ready", False)) and fee_blocked_rows <= 0:
+        fee_ready_rows = _as_int(cross_venue_outcome_arbitrage, "row_count")
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "scanned_hypotheses": _as_int(cycle_summary, "scanned_hypotheses"),
+        "proposed_candidates": _as_int(cycle_summary, "proposed_candidates"),
+        "rejected_candidates": _as_int(cycle_summary, "rejected_candidates"),
+        "single_venue_candidate_rows": _as_int(single_venue_inefficiency, "candidate_rows"),
+        "polymarket_outcome_parity_rows": _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows"),
+        "hyperliquid_parity_opportunity_rows": _as_int(
+            single_venue_inefficiency,
+            "hyperliquid_parity_opportunity_count",
+        ),
+        "cross_venue_candidate_pairs": _as_int(cross_venue_outcome_arbitrage, "candidate_pair_count"),
+        "cross_venue_pairs_after_prefilter": _as_int(cross_venue_outcome_arbitrage, "pair_count"),
+        "cross_venue_prefiltered_pairs": _as_int(cross_venue_outcome_arbitrage, "prefiltered_pair_count"),
+        "exact_cross_venue_pairs": _as_int(cross_venue_outcome_arbitrage, "exact_pair_count"),
+        "probability_available_rows": _as_int(hyperliquid_probability, "available_count"),
+        "probability_provenance_ready_rows": _as_int(hyperliquid_probability, "probability_provenance_ready_count"),
+        "fee_ready_rows": fee_ready_rows,
+        "fee_blocked_rows": fee_blocked_rows,
+        "quote_book_freshness_ready": bool(cycle_summary.get("quote_book_freshness_ready", False)),
+        "execution_replay_total_rows": _as_int(cycle_summary, "execution_replay_total_count"),
+        "execution_replay_fill_qualified_rows": _as_int(cycle_summary, "execution_replay_fill_qualified_count"),
+        "ev_available_rows": _as_int(cross_venue_ev, "ev_available_count"),
+        "positive_after_cost_rows": _as_int(cross_venue_ev, "positive_after_cost_count"),
+    }
+
+
+def _build_single_venue_inefficiency(
+    *,
+    cycle_summary: Mapping[str, Any],
+    polymarket_outcome_parity: Mapping[str, Any],
+    hyperliquid_parity: Mapping[str, Any],
+) -> dict[str, Any]:
+    scan_family_counts = _as_dict(cycle_summary, "scan_family_counts")
+    polymarket_outcome_parity_rows = _as_int(polymarket_outcome_parity, "row_count")
+    if polymarket_outcome_parity_rows == 0:
+        polymarket_outcome_parity_rows = int(scan_family_counts.get("outcome_parity_mispricing", 0) or 0)
+    hyperliquid_parity_opportunity_count = _as_int(hyperliquid_parity, "opportunity_count")
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "polymarket_outcome_parity_artifact_present": bool(polymarket_outcome_parity),
+        "polymarket_outcome_parity_rows": polymarket_outcome_parity_rows,
+        "polymarket_outcome_parity_market_count": _as_int(polymarket_outcome_parity, "market_count"),
+        "polymarket_outcome_parity_underround_count": _as_int(polymarket_outcome_parity, "underround_count"),
+        "polymarket_outcome_parity_overround_count": _as_int(polymarket_outcome_parity, "overround_count"),
+        "polymarket_outcome_parity_max_abs_gap_bps": _as_float(polymarket_outcome_parity, "max_abs_gap_bps"),
+        "polymarket_outcome_parity_total_book_depth_notional": _as_float(
+            polymarket_outcome_parity,
+            "total_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_max_book_depth_notional": _as_float(
+            polymarket_outcome_parity,
+            "max_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_source_type_counts": _as_dict(
+            polymarket_outcome_parity,
+            "source_type_counts",
+        ),
+        "polymarket_outcome_parity_scanned_rows": _as_int(
+            cycle_summary,
+            "polymarket_outcome_parity_scanned_row_count",
+        ),
+        "polymarket_outcome_parity_scanned_market_count": _as_int(
+            cycle_summary,
+            "polymarket_outcome_parity_scanned_market_count",
+        ),
+        "polymarket_outcome_parity_no_edge_row_count": _as_int(
+            cycle_summary,
+            "polymarket_outcome_parity_no_edge_row_count",
+        ),
+        "polymarket_outcome_parity_no_edge_reason_counts": _polymarket_no_edge_reason_counts(
+            cycle_summary
+        ),
+        "polymarket_outcome_parity_scan_max_abs_gap_bps": _as_float(
+            cycle_summary,
+            "polymarket_outcome_parity_scan_max_abs_gap_bps",
+        ),
+        "polymarket_outcome_parity_scan_total_book_depth_notional": _as_float(
+            cycle_summary,
+            "polymarket_outcome_parity_scan_total_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_scan_source_type_counts": _as_dict(
+            cycle_summary,
+            "polymarket_outcome_parity_scan_source_type_counts",
+        ),
+        "polymarket_outcome_parity_evidence_quality_ready": bool(
+            polymarket_outcome_parity.get("evidence_quality_ready", False)
+        ),
+        "polymarket_outcome_parity_evidence_quality_ready_count": _as_int(
+            polymarket_outcome_parity,
+            "evidence_quality_ready_count",
+        ),
+        "polymarket_outcome_parity_evidence_quality_blocked_count": _as_int(
+            polymarket_outcome_parity,
+            "evidence_quality_blocked_count",
+        ),
+        "polymarket_outcome_parity_evidence_issue_counts": _as_dict(
+            polymarket_outcome_parity,
+            "evidence_issue_counts",
+        ),
+        "hyperliquid_parity_pair_count": _as_int(hyperliquid_parity, "pair_count"),
+        "hyperliquid_parity_row_count": _as_int(hyperliquid_parity, "row_count"),
+        "hyperliquid_parity_opportunity_count": hyperliquid_parity_opportunity_count,
+        "hyperliquid_parity_opportunity_type_counts": _as_dict(hyperliquid_parity, "opportunity_type_counts"),
+        "hyperliquid_parity_max_after_cost_edge_bps": _as_float(hyperliquid_parity, "max_after_cost_edge_bps"),
+        "hyperliquid_parity_total_opportunity_capacity_notional": _as_float(
+            hyperliquid_parity,
+            "total_opportunity_capacity_notional",
+        ),
+        "hyperliquid_parity_max_opportunity_capacity_notional": _as_float(
+            hyperliquid_parity,
+            "max_opportunity_capacity_notional",
+        ),
+        "hyperliquid_parity_blocked_count": _as_int(hyperliquid_parity, "blocked_count"),
+        "hyperliquid_parity_blocked_reason_counts": _as_dict(hyperliquid_parity, "blocked_reason_counts"),
+        "hyperliquid_parity_blocked_capacity_notional_min": _as_float(
+            hyperliquid_parity,
+            "blocked_capacity_notional_min",
+        ),
+        "hyperliquid_parity_blocked_capacity_notional_max": _as_float(
+            hyperliquid_parity,
+            "blocked_capacity_notional_max",
+        ),
+        "candidate_rows": polymarket_outcome_parity_rows + hyperliquid_parity_opportunity_count,
+        "preferred_next_research_track": "single_venue_first",
+        "cross_venue_still_required_for_locked_arbitrage": True,
+    }
+
+
+def _build_single_venue_evidence_quality(single_venue_inefficiency: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "polymarket_outcome_parity_artifact_present": bool(
+            single_venue_inefficiency.get("polymarket_outcome_parity_artifact_present", False)
+        ),
+        "polymarket_outcome_parity_rows": _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows"),
+        "polymarket_outcome_parity_market_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_market_count",
+        ),
+        "polymarket_outcome_parity_underround_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_underround_count",
+        ),
+        "polymarket_outcome_parity_overround_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_overround_count",
+        ),
+        "polymarket_outcome_parity_max_abs_gap_bps": _as_float(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_max_abs_gap_bps",
+        ),
+        "polymarket_outcome_parity_total_book_depth_notional": _as_float(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_total_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_max_book_depth_notional": _as_float(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_max_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_source_type_counts": _as_dict(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_source_type_counts",
+        ),
+        "polymarket_outcome_parity_scanned_rows": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_scanned_rows",
+        ),
+        "polymarket_outcome_parity_scanned_market_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_scanned_market_count",
+        ),
+        "polymarket_outcome_parity_no_edge_row_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_no_edge_row_count",
+        ),
+        "polymarket_outcome_parity_no_edge_reason_counts": _polymarket_no_edge_reason_counts(
+            single_venue_inefficiency
+        ),
+        "polymarket_outcome_parity_scan_max_abs_gap_bps": _as_float(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_scan_max_abs_gap_bps",
+        ),
+        "polymarket_outcome_parity_scan_total_book_depth_notional": _as_float(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_scan_total_book_depth_notional",
+        ),
+        "polymarket_outcome_parity_scan_source_type_counts": _as_dict(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_scan_source_type_counts",
+        ),
+        "polymarket_outcome_parity_evidence_quality_ready": bool(
+            single_venue_inefficiency.get("polymarket_outcome_parity_evidence_quality_ready", False)
+        ),
+        "polymarket_outcome_parity_evidence_quality_ready_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_evidence_quality_ready_count",
+        ),
+        "polymarket_outcome_parity_evidence_quality_blocked_count": _as_int(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_evidence_quality_blocked_count",
+        ),
+        "polymarket_outcome_parity_evidence_issue_counts": _as_dict(
+            single_venue_inefficiency,
+            "polymarket_outcome_parity_evidence_issue_counts",
+        ),
+        "hyperliquid_parity_opportunity_count": _as_int(
+            single_venue_inefficiency,
+            "hyperliquid_parity_opportunity_count",
+        ),
+        "hyperliquid_parity_opportunity_type_counts": _as_dict(
+            single_venue_inefficiency,
+            "hyperliquid_parity_opportunity_type_counts",
+        ),
+        "hyperliquid_parity_max_after_cost_edge_bps": _as_float(
+            single_venue_inefficiency,
+            "hyperliquid_parity_max_after_cost_edge_bps",
+        ),
+        "hyperliquid_parity_total_opportunity_capacity_notional": _as_float(
+            single_venue_inefficiency,
+            "hyperliquid_parity_total_opportunity_capacity_notional",
+        ),
+        "hyperliquid_parity_max_opportunity_capacity_notional": _as_float(
+            single_venue_inefficiency,
+            "hyperliquid_parity_max_opportunity_capacity_notional",
+        ),
+        "hyperliquid_parity_blocked_reason_counts": _as_dict(
+            single_venue_inefficiency,
+            "hyperliquid_parity_blocked_reason_counts",
+        ),
+        "hyperliquid_parity_blocked_capacity_notional_min": _as_float(
+            single_venue_inefficiency,
+            "hyperliquid_parity_blocked_capacity_notional_min",
+        ),
+        "hyperliquid_parity_blocked_capacity_notional_max": _as_float(
+            single_venue_inefficiency,
+            "hyperliquid_parity_blocked_capacity_notional_max",
+        ),
+        "candidate_rows": _as_int(single_venue_inefficiency, "candidate_rows"),
+        "paper_trade_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
+def _build_single_venue_paper_review(
+    *,
+    single_venue_inefficiency: Mapping[str, Any],
+    cycle_summary: Mapping[str, Any],
+    shadow_execution_replay: Mapping[str, Any],
+) -> dict[str, Any]:
+    blockers: list[str] = []
+    if _as_int(single_venue_inefficiency, "candidate_rows") <= 0:
+        blockers.append("no_single_venue_candidates")
+    if (
+        _as_int(single_venue_inefficiency, "polymarket_outcome_parity_scanned_rows") > 0
+        and _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows") <= 0
+        and _as_int(single_venue_inefficiency, "polymarket_outcome_parity_no_edge_row_count")
+        >= _as_int(single_venue_inefficiency, "polymarket_outcome_parity_scanned_rows")
+    ):
+        blockers.append("polymarket_outcome_parity_scan_no_edge")
+    if _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows") > 0 and (
+        not bool(single_venue_inefficiency.get("polymarket_outcome_parity_artifact_present", False))
+        or not bool(single_venue_inefficiency.get("polymarket_outcome_parity_evidence_quality_ready", False))
+        or _as_int(single_venue_inefficiency, "polymarket_outcome_parity_evidence_quality_blocked_count") > 0
+    ):
+        blockers.append("polymarket_outcome_parity_evidence_incomplete")
+    if _as_int(single_venue_inefficiency, "hyperliquid_parity_blocked_count") > 0:
+        blockers.append("hyperliquid_parity_blockers_present")
+    if (
+        not bool(cycle_summary.get("quote_book_freshness_ready", False))
+        or bool(cycle_summary.get("quote_book_freshness_row_issue_counts"))
+        or _as_int(shadow_execution_replay, "quote_freshness_blocked_count") > 0
+    ):
+        blockers.append("single_venue_quote_book_freshness_not_ready")
+    if _as_int(cycle_summary, "execution_replay_fill_qualified_count") <= 0:
+        blockers.append("single_venue_execution_replay_no_fill_qualified_rows")
+    if _as_int(cycle_summary, "live_submit_attempts_in_cycle") > 0 or _as_int(cycle_summary, "executions_submitted") > 0:
+        blockers.append("unexpected_live_execution_activity")
+
+    blocker_details: dict[str, Any] = {}
+    if "no_single_venue_candidates" in blockers:
+        blocker_details["no_single_venue_candidates"] = {
+            "candidate_rows": _as_int(single_venue_inefficiency, "candidate_rows"),
+            "polymarket_outcome_parity_rows": _as_int(
+                single_venue_inefficiency, "polymarket_outcome_parity_rows"
+            ),
+            "hyperliquid_parity_opportunity_count": _as_int(
+                single_venue_inefficiency, "hyperliquid_parity_opportunity_count"
+            ),
+        }
+    if "polymarket_outcome_parity_scan_no_edge" in blockers:
+        blocker_details["polymarket_outcome_parity_scan_no_edge"] = {
+            "scanned_rows": _as_int(single_venue_inefficiency, "polymarket_outcome_parity_scanned_rows"),
+            "scanned_market_count": _as_int(
+                single_venue_inefficiency, "polymarket_outcome_parity_scanned_market_count"
+            ),
+            "no_edge_row_count": _as_int(
+                single_venue_inefficiency, "polymarket_outcome_parity_no_edge_row_count"
+            ),
+            "no_edge_reason_counts": _as_dict(
+                single_venue_inefficiency, "polymarket_outcome_parity_no_edge_reason_counts"
+            ),
+            "scan_max_abs_gap_bps": _as_float(
+                single_venue_inefficiency, "polymarket_outcome_parity_scan_max_abs_gap_bps"
+            ),
+            "scan_total_book_depth_notional": _as_float(
+                single_venue_inefficiency, "polymarket_outcome_parity_scan_total_book_depth_notional"
+            ),
+        }
+    if "polymarket_outcome_parity_evidence_incomplete" in blockers:
+        blocker_details["polymarket_outcome_parity_evidence_incomplete"] = {
+            "artifact_present": bool(
+                single_venue_inefficiency.get("polymarket_outcome_parity_artifact_present", False)
+            ),
+            "evidence_quality_ready": bool(
+                single_venue_inefficiency.get("polymarket_outcome_parity_evidence_quality_ready", False)
+            ),
+            "evidence_quality_blocked_count": _as_int(
+                single_venue_inefficiency, "polymarket_outcome_parity_evidence_quality_blocked_count"
+            ),
+            "evidence_issue_counts": _as_dict(
+                single_venue_inefficiency, "polymarket_outcome_parity_evidence_issue_counts"
+            ),
+        }
+    if "hyperliquid_parity_blockers_present" in blockers:
+        blocker_details["hyperliquid_parity_blockers_present"] = {
+            "blocked_count": _as_int(single_venue_inefficiency, "hyperliquid_parity_blocked_count"),
+            "blocked_reason_counts": _as_dict(
+                single_venue_inefficiency, "hyperliquid_parity_blocked_reason_counts"
+            ),
+        }
+    if "single_venue_quote_book_freshness_not_ready" in blockers:
+        blocker_details["single_venue_quote_book_freshness_not_ready"] = {
+            "quote_book_freshness_ready": bool(cycle_summary.get("quote_book_freshness_ready", False)),
+            "quote_book_freshness_row_issue_counts": _as_dict(
+                cycle_summary, "quote_book_freshness_row_issue_counts"
+            ),
+            "shadow_quote_freshness_blocked_count": _as_int(
+                shadow_execution_replay, "quote_freshness_blocked_count"
+            ),
+        }
+    if "single_venue_execution_replay_no_fill_qualified_rows" in blockers:
+        blocker_details["single_venue_execution_replay_no_fill_qualified_rows"] = {
+            "execution_replay_total_count": _as_int(cycle_summary, "execution_replay_total_count"),
+            "execution_replay_fill_qualified_count": _as_int(
+                cycle_summary, "execution_replay_fill_qualified_count"
+            ),
+        }
+    if "unexpected_live_execution_activity" in blockers:
+        blocker_details["unexpected_live_execution_activity"] = {
+            "live_submit_attempts_in_cycle": _as_int(cycle_summary, "live_submit_attempts_in_cycle"),
+            "executions_submitted": _as_int(cycle_summary, "executions_submitted"),
+        }
+
+    status = "blocked_before_single_venue_paper_funnel_review" if blockers else "ready_for_single_venue_paper_funnel_review"
+    if "unexpected_live_execution_activity" in blockers:
+        recommended_next_action = "investigate_unexpected_live_execution_activity"
+    elif "no_single_venue_candidates" in blockers and "polymarket_outcome_parity_scan_no_edge" in blockers:
+        recommended_next_action = "expand_or_recalibrate_polymarket_parity_discovery"
+    elif "no_single_venue_candidates" in blockers:
+        recommended_next_action = "expand_single_venue_discovery"
+    elif any(
+        blocker in blockers
+        for blocker in (
+            "polymarket_outcome_parity_evidence_incomplete",
+            "hyperliquid_parity_blockers_present",
+            "single_venue_quote_book_freshness_not_ready",
+        )
+    ):
+        recommended_next_action = "fix_single_venue_book_quality"
+    elif blockers:
+        recommended_next_action = "add_single_venue_fill_replay_evidence"
+    else:
+        recommended_next_action = "review_single_venue_paper_funnel_advisory_only"
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_execution_authorized": False,
+        "paper_execution_authorized": False,
+        "runtime_policy_changed": False,
+        "status": status,
+        "can_review_single_venue_paper_funnel": not blockers,
+        "blockers": blockers,
+        "blocker_details": blocker_details,
+        "recommended_next_action": recommended_next_action,
+        "cross_venue_still_required_for_locked_arbitrage": True,
+    }
+
+
+def _top_counts(payload: Mapping[str, Any], key: str, *, limit: int = 5) -> dict[str, Any]:
+    counts = _as_dict(payload, key)
+    return dict(sorted(counts.items(), key=lambda item: (-_as_int({"value": item[1]}, "value"), str(item[0])))[:limit])
+
+
+def _build_same_venue_candidate_audit(cycle_summary: Mapping[str, Any]) -> dict[str, Any]:
+    proposed = _as_int(cycle_summary, "proposed_candidates")
+    rejected = _as_int(cycle_summary, "rejected_candidates")
+    promoted = _as_int(cycle_summary, "promoted_candidates")
+    family_counts = _top_counts(cycle_summary, "scan_family_counts")
+    governance_blockers = _top_counts(cycle_summary, "rejection_diagnostics_governance_reason_counts")
+    promotion_blockers = _top_counts(cycle_summary, "rejection_diagnostics_promotion_block_reason_counts")
+    forecast_blockers = _top_counts(cycle_summary, "forecast_probability_unavailable_reason_counts")
+    economics_blockers = _top_counts(cycle_summary, "phase4_ev_blocker_counts")
+
+    if proposed <= 0:
+        next_action = "expand_same_venue_discovery_beyond_binary_complement_parity"
+    elif promoted <= 0 and (governance_blockers or promotion_blockers or economics_blockers):
+        next_action = "audit_candidate_governance_and_economics_before_paper_funnel"
+    elif promoted > 0:
+        next_action = "run_fresh_quote_reprobe_and_fill_replay_for_promoted_candidates"
+    else:
+        next_action = "review_same_venue_candidate_quality"
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "candidate_counts": {
+            "proposed": proposed,
+            "rejected": rejected,
+            "promoted": promoted,
+        },
+        "family_counts": family_counts,
+        "governance_blocker_counts": governance_blockers,
+        "promotion_blocker_counts": promotion_blockers,
+        "forecast_probability_unavailable_reason_counts": forecast_blockers,
+        "economics_blocker_counts": economics_blockers,
+        "monetization_interpretation": "broader_same_venue_candidates_exist_but_are_not_paper_ready"
+        if proposed > 0 and promoted <= 0
+        else "same_venue_candidate_supply_not_yet_available",
+        "monetization_next_action": next_action,
+    }
+
+
+def _build_fresh_cycle_analysis(
+    *,
+    cycle_summary: Mapping[str, Any],
+    single_venue_inefficiency: Mapping[str, Any],
+    single_venue_paper_review: Mapping[str, Any],
+    decision_review: Mapping[str, Any],
+) -> dict[str, Any]:
+    pm_no_edge_reasons = _as_dict(single_venue_inefficiency, "polymarket_outcome_parity_no_edge_reason_counts")
+    next_actions: list[str] = []
+    if pm_no_edge_reasons.get("zero_executable_parity_gap", 0):
+        next_actions.append("stop_tuning_pm_outcome_parity_thresholds_until_nonzero_gap_seen")
+        next_actions.append("expand_same_venue_discovery_beyond_binary_complement_parity")
+    if _as_dict(cycle_summary, "quote_book_freshness_row_issue_counts"):
+        next_actions.append("run_fresh_quote_reprobe_before_paper_funnel_review")
+    if _as_int(cycle_summary, "execution_replay_fill_qualified_count") <= 0:
+        next_actions.append("add_fill_qualified_replay_only_after_candidates_and_fresh_quotes_exist")
+    if _as_int(cycle_summary, "proposed_candidates") > 0 and _as_int(cycle_summary, "rejected_candidates") >= _as_int(
+        cycle_summary, "proposed_candidates"
+    ):
+        next_actions.append("audit_candidate_governance_as_profit_discovery_blocker")
+    if not next_actions:
+        next_actions.append("review_single_venue_paper_funnel_advisory_only")
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "cycle_id": _as_int(cycle_summary, "cycle_id"),
+        "discovery": {
+            "discovered_total": _as_int(cycle_summary, "discovery_discovered_total"),
+            "usable_bundle_total": _as_int(cycle_summary, "discovery_usable_bundle_total"),
+            "usable_bundle_shortfall": _as_int(cycle_summary, "discovery_usable_bundle_shortfall"),
+            "universe_complete": bool(cycle_summary.get("discovery_universe_complete", False)),
+            "universe_blockers": list(cycle_summary.get("discovery_universe_blockers", []))
+            if isinstance(cycle_summary.get("discovery_universe_blockers", []), list)
+            else [],
+            "drop_reason_counts": _top_counts(cycle_summary, "discovery_drop_reason_counts"),
+        },
+        "candidate_governance": {
+            "proposed": _as_int(cycle_summary, "proposed_candidates"),
+            "rejected": _as_int(cycle_summary, "rejected_candidates"),
+            "promoted": _as_int(cycle_summary, "promoted_candidates"),
+            "rejection_governance_reason_counts": _top_counts(
+                cycle_summary, "rejection_diagnostics_governance_reason_counts"
+            ),
+            "promotion_block_reason_counts": _top_counts(
+                cycle_summary, "rejection_diagnostics_promotion_block_reason_counts"
+            ),
+            "forecast_probability_unavailable_reason_counts": _top_counts(
+                cycle_summary, "forecast_probability_unavailable_reason_counts"
+            ),
+        },
+        "single_venue": {
+            "candidate_rows": _as_int(single_venue_inefficiency, "candidate_rows"),
+            "pm_scanned_rows": _as_int(single_venue_inefficiency, "polymarket_outcome_parity_scanned_rows"),
+            "pm_scanned_market_count": _as_int(
+                single_venue_inefficiency, "polymarket_outcome_parity_scanned_market_count"
+            ),
+            "pm_no_edge_reason_counts": pm_no_edge_reasons,
+            "pm_scan_max_abs_gap_bps": _as_float(
+                single_venue_inefficiency, "polymarket_outcome_parity_scan_max_abs_gap_bps"
+            ),
+            "hl_opportunity_count": _as_int(single_venue_inefficiency, "hyperliquid_parity_opportunity_count"),
+        },
+        "paper_blockers": list(single_venue_paper_review.get("blockers", []))
+        if isinstance(single_venue_paper_review.get("blockers", []), list)
+        else [],
+        "cross_venue_blockers": list(decision_review.get("blockers", []))
+        if isinstance(decision_review.get("blockers", []), list)
+        else [],
+        "monetization_read": "fresh_cycle_favors_broader_single_venue_discovery_over_pm_complement_parity",
+        "recommended_next_actions": next_actions,
+    }
+
+
+def _build_profit_blocker_research(
+    *,
+    decision_review: Mapping[str, Any],
+    single_venue_paper_review: Mapping[str, Any],
+) -> dict[str, Any]:
+    single_details = _as_dict(single_venue_paper_review, "blocker_details")
+    decision_blockers = set(str(item) for item in decision_review.get("blockers", []) if isinstance(item, str))
+    single_blockers = set(str(item) for item in single_venue_paper_review.get("blockers", []) if isinstance(item, str))
+    assessments: dict[str, dict[str, Any]] = {}
+
+    if "no_single_venue_candidates" in single_blockers:
+        details = _as_dict(single_details, "no_single_venue_candidates")
+        assessments["no_single_venue_candidates"] = {
+            "verdict": "real_profit_blocker",
+            "scope": "single_venue_paper_funnel",
+            "evidence": details,
+            "why_it_matters": "paper monetization needs at least one fill-reviewable same-venue candidate",
+            "caveat": "discovery blocker, not proof that no market inefficiency exists",
+        }
+
+    if "polymarket_outcome_parity_scan_no_edge" in single_blockers:
+        details = _as_dict(single_details, "polymarket_outcome_parity_scan_no_edge")
+        assessments["polymarket_outcome_parity_scan_no_edge"] = {
+            "verdict": "real_for_current_pm_parity_definition",
+            "scope": "polymarket_outcome_parity_discovery",
+            "evidence": details,
+            "why_it_matters": "scanned PM markets did not produce executable underround/overround candidates",
+            "caveat": "may be a strategy-definition limitation if all executable complement sums are exactly neutral",
+        }
+
+    if "single_venue_quote_book_freshness_not_ready" in single_blockers:
+        details = _as_dict(single_details, "single_venue_quote_book_freshness_not_ready")
+        assessments["single_venue_quote_book_freshness_not_ready"] = {
+            "verdict": "real_evidence_quality_blocker",
+            "scope": "paper_funnel_safety",
+            "evidence": details,
+            "why_it_matters": "stale quote/book timestamps can turn apparent edge into unreplayable/illusory edge",
+            "caveat": "could clear after a fresh reprobe; not necessarily a durable market blocker",
+        }
+
+    if "single_venue_execution_replay_no_fill_qualified_rows" in single_blockers:
+        details = _as_dict(single_details, "single_venue_execution_replay_no_fill_qualified_rows")
+        assessments["single_venue_execution_replay_no_fill_qualified_rows"] = {
+            "verdict": "real_but_downstream_evidence_gap",
+            "scope": "paper_funnel_safety",
+            "evidence": details,
+            "why_it_matters": "paper review needs at least one deterministic fill-qualified replay row",
+            "caveat": "usually follows from no candidates or stale quotes; fix upstream discovery/freshness first",
+        }
+
+    cross_venue_only = sorted(
+        blocker
+        for blocker in decision_blockers
+        if blocker in {"no_exact_cross_venue_pairs", "no_trusted_probability_provenance", "fee_provenance_not_ready", "no_positive_after_cost_ev"}
+    )
+    if cross_venue_only:
+        assessments["cross_venue_decision_review_blockers"] = {
+            "verdict": "real_for_locked_cross_venue_arb_but_not_primary_single_venue_blocker",
+            "scope": "cross_venue_observe_tuning",
+            "evidence": {"blockers": cross_venue_only},
+            "why_it_matters": "locked PM↔HL arbitrage still needs exact equivalence, provenance, fees, and positive after-cost EV",
+            "caveat": "these should not block the current single-venue-first discovery track",
+        }
+
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "blocker_assessments": assessments,
+        "real_profit_blockers": [
+            key for key, value in assessments.items() if str(value.get("verdict", "")).startswith("real")
+        ],
+        "likely_overcautious_for_single_venue_first": [
+            key for key, value in assessments.items() if "not_primary_single_venue" in str(value.get("verdict", ""))
+        ],
+        "recommended_next_action": "expand_or_recalibrate_polymarket_parity_discovery",
+    }
+
+
+def _build_overcaution_audit_candidates(
+    *,
+    blockers: list[str],
+    cross_venue_outcome_arbitrage: Mapping[str, Any],
+    hyperliquid_probability: Mapping[str, Any],
+    cycle_summary: Mapping[str, Any],
+) -> list[str]:
+    candidates: list[str] = []
+    non_exact_reasons = _as_dict(cross_venue_outcome_arbitrage, "non_exact_reason_counts")
+    if "no_exact_cross_venue_pairs" in blockers and any(
+        int(non_exact_reasons.get(reason, 0) or 0) > 0
+        for reason in ("missing_target_price", "missing_underlying", "missing_expiry", "missing_settlement_source")
+    ):
+        candidates.append("would_pass_if_exactness_parser_repaired")
+    if "no_trusted_probability_provenance" in blockers and _as_dict(
+        hyperliquid_probability, "unavailable_reason_counts"
+    ):
+        candidates.append("would_pass_if_probability_provenance_available")
+    if "fee_provenance_not_ready" in blockers:
+        candidates.append("would_pass_if_fee_verified")
+    if "quote_book_freshness_not_ready" in blockers and _as_dict(cycle_summary, "quote_book_freshness_row_issue_counts"):
+        candidates.append("would_pass_if_fresh_reprobe_available")
+    if "execution_replay_no_fill_qualified_rows" in blockers:
+        candidates.append("would_pass_if_fill_replay_available")
+    return candidates
+
+
+
+def _build_decision_review(
+    *,
+    cross_venue_outcome_arbitrage: Mapping[str, Any],
+    cross_venue_ev: Mapping[str, Any],
+    hyperliquid_probability: Mapping[str, Any],
+    cycle_summary: Mapping[str, Any],
+    shadow_execution_replay: Mapping[str, Any],
+) -> dict[str, Any]:
+    blockers: list[str] = []
+
+    exact_pair_count = _as_int(cross_venue_outcome_arbitrage, "exact_pair_count")
+    source_exact_pair_count = _as_int(cross_venue_ev, "source_exact_pair_count")
+    if exact_pair_count <= 0 and source_exact_pair_count <= 0:
+        blockers.append("no_exact_cross_venue_pairs")
+
+    if _as_int(hyperliquid_probability, "probability_provenance_ready_count") <= 0:
+        blockers.append("no_trusted_probability_provenance")
+
+    fee_ready = bool(cross_venue_outcome_arbitrage.get("fee_provenance_ready", False))
+    if (
+        not fee_ready
+        or _as_int(cross_venue_outcome_arbitrage, "fee_provenance_blocked_count") > 0
+        or _as_int(cross_venue_ev, "fee_provenance_blocked_count") > 0
+    ):
+        blockers.append("fee_provenance_not_ready")
+
+    if (
+        not bool(cycle_summary.get("quote_book_freshness_ready", False))
+        or bool(cycle_summary.get("quote_book_freshness_row_issue_counts"))
+        or _as_int(shadow_execution_replay, "quote_freshness_blocked_count") > 0
+    ):
+        blockers.append("quote_book_freshness_not_ready")
+
+    if _as_int(cycle_summary, "execution_replay_fill_qualified_count") <= 0:
+        blockers.append("execution_replay_no_fill_qualified_rows")
+
+    if _as_int(cross_venue_ev, "positive_after_cost_count") <= 0:
+        blockers.append("no_positive_after_cost_ev")
+
+    if _as_int(cycle_summary, "live_submit_attempts_in_cycle") > 0 or _as_int(cycle_summary, "executions_submitted") > 0:
+        blockers.append("unexpected_live_execution_activity")
+
+    status = "blocked_before_observe_tuning_review" if blockers else "ready_for_observe_tuning_review"
+    overcaution_audit_candidates = _build_overcaution_audit_candidates(
+        blockers=blockers,
+        cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
+        hyperliquid_probability=hyperliquid_probability,
+        cycle_summary=cycle_summary,
+    )
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "live_execution_authorized": False,
+        "runtime_policy_changed": False,
+        "status": status,
+        "can_tune_observe_thresholds": not blockers,
+        "can_review_for_paper_monetization": not blockers,
+        "blockers": blockers,
+        "overcaution_audit_candidates": overcaution_audit_candidates,
+        "counterfactuals_not_for_runtime_policy": True,
+        "recommended_next_action": (
+            "fix_evidence_blockers_before_threshold_tuning"
+            if blockers
+            else "review_thresholds_in_advisory_mode_only"
+        ),
+    }
+
+def build_summary(artifacts_dir: Path) -> dict[str, Any]:
+    outcome_path = _latest(artifacts_dir, "cross-venue-outcome-arbitrage-cycle-*.json")
+    ev_path = _latest(artifacts_dir, "cross-venue-ev-cycle-*.json")
+    probability_path = _latest(artifacts_dir, "hyperliquid-probability-cycle-*.json")
+    polymarket_outcome_parity_path = _latest(artifacts_dir, "polymarket-outcome-parity-cycle-*.json")
+    hyperliquid_parity_path = _latest(artifacts_dir, "hyperliquid-parity-cycle-*.json")
+    shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
+    cycle_path = _latest_cycle_artifact(artifacts_dir)
+
+    outcome = _read_json(outcome_path)
+    ev = _read_json(ev_path)
+    probability = _read_json(probability_path)
+    polymarket_outcome_parity = _read_json(polymarket_outcome_parity_path)
+    hyperliquid_parity = _read_json(hyperliquid_parity_path)
+    shadow_replay = _read_json(shadow_replay_path)
+    cycle = _read_json(cycle_path)
+    shadow_replay_summary = _as_dict(shadow_replay, "summary")
+
+    cross_venue_outcome_arbitrage = {
+        "candidate_pair_count": _as_int(outcome, "candidate_pair_count"),
+        "pair_count": _as_int(outcome, "pair_count"),
+        "prefiltered_pair_count": _as_int(outcome, "prefiltered_pair_count"),
+        "prefilter_blocker_counts": _as_dict(outcome, "prefilter_blocker_counts"),
+        "exact_pair_count": _as_int(outcome, "exact_pair_count"),
+        "opportunity_count": _as_int(outcome, "opportunity_count"),
+        "row_count": _as_int(outcome, "row_count"),
+        "blocked_reason_counts": _as_dict(outcome, "blocked_reason_counts"),
+        "non_exact_reason_counts": _as_dict(outcome, "non_exact_reason_counts"),
+        "non_exact_reason_samples": _non_exact_reason_samples(outcome),
+        "fee_state_counts": _as_dict(outcome, "fee_state_counts"),
+        "fee_provenance_ready": bool(outcome.get("fee_provenance_ready", False)),
+        "fee_provenance_blocked_count": _as_int(outcome, "fee_provenance_blocked_count"),
+    }
+    cross_venue_ev = {
+        "source_pair_count": _as_int(ev, "source_pair_count"),
+        "source_exact_pair_count": _as_int(ev, "source_exact_pair_count"),
+        "ev_available_count": _as_int(ev, "ev_available_count"),
+        "positive_after_cost_count": _as_int(ev, "positive_after_cost_count"),
+        "source_blocked_reason_counts": _as_dict(ev, "source_blocked_reason_counts"),
+        "coverage_reason_counts": _as_dict(ev, "coverage_reason_counts"),
+        "fee_state_counts": _as_dict(ev, "fee_state_counts"),
+        "fee_provenance_blocked_count": _as_int(ev, "fee_provenance_blocked_count"),
+        "requires_fee_provenance": bool(ev.get("requires_fee_provenance", False)),
+    }
+    hyperliquid_probability = {
+        "available_count": _as_int(probability, "available_count"),
+        "unavailable_reason_counts": _as_dict(probability, "unavailable_reason_counts"),
+        "probability_provenance_ready_count": _as_int(probability, "probability_provenance_ready_count"),
+        "probability_input_source_counts": _as_dict(probability, "probability_input_source_counts"),
+        "runtime_policy_probability_bridge_enabled": bool(
+            probability.get("runtime_policy_probability_bridge_enabled", False)
+        ),
+    }
+    cycle_summary = {
+        "cycle_id": _as_int(cycle, "cycle_id"),
+        "scanned_hypotheses": _as_int(cycle, "scanned_hypotheses"),
+        "proposed_candidates": _as_int(cycle, "proposed"),
+        "rejected_candidates": _as_int(cycle, "rejected"),
+        "promoted_candidates": _as_int(cycle, "promoted"),
+        "discovery_discovered_total": _as_int(cycle, "discovery_discovered_total"),
+        "discovery_usable_bundle_total": _as_int(cycle, "discovery_usable_bundle_total"),
+        "discovery_usable_bundle_shortfall": _as_int(cycle, "discovery_usable_bundle_shortfall"),
+        "discovery_universe_complete": bool(cycle.get("discovery_universe_complete", False)),
+        "discovery_universe_blockers": cycle.get("discovery_universe_blockers", []),
+        "discovery_drop_reason_counts": _as_dict(cycle, "discovery_drop_reason_counts"),
+        "rejection_diagnostics_governance_reason_counts": _as_dict(
+            cycle, "rejection_diagnostics_governance_reason_counts"
+        ),
+        "rejection_diagnostics_promotion_block_reason_counts": _as_dict(
+            cycle, "rejection_diagnostics_promotion_block_reason_counts"
+        ),
+        "phase4_ev_blocker_counts": _as_dict(cycle, "phase4_ev_blocker_counts"),
+        "scan_family_counts": _as_dict(cycle, "scan_family_counts"),
+        "polymarket_outcome_parity_scanned_row_count": _as_int(
+            cycle, "polymarket_outcome_parity_scanned_row_count"
+        ),
+        "polymarket_outcome_parity_scanned_market_count": _as_int(
+            cycle, "polymarket_outcome_parity_scanned_market_count"
+        ),
+        "polymarket_outcome_parity_no_edge_row_count": _as_int(
+            cycle, "polymarket_outcome_parity_no_edge_row_count"
+        ),
+        "polymarket_outcome_parity_no_edge_reason_counts": _polymarket_no_edge_reason_counts(cycle),
+        "polymarket_outcome_parity_scan_max_abs_gap_bps": _as_float(
+            cycle, "polymarket_outcome_parity_scan_max_abs_gap_bps"
+        ),
+        "polymarket_outcome_parity_scan_total_book_depth_notional": _as_float(
+            cycle, "polymarket_outcome_parity_scan_total_book_depth_notional"
+        ),
+        "polymarket_outcome_parity_scan_source_type_counts": _as_dict(
+            cycle, "polymarket_outcome_parity_scan_source_type_counts"
+        ),
+        "quote_book_freshness_ready": bool(cycle.get("quote_book_freshness_ready", False)),
+        "quote_book_freshness_row_issue_counts": _as_dict(cycle, "quote_book_freshness_row_issue_counts"),
+        "forecast_probability_available_count": _as_int(cycle, "advisory_forecast_probability_available_count"),
+        "forecast_probability_unavailable_reason_counts": _as_dict(
+            cycle, "advisory_forecast_probability_unavailable_reason_counts"
+        ),
+        "execution_replay_total_count": _as_int(cycle, "execution_replay_total_count"),
+        "execution_replay_fill_qualified_count": _as_int(cycle, "execution_replay_fill_qualified_count"),
+        "shadow_pnl_observation_count": _as_int(cycle, "shadow_pnl_observation_count"),
+        "live_submit_attempts_in_cycle": _as_int(cycle, "live_submit_attempts_in_cycle"),
+        "executions_submitted": _as_int(cycle, "executions_submitted"),
+    }
+    shadow_execution_replay = {
+        "quote_freshness_blocked_count": _as_int(
+            shadow_replay_summary,
+            "execution_replay_quote_freshness_blocked_count",
+        ),
+        "quote_from_future_count": _as_int(shadow_replay_summary, "execution_replay_quote_from_future_count"),
+        "quote_stale_count": _as_int(shadow_replay_summary, "execution_replay_quote_stale_count"),
+        "quote_age_missing_count": _as_int(
+            shadow_replay_summary,
+            "execution_replay_quote_age_missing_count",
+        ),
+        "quote_freshness_reason_counts": _as_dict(
+            shadow_replay_summary,
+            "execution_replay_quote_freshness_reason_counts",
+        ),
+    }
+    single_venue_inefficiency = _build_single_venue_inefficiency(
+        cycle_summary=cycle_summary,
+        polymarket_outcome_parity=polymarket_outcome_parity,
+        hyperliquid_parity=hyperliquid_parity,
+    )
+    single_venue_evidence_quality = _build_single_venue_evidence_quality(single_venue_inefficiency)
+    decision_review = _build_decision_review(
+        cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
+        cross_venue_ev=cross_venue_ev,
+        hyperliquid_probability=hyperliquid_probability,
+        cycle_summary=cycle_summary,
+        shadow_execution_replay=shadow_execution_replay,
+    )
+    single_venue_paper_review = _build_single_venue_paper_review(
+        single_venue_inefficiency=single_venue_inefficiency,
+        cycle_summary=cycle_summary,
+        shadow_execution_replay=shadow_execution_replay,
+    )
+    edge_funnel = _build_edge_funnel(
+        cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
+        cross_venue_ev=cross_venue_ev,
+        hyperliquid_probability=hyperliquid_probability,
+        single_venue_inefficiency=single_venue_inefficiency,
+        cycle_summary=cycle_summary,
+    )
+    profit_blocker_research = _build_profit_blocker_research(
+        decision_review=decision_review,
+        single_venue_paper_review=single_venue_paper_review,
+    )
+    fresh_cycle_analysis = _build_fresh_cycle_analysis(
+        cycle_summary=cycle_summary,
+        single_venue_inefficiency=single_venue_inefficiency,
+        single_venue_paper_review=single_venue_paper_review,
+        decision_review=decision_review,
+    )
+    same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
+
+    return {
+        "artifacts_dir": str(artifacts_dir),
+        "latest_artifacts": {
+            "cycle": cycle_path.name if cycle_path else None,
+            "cross_venue_outcome_arbitrage": outcome_path.name if outcome_path else None,
+            "cross_venue_ev": ev_path.name if ev_path else None,
+            "hyperliquid_probability": probability_path.name if probability_path else None,
+            "polymarket_outcome_parity": polymarket_outcome_parity_path.name if polymarket_outcome_parity_path else None,
+            "hyperliquid_parity": hyperliquid_parity_path.name if hyperliquid_parity_path else None,
+            "shadow_execution_replay": shadow_replay_path.name if shadow_replay_path else None,
+        },
+        "cross_venue_outcome_arbitrage": cross_venue_outcome_arbitrage,
+        "cross_venue_ev": cross_venue_ev,
+        "hyperliquid_probability": hyperliquid_probability,
+        "single_venue_inefficiency": single_venue_inefficiency,
+        "single_venue_evidence_quality": single_venue_evidence_quality,
+        "cycle_summary": cycle_summary,
+        "shadow_execution_replay": shadow_execution_replay,
+        "edge_funnel": edge_funnel,
+        "single_venue_paper_review": single_venue_paper_review,
+        "decision_review": decision_review,
+        "profit_blocker_research": profit_blocker_research,
+        "fresh_cycle_analysis": fresh_cycle_analysis,
+        "same_venue_candidate_audit": same_venue_candidate_audit,
+        "safety": {
+            "advisory_only": True,
+            "live_authorized": False,
+            "script_generates_signals": False,
+        },
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Summarize current observe money-readiness blockers.")
+    parser.add_argument("--artifacts-dir", type=Path, default=Path("data/observe/artifacts"))
+    parser.add_argument("--pretty", action="store_true")
+    args = parser.parse_args()
+    summary = build_summary(args.artifacts_dir)
+    print(json.dumps(summary, ensure_ascii=False, indent=2 if args.pretty else None, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

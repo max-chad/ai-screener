@@ -239,6 +239,7 @@ def test_scanner_propagates_ingest_degradation_telemetry() -> None:
         collection_mode="book_only",
         endpoint_call_counts={"get_book": 2},
         endpoint_error_counts={"get_book": 1},
+        endpoint_error_samples={"get_book": ({"endpoint": "get_book", "error_type": "TimeoutError", "message": "book timed out [REDACTED]"},)},
         schema_miss_counts={"get_book": 1},
         degraded=True,
         degradation_reasons=("endpoint_error:get_book", "schema_miss:get_book"),
@@ -250,6 +251,9 @@ def test_scanner_propagates_ingest_degradation_telemetry() -> None:
     assert rows == []
     assert scanner.last_scan_report is not None
     assert scanner.last_scan_report.endpoint_error_counts == {"get_book": 1}
+    assert scanner.last_scan_report.endpoint_error_samples == {
+        "get_book": ({"endpoint": "get_book", "error_type": "TimeoutError", "message": "book timed out [REDACTED]"},)
+    }
     assert scanner.last_scan_report.schema_miss_counts == {"get_book": 1}
     assert scanner.last_scan_report.degraded is True
     assert scanner.last_scan_report.degradation_reasons == ("endpoint_error:get_book", "schema_miss:get_book")
@@ -316,6 +320,50 @@ def test_scanner_uses_ingest_override_instead_of_inherited_report_path() -> None
     assert scanner.last_scan_report is not None
     assert scanner.last_scan_report.discovery_usable_bundle_total == 1
     assert scanner.last_scan_report.scan_source_counts == {}
+
+
+
+def test_scanner_reports_polymarket_outcome_parity_scan_diagnostics_without_edge() -> None:
+    bundles = [
+        {
+            "market": {
+                "id": "m-parity-flat",
+                "outcomes": ["Yes", "No"],
+                "outcome_prices": ["0.50", "0.50"],
+                "clob_token_ids": ["tok-yes", "tok-no"],
+            },
+            "midpoint": 0.5,
+            "spread": 0.01,
+            "book": {"bids": [[0.49, 100]], "asks": [[0.51, 100]]},
+        }
+    ]
+    ingest_report = IngestReport(
+        bundles=bundles,
+        discovery_markets_primary_count=1,
+        discovery_markets_event_count=0,
+        discovery_discovered_total=1,
+        discovery_usable_bundle_total=1,
+        discovery_drop_reason_counts={},
+        source_by_market_id={"m-parity-flat": "primary"},
+    )
+
+    scanner = InefficiencyScanner(ingestor=ReportIngestor(report=ingest_report))
+    rows = scanner.scan(limit=1)
+
+    assert all(row["family"] != "outcome_parity_mispricing" for row in rows)
+    assert scanner.last_scan_report is not None
+    assert scanner.last_scan_report.polymarket_outcome_parity_scanned_row_count == 2
+    assert scanner.last_scan_report.polymarket_outcome_parity_scanned_market_count == 1
+    assert scanner.last_scan_report.polymarket_outcome_parity_no_edge_row_count == 2
+    assert scanner.last_scan_report.polymarket_outcome_parity_scan_max_abs_gap_bps == 0.0
+    assert scanner.last_scan_report.polymarket_outcome_parity_scan_total_book_depth_notional == 0.0
+    assert scanner.last_scan_report.polymarket_outcome_parity_no_edge_reason_counts == {
+        "missing_ask_book_levels": 2,
+        "missing_bid_book_levels": 2,
+        "zero_book_depth": 2,
+        "zero_executable_parity_gap": 2,
+    }
+    assert scanner.last_scan_report.polymarket_outcome_parity_scan_source_type_counts == {"missing": 2}
 
 
 def test_scanner_builds_hypotheses_from_bundles() -> None:

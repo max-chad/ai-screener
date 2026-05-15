@@ -50,6 +50,7 @@ class ScanReport:
     collection_mode: str = ""
     endpoint_call_counts: dict[str, int] = field(default_factory=dict)
     endpoint_error_counts: dict[str, int] = field(default_factory=dict)
+    endpoint_error_samples: dict[str, tuple[dict[str, str], ...]] = field(default_factory=dict)
     schema_miss_counts: dict[str, int] = field(default_factory=dict)
     degraded: bool = False
     degradation_reasons: tuple[str, ...] = field(default_factory=tuple)
@@ -80,6 +81,13 @@ class ScanReport:
     quote_book_freshness_max_age_seconds: float = 0.0
     quote_book_freshness_staleness_threshold_seconds: float = 0.0
     quote_book_freshness_ready: bool = False
+    polymarket_outcome_parity_scanned_row_count: int = 0
+    polymarket_outcome_parity_scanned_market_count: int = 0
+    polymarket_outcome_parity_no_edge_row_count: int = 0
+    polymarket_outcome_parity_no_edge_reason_counts: dict[str, int] | None = None
+    polymarket_outcome_parity_scan_max_abs_gap_bps: float = 0.0
+    polymarket_outcome_parity_scan_total_book_depth_notional: float = 0.0
+    polymarket_outcome_parity_scan_source_type_counts: dict[str, int] = field(default_factory=dict)
 
 
 def _count_by_field(rows: list[dict], field_name: str) -> dict[str, int]:
@@ -189,6 +197,60 @@ def _source_counts(rows: list[dict], source_by_market_id: dict[str, str]) -> dic
     return {key: counts[key] for key in sorted(counts)}
 
 
+def _polymarket_outcome_parity_scan_diagnostics(features: list[Any]) -> dict[str, Any]:
+    def _has_outcome_index(feature: Any) -> bool:
+        raw = getattr(feature, "outcome_index", -1)
+        try:
+            return int(raw) >= 0
+        except (TypeError, ValueError):
+            return False
+
+    rows = [
+        feature
+        for feature in features
+        if getattr(feature, "token_id", "")
+        and _has_outcome_index(feature)
+        and len(tuple(getattr(feature, "clob_token_ids", ()) or ())) >= 2
+    ]
+    market_ids = {str(getattr(feature, "market_id", "") or "").strip() for feature in rows}
+    market_ids.discard("")
+    source_counts: Counter[str] = Counter()
+    max_abs_gap_bps = 0.0
+    total_depth = 0.0
+    no_edge_count = 0
+    no_edge_reason_counts: Counter[str] = Counter()
+    for feature in rows:
+        gap = abs(_coerce_float(getattr(feature, "outcome_parity_gap_bps", 0.0), 0.0))
+        max_abs_gap_bps = max(max_abs_gap_bps, gap)
+        depth = max(0.0, _coerce_float(getattr(feature, "book_depth_notional", 0.0), 0.0))
+        total_depth += depth
+        if gap < 30.0:
+            no_edge_count += 1
+            if gap <= 0.0:
+                no_edge_reason_counts["zero_executable_parity_gap"] += 1
+            else:
+                no_edge_reason_counts["below_min_edge_threshold"] += 1
+            if not tuple(getattr(feature, "bid_book_levels", ()) or ()):
+                no_edge_reason_counts["missing_bid_book_levels"] += 1
+            if not tuple(getattr(feature, "ask_book_levels", ()) or ()):
+                no_edge_reason_counts["missing_ask_book_levels"] += 1
+            if depth <= 0.0:
+                no_edge_reason_counts["zero_book_depth"] += 1
+        source = _coerce_text(getattr(feature, "source_type", "missing")) or "missing"
+        source_counts[source] += 1
+    return {
+        "polymarket_outcome_parity_scanned_row_count": len(rows),
+        "polymarket_outcome_parity_scanned_market_count": len(market_ids),
+        "polymarket_outcome_parity_no_edge_row_count": no_edge_count,
+        "polymarket_outcome_parity_no_edge_reason_counts": {
+            key: no_edge_reason_counts[key] for key in sorted(no_edge_reason_counts)
+        },
+        "polymarket_outcome_parity_scan_max_abs_gap_bps": round(max_abs_gap_bps, 6),
+        "polymarket_outcome_parity_scan_total_book_depth_notional": round(total_depth, 6),
+        "polymarket_outcome_parity_scan_source_type_counts": {key: source_counts[key] for key in sorted(source_counts)},
+    }
+
+
 _TRADE_DEPENDENT_FAMILIES = frozenset({"momentum_exhaustion_reversal"})
 
 
@@ -292,6 +354,7 @@ class InefficiencyScanner:
         source_by_market_id = getattr(ingest_report, "source_by_market_id", {}) if ingest_report is not None else {}
         if not isinstance(source_by_market_id, dict):
             source_by_market_id = {}
+        parity_scan_diagnostics = _polymarket_outcome_parity_scan_diagnostics(features)
         self.last_scan_report = ScanReport(
             discovery_markets_primary_count=_coerce_int(
                 getattr(ingest_report, "discovery_markets_primary_count", 0)
@@ -385,6 +448,7 @@ class InefficiencyScanner:
             endpoint_error_counts=_coerce_count_mapping(
                 getattr(ingest_report, "endpoint_error_counts", {})
             ),
+            endpoint_error_samples=getattr(ingest_report, "endpoint_error_samples", {}) or {},
             schema_miss_counts=_coerce_count_mapping(
                 getattr(ingest_report, "schema_miss_counts", {})
             ),
@@ -459,5 +523,26 @@ class InefficiencyScanner:
             quote_book_freshness_ready=_coerce_bool(
                 getattr(ingest_report, "quote_book_freshness_ready", False)
             ),
+            polymarket_outcome_parity_scanned_row_count=parity_scan_diagnostics[
+                "polymarket_outcome_parity_scanned_row_count"
+            ],
+            polymarket_outcome_parity_scanned_market_count=parity_scan_diagnostics[
+                "polymarket_outcome_parity_scanned_market_count"
+            ],
+            polymarket_outcome_parity_no_edge_row_count=parity_scan_diagnostics[
+                "polymarket_outcome_parity_no_edge_row_count"
+            ],
+            polymarket_outcome_parity_no_edge_reason_counts=parity_scan_diagnostics[
+                "polymarket_outcome_parity_no_edge_reason_counts"
+            ],
+            polymarket_outcome_parity_scan_max_abs_gap_bps=parity_scan_diagnostics[
+                "polymarket_outcome_parity_scan_max_abs_gap_bps"
+            ],
+            polymarket_outcome_parity_scan_total_book_depth_notional=parity_scan_diagnostics[
+                "polymarket_outcome_parity_scan_total_book_depth_notional"
+            ],
+            polymarket_outcome_parity_scan_source_type_counts=parity_scan_diagnostics[
+                "polymarket_outcome_parity_scan_source_type_counts"
+            ],
         )
         return rows
