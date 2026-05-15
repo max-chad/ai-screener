@@ -1433,6 +1433,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "fresh_quote_candidate_count": 1,
                 "blocked_candidate_count": 1,
                 "fill_capacity_ready_count": 1,
+                "fair_value_available_count": 1,
                 "after_cost_edge_available_count": 1,
                 "positive_after_cost_edge_count": 1,
                 "total_top_of_book_capacity_notional": 12.5,
@@ -1470,6 +1471,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert reprobe["fresh_quote_candidate_count"] == 1
     assert reprobe["blocked_candidate_count"] == 1
     assert reprobe["fill_capacity_ready_count"] == 1
+    assert reprobe["fair_value_available_count"] == 1
     assert reprobe["after_cost_edge_available_count"] == 1
     assert reprobe["positive_after_cost_edge_count"] == 1
     assert reprobe["total_top_of_book_capacity_notional"] == 12.5

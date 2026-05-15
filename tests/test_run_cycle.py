@@ -9220,3 +9220,152 @@ def test_broad_same_venue_reprobe_summary_fails_closed_on_book_errors(tmp_path) 
     assert artifact["rows"][0]["blockers"] == ["missing_fresh_book"]
     assert artifact["paper_execution_authorized"] is False
     assert artifact["live_execution_authorized"] is False
+
+
+def test_broad_same_venue_reprobe_attaches_explicit_advisory_fair_value_probability(tmp_path) -> None:
+    class FakeClient:
+        def get_book(self, token_id: str) -> dict[str, object]:
+            assert token_id == "t1"
+            return {
+                "bids": [{"price": "0.40", "size": "5"}],
+                "asks": [{"price": "0.42", "size": "4"}],
+            }
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        broad_same_venue_reprobe_limit=1,
+        feedback_fee_bps=25,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    summary = run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=91,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "family": "spread_dislocation_mean_reversion",
+                "trade_side": "buy",
+                "source_type": "official",
+                "adjusted_validation_score": 0.9,
+                "forecast_probability_advisory": {
+                    "available": True,
+                    "probability": 0.50,
+                    "source": "accepted_forecast_scorecard_hybrid_model",
+                    "version": 1,
+                    "horizon": "60",
+                    "samples": 12,
+                    "advisory_only": True,
+                    "compare_only": True,
+                    "not_for_runtime_policy": True,
+                },
+            }
+        ],
+        client=FakeClient(),
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    assert summary["broad_same_venue_reprobe_fair_value_available_count"] == 1
+    assert summary["broad_same_venue_reprobe_after_cost_edge_available_count"] == 1
+    assert summary["broad_same_venue_reprobe_positive_after_cost_edge_count"] == 1
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-91.json").read_text())
+    row = artifact["rows"][0]
+    assert row["fair_value_probability"] == 0.5
+    assert row["fair_value_probability_source"] == "accepted_forecast_scorecard_hybrid_model"
+    assert row["fair_value_probability_provenance_ready"] is True
+    assert row["net_after_cost_edge_bps"] > 0
+    assert row["paper_execution_authorized"] is False
+    assert row["live_execution_authorized"] is False
+
+
+def test_broad_same_venue_reprobe_rejects_advisory_probability_without_provenance_flags(tmp_path) -> None:
+    class FakeClient:
+        def get_book(self, token_id: str) -> dict[str, object]:
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.42", "size": "4"}]}
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        feedback_fee_bps=25,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=92,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "source_type": "official",
+                "forecast_probability_advisory": {
+                    "available": True,
+                    "probability": 0.50,
+                    "source": "accepted_forecast_scorecard_hybrid_model",
+                    "advisory_only": True,
+                    "compare_only": False,
+                    "not_for_runtime_policy": True,
+                },
+            }
+        ],
+        client=FakeClient(),
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-92.json").read_text())
+    row = artifact["rows"][0]
+    assert row["fair_value_probability"] is None
+    assert row["fair_value_probability_provenance_ready"] is False
+    assert row["after_cost_edge_available"] is False
+    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+
+
+def test_broad_same_venue_reprobe_rejects_coerced_advisory_probability_flags(tmp_path) -> None:
+    class FakeClient:
+        def get_book(self, token_id: str) -> dict[str, object]:
+            return {"bids": [{"price": "0.40", "size": "5"}], "asks": [{"price": "0.42", "size": "4"}]}
+
+    config = CycleRunnerConfig(
+        storage_dir=tmp_path / "storage",
+        artifacts_dir=tmp_path / "artifacts",
+        broad_same_venue_reprobe_enabled=True,
+        feedback_fee_bps=25,
+    )
+    config.artifacts_dir.mkdir(parents=True)
+
+    run_cycle_module._build_broad_same_venue_reprobe_summary(
+        config,
+        cycle_id=93,
+        candidate_evidence=[
+            {
+                "candidate_key": "c1",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "source_type": "official",
+                "forecast_probability_advisory": {
+                    "available": "true",
+                    "probability": 0.50,
+                    "source": "accepted_forecast_scorecard_hybrid_model",
+                    "advisory_only": "true",
+                    "compare_only": "true",
+                    "not_for_runtime_policy": "true",
+                },
+            }
+        ],
+        client=FakeClient(),
+        observed_ts_ms=1_700_000_000_000,
+    )
+
+    artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-93.json").read_text())
+    row = artifact["rows"][0]
+    assert row["fair_value_probability_provenance_ready"] is False
+    assert row["after_cost_edge_available"] is False
+    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]

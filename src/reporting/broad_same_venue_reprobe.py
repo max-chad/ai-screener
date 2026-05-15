@@ -76,6 +76,30 @@ def _fair_value_probability(candidate: Mapping[str, Any]) -> float | None:
     return value if value is not None and 0.0 < value < 1.0 else None
 
 
+def _fair_value_provenance(candidate: Mapping[str, Any]) -> dict[str, Any]:
+    probability = _fair_value_probability(candidate)
+    source = _strict_text(candidate.get("fair_value_probability_source"))
+    ready = (
+        probability is not None
+        and source != ""
+        and candidate.get("fair_value_probability_available") is True
+        and candidate.get("fair_value_probability_advisory_only") is True
+        and candidate.get("fair_value_probability_compare_only") is True
+        and candidate.get("fair_value_probability_not_for_runtime_policy") is True
+    )
+    return {
+        "fair_value_probability_source": source or None,
+        "fair_value_probability_version": _strict_text(candidate.get("fair_value_probability_version")) or None,
+        "fair_value_probability_horizon": _strict_text(candidate.get("fair_value_probability_horizon")) or None,
+        "fair_value_probability_samples": _finite_float(candidate.get("fair_value_probability_samples")),
+        "fair_value_probability_available": candidate.get("fair_value_probability_available") is True,
+        "fair_value_probability_advisory_only": candidate.get("fair_value_probability_advisory_only") is True,
+        "fair_value_probability_compare_only": candidate.get("fair_value_probability_compare_only") is True,
+        "fair_value_probability_not_for_runtime_policy": candidate.get("fair_value_probability_not_for_runtime_policy") is True,
+        "fair_value_probability_provenance_ready": ready,
+    }
+
+
 def _diagnostics(
     candidate: Mapping[str, Any],
     *,
@@ -106,8 +130,9 @@ def _diagnostics(
         else None
     )
     fair_value = _fair_value_probability(candidate)
+    fair_value_provenance = _fair_value_provenance(candidate)
     taker_fee_bps = _finite_float(candidate.get("taker_fee_bps"))
-    if fair_value is None:
+    if fair_value is None or not fair_value_provenance["fair_value_probability_provenance_ready"]:
         diagnostic_blockers.append("missing_fair_value_probability")
     if taker_fee_bps is None or taker_fee_bps < 0:
         diagnostic_blockers.append("missing_taker_fee_bps")
@@ -124,6 +149,7 @@ def _diagnostics(
 
     return {
         "fair_value_probability": _rounded(fair_value),
+        **fair_value_provenance,
         "taker_fee_bps": _rounded(taker_fee_bps) if taker_fee_bps is not None and taker_fee_bps >= 0 else None,
         "executable_price": _rounded(executable_price),
         "executable_size": _rounded(executable_size),
@@ -224,6 +250,7 @@ def build_broad_same_venue_reprobe_artifact(
             blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
     fresh_rows = [row for row in rows if row["fresh_quote_ready"]]
     fill_capacity_rows = [row for row in rows if row["fill_capacity_ready"]]
+    fair_value_rows = [row for row in rows if row["fair_value_probability_provenance_ready"]]
     after_cost_rows = [row for row in rows if row["after_cost_edge_available"]]
     positive_after_cost_rows = [row for row in rows if row["after_cost_edge_positive"]]
     total_capacity = sum(row["top_of_book_capacity_notional"] for row in fill_capacity_rows)
@@ -237,6 +264,7 @@ def build_broad_same_venue_reprobe_artifact(
         "fresh_quote_candidate_count": len(fresh_rows),
         "blocked_candidate_count": len(rows) - len(fresh_rows),
         "fill_capacity_ready_count": len(fill_capacity_rows),
+        "fair_value_available_count": len(fair_value_rows),
         "after_cost_edge_available_count": len(after_cost_rows),
         "positive_after_cost_edge_count": len(positive_after_cost_rows),
         "total_top_of_book_capacity_notional": _rounded(total_capacity),

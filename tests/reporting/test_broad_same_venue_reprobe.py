@@ -92,6 +92,11 @@ def test_broad_same_venue_reprobe_adds_after_cost_and_fill_capacity_diagnostics(
                 "trade_side": "buy",
                 "source_type": "official",
                 "fair_value_probability": 0.55,
+                "fair_value_probability_source": "accepted_forecast_scorecard_hybrid_model",
+                "fair_value_probability_available": True,
+                "fair_value_probability_advisory_only": True,
+                "fair_value_probability_compare_only": True,
+                "fair_value_probability_not_for_runtime_policy": True,
                 "taker_fee_bps": 25,
             },
             {
@@ -101,6 +106,11 @@ def test_broad_same_venue_reprobe_adds_after_cost_and_fill_capacity_diagnostics(
                 "trade_side": "sell",
                 "source_type": "platform",
                 "fair_value_probability": 0.35,
+                "fair_value_probability_source": "accepted_forecast_scorecard_hybrid_model",
+                "fair_value_probability_available": True,
+                "fair_value_probability_advisory_only": True,
+                "fair_value_probability_compare_only": True,
+                "fair_value_probability_not_for_runtime_policy": True,
                 "taker_fee_bps": 25,
             },
         ],
@@ -120,6 +130,7 @@ def test_broad_same_venue_reprobe_adds_after_cost_and_fill_capacity_diagnostics(
     )
 
     assert artifact["fill_capacity_ready_count"] == 2
+    assert artifact["fair_value_available_count"] == 2
     assert artifact["after_cost_edge_available_count"] == 2
     assert artifact["positive_after_cost_edge_count"] == 2
     assert artifact["total_top_of_book_capacity_notional"] == 9.12
@@ -143,7 +154,19 @@ def test_broad_same_venue_reprobe_diagnostics_fail_closed_without_probability_or
         cycle_id=45,
         candidates=[
             {"candidate_key": "missing-prob", "market_id": "m1", "token_id": "t1", "trade_side": "buy", "source_type": "official", "taker_fee_bps": 25},
-            {"candidate_key": "missing-fee", "market_id": "m2", "token_id": "t2", "trade_side": "buy", "source_type": "official", "fair_value_probability": 0.55},
+            {
+                "candidate_key": "missing-fee",
+                "market_id": "m2",
+                "token_id": "t2",
+                "trade_side": "buy",
+                "source_type": "official",
+                "fair_value_probability": 0.55,
+                "fair_value_probability_source": "accepted_forecast_scorecard_hybrid_model",
+                "fair_value_probability_available": True,
+                "fair_value_probability_advisory_only": True,
+                "fair_value_probability_compare_only": True,
+                "fair_value_probability_not_for_runtime_policy": True,
+            },
         ],
         quote_books={
             "t1": {"bids": [{"price": "0.40", "size": "10"}], "asks": [{"price": "0.42", "size": "8"}], "timestamp_ms": 1_700_000_000_000},
@@ -154,6 +177,7 @@ def test_broad_same_venue_reprobe_diagnostics_fail_closed_without_probability_or
 
     assert artifact["fresh_quote_candidate_count"] == 2
     assert artifact["fill_capacity_ready_count"] == 2
+    assert artifact["fair_value_available_count"] == 1
     assert artifact["after_cost_edge_available_count"] == 0
     assert artifact["positive_after_cost_edge_count"] == 0
     rows = {row["candidate_key"]: row for row in artifact["rows"]}
@@ -199,3 +223,38 @@ def test_broad_same_venue_reprobe_requires_explicit_fair_value_probability() -> 
     assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
     assert artifact["after_cost_edge_available_count"] == 0
     assert artifact["positive_after_cost_edge_count"] == 0
+
+
+def test_broad_same_venue_reprobe_requires_available_fair_value_provenance_flag() -> None:
+    artifact = build_broad_same_venue_reprobe_artifact(
+        cycle_id=47,
+        candidates=[
+            {
+                "candidate_key": "missing-available",
+                "market_id": "m1",
+                "token_id": "t1",
+                "trade_side": "buy",
+                "source_type": "official",
+                "fair_value_probability": 0.55,
+                "fair_value_probability_source": "accepted_forecast_scorecard_hybrid_model",
+                "fair_value_probability_advisory_only": True,
+                "fair_value_probability_compare_only": True,
+                "fair_value_probability_not_for_runtime_policy": True,
+                "taker_fee_bps": 25,
+            }
+        ],
+        quote_books={
+            "t1": {
+                "bids": [{"price": "0.40", "size": "10"}],
+                "asks": [{"price": "0.42", "size": "8"}],
+                "timestamp_ms": 1_700_000_000_000,
+            }
+        },
+        observed_ts_ms=1_700_000_005_000,
+    )
+
+    row = artifact["rows"][0]
+    assert row["fair_value_probability_provenance_ready"] is False
+    assert row["after_cost_edge_available"] is False
+    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert artifact["fair_value_available_count"] == 0

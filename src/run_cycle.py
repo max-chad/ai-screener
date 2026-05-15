@@ -4228,6 +4228,35 @@ def _strict_reprobe_text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _fair_value_reprobe_payload(row: Mapping[str, Any]) -> dict[str, Any]:
+    advisory = row.get("forecast_probability_advisory")
+    if not isinstance(advisory, Mapping):
+        return {}
+    probability = _safe_float(advisory.get("probability"), math.nan)
+    source = _strict_reprobe_text(advisory.get("source"))
+    if (
+        not math.isfinite(probability)
+        or not 0.0 < probability < 1.0
+        or not source
+        or advisory.get("available") is not True
+        or advisory.get("advisory_only") is not True
+        or advisory.get("compare_only") is not True
+        or advisory.get("not_for_runtime_policy") is not True
+    ):
+        return {}
+    return {
+        "fair_value_probability": round(probability, 8),
+        "fair_value_probability_source": source,
+        "fair_value_probability_version": _strict_reprobe_text(advisory.get("version")),
+        "fair_value_probability_horizon": _strict_reprobe_text(advisory.get("horizon")),
+        "fair_value_probability_samples": max(0, _safe_count(advisory.get("samples", 0), 0)),
+        "fair_value_probability_available": True,
+        "fair_value_probability_advisory_only": True,
+        "fair_value_probability_compare_only": True,
+        "fair_value_probability_not_for_runtime_policy": True,
+    }
+
+
 def _broad_same_venue_reprobe_disabled_summary() -> dict[str, Any]:
     return {
         "broad_same_venue_reprobe_enabled": False,
@@ -4238,6 +4267,7 @@ def _broad_same_venue_reprobe_disabled_summary() -> dict[str, Any]:
         "broad_same_venue_reprobe_fresh_quote_candidate_count": 0,
         "broad_same_venue_reprobe_blocked_candidate_count": 0,
         "broad_same_venue_reprobe_fill_capacity_ready_count": 0,
+        "broad_same_venue_reprobe_fair_value_available_count": 0,
         "broad_same_venue_reprobe_after_cost_edge_available_count": 0,
         "broad_same_venue_reprobe_positive_after_cost_edge_count": 0,
         "broad_same_venue_reprobe_total_top_of_book_capacity_notional": 0.0,
@@ -4284,6 +4314,7 @@ def _broad_same_venue_reprobe_candidates(
         }
         if taker_fee_bps is not None:
             candidate_payload["taker_fee_bps"] = max(0.0, _safe_float(taker_fee_bps, 0.0))
+        candidate_payload.update(_fair_value_reprobe_payload(row))
         rows.append(candidate_payload)
         if len(rows) >= limit:
             break
@@ -4343,6 +4374,9 @@ def _build_broad_same_venue_reprobe_summary(
         "broad_same_venue_reprobe_blocked_candidate_count": int(artifact_payload.get("blocked_candidate_count", 0)),
         "broad_same_venue_reprobe_fill_capacity_ready_count": int(
             artifact_payload.get("fill_capacity_ready_count", 0)
+        ),
+        "broad_same_venue_reprobe_fair_value_available_count": int(
+            artifact_payload.get("fair_value_available_count", 0)
         ),
         "broad_same_venue_reprobe_after_cost_edge_available_count": int(
             artifact_payload.get("after_cost_edge_available_count", 0)
