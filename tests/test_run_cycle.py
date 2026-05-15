@@ -8607,6 +8607,9 @@ def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, 
     assert summary["hyperliquid_parity_all_mids_executable_evidence"] is False
     assert summary["hyperliquid_parity_pair_count"] == 1
     assert summary["hyperliquid_parity_opportunity_count"] == 1
+    assert summary["hyperliquid_parity_opportunity_type_counts"] == {"buy_all_underround": 1}
+    assert summary["hyperliquid_parity_max_after_cost_edge_bps"] == 175.5
+    assert summary["hyperliquid_parity_total_opportunity_capacity_notional"] == 48.0
     assert summary["hyperliquid_parity_blocked_count"] == 0
 
     payload = json.loads((config.artifacts_dir / "hyperliquid-parity-cycle-88.json").read_text(encoding="utf-8"))
@@ -8616,6 +8619,10 @@ def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, 
     assert payload["generates_signals"] is False
     assert payload["all_mids_executable_evidence"] is False
     assert payload["opportunity_count"] == 1
+    assert payload["opportunity_type_counts"] == {"buy_all_underround": 1}
+    assert payload["max_after_cost_edge_bps"] == 175.5
+    assert payload["total_opportunity_capacity_notional"] == 48.0
+    assert payload["max_opportunity_capacity_notional"] == 48.0
     assert payload["rows"][0]["parity_type"] == "buy_all_underround"
     assert payload["rows"][0]["paper_trade_allowed"] is True
     assert payload["rows"][0]["after_cost_edge"] == 0.01755
@@ -8623,6 +8630,7 @@ def test_run_single_cycle_writes_advisory_hyperliquid_parity_artifact(tmp_path, 
     cycle_payload = json.loads((config.artifacts_dir / "cycle-88.json").read_text(encoding="utf-8"))
     assert cycle_payload["hyperliquid_parity_artifact_path"] == "hyperliquid-parity-cycle-88.json"
     assert cycle_payload["hyperliquid_parity_opportunity_count"] == 1
+    assert cycle_payload["hyperliquid_parity_max_after_cost_edge_bps"] == 175.5
 
 
 def test_run_single_cycle_writes_advisory_cross_venue_outcome_arbitrage_artifact(tmp_path, monkeypatch) -> None:

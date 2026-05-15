@@ -221,8 +221,14 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
                 "pair_count": 2,
                 "row_count": 2,
                 "opportunity_count": 1,
+                "opportunity_type_counts": {"buy_all_underround": 1},
+                "max_after_cost_edge_bps": 123.4,
+                "total_opportunity_capacity_notional": 17.5,
+                "max_opportunity_capacity_notional": 17.5,
                 "blocked_count": 1,
                 "blocked_reason_counts": {"stale_quote": 1},
+                "blocked_capacity_notional_min": 2.25,
+                "blocked_capacity_notional_max": 2.25,
             }
         ),
         encoding="utf-8",
@@ -263,8 +269,14 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "hyperliquid_parity_pair_count": 2,
         "hyperliquid_parity_row_count": 2,
         "hyperliquid_parity_opportunity_count": 1,
+        "hyperliquid_parity_opportunity_type_counts": {"buy_all_underround": 1},
+        "hyperliquid_parity_max_after_cost_edge_bps": 123.4,
+        "hyperliquid_parity_total_opportunity_capacity_notional": 17.5,
+        "hyperliquid_parity_max_opportunity_capacity_notional": 17.5,
         "hyperliquid_parity_blocked_count": 1,
         "hyperliquid_parity_blocked_reason_counts": {"stale_quote": 1},
+        "hyperliquid_parity_blocked_capacity_notional_min": 2.25,
+        "hyperliquid_parity_blocked_capacity_notional_max": 2.25,
         "candidate_rows": 5,
         "preferred_next_research_track": "single_venue_first",
         "cross_venue_still_required_for_locked_arbitrage": True,
@@ -291,6 +303,23 @@ def test_money_readiness_snapshot_reports_edge_funnel_and_overcaution_audit(tmp_
         "single_venue_execution_replay_no_fill_qualified_rows",
     ]
     assert single_venue_review["recommended_next_action"] == "fix_single_venue_book_quality"
+    assert summary["single_venue_evidence_quality"] == {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "polymarket_outcome_parity_rows": 4,
+        "hyperliquid_parity_opportunity_count": 1,
+        "hyperliquid_parity_opportunity_type_counts": {"buy_all_underround": 1},
+        "hyperliquid_parity_max_after_cost_edge_bps": 123.4,
+        "hyperliquid_parity_total_opportunity_capacity_notional": 17.5,
+        "hyperliquid_parity_max_opportunity_capacity_notional": 17.5,
+        "hyperliquid_parity_blocked_reason_counts": {"stale_quote": 1},
+        "hyperliquid_parity_blocked_capacity_notional_min": 2.25,
+        "hyperliquid_parity_blocked_capacity_notional_max": 2.25,
+        "candidate_rows": 5,
+        "paper_trade_authorized": False,
+        "live_execution_authorized": False,
+    }
 
 
 def test_single_venue_paper_review_handles_no_candidates_and_ready_cases(tmp_path) -> None:

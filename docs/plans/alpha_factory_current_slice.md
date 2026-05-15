@@ -85,6 +85,7 @@ Changes:
 - The advisory `edge_funnel` now includes `single_venue_candidate_rows`, `polymarket_outcome_parity_rows`, and `hyperliquid_parity_opportunity_rows` before the cross-venue exactness gates.
 - Added regression coverage so same-venue counts stay advisory-only/not-for-runtime-policy and cannot imply live authorization.
 - Added `single_venue_paper_review` as a separate advisory gate with explicit blockers (`no_single_venue_candidates`, HL parity blockers, quote freshness, fill replay) and next actions before any paper-funnel review.
+- Added Hyperliquid parity edge/capacity rollups (`opportunity_type_counts`, max after-cost edge bps, opportunity capacity, blocked capacity) and propagated them into cycle summaries and `single_venue_evidence_quality` for faster triage of same-venue monetization blockers.
 
 Safety:
 - Reporting/snapshot only; no signer/live-submit/cancel/replace/deploy/runtime policy path touched.

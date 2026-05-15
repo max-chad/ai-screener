@@ -42,6 +42,11 @@ def _as_int(payload: Mapping[str, Any], key: str) -> int:
     return int(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0
 
 
+def _as_float(payload: Mapping[str, Any], key: str) -> float:
+    value = payload.get(key, 0.0)
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
+
+
 def _as_dict(payload: Mapping[str, Any], key: str) -> dict[str, Any]:
     value = payload.get(key, {})
     return dict(value) if isinstance(value, Mapping) else {}
@@ -138,11 +143,73 @@ def _build_single_venue_inefficiency(
         "hyperliquid_parity_pair_count": _as_int(hyperliquid_parity, "pair_count"),
         "hyperliquid_parity_row_count": _as_int(hyperliquid_parity, "row_count"),
         "hyperliquid_parity_opportunity_count": hyperliquid_parity_opportunity_count,
+        "hyperliquid_parity_opportunity_type_counts": _as_dict(hyperliquid_parity, "opportunity_type_counts"),
+        "hyperliquid_parity_max_after_cost_edge_bps": _as_float(hyperliquid_parity, "max_after_cost_edge_bps"),
+        "hyperliquid_parity_total_opportunity_capacity_notional": _as_float(
+            hyperliquid_parity,
+            "total_opportunity_capacity_notional",
+        ),
+        "hyperliquid_parity_max_opportunity_capacity_notional": _as_float(
+            hyperliquid_parity,
+            "max_opportunity_capacity_notional",
+        ),
         "hyperliquid_parity_blocked_count": _as_int(hyperliquid_parity, "blocked_count"),
         "hyperliquid_parity_blocked_reason_counts": _as_dict(hyperliquid_parity, "blocked_reason_counts"),
+        "hyperliquid_parity_blocked_capacity_notional_min": _as_float(
+            hyperliquid_parity,
+            "blocked_capacity_notional_min",
+        ),
+        "hyperliquid_parity_blocked_capacity_notional_max": _as_float(
+            hyperliquid_parity,
+            "blocked_capacity_notional_max",
+        ),
         "candidate_rows": polymarket_outcome_parity_rows + hyperliquid_parity_opportunity_count,
         "preferred_next_research_track": "single_venue_first",
         "cross_venue_still_required_for_locked_arbitrage": True,
+    }
+
+
+def _build_single_venue_evidence_quality(single_venue_inefficiency: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "polymarket_outcome_parity_rows": _as_int(single_venue_inefficiency, "polymarket_outcome_parity_rows"),
+        "hyperliquid_parity_opportunity_count": _as_int(
+            single_venue_inefficiency,
+            "hyperliquid_parity_opportunity_count",
+        ),
+        "hyperliquid_parity_opportunity_type_counts": _as_dict(
+            single_venue_inefficiency,
+            "hyperliquid_parity_opportunity_type_counts",
+        ),
+        "hyperliquid_parity_max_after_cost_edge_bps": _as_float(
+            single_venue_inefficiency,
+            "hyperliquid_parity_max_after_cost_edge_bps",
+        ),
+        "hyperliquid_parity_total_opportunity_capacity_notional": _as_float(
+            single_venue_inefficiency,
+            "hyperliquid_parity_total_opportunity_capacity_notional",
+        ),
+        "hyperliquid_parity_max_opportunity_capacity_notional": _as_float(
+            single_venue_inefficiency,
+            "hyperliquid_parity_max_opportunity_capacity_notional",
+        ),
+        "hyperliquid_parity_blocked_reason_counts": _as_dict(
+            single_venue_inefficiency,
+            "hyperliquid_parity_blocked_reason_counts",
+        ),
+        "hyperliquid_parity_blocked_capacity_notional_min": _as_float(
+            single_venue_inefficiency,
+            "hyperliquid_parity_blocked_capacity_notional_min",
+        ),
+        "hyperliquid_parity_blocked_capacity_notional_max": _as_float(
+            single_venue_inefficiency,
+            "hyperliquid_parity_blocked_capacity_notional_max",
+        ),
+        "candidate_rows": _as_int(single_venue_inefficiency, "candidate_rows"),
+        "paper_trade_authorized": False,
+        "live_execution_authorized": False,
     }
 
 
@@ -382,6 +449,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         cycle_summary=cycle_summary,
         hyperliquid_parity=hyperliquid_parity,
     )
+    single_venue_evidence_quality = _build_single_venue_evidence_quality(single_venue_inefficiency)
     decision_review = _build_decision_review(
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
@@ -416,6 +484,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "cross_venue_ev": cross_venue_ev,
         "hyperliquid_probability": hyperliquid_probability,
         "single_venue_inefficiency": single_venue_inefficiency,
+        "single_venue_evidence_quality": single_venue_evidence_quality,
         "cycle_summary": cycle_summary,
         "shadow_execution_replay": shadow_execution_replay,
         "edge_funnel": edge_funnel,

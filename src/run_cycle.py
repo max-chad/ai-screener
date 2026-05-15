@@ -4521,8 +4521,29 @@ def _build_hyperliquid_parity_summary(
         "hyperliquid_parity_pair_count": int(artifact_payload.get("pair_count", 0)),
         "hyperliquid_parity_row_count": int(artifact_payload.get("row_count", 0)),
         "hyperliquid_parity_opportunity_count": int(artifact_payload.get("opportunity_count", 0)),
+        "hyperliquid_parity_opportunity_type_counts": dict(artifact_payload.get("opportunity_type_counts", {})),
+        "hyperliquid_parity_max_after_cost_edge_bps": _safe_float(
+            artifact_payload.get("max_after_cost_edge_bps"),
+            0.0,
+        ),
+        "hyperliquid_parity_total_opportunity_capacity_notional": _safe_float(
+            artifact_payload.get("total_opportunity_capacity_notional"),
+            0.0,
+        ),
+        "hyperliquid_parity_max_opportunity_capacity_notional": _safe_float(
+            artifact_payload.get("max_opportunity_capacity_notional"),
+            0.0,
+        ),
         "hyperliquid_parity_blocked_count": int(artifact_payload.get("blocked_count", 0)),
         "hyperliquid_parity_blocked_reason_counts": dict(artifact_payload.get("blocked_reason_counts", {})),
+        "hyperliquid_parity_blocked_capacity_notional_min": _safe_float(
+            artifact_payload.get("blocked_capacity_notional_min"),
+            0.0,
+        ),
+        "hyperliquid_parity_blocked_capacity_notional_max": _safe_float(
+            artifact_payload.get("blocked_capacity_notional_max"),
+            0.0,
+        ),
     }
 
 
