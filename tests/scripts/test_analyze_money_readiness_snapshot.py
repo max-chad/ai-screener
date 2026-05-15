@@ -1423,3 +1423,48 @@ def test_broad_same_venue_discovery_complete_rows_do_not_enter_paper_funnel_with
     assert funnel["candidate_readiness_rows"][0]["primary_blocker"] == "paper:paper_funnel_authorization_missing"
     assert funnel["paper_review_shortlist"]["paper_execution_authorized"] is False
     assert funnel["paper_review_shortlist"]["live_execution_authorized"] is False
+
+
+def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fail_closed(tmp_path) -> None:
+    (tmp_path / "broad-same-venue-reprobe-cycle-53.json").write_text(
+        json.dumps(
+            {
+                "candidate_count": 2,
+                "fresh_quote_candidate_count": 1,
+                "blocked_candidate_count": 1,
+                "blocker_counts": {"stale_quote_book": 1},
+                "rows": [
+                    {
+                        "candidate_key": "fresh",
+                        "fresh_quote_ready": True,
+                        "spread_bps": 100.0,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    },
+                    {
+                        "candidate_key": "stale",
+                        "fresh_quote_ready": False,
+                        "blockers": ["stale_quote_book"],
+                    },
+                ],
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = _load_module().build_summary(tmp_path)
+
+    reprobe = summary["broad_same_venue_reprobe"]
+    assert summary["latest_artifacts"]["broad_same_venue_reprobe"] == "broad-same-venue-reprobe-cycle-53.json"
+    assert reprobe["artifact_present"] is True
+    assert reprobe["candidate_count"] == 2
+    assert reprobe["fresh_quote_candidate_count"] == 1
+    assert reprobe["blocked_candidate_count"] == 1
+    assert reprobe["blocker_counts"] == {"stale_quote_book": 1}
+    assert reprobe["paper_execution_authorized"] is False
+    assert reprobe["live_execution_authorized"] is False
+    assert reprobe["rows"][0]["candidate_key"] == "fresh"
+    assert reprobe["rows"][0]["paper_execution_authorized"] is False
+    assert reprobe["rows"][0]["live_execution_authorized"] is False

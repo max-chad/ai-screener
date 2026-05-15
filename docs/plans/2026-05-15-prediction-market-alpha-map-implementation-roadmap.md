@@ -306,7 +306,8 @@ Steps:
   - `src/semantics/resolution_rules.py` adds the Day 4 rules/resolution-risk parser for deadline timezone, source classification, boundary operator, and verb semantics.
   - `src/reporting/prediction_market_alpha_map.py` now scores advisory candidates, emits a max-3 paper-only shortlist, and reports no-edge falsification state without authorizing execution.
   - `scripts/analyze_money_readiness_snapshot.py` now surfaces a separate broad same-venue discovery/reprobe layer from stable public `candidate_evidence` rows, without promoting those rows into paper-funnel readiness.
-  - `tests/scripts/test_analyze_money_readiness_snapshot.py` covers broad same-venue discovery rows, top-3 reprobe shortlist sorting, source/identity blockers, and execution authorization staying false.
+  - `src/reporting/broad_same_venue_reprobe.py` adds the advisory fresh-quote reprobe artifact builder for bounded broad same-venue rows, with bid/ask/spread/freshness blockers and execution authorization forced false.
+  - `scripts/analyze_money_readiness_snapshot.py` now surfaces `broad-same-venue-reprobe-cycle-*.json` artifacts fail-closed next to broad discovery.
   - `src/reporting/hyperliquid_probability_artifacts.py` now carries executable price/depth and settlement fields needed by the crypto pricing candidate layer.
   - `tests/reporting/test_prediction_market_alpha_map.py` covers missing public provenance, missing executable bid/ask, complete advisory candidates, max-3 alpha-score shortlist ranking, missing risk-term blockers, no-edge falsification state, and execution authorization staying false.
   - `tests/signals/test_constraint_graph.py` covers underround candidates, no-edge/falsification rows, missing executable-price blockers, and threshold monotonicity violations.
@@ -319,8 +320,8 @@ Steps:
 
 MVP loop is complete. Next work should be a hardening/integration pass rather than a new MVP day:
 
+- wire the broad same-venue reprobe artifact into a bounded read-only CLOB book collector while keeping `paper_execution_authorized=false`;
 - add official-source staleness adapters as dry-run/watchlist rows;
-- convert the broad same-venue reprobe shortlist into a bounded fresh-quote reprobe artifact while keeping `paper_execution_authorized=false`;
 - add artifact-lineage assertions for the alpha-map path if needed by downstream reports;
 - keep all outputs advisory-only until a separate paper-trading authorization PR.
 
