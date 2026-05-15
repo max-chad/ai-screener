@@ -107,13 +107,16 @@ These should never be treated as proof of monetization:
 
 ## Current monetization readiness estimate
 
-As of the latest reviewed artifacts:
+As of PR #26 merge and latest reviewed artifacts:
 
-- observe/process health: moderate/good;
+- observe/process health: moderate/good, but fresh canary completion timeout needs repair;
 - evidence-chain honesty: good and improving;
-- paper monetization readiness: low;
+- diagnostic/funnel infrastructure: high;
+- paper monetization readiness: low / blocked by strict FV-probability and after-cost evidence;
 - live monetization readiness: blocked.
 
 The next success milestone is not profit. It is the first nonzero, auditable path through:
 
-`exact pair -> trusted probability -> verified fee/cost -> fresh executable quote -> fill-qualified replay -> EV available -> positive after-cost`.
+`strict FV/probability provenance -> after-cost EV -> OOS stability -> fill/capacity realism -> paper-only shortlist`.
+
+The wider canonical plan is `docs/plans/2026-05-15-monetization-proof-chain-and-post-proof-roadmap.md`.
