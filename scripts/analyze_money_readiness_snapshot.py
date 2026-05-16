@@ -1099,6 +1099,35 @@ def _forecast_repair_priority_rows_from_repair_rows(rows: object, *, limit: int 
     return priority[: max(0, int(limit))]
 
 
+def _forecast_repair_priority_rows_by_family(
+    repair_rows: object,
+    explicit_priority_rows: object | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    by_family: dict[str, list[dict[str, Any]]] = {}
+    for row in _forecast_repair_priority_rows_from_repair_rows(repair_rows, limit=10_000):
+        family = _repair_family_from_segment(row)
+        if family:
+            by_family.setdefault(family, []).append(_reprobe_row(row))
+
+    if isinstance(explicit_priority_rows, list):
+        for row in reversed(explicit_priority_rows):
+            if not isinstance(row, Mapping):
+                continue
+            family = _repair_family_from_segment(row)
+            if not family:
+                continue
+            sanitized = _reprobe_row(row)
+            segment = str(sanitized.get("segment") or "")
+            existing = [
+                current
+                for current in by_family.get(family, [])
+                if str(current.get("segment") or "") != segment
+            ]
+            by_family[family] = [sanitized, *existing]
+
+    return {family: by_family[family][:3] for family in sorted(by_family)}
+
+
 def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     rows = payload.get("repair_rows", [])
     rows_count = len(rows) if isinstance(rows, list) else 0
@@ -1159,6 +1188,7 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_calibration_candidate_label_counts": _as_dict(payload, "shadow_calibration_candidate_label_counts"),
         "shadow_calibration_gap_reduction_totals": _as_dict(payload, "shadow_calibration_gap_reduction_totals"),
         "repair_priority_rows": repair_priority_rows,
+        "repair_priority_rows_by_family": _forecast_repair_priority_rows_by_family(rows, repair_priority_rows),
         "strict_fv_calibration_review": strict_fv_review,
         "top_repair_segments": [str(segment) for segment in payload.get("top_repair_segments", [])]
         if isinstance(payload.get("top_repair_segments"), list)
@@ -1383,6 +1413,61 @@ def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[
         "after_cost_segment_rollups": _reprobe_after_cost_segment_rollups(payload),
         "blocker_counts": _as_dict(payload, "blocker_counts"),
         "rows": [_reprobe_row(row) for row in rows[:3]] if isinstance(rows, list) else [],
+    }
+
+
+def _repair_family_from_segment(row: Mapping[str, Any]) -> str:
+    family = str(row.get("family") or "").strip()
+    if family:
+        return family
+    segment = str(row.get("segment") or "").strip()
+    if "@" in segment:
+        return segment.rsplit("@", 1)[0].strip()
+    return ""
+
+
+def _build_single_venue_fv_repair_frontier(
+    *,
+    broad_same_venue_reprobe: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any],
+) -> dict[str, Any]:
+    candidate_counts: dict[str, int] = {}
+    blocked_counts: dict[str, int] = {}
+    for row in broad_same_venue_reprobe.get("rows", []):
+        if not isinstance(row, Mapping):
+            continue
+        family = str(row.get("family") or "").strip()
+        if not family:
+            continue
+        candidate_counts[family] = candidate_counts.get(family, 0) + 1
+        if row.get("fair_value_probability_available") is not True:
+            blocked_counts[family] = blocked_counts.get(family, 0) + 1
+
+    priority_by_family = forecast_scorecard_repair.get("repair_priority_rows_by_family", {})
+    if not isinstance(priority_by_family, Mapping):
+        priority_by_family = {}
+
+    families: dict[str, dict[str, Any]] = {}
+    for family in sorted(candidate_counts):
+        rows_raw = priority_by_family.get(family, [])
+        rows = [_reprobe_row(row) for row in rows_raw[:3]] if isinstance(rows_raw, list) else []
+        if not rows:
+            continue
+        families[family] = {
+            "candidate_count": candidate_counts[family],
+            "fair_value_blocked_count": blocked_counts.get(family, 0),
+            "repair_priority_rows": rows,
+        }
+
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_family_count": len(candidate_counts),
+        "matched_family_count": len(families),
+        "unmatched_family_count": max(0, len(candidate_counts) - len(families)),
+        "families": families,
     }
 
 
@@ -1847,6 +1932,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     oos_window_stability = _build_oos_window_stability_summary(cycle)
     forecast_policy_pnl_counterfactual = _build_forecast_policy_pnl_counterfactual_summary(cycle)
     forecast_scorecard_repair = _build_forecast_scorecard_repair_summary(forecast_scorecard_repair_payload)
+    single_venue_fv_repair_frontier = _build_single_venue_fv_repair_frontier(
+        broad_same_venue_reprobe=broad_same_venue_reprobe,
+        forecast_scorecard_repair=forecast_scorecard_repair,
+    )
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
         cycle_payload=cycle,
@@ -1889,6 +1978,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "forecast_policy_pnl_counterfactual": forecast_policy_pnl_counterfactual,
         "oos_window_stability": oos_window_stability,
         "forecast_scorecard_repair": forecast_scorecard_repair,
+        "single_venue_fv_repair_frontier": single_venue_fv_repair_frontier,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
         "paper_only_monetization_shortlist_package": paper_only_monetization_shortlist_package,

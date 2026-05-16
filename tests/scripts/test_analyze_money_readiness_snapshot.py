@@ -1775,6 +1775,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "rows": [
                     {
                         "candidate_key": "fresh",
+                        "family": "alpha",
                         "fresh_quote_ready": True,
                         "spread_bps": 100.0,
                         "top_of_book_capacity_notional": 12.5,
@@ -1899,6 +1900,9 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert repair["repair_priority_rows"] == [
         {"segment": "alpha@1", "shadow_gap_reduction_score": 0.12, "paper_execution_authorized": False, "live_execution_authorized": False}
     ]
+    assert repair["repair_priority_rows_by_family"]["alpha"] == [
+        {"segment": "alpha@1", "shadow_gap_reduction_score": 0.12, "paper_execution_authorized": False, "live_execution_authorized": False}
+    ]
     assert repair["strict_fv_calibration_review"] == {
         "advisory_only": True,
         "not_for_runtime_policy": True,
@@ -1915,6 +1919,29 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         ],
     }
     assert repair["top_repair_segments"] == ["alpha@1", "beta@2"]
+    assert summary["single_venue_fv_repair_frontier"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_family_count": 1,
+        "matched_family_count": 1,
+        "unmatched_family_count": 0,
+        "families": {
+            "alpha": {
+                "candidate_count": 1,
+                "fair_value_blocked_count": 1,
+                "repair_priority_rows": [
+                    {
+                        "segment": "alpha@1",
+                        "shadow_gap_reduction_score": 0.12,
+                        "paper_execution_authorized": False,
+                        "live_execution_authorized": False,
+                    }
+                ],
+            }
+        },
+    }
     assert repair["paper_execution_authorized"] is False
     assert repair["live_execution_authorized"] is False
 

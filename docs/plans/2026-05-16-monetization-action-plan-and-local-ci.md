@@ -350,6 +350,12 @@ Follow-up in this slice: forecast-scorecard repair artifacts and money-readiness
 2. `orderbook_imbalance_reversion@3` — `shadow_gap_reduction_score=0.148103`, residual `0.006195`.
 3. `orderbook_imbalance_reversion@1` — `shadow_gap_reduction_score=0.138638`, residual `0.000108`.
 
+The latest money-readiness snapshot also exposes `single_venue_fv_repair_frontier`, matching current broad-reprobe candidate families to their own repair queue. Current reprobe candidates are all `spread_dislocation_mean_reversion`; the matched frontier is:
+
+1. `spread_dislocation_mean_reversion@1` — `shadow_gap_reduction_score=0.079816`, residual `0.000814`.
+2. `spread_dislocation_mean_reversion@2` — `shadow_gap_reduction_score=0.071278`, residual `0.004134`.
+3. `spread_dislocation_mean_reversion@3` — `shadow_gap_reduction_score=0.067867`, residual `0.008437`.
+
 All rows remain advisory-only with `paper_execution_authorized=false` and `live_execution_authorized=false`.
 
 ## Progress accounting
