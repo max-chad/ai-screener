@@ -419,10 +419,19 @@ Latest frontier-packaging slice added compact rows for `shadow_acceptance_fronti
 
 This moves the evidence chain from generic calibration repair to a concrete provenance formalization queue while preserving fail-closed runtime/paper semantics.
 
+Latest formalization-packaging slice adds `shadow_frontier_formalization_package` on top of the frontier rows. It is explicitly advisory/fail-closed: it can identify rows that are ready for offline scorecard/provenance materialization, but it keeps `fair_value_available_count=0`, `strict_fv_ready_count=0`, `paper_execution_authorized=false`, and `live_execution_authorized=false` until a separate provenance materialization step exists.
+
+Fresh observe `cycle 1778921231` shows the current live sample has no fully shadow-accepted frontier rows, but seven near-frontier rows remain queued for offline threshold/probability repair:
+
+- `shadow_acceptance_frontier_count=0`
+- `shadow_near_acceptance_frontier_count=7`
+- top near-frontier row: `semantic_title_rules_divergence_monitor@2`, `log_loss_improvement_gap=0.000001`
+- `next_shadow_frontier_action=repair_shadow_calibration_thresholds_offline`
+
 ## Progress accounting
 
-- Current plan compliance: `45%` for this new post-PR28 action plan.
+- Current plan compliance: `40%` for this new post-PR28 action plan on the latest fresh observe cycle.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `30%` — fresh reprobe is nonzero, FV repair priority is explicit, strict-FV gate status is exported, and at least one shadow acceptance frontier row is now surfaced; accepted FV/EV/paper shortlist are still zero.
+- Monetization evidence chain: `25%` — fresh reprobe is nonzero and near-frontier repair queue is explicit; accepted FV/EV/paper shortlist are still zero.
 - Overall monetization readiness remains blocked-before-paper-funnel.
-- Success for the next slice is strict FV/forecast scorecard repair that moves `fair_value_available_count` above zero without changing paper/live authorization.
+- Success for the next slice is strict FV/forecast scorecard repair that moves `shadow_acceptance_frontier_count` above zero on the fresh cycle, then `fair_value_available_count` above zero without changing paper/live authorization.

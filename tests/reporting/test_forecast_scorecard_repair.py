@@ -334,6 +334,31 @@ def test_forecast_scorecard_repair_artifact_emits_strict_fv_calibration_review_b
             "live_execution_authorized": False,
         }
     ]
+    assert review["shadow_frontier_formalization_package"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "formalization_ready_count": 1,
+        "fair_value_available_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline",
+        "rows": [
+            {
+                "segment": "miscalibrated_family@1",
+                "family": "miscalibrated_family",
+                "horizon": 1,
+                "rows": 12,
+                "candidate_label": "market_prior_only_bias",
+                "formalization_status": "blocked_pending_offline_materialization",
+                "required_provenance": ["accepted_scorecard_materialization", "fv_provenance_manifest"],
+                "strict_fv_ready": False,
+                "fair_value_available": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        ],
+    }
     assert review["next_shadow_frontier_action"] == "formalize_shadow_frontier_scorecard_provenance_offline"
     assert review["shadow_remaining_primary_gap_counts"] == {}
     assert review["blocker_counts"] == {

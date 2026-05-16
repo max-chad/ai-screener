@@ -1894,6 +1894,31 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                             "live_execution_authorized": True,
                         }
                     ],
+                    "shadow_frontier_formalization_package": {
+                        "advisory_only": True,
+                        "not_for_runtime_policy": True,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                        "formalization_ready_count": 99,
+                        "fair_value_available_count": 0,
+                        "strict_fv_ready_count": 0,
+                        "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline",
+                        "rows": [
+                            {
+                                "segment": "alpha@1",
+                                "family": "alpha",
+                                "horizon": 1,
+                                "rows": 42,
+                                "candidate_label": "market_prior_only_bias",
+                                "formalization_status": "blocked_pending_offline_materialization",
+                                "required_provenance": ["accepted_scorecard_materialization", "fv_provenance_manifest"],
+                                "strict_fv_ready": True,
+                                "fair_value_available": True,
+                                "paper_execution_authorized": True,
+                                "live_execution_authorized": True,
+                            }
+                        ],
+                    },
                     "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
                     "shadow_remaining_primary_gap_counts": {"log_loss_improvement_gap": 1},
                     "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
@@ -2010,6 +2035,31 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "live_execution_authorized": False,
             }
         ],
+        "shadow_frontier_formalization_package": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "formalization_ready_count": 1,
+            "fair_value_available_count": 0,
+            "strict_fv_ready_count": 0,
+            "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline",
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "rows": 42,
+                    "candidate_label": "market_prior_only_bias",
+                    "formalization_status": "blocked_pending_offline_materialization",
+                    "required_provenance": ["accepted_scorecard_materialization", "fv_provenance_manifest"],
+                    "strict_fv_ready": False,
+                    "fair_value_available": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            ],
+        },
         "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
         "shadow_remaining_primary_gap_counts": {"log_loss_improvement_gap": 1},
         "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
@@ -2052,6 +2102,31 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                         "live_execution_authorized": False,
                     }
                 ],
+                "shadow_frontier_formalization_package": {
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "formalization_ready_count": 1,
+                    "fair_value_available_count": 0,
+                    "strict_fv_ready_count": 0,
+                    "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline",
+                    "rows": [
+                        {
+                            "segment": "alpha@1",
+                            "family": "alpha",
+                            "horizon": 1,
+                            "rows": 42,
+                            "candidate_label": "market_prior_only_bias",
+                            "formalization_status": "blocked_pending_offline_materialization",
+                            "required_provenance": ["accepted_scorecard_materialization", "fv_provenance_manifest"],
+                            "strict_fv_ready": False,
+                            "fair_value_available": False,
+                            "paper_execution_authorized": False,
+                            "live_execution_authorized": False,
+                        }
+                    ],
+                },
                 "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
             }
         },
@@ -2084,9 +2159,9 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     }
     assert summary["plan_compliance"] == {
         "version": 1,
-        "current_plan_compliance_percent": 45,
+        "current_plan_compliance_percent": 50,
         "ci_local_validation_substrate_percent": 80,
-        "monetization_evidence_chain_percent": 30,
+        "monetization_evidence_chain_percent": 35,
         "strict_fv_gate_ready": False,
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",

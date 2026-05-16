@@ -214,6 +214,7 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
     shadow_accepted_count = 0
     shadow_acceptance_frontier_segments: list[str] = []
     shadow_acceptance_frontier_rows: list[dict[str, Any]] = []
+    shadow_frontier_formalization_rows: list[dict[str, Any]] = []
     shadow_near_acceptance_frontier_rows: list[dict[str, Any]] = []
     shadow_remaining_primary_gap_counts: dict[str, int] = {}
     for row in repair_rows:
@@ -262,6 +263,21 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
                     "live_execution_authorized": False,
                 }
             )
+            shadow_frontier_formalization_rows.append(
+                {
+                    "segment": segment,
+                    "family": row.get("family"),
+                    "horizon": row.get("horizon"),
+                    "rows": row.get("rows"),
+                    "candidate_label": _safe_text(shadow_calibration.get("candidate_label")) if has_shadow_candidate else None,
+                    "formalization_status": "blocked_pending_offline_materialization",
+                    "required_provenance": ["accepted_scorecard_materialization", "fv_provenance_manifest"],
+                    "strict_fv_ready": False,
+                    "fair_value_available": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            )
         for blocker in blockers:
             blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
         if has_shadow_candidate:
@@ -297,6 +313,19 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
             segment for segment in shadow_acceptance_frontier_segments if segment
         ][:5],
         "shadow_acceptance_frontier_rows": shadow_acceptance_frontier_rows[:5],
+        "shadow_frontier_formalization_package": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "formalization_ready_count": len(shadow_frontier_formalization_rows),
+            "fair_value_available_count": 0,
+            "strict_fv_ready_count": 0,
+            "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline"
+            if shadow_frontier_formalization_rows
+            else "repair_shadow_calibration_thresholds_offline",
+            "rows": shadow_frontier_formalization_rows[:5],
+        },
         "shadow_near_acceptance_frontier_count": len(shadow_near_acceptance_frontier_rows),
         "shadow_near_acceptance_frontier_rows": sorted(
             shadow_near_acceptance_frontier_rows,

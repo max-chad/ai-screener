@@ -1128,6 +1128,41 @@ def _forecast_repair_priority_rows_by_family(
     return {family: by_family[family][:3] for family in sorted(by_family)}
 
 
+def _formalization_package(raw: Any) -> dict[str, Any]:
+    default_action = "repair_shadow_calibration_thresholds_offline"
+    allowed_actions = {
+        default_action,
+        "materialize_shadow_accepted_scorecard_provenance_offline",
+    }
+    sanitized_rows: list[dict[str, Any]] = []
+    action = default_action
+    if isinstance(raw, Mapping):
+        raw_action = str(raw.get("required_next_action") or default_action)
+        action = raw_action if raw_action in allowed_actions else default_action
+        rows = raw.get("rows", [])
+        if isinstance(rows, list):
+            sanitized_rows = [
+                {
+                    **_reprobe_row(row),
+                    "strict_fv_ready": False,
+                    "fair_value_available": False,
+                }
+                for row in rows[:5]
+                if isinstance(row, Mapping)
+            ]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "formalization_ready_count": len(sanitized_rows),
+        "fair_value_available_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": action,
+        "rows": sanitized_rows,
+    }
+
+
 def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     rows = payload.get("repair_rows", [])
     rows_count = len(rows) if isinstance(rows, list) else 0
@@ -1146,6 +1181,7 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_acceptance_frontier_rows": [],
         "shadow_near_acceptance_frontier_count": 0,
         "shadow_near_acceptance_frontier_rows": [],
+        "shadow_frontier_formalization_package": _formalization_package(None),
         "next_shadow_frontier_action": "repair_shadow_calibration_thresholds_offline",
         "shadow_remaining_primary_gap_counts": {},
         "blocker_counts": {},
@@ -1155,6 +1191,7 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         candidate_rows = strict_fv_review_raw.get("candidate_rows", [])
         shadow_frontier_rows = strict_fv_review_raw.get("shadow_acceptance_frontier_rows", [])
         near_frontier_rows = strict_fv_review_raw.get("shadow_near_acceptance_frontier_rows", [])
+        formalization_raw = strict_fv_review_raw.get("shadow_frontier_formalization_package")
         strict_fv_review.update(
             {
                 "candidate_count": _as_int(strict_fv_review_raw, "candidate_count"),
@@ -1182,6 +1219,7 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
                 "shadow_near_acceptance_frontier_rows": [_reprobe_row(row) for row in near_frontier_rows[:5]]
                 if isinstance(near_frontier_rows, list)
                 else [],
+                "shadow_frontier_formalization_package": _formalization_package(formalization_raw),
                 "next_shadow_frontier_action": str(
                     strict_fv_review_raw.get("next_shadow_frontier_action")
                     or "repair_shadow_calibration_thresholds_offline"
@@ -1496,6 +1534,7 @@ def _build_single_venue_fv_repair_frontier(
         strict_fv_review.get("shadow_acceptance_frontier_rows", []) if isinstance(strict_fv_review, Mapping) else []
     )
     frontier_by_family: dict[str, list[dict[str, Any]]] = {}
+    formalization_by_family: dict[str, list[dict[str, Any]]] = {}
     if isinstance(frontier_rows_raw, list):
         for row in frontier_rows_raw:
             clean_row = _reprobe_row(row)
@@ -1504,6 +1543,20 @@ def _build_single_venue_fv_repair_frontier(
                 family = str(clean_row.get("family") or "").strip()
             if family:
                 frontier_by_family.setdefault(family, []).append(clean_row)
+    formalization_package = (
+        strict_fv_review.get("shadow_frontier_formalization_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    formalization_rows_raw = formalization_package.get("rows", []) if isinstance(formalization_package, Mapping) else []
+    if isinstance(formalization_rows_raw, list):
+        for row in formalization_rows_raw:
+            clean_row = _reprobe_row(row)
+            clean_row["strict_fv_ready"] = False
+            clean_row["fair_value_available"] = False
+            family = _repair_family_from_segment(clean_row)
+            if not family:
+                family = str(clean_row.get("family") or "").strip()
+            if family:
+                formalization_by_family.setdefault(family, []).append(clean_row)
     next_shadow_frontier_action = (
         str(strict_fv_review.get("next_shadow_frontier_action") or "")
         if isinstance(strict_fv_review, Mapping)
@@ -1531,6 +1584,19 @@ def _build_single_venue_fv_repair_frontier(
                     or "formalize_shadow_frontier_scorecard_provenance_offline",
                 }
             )
+        formalization_rows = formalization_by_family.get(family, [])[:3]
+        if formalization_rows:
+            family_payload["shadow_frontier_formalization_package"] = {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "formalization_ready_count": len(formalization_rows),
+                "fair_value_available_count": 0,
+                "strict_fv_ready_count": 0,
+                "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline",
+                "rows": formalization_rows,
+            }
         families[family] = family_payload
 
     return {
@@ -1646,12 +1712,18 @@ def _build_plan_compliance(
         monetization_percent += 2
     if _as_int(strict_fv_gate, "shadow_acceptance_frontier_count") > 0:
         monetization_percent += 5
+    strict_fv_review = forecast_scorecard_repair.get("strict_fv_calibration_review", {})
+    formalization_package = (
+        strict_fv_review.get("shadow_frontier_formalization_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    if _as_int(formalization_package, "formalization_ready_count") > 0:
+        monetization_percent += 5
     if strict_fv_gate.get("ready") is True:
-        monetization_percent = max(monetization_percent, 35)
-    monetization_percent = min(monetization_percent, 35)
+        monetization_percent = max(monetization_percent, 40)
+    monetization_percent = min(monetization_percent, 40)
     return {
         "version": 1,
-        "current_plan_compliance_percent": 45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35),
+        "current_plan_compliance_percent": 50 if monetization_percent >= 35 else (45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35)),
         "ci_local_validation_substrate_percent": 80,
         "monetization_evidence_chain_percent": monetization_percent,
         "strict_fv_gate_ready": bool(strict_fv_gate.get("ready", False)),
