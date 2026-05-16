@@ -2356,6 +2356,111 @@ def _build_manual_paper_review_authorization_boundary(
     }
 
 
+def _build_trading_readiness_blocker_burndown(
+    *,
+    strict_fv_gate: Mapping[str, Any],
+    manual_paper_review_authorization_boundary: Mapping[str, Any],
+    positive_after_cost_edge_verification_report: Mapping[str, Any],
+) -> dict[str, Any]:
+    strict_gate_ready = strict_fv_gate.get("ready") is True
+    positive_evidence = {
+        "fresh_quote_candidate_count": _as_int(strict_fv_gate, "fresh_quote_candidate_count"),
+        "fill_capacity_ready_count": _as_int(strict_fv_gate, "fill_capacity_ready_count"),
+        "shadow_acceptance_frontier_count": _as_int(strict_fv_gate, "shadow_acceptance_frontier_count"),
+        "manual_review_boundary_ready_count": _as_int(
+            manual_paper_review_authorization_boundary, "manual_review_boundary_ready_count"
+        ),
+        "positive_after_cost_edge_verified_count": _as_int(
+            positive_after_cost_edge_verification_report, "positive_after_cost_edge_verified_count"
+        ),
+    }
+    strict_blocker_counts = _as_dict(strict_fv_gate, "blocker_counts")
+    blockers = [
+        {
+            "id": "strict_scorecard_acceptance_zero",
+            "status": "cleared" if _as_int(strict_fv_gate, "accepted_segment_count") > 0 else "blocked",
+            "evidence": {
+                "accepted_segment_count": _as_int(strict_fv_gate, "accepted_segment_count"),
+                "shadow_acceptance_frontier_count": _as_int(strict_fv_gate, "shadow_acceptance_frontier_count"),
+                "blocker_counts": dict(strict_blocker_counts),
+            },
+            "fix_path": "materialize_current_shadow_frontier_strict_scorecard_acceptance_offline",
+            "acceptance_gate": "accepted_segment_count_above_zero_with_fail_closed_rows",
+        },
+        {
+            "id": "strict_fv_ready_zero",
+            "status": "cleared" if _as_int(strict_fv_gate, "strict_fv_ready_count") > 0 else "blocked",
+            "evidence": {"strict_fv_ready_count": _as_int(strict_fv_gate, "strict_fv_ready_count")},
+            "fix_path": "verify_strict_fv_ready_manifest_records_against_accepted_scorecards",
+            "acceptance_gate": "strict_fv_ready_count_above_zero_with_runtime_policy_false",
+        },
+        {
+            "id": "strict_gate_fv_edge_counts_zero",
+            "status": "cleared"
+            if _as_int(strict_fv_gate, "fair_value_available_count") > 0
+            and _as_int(strict_fv_gate, "after_cost_edge_available_count") > 0
+            and _as_int(strict_fv_gate, "positive_after_cost_edge_count") > 0
+            else "blocked",
+            "evidence": {
+                "fair_value_available_count": _as_int(strict_fv_gate, "fair_value_available_count"),
+                "after_cost_edge_available_count": _as_int(strict_fv_gate, "after_cost_edge_available_count"),
+                "positive_after_cost_edge_count": _as_int(strict_fv_gate, "positive_after_cost_edge_count"),
+            },
+            "fix_path": "promote_verified_strict_fv_after_cost_edge_rows_into_strict_gate_fail_closed",
+            "acceptance_gate": "fv_and_positive_after_cost_edge_counts_above_zero_with_paper_live_false",
+        },
+        {
+            "id": "paper_execution_not_authorized",
+            "status": "blocked",
+            "evidence": {
+                "manual_review_boundary_ready_count": _as_int(
+                    manual_paper_review_authorization_boundary, "manual_review_boundary_ready_count"
+                ),
+                "paper_authorized_count": _as_int(manual_paper_review_authorization_boundary, "paper_authorized_count"),
+                "paper_execution_authorized": False,
+            },
+            "fix_path": "create_separate_paper_only_canary_authorization_package_with_caps_runbook_and_audit",
+            "acceptance_gate": "explicit_paper_only_authorization_with_live_false",
+        },
+        {
+            "id": "paper_canary_evidence_missing",
+            "status": "blocked",
+            "evidence": {"paper_canary_artifact_present": False},
+            "fix_path": "run_bounded_paper_canary_and_record_fill_slippage_pnl_decision_journal_evidence",
+            "acceptance_gate": "paper_canary_evidence_passes_stop_continue_review",
+        },
+        {
+            "id": "live_runtime_not_authorized",
+            "status": "blocked",
+            "evidence": {
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "live_execution_authorized": False,
+            },
+            "fix_path": "prepare_tiny_live_canary_preflight_with_clob_probe_caps_inventory_checks_and_kill_switch",
+            "acceptance_gate": "explicit_tiny_live_authorization_after_paper_evidence_and_preflight_pass",
+        },
+    ]
+    next_blocker = next((blocker for blocker in blockers if blocker["status"] != "cleared"), blockers[-1])
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "strict_fv_gate_ready": bool(strict_gate_ready),
+        "blocker_count": len(blockers),
+        "next_blocker_id": str(next_blocker["id"]),
+        "required_next_action": str(next_blocker["fix_path"]),
+        "positive_current_evidence": positive_evidence,
+        "blockers": blockers,
+    }
+
+
 def _build_plan_compliance(
     *,
     strict_fv_gate: Mapping[str, Any],
@@ -3028,6 +3133,11 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     single_venue_manual_paper_review_authorization_boundary = _build_manual_paper_review_authorization_boundary(
         single_venue_paper_only_monetization_shortlist_review_package
     )
+    trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
+        strict_fv_gate=single_venue_strict_fv_promotion_gate,
+        manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
+        positive_after_cost_edge_verification_report=single_venue_positive_after_cost_edge_verification_report,
+    )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
@@ -3095,6 +3205,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "single_venue_positive_after_cost_edge_verification_report": single_venue_positive_after_cost_edge_verification_report,
         "single_venue_paper_only_monetization_shortlist_review_package": single_venue_paper_only_monetization_shortlist_review_package,
         "single_venue_manual_paper_review_authorization_boundary": single_venue_manual_paper_review_authorization_boundary,
+        "trading_readiness_blocker_burndown": trading_readiness_blocker_burndown,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,

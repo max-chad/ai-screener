@@ -2824,6 +2824,51 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         },
         "next_action": "repair_strict_forecast_scorecard_acceptance_offline",
     }
+    burndown = summary["trading_readiness_blocker_burndown"]
+    assert burndown["version"] == 1
+    assert burndown["advisory_only"] is True
+    assert burndown["not_for_runtime_policy"] is True
+    assert burndown["runtime_policy_eligible"] is False
+    assert burndown["runtime_policy_changed"] is False
+    assert burndown["paper_execution_authorized"] is False
+    assert burndown["live_execution_authorized"] is False
+    assert burndown["trading_ready"] is False
+    assert burndown["readiness_signal_is_authorization"] is False
+    assert burndown["strict_fv_gate_ready"] is False
+    assert burndown["blocker_count"] == 6
+    assert burndown["next_blocker_id"] == "strict_scorecard_acceptance_zero"
+    assert burndown["required_next_action"] == "materialize_current_shadow_frontier_strict_scorecard_acceptance_offline"
+    assert burndown["positive_current_evidence"] == {
+        "fresh_quote_candidate_count": 1,
+        "fill_capacity_ready_count": 1,
+        "shadow_acceptance_frontier_count": 1,
+        "manual_review_boundary_ready_count": 1,
+        "positive_after_cost_edge_verified_count": 1,
+    }
+    assert [blocker["id"] for blocker in burndown["blockers"]] == [
+        "strict_scorecard_acceptance_zero",
+        "strict_fv_ready_zero",
+        "strict_gate_fv_edge_counts_zero",
+        "paper_execution_not_authorized",
+        "paper_canary_evidence_missing",
+        "live_runtime_not_authorized",
+    ]
+    assert burndown["blockers"][0] == {
+        "id": "strict_scorecard_acceptance_zero",
+        "status": "blocked",
+        "evidence": {
+            "accepted_segment_count": 0,
+            "shadow_acceptance_frontier_count": 1,
+            "blocker_counts": {
+                "blocked_candidates": 1,
+                "no_accepted_forecast_scorecard_segments": 1,
+                "strict_fv_ready_zero": 1,
+                "strict_scorecard_accepted_segments_zero": 1,
+            },
+        },
+        "fix_path": "materialize_current_shadow_frontier_strict_scorecard_acceptance_offline",
+        "acceptance_gate": "accepted_segment_count_above_zero_with_fail_closed_rows",
+    }
     assert summary["plan_compliance"] == {
         "version": 1,
         "current_plan_compliance_percent": 100,
@@ -2833,6 +2878,38 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
     }
+
+
+def test_trading_readiness_burndown_does_not_mark_ready_with_missing_paper_canary_evidence() -> None:
+    module = _load_module()
+
+    burndown = module._build_trading_readiness_blocker_burndown(
+        strict_fv_gate={
+            "ready": True,
+            "fresh_quote_candidate_count": 1,
+            "fill_capacity_ready_count": 1,
+            "shadow_acceptance_frontier_count": 1,
+            "accepted_segment_count": 1,
+            "strict_fv_ready_count": 1,
+            "fair_value_available_count": 1,
+            "after_cost_edge_available_count": 1,
+            "positive_after_cost_edge_count": 1,
+            "blocker_counts": {},
+        },
+        manual_paper_review_authorization_boundary={
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+            "manual_review_boundary_ready_count": 1,
+            "paper_authorized_count": 1,
+        },
+        positive_after_cost_edge_verification_report={"positive_after_cost_edge_verified_count": 1},
+    )
+
+    assert burndown["trading_ready"] is False
+    assert burndown["readiness_signal_is_authorization"] is False
+    assert burndown["next_blocker_id"] == "paper_execution_not_authorized"
+    assert burndown["required_next_action"] == "create_separate_paper_only_canary_authorization_package_with_caps_runbook_and_audit"
 
 
 def test_plan_compliance_does_not_jump_to_sixty_from_strict_gate_ready_without_offline_fv_verification() -> None:
