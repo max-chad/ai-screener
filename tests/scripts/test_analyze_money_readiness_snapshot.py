@@ -2844,6 +2844,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "shadow_acceptance_frontier_count": 1,
         "manual_review_boundary_ready_count": 1,
         "positive_after_cost_edge_verified_count": 1,
+        "strict_fv_promotion_candidate_count": 1,
     }
     assert [blocker["id"] for blocker in burndown["blockers"]] == [
         "strict_scorecard_acceptance_zero",
@@ -2865,6 +2866,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "strict_fv_ready_zero": 1,
                 "strict_scorecard_accepted_segments_zero": 1,
             },
+            "strict_fv_promotion_candidate_count": 1,
+            "accepted_scorecard_materialized_count": 1,
         },
         "fix_path": "materialize_current_shadow_frontier_strict_scorecard_acceptance_offline",
         "acceptance_gate": "accepted_segment_count_above_zero_with_fail_closed_rows",
@@ -2877,6 +2880,93 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "strict_fv_gate_ready": False,
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
+    }
+
+
+def test_strict_fv_promotion_candidate_verification_stays_fail_closed() -> None:
+    module = _load_module()
+
+    package = module._build_strict_fv_promotion_candidate_verification(
+        strict_fv_gate={
+            "ready": False,
+            "accepted_segment_count": 0,
+            "strict_fv_ready_count": 0,
+            "fair_value_available_count": 0,
+            "after_cost_edge_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+        },
+        positive_after_cost_edge_verification_report={
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "fair_value_available": True,
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "offline_artifacts": [
+                        "accepted_scorecard_materialization_record",
+                        "strict_fv_ready_manifest_record",
+                    ],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                    "runtime_policy_changed": True,
+                    "strict_fv_ready": True,
+                }
+            ]
+        },
+    )
+
+    assert package == {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "promotion_candidate_count": 1,
+        "accepted_scorecard_materialized_count": 1,
+        "strict_fv_manifest_materialized_count": 1,
+        "after_cost_edge_verified_count": 1,
+        "positive_after_cost_edge_verified_count": 1,
+        "strict_gate_promotion_ready_count": 0,
+        "required_next_action": "review_strict_fv_promotion_candidates_fail_closed",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "fair_value_available": True,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "strict_fv_ready": False,
+                "offline_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "after_cost_edge_verified": True,
+                "positive_after_cost_edge_verified": True,
+                "strict_fv_promotion_candidate_status": "verified_candidate_not_promoted_fail_closed",
+                "strict_gate_promotion_blockers": [
+                    "strict_gate_accepted_segment_count_zero",
+                    "strict_gate_strict_fv_ready_count_zero",
+                    "strict_gate_fair_value_count_zero",
+                    "strict_gate_after_cost_edge_count_zero",
+                    "strict_gate_positive_after_cost_edge_count_zero",
+                ],
+                "required_downstream_validation": [
+                    "strict_gate_promotion_review",
+                    "paper_live_runtime_authorization_must_remain_separate",
+                ],
+            }
+        ],
     }
 
 

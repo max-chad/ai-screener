@@ -2222,6 +2222,84 @@ def _build_positive_after_cost_edge_verification_report(
     }
 
 
+def _build_strict_fv_promotion_candidate_verification(
+    *,
+    strict_fv_gate: Mapping[str, Any],
+    positive_after_cost_edge_verification_report: Mapping[str, Any],
+) -> dict[str, Any]:
+    raw_rows = positive_after_cost_edge_verification_report.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    accepted_scorecard_materialized_count = 0
+    strict_fv_manifest_materialized_count = 0
+    after_cost_edge_verified_count = 0
+    positive_after_cost_edge_verified_count = 0
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            offline_artifacts = raw.get("offline_artifacts", [])
+            if not isinstance(offline_artifacts, list):
+                offline_artifacts = []
+            accepted_materialized = "accepted_scorecard_materialization_record" in offline_artifacts
+            strict_manifest_materialized = "strict_fv_ready_manifest_record" in offline_artifacts
+            after_cost_verified = raw.get("after_cost_edge_verified") is True
+            positive_edge_verified = raw.get("positive_after_cost_edge_verified") is True
+            if not (accepted_materialized and strict_manifest_materialized and after_cost_verified and positive_edge_verified):
+                continue
+            accepted_scorecard_materialized_count += 1
+            strict_fv_manifest_materialized_count += 1
+            after_cost_edge_verified_count += 1
+            positive_after_cost_edge_verified_count += 1
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["offline_artifacts"] = list(offline_artifacts)
+            clean["after_cost_edge_verified"] = True
+            clean["positive_after_cost_edge_verified"] = True
+            blockers: list[str] = []
+            if _as_int(strict_fv_gate, "accepted_segment_count") <= 0:
+                blockers.append("strict_gate_accepted_segment_count_zero")
+            if _as_int(strict_fv_gate, "strict_fv_ready_count") <= 0:
+                blockers.append("strict_gate_strict_fv_ready_count_zero")
+            if _as_int(strict_fv_gate, "fair_value_available_count") <= 0:
+                blockers.append("strict_gate_fair_value_count_zero")
+            if _as_int(strict_fv_gate, "after_cost_edge_available_count") <= 0:
+                blockers.append("strict_gate_after_cost_edge_count_zero")
+            if _as_int(strict_fv_gate, "positive_after_cost_edge_count") <= 0:
+                blockers.append("strict_gate_positive_after_cost_edge_count_zero")
+            clean["strict_fv_promotion_candidate_status"] = "verified_candidate_not_promoted_fail_closed"
+            clean["strict_gate_promotion_blockers"] = blockers
+            clean["required_downstream_validation"] = [
+                "strict_gate_promotion_review",
+                "paper_live_runtime_authorization_must_remain_separate",
+            ]
+            rows.append(clean)
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "promotion_candidate_count": len(rows),
+        "accepted_scorecard_materialized_count": accepted_scorecard_materialized_count,
+        "strict_fv_manifest_materialized_count": strict_fv_manifest_materialized_count,
+        "after_cost_edge_verified_count": after_cost_edge_verified_count,
+        "positive_after_cost_edge_verified_count": positive_after_cost_edge_verified_count,
+        "strict_gate_promotion_ready_count": 0,
+        "required_next_action": "review_strict_fv_promotion_candidates_fail_closed"
+        if rows
+        else "verify_positive_after_cost_edge_offline",
+        "rows": rows,
+    }
+
+
 def _build_paper_only_monetization_shortlist_review_package(
     positive_after_cost_edge_verification_report: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -2361,8 +2439,10 @@ def _build_trading_readiness_blocker_burndown(
     strict_fv_gate: Mapping[str, Any],
     manual_paper_review_authorization_boundary: Mapping[str, Any],
     positive_after_cost_edge_verification_report: Mapping[str, Any],
+    strict_fv_promotion_candidate_verification: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     strict_gate_ready = strict_fv_gate.get("ready") is True
+    promotion_candidate_verification = strict_fv_promotion_candidate_verification or {}
     positive_evidence = {
         "fresh_quote_candidate_count": _as_int(strict_fv_gate, "fresh_quote_candidate_count"),
         "fill_capacity_ready_count": _as_int(strict_fv_gate, "fill_capacity_ready_count"),
@@ -2372,6 +2452,9 @@ def _build_trading_readiness_blocker_burndown(
         ),
         "positive_after_cost_edge_verified_count": _as_int(
             positive_after_cost_edge_verification_report, "positive_after_cost_edge_verified_count"
+        ),
+        "strict_fv_promotion_candidate_count": _as_int(
+            promotion_candidate_verification, "promotion_candidate_count"
         ),
     }
     strict_blocker_counts = _as_dict(strict_fv_gate, "blocker_counts")
@@ -2383,6 +2466,12 @@ def _build_trading_readiness_blocker_burndown(
                 "accepted_segment_count": _as_int(strict_fv_gate, "accepted_segment_count"),
                 "shadow_acceptance_frontier_count": _as_int(strict_fv_gate, "shadow_acceptance_frontier_count"),
                 "blocker_counts": dict(strict_blocker_counts),
+                "strict_fv_promotion_candidate_count": _as_int(
+                    promotion_candidate_verification, "promotion_candidate_count"
+                ),
+                "accepted_scorecard_materialized_count": _as_int(
+                    promotion_candidate_verification, "accepted_scorecard_materialized_count"
+                ),
             },
             "fix_path": "materialize_current_shadow_frontier_strict_scorecard_acceptance_offline",
             "acceptance_gate": "accepted_segment_count_above_zero_with_fail_closed_rows",
@@ -3127,6 +3216,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     single_venue_positive_after_cost_edge_verification_report = _build_positive_after_cost_edge_verification_report(
         single_venue_offline_after_cost_ev_revalidation_report
     )
+    single_venue_strict_fv_promotion_candidate_verification = _build_strict_fv_promotion_candidate_verification(
+        strict_fv_gate=single_venue_strict_fv_promotion_gate,
+        positive_after_cost_edge_verification_report=single_venue_positive_after_cost_edge_verification_report,
+    )
     single_venue_paper_only_monetization_shortlist_review_package = _build_paper_only_monetization_shortlist_review_package(
         single_venue_positive_after_cost_edge_verification_report
     )
@@ -3137,6 +3230,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
         positive_after_cost_edge_verification_report=single_venue_positive_after_cost_edge_verification_report,
+        strict_fv_promotion_candidate_verification=single_venue_strict_fv_promotion_candidate_verification,
     )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
@@ -3203,6 +3297,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "single_venue_offline_after_cost_edge_verification_package": single_venue_offline_after_cost_edge_verification_package,
         "single_venue_offline_after_cost_ev_revalidation_report": single_venue_offline_after_cost_ev_revalidation_report,
         "single_venue_positive_after_cost_edge_verification_report": single_venue_positive_after_cost_edge_verification_report,
+        "single_venue_strict_fv_promotion_candidate_verification": single_venue_strict_fv_promotion_candidate_verification,
         "single_venue_paper_only_monetization_shortlist_review_package": single_venue_paper_only_monetization_shortlist_review_package,
         "single_venue_manual_paper_review_authorization_boundary": single_venue_manual_paper_review_authorization_boundary,
         "trading_readiness_blocker_burndown": trading_readiness_blocker_burndown,

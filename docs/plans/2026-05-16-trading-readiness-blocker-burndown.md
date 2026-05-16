@@ -112,14 +112,20 @@
 
 **Objective:** Verify which current frontier rows can become strict-FV promotion candidates without granting runtime/paper/live permissions.
 
+**Status:** implemented in PR #31 as fail-closed advisory packaging; strict gate is still closed and no paper/live/runtime authorization is granted.
+
 **Files:**
-- Likely modify: `scripts/analyze_money_readiness_snapshot.py`
-- Likely modify: forecast-scorecard repair/snapshot tests
+- Modify: `scripts/analyze_money_readiness_snapshot.py`
+- Modify: `tests/scripts/test_analyze_money_readiness_snapshot.py`
+- Modify: this plan file
 
 **Steps:**
 1. RED: fixture with frontier rows + accepted materialization candidates; malicious paper/live/runtime true flags must be sanitized.
 2. GREEN: emit `single_venue_strict_fv_promotion_candidate_verification` with candidate rows and exact missing prerequisites.
 3. VERIFY fresh observe and keep strict gate closed unless all prerequisites are genuinely met.
+4. REVIEW: Codex `gpt-5.3-codex-spark`, reasoning `xhigh`, safety review must PASS.
+
+**Acceptance:** `single_venue_strict_fv_promotion_candidate_verification` may count candidate rows, but package and rows must force `advisory_only=true`, `not_for_runtime_policy=true`, `runtime_policy_eligible=false`, `runtime_policy_changed=false`, `paper_execution_authorized=false`, `live_execution_authorized=false`, `strict_fv_ready=false`, and `strict_gate_promotion_ready_count=0`.
 
 ### Slice 3: Strict gate promotion package
 
