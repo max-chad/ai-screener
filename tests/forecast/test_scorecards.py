@@ -101,7 +101,8 @@ def test_build_forecast_scorecards_attaches_advisory_shadow_calibration_for_reje
     assert shadow.not_for_runtime_policy is True
     assert shadow.paper_execution_authorized is False
     assert shadow.live_execution_authorized is False
-    assert shadow.candidate_label != "current"
+    assert shadow.candidate_label == "inverted_residual_weights_25pct"
+    assert shadow.shadow_accepted is True
     assert shadow.current_brier_improvement_gap > shadow.shadow_brier_improvement_gap
     assert shadow.current_log_loss_improvement_gap > shadow.shadow_log_loss_improvement_gap
     assert shadow.current_net_pnl_delta_gap_bps > shadow.shadow_net_pnl_delta_gap_bps

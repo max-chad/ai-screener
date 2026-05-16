@@ -531,6 +531,24 @@ def _shadow_config_candidates() -> tuple[tuple[str, HybridModelConfig], ...]:
                 max_feature_residual=0.0,
             ),
         ),
+        (
+            "inverted_residual_weights_25pct",
+            replace(
+                base,
+                signal_edge_weight=base.signal_edge_weight * -0.25,
+                confidence_edge_weight=base.confidence_edge_weight * -0.25,
+                semantic_support_weight=base.semantic_support_weight * -0.25,
+                feedback_edge_weight=base.feedback_edge_weight * -0.25,
+                structural_edge_weight=base.structural_edge_weight * -0.25,
+                liquidity_edge_weight=base.liquidity_edge_weight * -0.25,
+                volume_support_weight=base.volume_support_weight * -0.25,
+                spread_penalty_weight=base.spread_penalty_weight * -0.25,
+                monitor_penalty_weight=base.monitor_penalty_weight * -0.25,
+                stress_penalty_weight=base.stress_penalty_weight * -0.25,
+                max_feature_residual=base.max_feature_residual * 0.25,
+                max_total_residual=base.max_total_residual * 0.25,
+            ),
+        ),
     )
 
 

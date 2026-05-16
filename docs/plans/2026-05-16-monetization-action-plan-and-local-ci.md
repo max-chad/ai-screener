@@ -379,6 +379,8 @@ Latest larger slice adds a top-level `single_venue_strict_fv_promotion_gate` plu
 
 New repair-artifact frontier added for future cycles: `strict_fv_calibration_review.shadow_acceptance_frontier_count` and `shadow_acceptance_frontier_segments` distinguish offline shadow candidates that pass the calibration/economics shadow from rows still blocked by metric/OOS deficits. This does not change `strict_fv_ready_count`, strict accepted scorecards, FV availability, or paper/live authorization.
 
+Next strict-FV repair implementation added an extra bounded shadow candidate, `inverted_residual_weights_25pct`, to detect segments where current residual features are directionally harmful and an inverted low-amplitude residual clears offline calibration/economics. Regression locks it to advisory-only shadow output. A fresh observe run (`cycle 1778916672`) still shows `shadow_acceptance_frontier_count=0` and all 15 live repair rows selecting `market_prior_only_bias`, so this candidate improved offline coverage but did not move current live artifacts over the frontier.
+
 ## Progress accounting
 
 - Current plan compliance: `40%` for this new post-PR28 action plan.
