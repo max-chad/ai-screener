@@ -75,6 +75,41 @@ def _shadow_gap_reductions(shadow: object) -> dict[str, float]:
     return reductions
 
 
+def _shadow_remaining_gaps(shadow: object) -> dict[str, float]:
+    remaining: dict[str, float] = {}
+    pairs = (
+        ("brier_improvement_gap", "shadow_brier_improvement_gap"),
+        ("log_loss_improvement_gap", "shadow_log_loss_improvement_gap"),
+        ("net_pnl_delta_gap_bps", "shadow_net_pnl_delta_gap_bps"),
+    )
+    for output_key, shadow_key in pairs:
+        value = _safe_float(getattr(shadow, shadow_key, None))
+        if value is not None and value > 0.0:
+            remaining[output_key] = value
+    return remaining
+
+
+def _shadow_remaining_gap_score(remaining: Mapping[str, float]) -> float:
+    return round(
+        max(0.0, float(remaining.get("brier_improvement_gap", 0.0)))
+        + max(0.0, float(remaining.get("log_loss_improvement_gap", 0.0)))
+        + max(0.0, float(remaining.get("net_pnl_delta_gap_bps", 0.0))) / 10_000.0,
+        6,
+    )
+
+
+def _shadow_primary_remaining_gap(remaining: Mapping[str, float]) -> str | None:
+    weighted = {
+        "brier_improvement_gap": float(remaining.get("brier_improvement_gap", 0.0)),
+        "log_loss_improvement_gap": float(remaining.get("log_loss_improvement_gap", 0.0)),
+        "net_pnl_delta_gap_bps": float(remaining.get("net_pnl_delta_gap_bps", 0.0)) / 10_000.0,
+    }
+    positive = {key: value for key, value in weighted.items() if value > 0.0}
+    if not positive:
+        return None
+    return max(positive.items(), key=lambda item: (item[1], item[0]))[0]
+
+
 def _shadow_calibration_payload(scorecard: object) -> dict[str, Any] | None:
     shadow = getattr(scorecard, "calibration_shadow_experiment", None)
     if shadow is None:
@@ -83,15 +118,30 @@ def _shadow_calibration_payload(scorecard: object) -> dict[str, Any] | None:
     reductions = _shadow_gap_reductions(shadow)
     if not label or not reductions:
         return None
-    return {
+    remaining = _shadow_remaining_gaps(shadow)
+    primary_remaining_gap = _shadow_primary_remaining_gap(remaining)
+    payload = {
         "candidate_label": label,
         "accepted": bool(getattr(shadow, "shadow_accepted", False)),
         **reductions,
-        "advisory_only": True,
-        "not_for_runtime_policy": True,
-        "paper_execution_authorized": False,
-        "live_execution_authorized": False,
     }
+    if remaining:
+        payload.update(
+            {
+                "shadow_remaining_gaps": remaining,
+                "shadow_primary_remaining_gap": primary_remaining_gap,
+                "shadow_remaining_gap_score": _shadow_remaining_gap_score(remaining),
+            }
+        )
+    payload.update(
+        {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    )
+    return payload
 
 
 def _repair_classification(reasons: tuple[str, ...]) -> tuple[str, str]:
@@ -130,12 +180,20 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
     shadow_candidate_count = 0
     shadow_accepted_count = 0
     shadow_acceptance_frontier_segments: list[str] = []
+    shadow_remaining_primary_gap_counts: dict[str, int] = {}
     for row in repair_rows:
         shadow_calibration = row.get("shadow_calibration")
         has_shadow_candidate = isinstance(shadow_calibration, Mapping)
         shadow_accepted = bool(shadow_calibration.get("accepted", False)) if has_shadow_candidate else False
         blockers = _strict_fv_calibration_blockers(row)
         shadow_remaining_blockers = ["missing_accepted_scorecard", "missing_fv_provenance"]
+        shadow_primary_remaining_gap = (
+            _safe_text(shadow_calibration.get("shadow_primary_remaining_gap")) if has_shadow_candidate else ""
+        )
+        if shadow_primary_remaining_gap and not shadow_accepted:
+            shadow_remaining_primary_gap_counts[shadow_primary_remaining_gap] = (
+                shadow_remaining_primary_gap_counts.get(shadow_primary_remaining_gap, 0) + 1
+            )
         shadow_frontier_ready = bool(
             shadow_accepted and "insufficient_oos_evidence" not in blockers
         )
@@ -175,6 +233,9 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
         "shadow_acceptance_frontier_segments": [
             segment for segment in shadow_acceptance_frontier_segments if segment
         ][:5],
+        "shadow_remaining_primary_gap_counts": {
+            key: shadow_remaining_primary_gap_counts[key] for key in sorted(shadow_remaining_primary_gap_counts)
+        },
         "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
         "candidate_rows": candidate_rows,
     }
@@ -326,6 +387,8 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
     primary_repair_gap_counts: dict[str, int] = {}
     shadow_calibration_candidate_label_counts: dict[str, int] = {}
     shadow_calibration_gap_reduction_totals: dict[str, float] = {}
+    shadow_calibration_remaining_gap_totals: dict[str, float] = {}
+    shadow_calibration_primary_remaining_gap_counts: dict[str, int] = {}
     for row in repair_rows:
         action = _safe_text(row.get("repair_action"))
         if action:
@@ -353,6 +416,20 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
                         shadow_calibration_gap_reduction_totals.get(reduction_name, 0.0) + float(reduction_value),
                         6,
                     )
+            remaining_gaps = shadow_calibration.get("shadow_remaining_gaps")
+            if isinstance(remaining_gaps, Mapping):
+                for gap_name in ("brier_improvement_gap", "log_loss_improvement_gap", "net_pnl_delta_gap_bps"):
+                    gap_value = remaining_gaps.get(gap_name)
+                    if isinstance(gap_value, (float, int)) and gap_value > 0.0:
+                        shadow_calibration_remaining_gap_totals[gap_name] = round(
+                            shadow_calibration_remaining_gap_totals.get(gap_name, 0.0) + float(gap_value),
+                            6,
+                        )
+            primary_remaining_gap = _safe_text(shadow_calibration.get("shadow_primary_remaining_gap"))
+            if primary_remaining_gap and not bool(shadow_calibration.get("accepted", False)):
+                shadow_calibration_primary_remaining_gap_counts[primary_remaining_gap] = (
+                    shadow_calibration_primary_remaining_gap_counts.get(primary_remaining_gap, 0) + 1
+                )
     top_repair_segments = [
         str(row["segment"])
         for row in sorted(
@@ -386,6 +463,13 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
         },
         "shadow_calibration_gap_reduction_totals": {
             key: shadow_calibration_gap_reduction_totals[key] for key in sorted(shadow_calibration_gap_reduction_totals)
+        },
+        "shadow_calibration_remaining_gap_totals": {
+            key: shadow_calibration_remaining_gap_totals[key] for key in sorted(shadow_calibration_remaining_gap_totals)
+        },
+        "shadow_calibration_primary_remaining_gap_counts": {
+            key: shadow_calibration_primary_remaining_gap_counts[key]
+            for key in sorted(shadow_calibration_primary_remaining_gap_counts)
         },
         "repair_priority_rows": _repair_priority_rows(repair_rows),
         "strict_fv_calibration_review": _strict_fv_calibration_review(repair_rows),

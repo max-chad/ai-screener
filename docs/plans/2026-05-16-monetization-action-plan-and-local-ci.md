@@ -381,6 +381,14 @@ New repair-artifact frontier added for future cycles: `strict_fv_calibration_rev
 
 Next strict-FV repair implementation added an extra bounded shadow candidate, `inverted_residual_weights_25pct`, to detect segments where current residual features are directionally harmful and an inverted low-amplitude residual clears offline calibration/economics. Regression locks it to advisory-only shadow output. A fresh observe run (`cycle 1778916672`) still shows `shadow_acceptance_frontier_count=0` and all 15 live repair rows selecting `market_prior_only_bias`, so this candidate improved offline coverage but did not move current live artifacts over the frontier.
 
+Latest threshold-frontier diagnostics now record remaining shadow gaps after the selected calibration candidate. Fresh observe `cycle 1778917583` shows the actual post-shadow blockers are still probability/economics, not CLOB capacity:
+
+- `shadow_calibration_remaining_gap_totals`: `brier=0.003506`, `log_loss=0.08936`, `net_pnl_delta_bps=86.812888`
+- `shadow_calibration_primary_remaining_gap_counts`: `log_loss_improvement_gap=11`, `net_pnl_delta_gap_bps=2`
+- `strict_fv_calibration_review.shadow_acceptance_frontier_count=0`
+
+This keeps the next repair evidence-first: target log-loss calibration for the 11 dominant remaining-gap rows, while separately auditing the 2 net-PnL rows. No FV/provenance/paper/live flags change.
+
 ## Progress accounting
 
 - Current plan compliance: `40%` for this new post-PR28 action plan.

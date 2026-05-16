@@ -1843,6 +1843,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "shadow_calibration_candidate_count": 2,
                 "shadow_calibration_candidate_label_counts": {"market_prior_only_bias": 2},
                 "shadow_calibration_gap_reduction_totals": {"log_loss_improvement_gap_reduction": 0.2},
+                "shadow_calibration_remaining_gap_totals": {"log_loss_improvement_gap": 0.05},
+                "shadow_calibration_primary_remaining_gap_counts": {"log_loss_improvement_gap": 1},
                 "repair_priority_rows": [
                     {
                         "segment": "alpha@1",
@@ -1862,6 +1864,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                     "shadow_calibration_shadow_accepted_count": 1,
                     "shadow_acceptance_frontier_count": 1,
                     "shadow_acceptance_frontier_segments": ["alpha@1"],
+                    "shadow_remaining_primary_gap_counts": {"log_loss_improvement_gap": 1},
                     "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
                     "candidate_rows": [
                         {"segment": "alpha@1", "paper_execution_authorized": True, "live_execution_authorized": True},
@@ -1927,6 +1930,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert repair["shadow_calibration_candidate_count"] == 2
     assert repair["shadow_calibration_candidate_label_counts"] == {"market_prior_only_bias": 2}
     assert repair["shadow_calibration_gap_reduction_totals"] == {"log_loss_improvement_gap_reduction": 0.2}
+    assert repair["shadow_calibration_remaining_gap_totals"] == {"log_loss_improvement_gap": 0.05}
+    assert repair["shadow_calibration_primary_remaining_gap_counts"] == {"log_loss_improvement_gap": 1}
     assert repair["repair_priority_rows"] == [
         {"segment": "alpha@1", "shadow_gap_reduction_score": 0.12, "paper_execution_authorized": False, "live_execution_authorized": False}
     ]
@@ -1944,6 +1949,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "shadow_calibration_shadow_accepted_count": 1,
         "shadow_acceptance_frontier_count": 1,
         "shadow_acceptance_frontier_segments": ["alpha@1"],
+        "shadow_remaining_primary_gap_counts": {"log_loss_improvement_gap": 1},
         "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
         "candidate_rows": [
             {"segment": "alpha@1", "paper_execution_authorized": False, "live_execution_authorized": False},

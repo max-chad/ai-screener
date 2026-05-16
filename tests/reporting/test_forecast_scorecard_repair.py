@@ -142,6 +142,12 @@ def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() 
         "log_loss_improvement_gap_reduction": 0.37,
         "net_pnl_delta_gap_bps_reduction": 45.0,
     }
+    assert artifact["shadow_calibration_remaining_gap_totals"] == {
+        "brier_improvement_gap": 0.02,
+        "log_loss_improvement_gap": 0.03,
+        "net_pnl_delta_gap_bps": 5.0,
+    }
+    assert artifact["shadow_calibration_primary_remaining_gap_counts"] == {"log_loss_improvement_gap": 1}
     assert artifact["repair_priority_rows"] == [
         {
             "segment": "miscalibrated_family@1",
@@ -167,10 +173,20 @@ def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() 
         "brier_improvement_gap_reduction": 0.18,
         "log_loss_improvement_gap_reduction": 0.37,
         "net_pnl_delta_gap_bps_reduction": 45.0,
+        "shadow_remaining_gaps": {
+            "brier_improvement_gap": 0.02,
+            "log_loss_improvement_gap": 0.03,
+            "net_pnl_delta_gap_bps": 5.0,
+        },
+        "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+        "shadow_remaining_gap_score": 0.0505,
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
+    }
+    assert artifact["strict_fv_calibration_review"]["shadow_remaining_primary_gap_counts"] == {
+        "log_loss_improvement_gap": 1
     }
 
 
@@ -232,6 +248,7 @@ def test_forecast_scorecard_repair_artifact_emits_strict_fv_calibration_review_b
     assert review["strict_fv_ready_count"] == 0
     assert review["shadow_acceptance_frontier_count"] == 1
     assert review["shadow_acceptance_frontier_segments"] == ["miscalibrated_family@1"]
+    assert review["shadow_remaining_primary_gap_counts"] == {}
     assert review["blocker_counts"] == {
         "insufficient_oos_evidence": 1,
         "missing_accepted_scorecard": 2,

@@ -1143,6 +1143,7 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_calibration_shadow_accepted_count": 0,
         "shadow_acceptance_frontier_count": 0,
         "shadow_acceptance_frontier_segments": [],
+        "shadow_remaining_primary_gap_counts": {},
         "blocker_counts": {},
         "candidate_rows": [],
     }
@@ -1166,6 +1167,9 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
                 ]
                 if isinstance(strict_fv_review_raw.get("shadow_acceptance_frontier_segments", []), list)
                 else [],
+                "shadow_remaining_primary_gap_counts": _as_dict(
+                    strict_fv_review_raw, "shadow_remaining_primary_gap_counts"
+                ),
                 "blocker_counts": _as_dict(strict_fv_review_raw, "blocker_counts"),
                 "candidate_rows": [_reprobe_row(row) for row in candidate_rows]
                 if isinstance(candidate_rows, list)
@@ -1197,6 +1201,10 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_calibration_candidate_count": _as_int(payload, "shadow_calibration_candidate_count"),
         "shadow_calibration_candidate_label_counts": _as_dict(payload, "shadow_calibration_candidate_label_counts"),
         "shadow_calibration_gap_reduction_totals": _as_dict(payload, "shadow_calibration_gap_reduction_totals"),
+        "shadow_calibration_remaining_gap_totals": _as_dict(payload, "shadow_calibration_remaining_gap_totals"),
+        "shadow_calibration_primary_remaining_gap_counts": _as_dict(
+            payload, "shadow_calibration_primary_remaining_gap_counts"
+        ),
         "repair_priority_rows": repair_priority_rows,
         "repair_priority_rows_by_family": _forecast_repair_priority_rows_by_family(rows, repair_priority_rows),
         "strict_fv_calibration_review": strict_fv_review,
