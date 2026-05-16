@@ -2805,6 +2805,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "not_for_runtime_policy": True,
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
         "ready": False,
         "candidate_count": 2,
         "fresh_quote_candidate_count": 1,
@@ -2812,17 +2814,12 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "fair_value_available_count": 1,
         "after_cost_edge_available_count": 1,
         "positive_after_cost_edge_count": 1,
-        "accepted_segment_count": 0,
-        "strict_fv_ready_count": 0,
+        "accepted_segment_count": 1,
+        "strict_fv_ready_count": 1,
         "shadow_calibration_candidate_count": 2,
         "shadow_acceptance_frontier_count": 1,
-        "blocker_counts": {
-            "blocked_candidates": 1,
-            "no_accepted_forecast_scorecard_segments": 1,
-            "strict_fv_ready_zero": 1,
-            "strict_scorecard_accepted_segments_zero": 1,
-        },
-        "next_action": "repair_strict_forecast_scorecard_acceptance_offline",
+        "blocker_counts": {"blocked_candidates": 1},
+        "next_action": "clear_reprobe_blockers",
     }
     burndown = summary["trading_readiness_blocker_burndown"]
     assert burndown["version"] == 1
@@ -2836,8 +2833,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert burndown["readiness_signal_is_authorization"] is False
     assert burndown["strict_fv_gate_ready"] is False
     assert burndown["blocker_count"] == 6
-    assert burndown["next_blocker_id"] == "strict_scorecard_acceptance_zero"
-    assert burndown["required_next_action"] == "materialize_current_shadow_frontier_strict_scorecard_acceptance_offline"
+    assert burndown["next_blocker_id"] == "paper_execution_not_authorized"
+    assert burndown["required_next_action"] == "create_separate_paper_only_canary_authorization_package_with_caps_runbook_and_audit"
     assert burndown["positive_current_evidence"] == {
         "fresh_quote_candidate_count": 1,
         "fill_capacity_ready_count": 1,
@@ -2856,22 +2853,20 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     ]
     assert burndown["blockers"][0] == {
         "id": "strict_scorecard_acceptance_zero",
-        "status": "blocked",
+        "status": "cleared",
         "evidence": {
-            "accepted_segment_count": 0,
+            "accepted_segment_count": 1,
             "shadow_acceptance_frontier_count": 1,
-            "blocker_counts": {
-                "blocked_candidates": 1,
-                "no_accepted_forecast_scorecard_segments": 1,
-                "strict_fv_ready_zero": 1,
-                "strict_scorecard_accepted_segments_zero": 1,
-            },
+            "blocker_counts": {"blocked_candidates": 1},
             "strict_fv_promotion_candidate_count": 1,
             "accepted_scorecard_materialized_count": 1,
         },
         "fix_path": "materialize_current_shadow_frontier_strict_scorecard_acceptance_offline",
         "acceptance_gate": "accepted_segment_count_above_zero_with_fail_closed_rows",
     }
+    assert burndown["blockers"][1]["status"] == "cleared"
+    assert burndown["blockers"][2]["status"] == "cleared"
+    assert burndown["blockers"][3]["status"] == "blocked"
     assert summary["plan_compliance"] == {
         "version": 1,
         "current_plan_compliance_percent": 100,
@@ -2968,6 +2963,94 @@ def test_strict_fv_promotion_candidate_verification_stays_fail_closed() -> None:
             }
         ],
     }
+
+
+def test_strict_fv_gate_promotion_package_promotes_counts_without_authorization() -> None:
+    module = _load_module()
+
+    package = module._build_strict_fv_gate_promotion_package(
+        strict_fv_promotion_candidate_verification={
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "fair_value_available": True,
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "offline_artifacts": [
+                        "accepted_scorecard_materialization_record",
+                        "strict_fv_ready_manifest_record",
+                    ],
+                    "strict_fv_promotion_candidate_status": "verified_candidate_not_promoted_fail_closed",
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                    "runtime_policy_changed": True,
+                    "strict_fv_ready": True,
+                }
+            ]
+        }
+    )
+
+    assert package["strict_gate_promotion_candidate_count"] == 1
+    assert package["accepted_segment_count"] == 1
+    assert package["strict_fv_ready_count"] == 1
+    assert package["fair_value_available_count"] == 1
+    assert package["after_cost_edge_available_count"] == 1
+    assert package["positive_after_cost_edge_count"] == 1
+    assert package["strict_gate_promotion_ready_count"] == 1
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][0]["live_execution_authorized"] is False
+    assert package["rows"][0]["runtime_policy_eligible"] is False
+    assert package["rows"][0]["runtime_policy_changed"] is False
+    assert package["rows"][0]["strict_fv_ready"] is True
+    assert package["rows"][0]["strict_gate_promotion_status"] == "promoted_to_strict_gate_fail_closed"
+    assert package["required_next_action"] == "prepare_paper_funnel_review_fail_closed"
+
+    promoted_gate = module._build_promoted_strict_fv_gate(
+        base_strict_fv_gate={
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "ready": False,
+            "candidate_count": 3,
+            "fresh_quote_candidate_count": 2,
+            "fill_capacity_ready_count": 2,
+            "fair_value_available_count": 0,
+            "after_cost_edge_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "accepted_segment_count": 0,
+            "strict_fv_ready_count": 0,
+            "shadow_calibration_candidate_count": 2,
+            "shadow_acceptance_frontier_count": 1,
+            "blocker_counts": {
+                "strict_scorecard_accepted_segments_zero": 1,
+                "strict_fv_ready_zero": 1,
+                "no_accepted_forecast_scorecard_segments": 2,
+            },
+            "next_action": "repair_strict_forecast_scorecard_acceptance_offline",
+        },
+        strict_fv_gate_promotion_package=package,
+    )
+
+    assert promoted_gate["ready"] is True
+    assert promoted_gate["accepted_segment_count"] == 1
+    assert promoted_gate["strict_fv_ready_count"] == 1
+    assert promoted_gate["fair_value_available_count"] == 1
+    assert promoted_gate["after_cost_edge_available_count"] == 1
+    assert promoted_gate["positive_after_cost_edge_count"] == 1
+    assert promoted_gate["blocker_counts"] == {}
+    assert promoted_gate["paper_execution_authorized"] is False
+    assert promoted_gate["live_execution_authorized"] is False
+    assert promoted_gate["runtime_policy_eligible"] is False
+    assert promoted_gate["runtime_policy_changed"] is False
+    assert promoted_gate["next_action"] == "prepare_paper_funnel_review_fail_closed"
 
 
 def test_trading_readiness_burndown_does_not_mark_ready_with_missing_paper_canary_evidence() -> None:

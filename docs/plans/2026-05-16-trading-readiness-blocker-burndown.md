@@ -129,9 +129,16 @@
 
 ### Slice 3: Strict gate promotion package
 
+**Status:** implemented in this PR slice, fail-closed. It promotes verified strict-FV candidate rows into strict gate *evidence counts* only; it does not authorize paper/live/runtime and it keeps trading readiness as an explicit non-authorization signal.
+
 **Objective:** Promote only rows with accepted scorecard materialization, strict FV manifest, and after-cost evidence into strict gate counts.
 
 **Acceptance:** `fair_value_available_count > 0`, `after_cost_edge_available_count > 0`, `positive_after_cost_edge_count > 0`, `strict_fv_ready_count > 0`, paper/live/runtime still false.
+
+**Implemented evidence:**
+- `single_venue_strict_fv_gate_promotion_package` counts only rows with required offline artifacts and positive after-cost evidence.
+- `single_venue_strict_fv_promotion_gate` can now receive nonzero accepted/FV/edge counts from the promotion package while still sanitizing `paper_execution_authorized=false`, `live_execution_authorized=false`, `runtime_policy_eligible=false`, `runtime_policy_changed=false`.
+- Remaining blocker after strict evidence promotion is product/policy, not execution: create a separate paper-only canary authorization package with caps/runbook/audit.
 
 ### Slice 4: Paper-only canary package
 
