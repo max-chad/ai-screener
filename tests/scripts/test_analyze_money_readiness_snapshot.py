@@ -1860,6 +1860,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                     "strict_fv_ready_count": 0,
                     "shadow_calibration_candidate_count": 2,
                     "shadow_calibration_shadow_accepted_count": 1,
+                    "shadow_acceptance_frontier_count": 1,
+                    "shadow_acceptance_frontier_segments": ["alpha@1"],
                     "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
                     "candidate_rows": [
                         {"segment": "alpha@1", "paper_execution_authorized": True, "live_execution_authorized": True},
@@ -1940,6 +1942,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "strict_fv_ready_count": 0,
         "shadow_calibration_candidate_count": 2,
         "shadow_calibration_shadow_accepted_count": 1,
+        "shadow_acceptance_frontier_count": 1,
+        "shadow_acceptance_frontier_segments": ["alpha@1"],
         "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
         "candidate_rows": [
             {"segment": "alpha@1", "paper_execution_authorized": False, "live_execution_authorized": False},
@@ -1987,6 +1991,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "accepted_segment_count": 0,
         "strict_fv_ready_count": 0,
         "shadow_calibration_candidate_count": 2,
+        "shadow_acceptance_frontier_count": 1,
         "blocker_counts": {
             "blocked_candidates": 1,
             "no_accepted_forecast_scorecard_segments": 1,
@@ -1997,9 +2002,9 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     }
     assert summary["plan_compliance"] == {
         "version": 1,
-        "current_plan_compliance_percent": 40,
+        "current_plan_compliance_percent": 45,
         "ci_local_validation_substrate_percent": 80,
-        "monetization_evidence_chain_percent": 25,
+        "monetization_evidence_chain_percent": 30,
         "strict_fv_gate_ready": False,
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",

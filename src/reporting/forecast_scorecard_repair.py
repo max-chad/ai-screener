@@ -129,11 +129,18 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
     blocker_counts: dict[str, int] = {}
     shadow_candidate_count = 0
     shadow_accepted_count = 0
+    shadow_acceptance_frontier_segments: list[str] = []
     for row in repair_rows:
         shadow_calibration = row.get("shadow_calibration")
         has_shadow_candidate = isinstance(shadow_calibration, Mapping)
         shadow_accepted = bool(shadow_calibration.get("accepted", False)) if has_shadow_candidate else False
         blockers = _strict_fv_calibration_blockers(row)
+        shadow_remaining_blockers = ["missing_accepted_scorecard", "missing_fv_provenance"]
+        shadow_frontier_ready = bool(
+            shadow_accepted and "insufficient_oos_evidence" not in blockers
+        )
+        if shadow_frontier_ready:
+            shadow_acceptance_frontier_segments.append(str(row.get("segment") or ""))
         for blocker in blockers:
             blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
         if has_shadow_candidate:
@@ -148,6 +155,8 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
                 "strict_fv_ready": False,
                 "shadow_calibration_candidate": has_shadow_candidate,
                 "shadow_calibration_shadow_accepted": shadow_accepted,
+                "shadow_acceptance_frontier_ready": shadow_frontier_ready,
+                "shadow_remaining_blockers": shadow_remaining_blockers if shadow_frontier_ready else blockers,
                 "blockers": blockers,
                 "paper_execution_authorized": False,
                 "live_execution_authorized": False,
@@ -162,6 +171,10 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
         "strict_fv_ready_count": 0,
         "shadow_calibration_candidate_count": shadow_candidate_count,
         "shadow_calibration_shadow_accepted_count": shadow_accepted_count,
+        "shadow_acceptance_frontier_count": len([segment for segment in shadow_acceptance_frontier_segments if segment]),
+        "shadow_acceptance_frontier_segments": [
+            segment for segment in shadow_acceptance_frontier_segments if segment
+        ][:5],
         "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
         "candidate_rows": candidate_rows,
     }

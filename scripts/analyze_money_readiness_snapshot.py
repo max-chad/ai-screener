@@ -1141,6 +1141,8 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "strict_fv_ready_count": 0,
         "shadow_calibration_candidate_count": 0,
         "shadow_calibration_shadow_accepted_count": 0,
+        "shadow_acceptance_frontier_count": 0,
+        "shadow_acceptance_frontier_segments": [],
         "blocker_counts": {},
         "candidate_rows": [],
     }
@@ -1156,6 +1158,14 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
                 "shadow_calibration_shadow_accepted_count": _as_int(
                     strict_fv_review_raw, "shadow_calibration_shadow_accepted_count"
                 ),
+                "shadow_acceptance_frontier_count": _as_int(
+                    strict_fv_review_raw, "shadow_acceptance_frontier_count"
+                ),
+                "shadow_acceptance_frontier_segments": [
+                    str(segment) for segment in strict_fv_review_raw.get("shadow_acceptance_frontier_segments", [])[:5]
+                ]
+                if isinstance(strict_fv_review_raw.get("shadow_acceptance_frontier_segments", []), list)
+                else [],
                 "blocker_counts": _as_dict(strict_fv_review_raw, "blocker_counts"),
                 "candidate_rows": [_reprobe_row(row) for row in candidate_rows]
                 if isinstance(candidate_rows, list)
@@ -1491,6 +1501,9 @@ def _build_strict_fv_promotion_gate(
         if isinstance(strict_fv_review, Mapping)
         else _as_int(forecast_scorecard_repair, "shadow_calibration_candidate_count")
     )
+    shadow_acceptance_frontier_count = (
+        _as_int(strict_fv_review, "shadow_acceptance_frontier_count") if isinstance(strict_fv_review, Mapping) else 0
+    )
 
     if candidate_count <= 0:
         blocker_counts["no_reprobe_candidates"] = 1
@@ -1550,6 +1563,7 @@ def _build_strict_fv_promotion_gate(
         "accepted_segment_count": accepted_segment_count,
         "strict_fv_ready_count": strict_fv_ready_count,
         "shadow_calibration_candidate_count": shadow_calibration_candidate_count,
+        "shadow_acceptance_frontier_count": shadow_acceptance_frontier_count,
         "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
         "next_action": next_action,
     }
@@ -1566,12 +1580,14 @@ def _build_plan_compliance(
         monetization_percent += 3
     if _as_int(forecast_scorecard_repair, "repair_row_count") > 0:
         monetization_percent += 2
+    if _as_int(strict_fv_gate, "shadow_acceptance_frontier_count") > 0:
+        monetization_percent += 5
     if strict_fv_gate.get("ready") is True:
         monetization_percent = max(monetization_percent, 35)
     monetization_percent = min(monetization_percent, 35)
     return {
         "version": 1,
-        "current_plan_compliance_percent": 40 if monetization_percent >= 25 else 35,
+        "current_plan_compliance_percent": 45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35),
         "ci_local_validation_substrate_percent": 80,
         "monetization_evidence_chain_percent": monetization_percent,
         "strict_fv_gate_ready": bool(strict_fv_gate.get("ready", False)),

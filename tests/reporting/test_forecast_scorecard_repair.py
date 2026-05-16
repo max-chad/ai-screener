@@ -230,6 +230,8 @@ def test_forecast_scorecard_repair_artifact_emits_strict_fv_calibration_review_b
     assert review["shadow_calibration_candidate_count"] == 1
     assert review["shadow_calibration_shadow_accepted_count"] == 1
     assert review["strict_fv_ready_count"] == 0
+    assert review["shadow_acceptance_frontier_count"] == 1
+    assert review["shadow_acceptance_frontier_segments"] == ["miscalibrated_family@1"]
     assert review["blocker_counts"] == {
         "insufficient_oos_evidence": 1,
         "missing_accepted_scorecard": 2,
@@ -244,6 +246,8 @@ def test_forecast_scorecard_repair_artifact_emits_strict_fv_calibration_review_b
         "strict_fv_ready": False,
         "shadow_calibration_candidate": True,
         "shadow_calibration_shadow_accepted": True,
+        "shadow_acceptance_frontier_ready": True,
+        "shadow_remaining_blockers": ["missing_accepted_scorecard", "missing_fv_provenance"],
         "blockers": [
             "missing_accepted_scorecard",
             "missing_market_baseline_improvement",
