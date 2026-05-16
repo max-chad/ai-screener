@@ -1883,8 +1883,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                     "shadow_near_acceptance_frontier_count": 1,
                     "shadow_near_acceptance_frontier_rows": [
                         {
-                            "segment": "beta@2",
-                            "family": "beta",
+                            "segment": "alpha@2",
+                            "family": "alpha",
                             "horizon": 2,
                             "rows": 100,
                             "candidate_label": "market_prior_only_bias",
@@ -1919,12 +1919,39 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                             }
                         ],
                     },
+                    "shadow_threshold_repair_package": {
+                        "advisory_only": True,
+                        "not_for_runtime_policy": True,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                        "threshold_repair_candidate_count": 99,
+                        "log_loss_threshold_repair_count": 99,
+                        "net_pnl_threshold_repair_count": 99,
+                        "required_next_action": "submit_paper_orders",
+                        "rows": [
+                            {
+                                "segment": "alpha@2",
+                                "family": "alpha",
+                                "horizon": 2,
+                                "rows": 100,
+                                "candidate_label": "market_prior_only_bias",
+                                "shadow_remaining_gap_score": 0.0004,
+                                "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+                                "threshold_repair_status": "blocked_pending_offline_threshold_repair",
+                                "required_repair": "log_loss_calibration_threshold_audit",
+                                "strict_fv_ready": True,
+                                "fair_value_available": True,
+                                "paper_execution_authorized": True,
+                                "live_execution_authorized": True,
+                            }
+                        ],
+                    },
                     "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
                     "shadow_remaining_primary_gap_counts": {"log_loss_improvement_gap": 1},
                     "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
                     "candidate_rows": [
                         {"segment": "alpha@1", "paper_execution_authorized": True, "live_execution_authorized": True},
-                        {"segment": "beta@2", "paper_execution_authorized": True, "live_execution_authorized": True},
+                        {"segment": "alpha@2", "paper_execution_authorized": True, "live_execution_authorized": True},
                     ],
                 },
                 "top_repair_segments": ["alpha@1", "beta@2"],
@@ -2024,8 +2051,8 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "shadow_near_acceptance_frontier_count": 1,
         "shadow_near_acceptance_frontier_rows": [
             {
-                "segment": "beta@2",
-                "family": "beta",
+                "segment": "alpha@2",
+                "family": "alpha",
                 "horizon": 2,
                 "rows": 100,
                 "candidate_label": "market_prior_only_bias",
@@ -2060,12 +2087,39 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 }
             ],
         },
+        "shadow_threshold_repair_package": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "threshold_repair_candidate_count": 1,
+            "log_loss_threshold_repair_count": 1,
+            "net_pnl_threshold_repair_count": 0,
+            "required_next_action": "repair_shadow_calibration_thresholds_offline",
+            "rows": [
+                {
+                    "segment": "alpha@2",
+                    "family": "alpha",
+                    "horizon": 2,
+                    "rows": 100,
+                    "candidate_label": "market_prior_only_bias",
+                    "shadow_remaining_gap_score": 0.0004,
+                    "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+                    "threshold_repair_status": "blocked_pending_offline_threshold_repair",
+                    "required_repair": "log_loss_calibration_threshold_audit",
+                    "strict_fv_ready": False,
+                    "fair_value_available": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            ],
+        },
         "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
         "shadow_remaining_primary_gap_counts": {"log_loss_improvement_gap": 1},
         "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
         "candidate_rows": [
             {"segment": "alpha@1", "paper_execution_authorized": False, "live_execution_authorized": False},
-            {"segment": "beta@2", "paper_execution_authorized": False, "live_execution_authorized": False},
+            {"segment": "alpha@2", "paper_execution_authorized": False, "live_execution_authorized": False},
         ],
     }
     assert repair["top_repair_segments"] == ["alpha@1", "beta@2"]
@@ -2120,6 +2174,33 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                             "candidate_label": "market_prior_only_bias",
                             "formalization_status": "blocked_pending_offline_materialization",
                             "required_provenance": ["accepted_scorecard_materialization", "fv_provenance_manifest"],
+                            "strict_fv_ready": False,
+                            "fair_value_available": False,
+                            "paper_execution_authorized": False,
+                            "live_execution_authorized": False,
+                        }
+                    ],
+                },
+                "shadow_threshold_repair_package": {
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "threshold_repair_candidate_count": 1,
+                    "log_loss_threshold_repair_count": 1,
+                    "net_pnl_threshold_repair_count": 0,
+                    "required_next_action": "repair_shadow_calibration_thresholds_offline",
+                    "rows": [
+                        {
+                            "segment": "alpha@2",
+                            "family": "alpha",
+                            "horizon": 2,
+                            "rows": 100,
+                            "candidate_label": "market_prior_only_bias",
+                            "shadow_remaining_gap_score": 0.0004,
+                            "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+                            "threshold_repair_status": "blocked_pending_offline_threshold_repair",
+                            "required_repair": "log_loss_calibration_threshold_audit",
                             "strict_fv_ready": False,
                             "fair_value_available": False,
                             "paper_execution_authorized": False,

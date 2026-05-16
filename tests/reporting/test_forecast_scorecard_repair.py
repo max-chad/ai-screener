@@ -249,19 +249,37 @@ def test_forecast_scorecard_repair_artifact_surfaces_near_shadow_acceptance_fron
     review = artifact["strict_fv_calibration_review"]
     assert review["shadow_acceptance_frontier_count"] == 0
     assert review["shadow_near_acceptance_frontier_count"] == 1
-    assert review["shadow_near_acceptance_frontier_rows"] == [
-        {
-            "segment": "near_family@1",
-            "family": "near_family",
-            "horizon": 1,
-            "rows": 500,
-            "candidate_label": "market_prior_only_bias",
-            "shadow_remaining_gap_score": 0.0004,
-            "shadow_primary_remaining_gap": "log_loss_improvement_gap",
-            "paper_execution_authorized": False,
-            "live_execution_authorized": False,
-        }
-    ]
+    expected_row = {
+        "segment": "near_family@1",
+        "family": "near_family",
+        "horizon": 1,
+        "rows": 500,
+        "candidate_label": "market_prior_only_bias",
+        "shadow_remaining_gap_score": 0.0004,
+        "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+    assert review["shadow_near_acceptance_frontier_rows"] == [expected_row]
+    assert review["shadow_threshold_repair_package"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "threshold_repair_candidate_count": 1,
+        "log_loss_threshold_repair_count": 1,
+        "net_pnl_threshold_repair_count": 0,
+        "required_next_action": "repair_shadow_calibration_thresholds_offline",
+        "rows": [
+            {
+                **expected_row,
+                "threshold_repair_status": "blocked_pending_offline_threshold_repair",
+                "required_repair": "log_loss_calibration_threshold_audit",
+                "strict_fv_ready": False,
+                "fair_value_available": False,
+            }
+        ],
+    }
 
 
 def test_forecast_scorecard_repair_artifact_emits_strict_fv_calibration_review_blockers() -> None:

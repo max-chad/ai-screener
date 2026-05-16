@@ -432,6 +432,7 @@ Fresh observe `cycle 1778921231` shows the current live sample has no fully shad
 
 - Current plan compliance: `40%` for this new post-PR28 action plan on the latest fresh observe cycle.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `25%` — fresh reprobe is nonzero and near-frontier repair queue is explicit; accepted FV/EV/paper shortlist are still zero.
+- Monetization evidence chain: `25%` — fresh reprobe is nonzero and near-frontier threshold repair queue is explicit; accepted FV/EV/paper shortlist are still zero.
 - Overall monetization readiness remains blocked-before-paper-funnel.
+- Latest slice adds `shadow_threshold_repair_package` from near-frontier rows, surfaced in repair artifact, money-readiness snapshot, and family-level frontier. It is fail-closed (`advisory_only`, `not_for_runtime_policy`, paper/live false) and does not mint FV/strict-FV readiness.
 - Success for the next slice is strict FV/forecast scorecard repair that moves `shadow_acceptance_frontier_count` above zero on the fresh cycle, then `fair_value_available_count` above zero without changing paper/live authorization.

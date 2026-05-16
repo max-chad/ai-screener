@@ -216,6 +216,7 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
     shadow_acceptance_frontier_rows: list[dict[str, Any]] = []
     shadow_frontier_formalization_rows: list[dict[str, Any]] = []
     shadow_near_acceptance_frontier_rows: list[dict[str, Any]] = []
+    shadow_threshold_repair_rows: list[dict[str, Any]] = []
     shadow_remaining_primary_gap_counts: dict[str, int] = {}
     for row in repair_rows:
         shadow_calibration = row.get("shadow_calibration")
@@ -232,17 +233,32 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
             )
             shadow_remaining_gap_score = _safe_float(shadow_calibration.get("shadow_remaining_gap_score"))
             if shadow_remaining_gap_score is not None and 0.0 < shadow_remaining_gap_score <= 0.001:
-                shadow_near_acceptance_frontier_rows.append(
+                near_row = {
+                    "segment": row.get("segment"),
+                    "family": row.get("family"),
+                    "horizon": row.get("horizon"),
+                    "rows": row.get("rows"),
+                    "candidate_label": _safe_text(shadow_calibration.get("candidate_label")),
+                    "shadow_remaining_gap_score": shadow_remaining_gap_score,
+                    "shadow_primary_remaining_gap": shadow_primary_remaining_gap,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+                shadow_near_acceptance_frontier_rows.append(near_row)
+                required_repair = (
+                    "log_loss_calibration_threshold_audit"
+                    if shadow_primary_remaining_gap == "log_loss_improvement_gap"
+                    else "after_cost_threshold_audit"
+                    if shadow_primary_remaining_gap == "net_pnl_delta_gap_bps"
+                    else "probability_calibration_threshold_audit"
+                )
+                shadow_threshold_repair_rows.append(
                     {
-                        "segment": row.get("segment"),
-                        "family": row.get("family"),
-                        "horizon": row.get("horizon"),
-                        "rows": row.get("rows"),
-                        "candidate_label": _safe_text(shadow_calibration.get("candidate_label")),
-                        "shadow_remaining_gap_score": shadow_remaining_gap_score,
-                        "shadow_primary_remaining_gap": shadow_primary_remaining_gap,
-                        "paper_execution_authorized": False,
-                        "live_execution_authorized": False,
+                        **near_row,
+                        "threshold_repair_status": "blocked_pending_offline_threshold_repair",
+                        "required_repair": required_repair,
+                        "strict_fv_ready": False,
+                        "fair_value_available": False,
                     }
                 )
         shadow_frontier_ready = bool(
@@ -331,6 +347,24 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
             shadow_near_acceptance_frontier_rows,
             key=lambda row: (float(row.get("shadow_remaining_gap_score") or 0.0), str(row.get("segment") or "")),
         )[:5],
+        "shadow_threshold_repair_package": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "threshold_repair_candidate_count": len(shadow_threshold_repair_rows),
+            "log_loss_threshold_repair_count": sum(
+                1 for row in shadow_threshold_repair_rows if row.get("required_repair") == "log_loss_calibration_threshold_audit"
+            ),
+            "net_pnl_threshold_repair_count": sum(
+                1 for row in shadow_threshold_repair_rows if row.get("required_repair") == "after_cost_threshold_audit"
+            ),
+            "required_next_action": "repair_shadow_calibration_thresholds_offline",
+            "rows": sorted(
+                shadow_threshold_repair_rows,
+                key=lambda row: (float(row.get("shadow_remaining_gap_score") or 0.0), str(row.get("segment") or "")),
+            )[:5],
+        },
         "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline"
         if shadow_acceptance_frontier_rows
         else "repair_shadow_calibration_thresholds_offline",
