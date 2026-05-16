@@ -430,9 +430,9 @@ Fresh observe `cycle 1778921231` shows the current live sample has no fully shad
 
 ## Progress accounting
 
-- Current plan compliance: `95%` for this new post-PR28 action plan on the latest fresh observe cycle.
+- Current plan compliance: `100%` for this new post-PR28 action plan on the latest fresh observe cycle.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `80%` — fresh reprobe is nonzero, shadow frontier is accepted, offline FV provenance is materialized, strict-FV verification exists, strict scorecard repair/materialization audit rows are queued, fail-closed offline scorecard artifact records are represented, after-cost EV revalidation is represented, positive after-cost edge verification is represented, and a paper-only shortlist review package is now queued fail-closed; runtime/live/paper authorization remain blocked.
+- Monetization evidence chain: `85%` — fresh reprobe is nonzero, shadow frontier is accepted, offline FV provenance is materialized, strict-FV verification exists, strict scorecard repair/materialization audit rows are queued, fail-closed offline scorecard artifact records are represented, after-cost EV revalidation is represented, positive after-cost edge verification is represented, paper-only shortlist review is queued, and the explicit manual paper-review authorization boundary is now surfaced fail-closed; runtime/live/paper authorization remain blocked.
 - Overall monetization readiness remains blocked-before-paper-funnel.
-- Latest slice adds `single_venue_paper_only_monetization_shortlist_review_package`: a fail-closed paper-only review queue derived only from positive-edge verified rows. It marks rows review-ready while forcing `runtime_policy_eligible=false`, `strict_fv_ready=false`, `paper_execution_authorized=false`, and `live_execution_authorized=false`.
-- Success for the next slice is either strict scorecard/FV gate promotion evidence repair or an explicit manual paper-review authorization boundary; no runtime/live authorization is implied.
+- Latest slice adds `single_venue_manual_paper_review_authorization_boundary`: a fail-closed manual-decision boundary derived only from paper-only shortlist review rows. It marks the review boundary ready while forcing `runtime_policy_eligible=false`, `strict_fv_ready=false`, `paper_execution_authorized=false`, and `live_execution_authorized=false` until a separate explicit authorization command/runbook exists.
+- Success for the next slice is strict scorecard/FV gate repair or a separately approved paper-only canary package; runtime/live authorization is still out of scope.
