@@ -2222,6 +2222,70 @@ def _build_positive_after_cost_edge_verification_report(
     }
 
 
+def _build_paper_only_monetization_shortlist_review_package(
+    positive_after_cost_edge_verification_report: Mapping[str, Any]
+) -> dict[str, Any]:
+    raw_rows = positive_after_cost_edge_verification_report.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:3]:
+            if not isinstance(raw, Mapping):
+                continue
+            if raw.get("after_cost_validation_status") != "positive_after_cost_edge_verified_fail_closed":
+                continue
+            if raw.get("positive_after_cost_edge_verified") is not True:
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_gate_blockers"] = list(raw.get("strict_gate_blockers", [])) if isinstance(raw.get("strict_gate_blockers", []), list) else []
+            clean["required_repairs"] = list(raw.get("required_repairs", [])) if isinstance(raw.get("required_repairs", []), list) else []
+            clean["required_artifacts"] = list(raw.get("required_artifacts", [])) if isinstance(raw.get("required_artifacts", []), list) else []
+            offline_artifacts = raw.get("offline_artifacts", [])
+            clean["offline_artifacts"] = list(offline_artifacts) if isinstance(offline_artifacts, list) else []
+            clean["after_cost_validation_status"] = "paper_only_shortlist_review_ready_fail_closed"
+            clean["required_downstream_validation"] = ["manual_paper_review", "separate_paper_authorization"]
+            clean["after_cost_ev_revalidation_status"] = str(
+                raw.get("after_cost_ev_revalidation_status", "revalidated_not_promoted_pending_positive_edge_check")
+            )
+            clean["positive_edge_verification_status"] = str(
+                raw.get("positive_edge_verification_status", "positive_edge_verified_not_promoted_fail_closed")
+            )
+            clean["paper_shortlist_status"] = "review_ready_not_authorized_fail_closed"
+            clean["after_cost_edge_verified"] = True
+            clean["positive_after_cost_edge_verified"] = True
+            rows.append(clean)
+    why_not_live = [
+        "explicit_user_approval_required_for_separate_tiny_live_canary_package",
+        "live_canary_runbook_and_kill_switch_evidence_required",
+        "paper_review_package_is_advisory_only_not_runtime_policy",
+    ]
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "shortlist_candidate_count": len(rows),
+        "paper_review_ready_count": len(rows),
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "manual_paper_review_before_any_authorization"
+        if rows
+        else "verify_positive_after_cost_edge_offline",
+        "why_not_live": why_not_live,
+        "rows": rows,
+    }
+
+
 def _build_plan_compliance(
     *,
     strict_fv_gate: Mapping[str, Any],
@@ -2234,6 +2298,7 @@ def _build_plan_compliance(
     offline_after_cost_edge_verification_package: Mapping[str, Any] | None = None,
     offline_after_cost_ev_revalidation_report: Mapping[str, Any] | None = None,
     positive_after_cost_edge_verification_report: Mapping[str, Any] | None = None,
+    paper_only_shortlist_review_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     monetization_percent = 20
     if _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count") > 0:
@@ -2305,35 +2370,50 @@ def _build_plan_compliance(
     )
     if has_positive_after_cost_edge_verification_report:
         monetization_percent += 5
+    has_paper_only_shortlist_review_package = bool(
+        paper_only_shortlist_review_package is not None
+        and _as_int(paper_only_shortlist_review_package, "shortlist_candidate_count") > 0
+        and _as_int(paper_only_shortlist_review_package, "paper_review_ready_count") > 0
+        and _as_int(paper_only_shortlist_review_package, "runtime_policy_eligible_count") == 0
+        and _as_int(paper_only_shortlist_review_package, "strict_fv_ready_count") == 0
+        and paper_only_shortlist_review_package.get("paper_execution_authorized") is False
+        and paper_only_shortlist_review_package.get("live_execution_authorized") is False
+    )
+    if has_paper_only_shortlist_review_package:
+        monetization_percent += 5
     if strict_fv_gate.get("ready") is True:
         monetization_percent = max(monetization_percent, 45)
-    monetization_percent = min(monetization_percent, 80)
+    monetization_percent = min(monetization_percent, 85)
     return {
         "version": 1,
-        "current_plan_compliance_percent": 90
-        if has_positive_after_cost_edge_verification_report and monetization_percent >= 75
+        "current_plan_compliance_percent": 95
+        if has_paper_only_shortlist_review_package and monetization_percent >= 80
         else (
-            85
-            if has_offline_after_cost_ev_revalidation_report and monetization_percent >= 70
+            90
+            if has_positive_after_cost_edge_verification_report and monetization_percent >= 75
             else (
-                80
-                if has_offline_after_cost_edge_verification_package and monetization_percent >= 65
+                85
+                if has_offline_after_cost_ev_revalidation_report and monetization_percent >= 70
                 else (
-                    75
-                    if has_offline_strict_scorecard_artifact_package and monetization_percent >= 60
+                    80
+                    if has_offline_after_cost_edge_verification_package and monetization_percent >= 65
                     else (
-                        70
-                        if has_strict_scorecard_materialization_audit and monetization_percent >= 55
+                        75
+                        if has_offline_strict_scorecard_artifact_package and monetization_percent >= 60
                         else (
-                            65
-                            if has_strict_scorecard_acceptance_repair_package and monetization_percent >= 50
+                            70
+                            if has_strict_scorecard_materialization_audit and monetization_percent >= 55
                             else (
-                                60
-                                if has_offline_fv_strict_gate_verification and monetization_percent >= 45
+                                65
+                                if has_strict_scorecard_acceptance_repair_package and monetization_percent >= 50
                                 else (
-                                    55
-                                    if monetization_percent >= 40
-                                    else (50 if monetization_percent >= 35 else (45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35)))
+                                    60
+                                    if has_offline_fv_strict_gate_verification and monetization_percent >= 45
+                                    else (
+                                        55
+                                        if monetization_percent >= 40
+                                        else (50 if monetization_percent >= 35 else (45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35)))
+                                    )
                                 )
                             )
                         )
@@ -2852,6 +2932,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     single_venue_positive_after_cost_edge_verification_report = _build_positive_after_cost_edge_verification_report(
         single_venue_offline_after_cost_ev_revalidation_report
     )
+    single_venue_paper_only_monetization_shortlist_review_package = _build_paper_only_monetization_shortlist_review_package(
+        single_venue_positive_after_cost_edge_verification_report
+    )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
@@ -2863,6 +2946,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         offline_after_cost_edge_verification_package=single_venue_offline_after_cost_edge_verification_package,
         offline_after_cost_ev_revalidation_report=single_venue_offline_after_cost_ev_revalidation_report,
         positive_after_cost_edge_verification_report=single_venue_positive_after_cost_edge_verification_report,
+        paper_only_shortlist_review_package=single_venue_paper_only_monetization_shortlist_review_package,
     )
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
@@ -2915,6 +2999,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "single_venue_offline_after_cost_edge_verification_package": single_venue_offline_after_cost_edge_verification_package,
         "single_venue_offline_after_cost_ev_revalidation_report": single_venue_offline_after_cost_ev_revalidation_report,
         "single_venue_positive_after_cost_edge_verification_report": single_venue_positive_after_cost_edge_verification_report,
+        "single_venue_paper_only_monetization_shortlist_review_package": single_venue_paper_only_monetization_shortlist_review_package,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,

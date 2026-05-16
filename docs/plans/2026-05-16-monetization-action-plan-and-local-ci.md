@@ -430,9 +430,9 @@ Fresh observe `cycle 1778921231` shows the current live sample has no fully shad
 
 ## Progress accounting
 
-- Current plan compliance: `90%` for this new post-PR28 action plan on the latest fresh observe cycle.
+- Current plan compliance: `95%` for this new post-PR28 action plan on the latest fresh observe cycle.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `75%` — fresh reprobe is nonzero, shadow frontier is accepted, offline FV provenance is materialized, strict-FV verification exists, strict scorecard repair/materialization audit rows are queued, fail-closed offline scorecard artifact records are represented, after-cost EV revalidation is represented, and positive after-cost edge verification is now represented as fail-closed evidence; paper shortlist/runtime promotion remain blocked.
+- Monetization evidence chain: `80%` — fresh reprobe is nonzero, shadow frontier is accepted, offline FV provenance is materialized, strict-FV verification exists, strict scorecard repair/materialization audit rows are queued, fail-closed offline scorecard artifact records are represented, after-cost EV revalidation is represented, positive after-cost edge verification is represented, and a paper-only shortlist review package is now queued fail-closed; runtime/live/paper authorization remain blocked.
 - Overall monetization readiness remains blocked-before-paper-funnel.
-- Latest slice adds `single_venue_positive_after_cost_edge_verification_report`: a fail-closed positive-edge verification report derived only from offline EV revalidated rows. It can mark offline `after_cost_edge_verified_count` and `positive_after_cost_edge_verified_count` positive while forcing `runtime_policy_eligible=false`, `strict_fv_ready=false`, and paper/live false.
-- Success for the next slice is a paper-only monetization shortlist/review package built from these positive-edge rows, still without runtime/live authorization.
+- Latest slice adds `single_venue_paper_only_monetization_shortlist_review_package`: a fail-closed paper-only review queue derived only from positive-edge verified rows. It marks rows review-ready while forcing `runtime_policy_eligible=false`, `strict_fv_ready=false`, `paper_execution_authorized=false`, and `live_execution_authorized=false`.
+- Success for the next slice is either strict scorecard/FV gate promotion evidence repair or an explicit manual paper-review authorization boundary; no runtime/live authorization is implied.

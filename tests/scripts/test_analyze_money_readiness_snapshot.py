@@ -2660,6 +2660,73 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
             }
         ],
     }
+    assert summary["single_venue_paper_only_monetization_shortlist_review_package"] == {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "shortlist_candidate_count": 1,
+        "paper_review_ready_count": 1,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "manual_paper_review_before_any_authorization",
+        "why_not_live": [
+            "explicit_user_approval_required_for_separate_tiny_live_canary_package",
+            "live_canary_runbook_and_kill_switch_evidence_required",
+            "paper_review_package_is_advisory_only_not_runtime_policy",
+        ],
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+                "materialization_status": "offline_artifact_materialized_fail_closed",
+                "required_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "offline_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "strict_fv_manifest_status": "materialized_not_ready_pending_after_cost_validation",
+                "after_cost_validation_status": "paper_only_shortlist_review_ready_fail_closed",
+                "required_downstream_validation": ["manual_paper_review", "separate_paper_authorization"],
+                "after_cost_ev_revalidation_status": "revalidated_not_promoted_pending_positive_edge_check",
+                "positive_edge_verification_status": "positive_edge_verified_not_promoted_fail_closed",
+                "paper_shortlist_status": "review_ready_not_authorized_fail_closed",
+                "after_cost_edge_verified": True,
+                "positive_after_cost_edge_verified": True,
+            }
+        ],
+    }
     assert summary["single_venue_strict_fv_promotion_gate"] == {
         "advisory_only": True,
         "not_for_runtime_policy": True,
@@ -2686,9 +2753,9 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     }
     assert summary["plan_compliance"] == {
         "version": 1,
-        "current_plan_compliance_percent": 90,
+        "current_plan_compliance_percent": 95,
         "ci_local_validation_substrate_percent": 80,
-        "monetization_evidence_chain_percent": 75,
+        "monetization_evidence_chain_percent": 80,
         "strict_fv_gate_ready": False,
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
