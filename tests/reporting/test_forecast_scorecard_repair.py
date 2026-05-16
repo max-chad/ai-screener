@@ -378,6 +378,38 @@ def test_forecast_scorecard_repair_artifact_emits_strict_fv_calibration_review_b
             }
         ],
     }
+    assert review["shadow_offline_fv_provenance_package"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "offline_provenance_materialized_count": 1,
+        "fair_value_available_count": 1,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "verify_offline_fv_provenance_against_strict_gate",
+        "rows": [
+            {
+                "segment": "miscalibrated_family@1",
+                "family": "miscalibrated_family",
+                "horizon": 1,
+                "rows": 12,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "required_downstream_validation": [
+                    "strict_scorecard_acceptance_review",
+                    "after_cost_ev_revalidation",
+                ],
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        ],
+    }
     assert review["next_shadow_frontier_action"] == "formalize_shadow_frontier_scorecard_provenance_offline"
     assert review["shadow_remaining_primary_gap_counts"] == {}
     assert review["blocker_counts"] == {

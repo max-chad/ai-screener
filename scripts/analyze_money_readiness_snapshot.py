@@ -1163,6 +1163,39 @@ def _formalization_package(raw: Any) -> dict[str, Any]:
     }
 
 
+def _offline_fv_provenance_package(raw: Any, *, allowed_segments: set[str] | None = None) -> dict[str, Any]:
+    sanitized_rows: list[dict[str, Any]] = []
+    if isinstance(raw, Mapping):
+        rows = raw.get("rows", [])
+        if isinstance(rows, list):
+            for row in rows[:5]:
+                if not isinstance(row, Mapping):
+                    continue
+                clean = _reprobe_row(row)
+                segment = str(clean.get("segment") or "")
+                if allowed_segments is not None and segment not in allowed_segments:
+                    continue
+                clean["advisory_only"] = True
+                clean["not_for_runtime_policy"] = True
+                clean["strict_fv_ready"] = False
+                clean["fair_value_available"] = True
+                clean["runtime_policy_eligible"] = False
+                sanitized_rows.append(clean)
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "offline_provenance_materialized_count": len(sanitized_rows),
+        "fair_value_available_count": len(sanitized_rows),
+        "strict_fv_ready_count": 0,
+        "required_next_action": "verify_offline_fv_provenance_against_strict_gate"
+        if sanitized_rows
+        else "materialize_shadow_accepted_scorecard_provenance_offline",
+        "rows": sanitized_rows,
+    }
+
+
 def _threshold_repair_package(raw: Any) -> dict[str, Any]:
     sanitized_rows: list[dict[str, Any]] = []
     if isinstance(raw, Mapping):
@@ -1211,6 +1244,7 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_near_acceptance_frontier_count": 0,
         "shadow_near_acceptance_frontier_rows": [],
         "shadow_frontier_formalization_package": _formalization_package(None),
+        "shadow_offline_fv_provenance_package": _offline_fv_provenance_package(None),
         "shadow_threshold_repair_package": _threshold_repair_package(None),
         "next_shadow_frontier_action": "repair_shadow_calibration_thresholds_offline",
         "shadow_remaining_primary_gap_counts": {},
@@ -1222,6 +1256,12 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         shadow_frontier_rows = strict_fv_review_raw.get("shadow_acceptance_frontier_rows", [])
         near_frontier_rows = strict_fv_review_raw.get("shadow_near_acceptance_frontier_rows", [])
         formalization_raw = strict_fv_review_raw.get("shadow_frontier_formalization_package")
+        offline_fv_provenance_raw = strict_fv_review_raw.get("shadow_offline_fv_provenance_package")
+        allowed_offline_fv_segments = {
+            str(_reprobe_row(row).get("segment") or "")
+            for row in shadow_frontier_rows
+            if isinstance(row, Mapping) and str(_reprobe_row(row).get("segment") or "")
+        }
         threshold_repair_raw = strict_fv_review_raw.get("shadow_threshold_repair_package")
         strict_fv_review.update(
             {
@@ -1251,6 +1291,10 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
                 if isinstance(near_frontier_rows, list)
                 else [],
                 "shadow_frontier_formalization_package": _formalization_package(formalization_raw),
+                "shadow_offline_fv_provenance_package": _offline_fv_provenance_package(
+                    offline_fv_provenance_raw,
+                    allowed_segments=allowed_offline_fv_segments,
+                ),
                 "shadow_threshold_repair_package": _threshold_repair_package(threshold_repair_raw),
                 "next_shadow_frontier_action": str(
                     strict_fv_review_raw.get("next_shadow_frontier_action")
@@ -1567,6 +1611,7 @@ def _build_single_venue_fv_repair_frontier(
     )
     frontier_by_family: dict[str, list[dict[str, Any]]] = {}
     formalization_by_family: dict[str, list[dict[str, Any]]] = {}
+    offline_fv_provenance_by_family: dict[str, list[dict[str, Any]]] = {}
     threshold_repair_by_family: dict[str, list[dict[str, Any]]] = {}
     if isinstance(frontier_rows_raw, list):
         for row in frontier_rows_raw:
@@ -1590,6 +1635,23 @@ def _build_single_venue_fv_repair_frontier(
                 family = str(clean_row.get("family") or "").strip()
             if family:
                 formalization_by_family.setdefault(family, []).append(clean_row)
+    offline_fv_provenance_package = (
+        strict_fv_review.get("shadow_offline_fv_provenance_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    offline_fv_provenance_rows_raw = (
+        offline_fv_provenance_package.get("rows", []) if isinstance(offline_fv_provenance_package, Mapping) else []
+    )
+    if isinstance(offline_fv_provenance_rows_raw, list):
+        for row in offline_fv_provenance_rows_raw:
+            clean_row = _reprobe_row(row)
+            clean_row["strict_fv_ready"] = False
+            clean_row["fair_value_available"] = True
+            clean_row["runtime_policy_eligible"] = False
+            family = _repair_family_from_segment(clean_row)
+            if not family:
+                family = str(clean_row.get("family") or "").strip()
+            if family:
+                offline_fv_provenance_by_family.setdefault(family, []).append(clean_row)
     threshold_repair_package = (
         strict_fv_review.get("shadow_threshold_repair_package", {}) if isinstance(strict_fv_review, Mapping) else {}
     )
@@ -1641,6 +1703,19 @@ def _build_single_venue_fv_repair_frontier(
                 "strict_fv_ready_count": 0,
                 "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline",
                 "rows": formalization_rows,
+            }
+        offline_fv_provenance_rows = offline_fv_provenance_by_family.get(family, [])[:3]
+        if offline_fv_provenance_rows:
+            family_payload["shadow_offline_fv_provenance_package"] = {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "offline_provenance_materialized_count": len(offline_fv_provenance_rows),
+                "fair_value_available_count": len(offline_fv_provenance_rows),
+                "strict_fv_ready_count": 0,
+                "required_next_action": "verify_offline_fv_provenance_against_strict_gate",
+                "rows": offline_fv_provenance_rows,
             }
         threshold_repair_rows = threshold_repair_by_family.get(family, [])[:3]
         if threshold_repair_rows:
@@ -1780,12 +1855,19 @@ def _build_plan_compliance(
     )
     if _as_int(formalization_package, "formalization_ready_count") > 0:
         monetization_percent += 5
+    offline_fv_provenance_package = (
+        strict_fv_review.get("shadow_offline_fv_provenance_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    if _as_int(offline_fv_provenance_package, "offline_provenance_materialized_count") > 0:
+        monetization_percent += 5
     if strict_fv_gate.get("ready") is True:
-        monetization_percent = max(monetization_percent, 40)
-    monetization_percent = min(monetization_percent, 40)
+        monetization_percent = max(monetization_percent, 45)
+    monetization_percent = min(monetization_percent, 45)
     return {
         "version": 1,
-        "current_plan_compliance_percent": 50 if monetization_percent >= 35 else (45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35)),
+        "current_plan_compliance_percent": 55
+        if monetization_percent >= 40
+        else (50 if monetization_percent >= 35 else (45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35))),
         "ci_local_validation_substrate_percent": 80,
         "monetization_evidence_chain_percent": monetization_percent,
         "strict_fv_gate_ready": bool(strict_fv_gate.get("ready", False)),

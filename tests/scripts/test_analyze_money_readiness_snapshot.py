@@ -1919,6 +1919,34 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                             }
                         ],
                     },
+                    "shadow_offline_fv_provenance_package": {
+                        "advisory_only": False,
+                        "not_for_runtime_policy": False,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                        "offline_provenance_materialized_count": 99,
+                        "fair_value_available_count": 99,
+                        "strict_fv_ready_count": 99,
+                        "required_next_action": "submit_live_orders",
+                        "rows": [
+                            {
+                                "segment": "alpha@1",
+                                "family": "alpha",
+                                "horizon": 1,
+                                "rows": 42,
+                                "candidate_label": "market_prior_only_bias",
+                                "provenance_status": "offline_materialized_from_shadow_frontier",
+                                "provenance_scope": "shadow_frontier_offline_only",
+                                "advisory_only": False,
+                                "not_for_runtime_policy": False,
+                                "strict_fv_ready": True,
+                                "fair_value_available": True,
+                                "runtime_policy_eligible": True,
+                                "paper_execution_authorized": True,
+                                "live_execution_authorized": True,
+                            }
+                        ],
+                    },
                     "shadow_threshold_repair_package": {
                         "advisory_only": True,
                         "not_for_runtime_policy": True,
@@ -2087,6 +2115,34 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 }
             ],
         },
+        "shadow_offline_fv_provenance_package": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "offline_provenance_materialized_count": 1,
+            "fair_value_available_count": 1,
+            "strict_fv_ready_count": 0,
+            "required_next_action": "verify_offline_fv_provenance_against_strict_gate",
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "rows": 42,
+                    "candidate_label": "market_prior_only_bias",
+                    "provenance_status": "offline_materialized_from_shadow_frontier",
+                    "provenance_scope": "shadow_frontier_offline_only",
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "strict_fv_ready": False,
+                    "fair_value_available": True,
+                    "runtime_policy_eligible": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            ],
+        },
         "shadow_threshold_repair_package": {
             "advisory_only": True,
             "not_for_runtime_policy": True,
@@ -2181,6 +2237,34 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                         }
                     ],
                 },
+                "shadow_offline_fv_provenance_package": {
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "offline_provenance_materialized_count": 1,
+                    "fair_value_available_count": 1,
+                    "strict_fv_ready_count": 0,
+                    "required_next_action": "verify_offline_fv_provenance_against_strict_gate",
+                    "rows": [
+                        {
+                            "segment": "alpha@1",
+                            "family": "alpha",
+                            "horizon": 1,
+                            "rows": 42,
+                            "candidate_label": "market_prior_only_bias",
+                            "provenance_status": "offline_materialized_from_shadow_frontier",
+                            "provenance_scope": "shadow_frontier_offline_only",
+                            "advisory_only": True,
+                            "not_for_runtime_policy": True,
+                            "strict_fv_ready": False,
+                            "fair_value_available": True,
+                            "runtime_policy_eligible": False,
+                            "paper_execution_authorized": False,
+                            "live_execution_authorized": False,
+                        }
+                    ],
+                },
                 "shadow_threshold_repair_package": {
                     "advisory_only": True,
                     "not_for_runtime_policy": True,
@@ -2240,9 +2324,9 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     }
     assert summary["plan_compliance"] == {
         "version": 1,
-        "current_plan_compliance_percent": 50,
+        "current_plan_compliance_percent": 55,
         "ci_local_validation_substrate_percent": 80,
-        "monetization_evidence_chain_percent": 35,
+        "monetization_evidence_chain_percent": 40,
         "strict_fv_gate_ready": False,
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",

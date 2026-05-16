@@ -216,6 +216,7 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
     shadow_acceptance_frontier_segments: list[str] = []
     shadow_acceptance_frontier_rows: list[dict[str, Any]] = []
     shadow_frontier_formalization_rows: list[dict[str, Any]] = []
+    shadow_offline_fv_provenance_rows: list[dict[str, Any]] = []
     shadow_near_acceptance_frontier_rows: list[dict[str, Any]] = []
     shadow_threshold_repair_rows: list[dict[str, Any]] = []
     shadow_remaining_primary_gap_counts: dict[str, int] = {}
@@ -295,6 +296,28 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
                     "live_execution_authorized": False,
                 }
             )
+            shadow_offline_fv_provenance_rows.append(
+                {
+                    "segment": segment,
+                    "family": row.get("family"),
+                    "horizon": row.get("horizon"),
+                    "rows": row.get("rows"),
+                    "candidate_label": _safe_text(shadow_calibration.get("candidate_label")) if has_shadow_candidate else None,
+                    "provenance_status": "offline_materialized_from_shadow_frontier",
+                    "provenance_scope": "shadow_frontier_offline_only",
+                    "required_downstream_validation": [
+                        "strict_scorecard_acceptance_review",
+                        "after_cost_ev_revalidation",
+                    ],
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "strict_fv_ready": False,
+                    "fair_value_available": True,
+                    "runtime_policy_eligible": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            )
         for blocker in blockers:
             blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
         if has_shadow_candidate:
@@ -342,6 +365,19 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
             if shadow_frontier_formalization_rows
             else "repair_shadow_calibration_thresholds_offline",
             "rows": shadow_frontier_formalization_rows[:5],
+        },
+        "shadow_offline_fv_provenance_package": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "offline_provenance_materialized_count": len(shadow_offline_fv_provenance_rows),
+            "fair_value_available_count": len(shadow_offline_fv_provenance_rows),
+            "strict_fv_ready_count": 0,
+            "required_next_action": "verify_offline_fv_provenance_against_strict_gate"
+            if shadow_offline_fv_provenance_rows
+            else "repair_shadow_calibration_thresholds_offline",
+            "rows": shadow_offline_fv_provenance_rows[:5],
         },
         "shadow_near_acceptance_frontier_count": len(shadow_near_acceptance_frontier_rows),
         "shadow_near_acceptance_frontier_rows": sorted(

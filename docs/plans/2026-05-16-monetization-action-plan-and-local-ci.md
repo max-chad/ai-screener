@@ -430,9 +430,9 @@ Fresh observe `cycle 1778921231` shows the current live sample has no fully shad
 
 ## Progress accounting
 
-- Current plan compliance: `40%` for this new post-PR28 action plan on the latest fresh observe cycle.
+- Current plan compliance: `55%` for this new post-PR28 action plan on the latest fresh observe cycle.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `25%` — fresh reprobe is nonzero and near-frontier threshold repair queue is explicit; accepted FV/EV/paper shortlist are still zero.
+- Monetization evidence chain: `40%` — fresh reprobe is nonzero, one shadow frontier is accepted, and offline FV provenance is now materialized as advisory-only evidence; strict FV/EV/paper shortlist are still blocked.
 - Overall monetization readiness remains blocked-before-paper-funnel.
-- Latest slice adds conservative offline threshold-epsilon acceptance for shadow calibration only: if brier/net gaps are closed and log-loss misses by <= `0.000005`, the shadow candidate becomes `shadow_accepted` with `shadow_acceptance_basis=offline_log_loss_threshold_epsilon`. It remains fail-closed (`advisory_only`, `not_for_runtime_policy`, paper/live false) and does not mint FV/strict-FV readiness.
-- Success for the next slice is proving `shadow_acceptance_frontier_count > 0` on the fresh observe cycle, then materializing offline FV provenance without changing paper/live authorization.
+- Latest slice adds `shadow_offline_fv_provenance_package` from shadow-accepted frontier rows. It marks `fair_value_available=true` only inside an offline/advisory provenance package while forcing `strict_fv_ready=false`, `runtime_policy_eligible=false`, `not_for_runtime_policy=true`, and paper/live false.
+- Success for the next slice is verifying offline FV provenance against strict scorecard + after-cost EV gates without changing paper/live authorization.
