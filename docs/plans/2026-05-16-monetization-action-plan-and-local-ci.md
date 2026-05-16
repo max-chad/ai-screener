@@ -430,9 +430,9 @@ Fresh observe `cycle 1778921231` shows the current live sample has no fully shad
 
 ## Progress accounting
 
-- Current plan compliance: `70%` for this new post-PR28 action plan on the latest fresh observe cycle.
+- Current plan compliance: `75%` for this new post-PR28 action plan on the latest fresh observe cycle.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `55%` — fresh reprobe is nonzero, shadow frontier is accepted, offline FV provenance is materialized, strict-FV verification exists, strict scorecard repair rows are queued, and materialization/audit artifacts are now explicitly enumerated; strict accepted scorecards/EV/paper shortlist are still blocked.
+- Monetization evidence chain: `60%` — fresh reprobe is nonzero, shadow frontier is accepted, offline FV provenance is materialized, strict-FV verification exists, strict scorecard repair/materialization audit rows are queued, and fail-closed offline scorecard artifact records are now represented; after-cost EV/paper shortlist are still blocked.
 - Overall monetization readiness remains blocked-before-paper-funnel.
-- Latest slice adds `single_venue_strict_scorecard_materialization_audit`: a fail-closed materialization audit queue derived only from strict scorecard acceptance repair rows. It keeps `runtime_policy_eligible=false`, `runtime_policy_changed=false`, strict FV false, materialized accepted scorecard counts at zero, and paper/live false while listing required artifacts such as `accepted_scorecard_materialization_record` and `strict_fv_ready_manifest_record`.
-- Success for the next slice is writing/verifying those offline artifacts or pivoting to after-cost EV evidence only after strict acceptance materialization is represented, without changing paper/live authorization.
+- Latest slice adds `single_venue_offline_strict_scorecard_artifact_package`: a fail-closed offline artifact package derived only from materialization audit rows. It records `accepted_scorecard_materialization_record` and `strict_fv_ready_manifest_record` as offline artifacts while forcing `runtime_policy_eligible=false`, `runtime_policy_changed=false`, `strict_fv_ready=false`, strict-ready count zero, and paper/live false.
+- Success for the next slice is after-cost edge verification against these offline scorecard artifacts, without changing runtime/paper/live authorization.

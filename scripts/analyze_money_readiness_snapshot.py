@@ -2015,6 +2015,61 @@ def _build_strict_scorecard_materialization_audit(
     }
 
 
+def _build_offline_strict_scorecard_artifact_package(
+    strict_scorecard_materialization_audit: Mapping[str, Any]
+) -> dict[str, Any]:
+    raw_rows = strict_scorecard_materialization_audit.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    accepted_artifact_count = 0
+    strict_manifest_artifact_count = 0
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            required_artifacts = raw.get("required_artifacts", [])
+            if not isinstance(required_artifacts, list):
+                required_artifacts = []
+            offline_artifacts: list[str] = []
+            if "accepted_scorecard_materialization_record" in required_artifacts:
+                offline_artifacts.append("accepted_scorecard_materialization_record")
+                accepted_artifact_count += 1
+            if "strict_fv_ready_manifest_record" in required_artifacts:
+                offline_artifacts.append("strict_fv_ready_manifest_record")
+                strict_manifest_artifact_count += 1
+            if not offline_artifacts:
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_gate_blockers"] = list(raw.get("strict_gate_blockers", [])) if isinstance(raw.get("strict_gate_blockers", []), list) else []
+            clean["required_repairs"] = list(raw.get("required_repairs", [])) if isinstance(raw.get("required_repairs", []), list) else []
+            clean["required_artifacts"] = list(required_artifacts)
+            clean["materialization_status"] = "offline_artifact_materialized_fail_closed"
+            clean["offline_artifacts"] = offline_artifacts
+            clean["strict_fv_manifest_status"] = "materialized_not_ready_pending_after_cost_validation"
+            rows.append(clean)
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "artifact_candidate_count": len(rows),
+        "offline_accepted_scorecard_artifact_count": accepted_artifact_count,
+        "strict_fv_ready_manifest_artifact_count": strict_manifest_artifact_count,
+        "strict_fv_ready_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "required_next_action": "verify_after_cost_edge_offline" if rows else "write_offline_strict_scorecard_materialization_artifacts",
+        "rows": rows,
+    }
+
+
 def _build_plan_compliance(
     *,
     strict_fv_gate: Mapping[str, Any],
@@ -2023,6 +2078,7 @@ def _build_plan_compliance(
     offline_fv_strict_gate_verification: Mapping[str, Any] | None = None,
     strict_scorecard_acceptance_repair_package: Mapping[str, Any] | None = None,
     strict_scorecard_materialization_audit: Mapping[str, Any] | None = None,
+    offline_strict_scorecard_artifact_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     monetization_percent = 20
     if _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count") > 0:
@@ -2060,23 +2116,34 @@ def _build_plan_compliance(
     )
     if has_strict_scorecard_materialization_audit:
         monetization_percent += 5
+    has_offline_strict_scorecard_artifact_package = bool(
+        offline_strict_scorecard_artifact_package is not None
+        and _as_int(offline_strict_scorecard_artifact_package, "artifact_candidate_count") > 0
+        and _as_int(offline_strict_scorecard_artifact_package, "offline_accepted_scorecard_artifact_count") > 0
+    )
+    if has_offline_strict_scorecard_artifact_package:
+        monetization_percent += 5
     if strict_fv_gate.get("ready") is True:
         monetization_percent = max(monetization_percent, 45)
-    monetization_percent = min(monetization_percent, 60)
+    monetization_percent = min(monetization_percent, 65)
     return {
         "version": 1,
-        "current_plan_compliance_percent": 70
-        if has_strict_scorecard_materialization_audit and monetization_percent >= 55
+        "current_plan_compliance_percent": 75
+        if has_offline_strict_scorecard_artifact_package and monetization_percent >= 60
         else (
-            65
-            if has_strict_scorecard_acceptance_repair_package and monetization_percent >= 50
+            70
+            if has_strict_scorecard_materialization_audit and monetization_percent >= 55
             else (
-                60
-                if has_offline_fv_strict_gate_verification and monetization_percent >= 45
+                65
+                if has_strict_scorecard_acceptance_repair_package and monetization_percent >= 50
                 else (
-                    55
-                    if monetization_percent >= 40
-                    else (50 if monetization_percent >= 35 else (45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35)))
+                    60
+                    if has_offline_fv_strict_gate_verification and monetization_percent >= 45
+                    else (
+                        55
+                        if monetization_percent >= 40
+                        else (50 if monetization_percent >= 35 else (45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35)))
+                    )
                 )
             )
         ),
@@ -2579,6 +2646,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     single_venue_strict_scorecard_materialization_audit = _build_strict_scorecard_materialization_audit(
         single_venue_strict_scorecard_acceptance_repair_package
     )
+    single_venue_offline_strict_scorecard_artifact_package = _build_offline_strict_scorecard_artifact_package(
+        single_venue_strict_scorecard_materialization_audit
+    )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
@@ -2586,6 +2656,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         offline_fv_strict_gate_verification=single_venue_offline_fv_strict_gate_verification,
         strict_scorecard_acceptance_repair_package=single_venue_strict_scorecard_acceptance_repair_package,
         strict_scorecard_materialization_audit=single_venue_strict_scorecard_materialization_audit,
+        offline_strict_scorecard_artifact_package=single_venue_offline_strict_scorecard_artifact_package,
     )
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
@@ -2634,6 +2705,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "single_venue_offline_fv_strict_gate_verification": single_venue_offline_fv_strict_gate_verification,
         "single_venue_strict_scorecard_acceptance_repair_package": single_venue_strict_scorecard_acceptance_repair_package,
         "single_venue_strict_scorecard_materialization_audit": single_venue_strict_scorecard_materialization_audit,
+        "single_venue_offline_strict_scorecard_artifact_package": single_venue_offline_strict_scorecard_artifact_package,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
