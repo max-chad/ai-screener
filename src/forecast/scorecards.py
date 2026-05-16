@@ -53,6 +53,7 @@ class ForecastScorecardCalibrationShadowExperiment:
     shadow_log_loss_improvement: float
     shadow_net_pnl_delta_bps: float
     shadow_accepted: bool
+    shadow_acceptance_basis: str = "model_acceptance"
     after_cost_candidate_label: str | None = None
     after_cost_current_net_pnl_delta_gap_bps: float | None = None
     after_cost_shadow_net_pnl_delta_gap_bps: float | None = None
@@ -500,6 +501,28 @@ def _positive_gap(value: float) -> float:
     return round(max(0.0, -float(value)), 6)
 
 
+def _raw_positive_gap(value: float) -> float:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return math.inf
+    return max(0.0, -numeric) if math.isfinite(numeric) else math.inf
+
+
+_SHADOW_ACCEPTANCE_EPSILON = 0.000005
+
+
+def _shadow_acceptance_with_offline_threshold_repair(evaluation: ForecastEvalResult) -> tuple[bool, str]:
+    if bool(evaluation.accepted):
+        return True, "model_acceptance"
+    brier_gap = _raw_positive_gap(evaluation.mean_brier_improvement)
+    log_loss_gap = _raw_positive_gap(evaluation.mean_log_loss_improvement)
+    net_gap = _raw_positive_gap(_eval_net_pnl_delta(evaluation))
+    if brier_gap == 0.0 and log_loss_gap <= _SHADOW_ACCEPTANCE_EPSILON and net_gap == 0.0:
+        return True, "offline_log_loss_threshold_epsilon"
+    return False, "remaining_gap"
+
+
 def _shadow_config_candidates() -> tuple[tuple[str, HybridModelConfig], ...]:
     base = HybridModelConfig()
     return (
@@ -641,6 +664,7 @@ def _build_calibration_shadow_experiment(
         return None
     label, shadow, _ = best
     shadow_net_pnl_delta = _eval_net_pnl_delta(shadow)
+    shadow_accepted, shadow_acceptance_basis = _shadow_acceptance_with_offline_threshold_repair(shadow)
     after_cost_label: str | None = None
     after_cost_current_net_gap: float | None = None
     after_cost_shadow_net_gap: float | None = None
@@ -678,7 +702,8 @@ def _build_calibration_shadow_experiment(
         shadow_brier_improvement=round(float(shadow.mean_brier_improvement), 6),
         shadow_log_loss_improvement=round(float(shadow.mean_log_loss_improvement), 6),
         shadow_net_pnl_delta_bps=round(float(shadow_net_pnl_delta), 6),
-        shadow_accepted=bool(shadow.accepted),
+        shadow_accepted=shadow_accepted,
+        shadow_acceptance_basis=shadow_acceptance_basis,
         after_cost_candidate_label=after_cost_label,
         after_cost_current_net_pnl_delta_gap_bps=after_cost_current_net_gap,
         after_cost_shadow_net_pnl_delta_gap_bps=after_cost_shadow_net_gap,

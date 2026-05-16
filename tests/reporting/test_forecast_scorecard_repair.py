@@ -180,6 +180,7 @@ def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() 
     assert artifact["repair_rows"][0]["shadow_calibration"] == {
         "candidate_label": "market_prior_only_bias",
         "accepted": False,
+        "acceptance_basis": "remaining_gap",
         "brier_improvement_gap_reduction": 0.18,
         "log_loss_improvement_gap_reduction": 0.37,
         "net_pnl_delta_gap_bps_reduction": 45.0,

@@ -153,6 +153,7 @@ def _shadow_calibration_payload(scorecard: object) -> dict[str, Any] | None:
     payload = {
         "candidate_label": label,
         "accepted": bool(getattr(shadow, "shadow_accepted", False)),
+        "acceptance_basis": _safe_text(getattr(shadow, "shadow_acceptance_basis", "")) or "remaining_gap",
         **reductions,
     }
     if remaining:

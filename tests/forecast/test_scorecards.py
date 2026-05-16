@@ -6,6 +6,7 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
+import src.forecast.scorecards as scorecards_module
 from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
 from src.forecast.scorecards import (
@@ -106,6 +107,115 @@ def test_build_forecast_scorecards_attaches_advisory_shadow_calibration_for_reje
     assert shadow.current_brier_improvement_gap > shadow.shadow_brier_improvement_gap
     assert shadow.current_log_loss_improvement_gap > shadow.shadow_log_loss_improvement_gap
     assert shadow.current_net_pnl_delta_gap_bps > shadow.shadow_net_pnl_delta_gap_bps
+
+
+def test_calibration_shadow_accepts_log_loss_micro_gap_as_offline_threshold_repair(monkeypatch) -> None:
+    calls = []
+
+    def fake_evaluate_forecast_model(*args, **kwargs):
+        calls.append(kwargs.get("model_config"))
+        if len(calls) == 2:
+            return _phase5_fake_eval_result(
+                accepted=False,
+                brier_improvement=0.002,
+                log_loss_improvement=-0.000004,
+                hybrid_net_pnl_bps=25.0,
+            )
+        return _phase5_fake_eval_result(
+            accepted=False,
+            brier_improvement=-0.20,
+            log_loss_improvement=-0.20,
+            hybrid_net_pnl_bps=-20.0,
+        )
+
+    monkeypatch.setattr(scorecards_module, "evaluate_forecast_model", fake_evaluate_forecast_model)
+    current = _phase5_fake_eval_result(
+        accepted=False,
+        brier_improvement=-0.10,
+        log_loss_improvement=-0.10,
+        hybrid_net_pnl_bps=10.0,
+    )
+
+    shadow = scorecards_module._build_calibration_shadow_experiment(
+        family="micro_gap_family",
+        horizon=1,
+        ordered_samples=[],
+        evaluation=current,
+        min_train_size=1,
+        n_splits=1,
+        cost_bps=0.0,
+        current_scan_rows=None,
+    )
+
+    assert shadow is not None
+    assert shadow.candidate_label == "market_prior_only_bias"
+    assert shadow.shadow_accepted is True
+    assert shadow.shadow_acceptance_basis == "offline_log_loss_threshold_epsilon"
+    assert shadow.shadow_log_loss_improvement_gap == pytest.approx(0.000004)
+    assert shadow.advisory_only is True
+    assert shadow.not_for_runtime_policy is True
+    assert shadow.paper_execution_authorized is False
+    assert shadow.live_execution_authorized is False
+
+
+@pytest.mark.parametrize(
+    ("brier_improvement", "log_loss_improvement", "hybrid_net_pnl_bps"),
+    [
+        (0.002, -0.0000054, 25.0),
+        (-0.0000004, -0.0000004, 25.0),
+        (0.002, -0.0000004, -0.0000004),
+    ],
+)
+def test_calibration_shadow_rejects_non_conservative_micro_gap_threshold_repairs(
+    monkeypatch,
+    brier_improvement: float,
+    log_loss_improvement: float,
+    hybrid_net_pnl_bps: float,
+) -> None:
+    calls = []
+
+    def fake_evaluate_forecast_model(*args, **kwargs):
+        calls.append(kwargs.get("model_config"))
+        if len(calls) == 2:
+            return _phase5_fake_eval_result(
+                accepted=False,
+                brier_improvement=brier_improvement,
+                log_loss_improvement=log_loss_improvement,
+                hybrid_net_pnl_bps=hybrid_net_pnl_bps,
+            )
+        return _phase5_fake_eval_result(
+            accepted=False,
+            brier_improvement=-0.20,
+            log_loss_improvement=-0.20,
+            hybrid_net_pnl_bps=-20.0,
+        )
+
+    monkeypatch.setattr(scorecards_module, "evaluate_forecast_model", fake_evaluate_forecast_model)
+
+    shadow = scorecards_module._build_calibration_shadow_experiment(
+        family="micro_gap_family",
+        horizon=1,
+        ordered_samples=[],
+        evaluation=_phase5_fake_eval_result(
+            accepted=False,
+            brier_improvement=-0.10,
+            log_loss_improvement=-0.10,
+            hybrid_net_pnl_bps=10.0,
+        ),
+        min_train_size=1,
+        n_splits=1,
+        cost_bps=0.0,
+        current_scan_rows=None,
+    )
+
+    assert shadow is not None
+    assert shadow.candidate_label == "market_prior_only_bias"
+    assert shadow.shadow_accepted is False
+    assert shadow.shadow_acceptance_basis == "remaining_gap"
+    assert shadow.advisory_only is True
+    assert shadow.not_for_runtime_policy is True
+    assert shadow.paper_execution_authorized is False
+    assert shadow.live_execution_authorized is False
 
 
 def test_build_forecast_scorecards_uses_low_bias_tail_shadow_for_log_loss_frontier() -> None:
