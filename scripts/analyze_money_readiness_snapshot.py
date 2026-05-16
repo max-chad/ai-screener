@@ -2547,8 +2547,9 @@ def _build_paper_only_canary_authorization_package(
     raw_rows = manual_paper_review_authorization_boundary.get("rows", [])
     rows: list[dict[str, Any]] = []
     strict_gate_ready = strict_fv_gate.get("ready") is True
+    minimum_positive_expectation_candidate_count = 2
     if isinstance(raw_rows, list) and strict_gate_ready:
-        for raw in raw_rows[:1]:
+        for raw in raw_rows:
             if not isinstance(raw, Mapping):
                 continue
             if raw.get("after_cost_validation_status") != "manual_paper_review_authorization_boundary_fail_closed":
@@ -2557,6 +2558,8 @@ def _build_paper_only_canary_authorization_package(
                 continue
             if raw.get("after_cost_edge_verified") is not True or raw.get("positive_after_cost_edge_verified") is not True:
                 continue
+            if raw.get("fair_value_available") is not True:
+                continue
             clean = _reprobe_row(raw)
             clean["advisory_only"] = True
             clean["paper_only"] = True
@@ -2564,7 +2567,7 @@ def _build_paper_only_canary_authorization_package(
             clean["runtime_policy_eligible"] = False
             clean["runtime_policy_changed"] = False
             clean["strict_fv_ready"] = False
-            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["fair_value_available"] = True
             clean["paper_execution_authorized"] = False
             clean["live_execution_authorized"] = False
             offline_artifacts = raw.get("offline_artifacts", [])
@@ -2572,6 +2575,7 @@ def _build_paper_only_canary_authorization_package(
             clean["after_cost_edge_verified"] = True
             clean["positive_after_cost_edge_verified"] = True
             clean["paper_canary_status"] = "ready_for_explicit_authorization_not_authorized"
+            clean["positive_expectation_evidence_status"] = "supported_by_offline_after_cost_evidence_positive_expectation"
             clean["after_cost_validation_status"] = "paper_canary_authorization_package_ready_fail_closed"
             clean["required_downstream_validation"] = [
                 "explicit_user_paper_authorization",
@@ -2579,24 +2583,26 @@ def _build_paper_only_canary_authorization_package(
                 "post_run_manual_review",
             ]
             rows.append(clean)
+    package_ready = len(rows) >= minimum_positive_expectation_candidate_count
+    capped_candidate_count = len(rows)
     caps = {
-        "max_candidate_count": 1,
-        "max_orders_per_run": 1,
+        "max_candidate_count": capped_candidate_count,
+        "max_orders_per_run": capped_candidate_count,
         "max_notional_per_order_usd": 1.0,
-        "max_total_notional_usd": 1.0,
+        "max_total_notional_usd": float(capped_candidate_count),
         "allow_retries": False,
         "allow_live_orders": False,
     }
     runbook = [
         "confirm_explicit_paper_only_authorization_command",
-        "run_single_candidate_paper_canary_with_caps",
-        "record_decision_journal_and_fill_simulation",
-        "stop_after_one_run_pending_manual_review",
+        "run_multi_candidate_paper_canary_with_caps",
+        "record_decision_journal_and_fill_simulation_per_candidate",
+        "stop_after_one_bounded_batch_pending_manual_review",
     ]
     stop_conditions = [
         "missing_explicit_paper_authorization",
         "strict_fv_gate_not_ready",
-        "candidate_count_not_equal_one",
+        "candidate_count_below_minimum_positive_expectation_candidates",
         "any_live_or_runtime_flag_true",
         "missing_decision_journal_writer",
         "paper_fill_or_slippage_outside_cap",
@@ -2620,7 +2626,7 @@ def _build_paper_only_canary_authorization_package(
         "advisory_only": True,
         "paper_only": True,
         "manual_authorization_required": True,
-        "paper_canary_authorization_package_ready": bool(rows),
+        "paper_canary_authorization_package_ready": package_ready,
         "not_for_runtime_policy": True,
         "runtime_policy_eligible": False,
         "runtime_policy_changed": False,
@@ -2628,14 +2634,28 @@ def _build_paper_only_canary_authorization_package(
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
         "candidate_count": len(rows),
-        "paper_canary_plan_ready_count": len(rows),
+        "paper_canary_plan_ready_count": len(rows) if package_ready else 0,
+        "positive_expectation_candidate_count": len(rows),
+        "minimum_positive_expectation_candidate_count": minimum_positive_expectation_candidate_count,
         "paper_authorized_count": 0,
         "live_authorized_count": 0,
         "runtime_policy_eligible_count": 0,
         "strict_fv_ready_count": 0,
         "required_next_action": "await_explicit_user_paper_authorization_for_bounded_canary"
-        if rows
-        else "repair_strict_fv_gate_or_manual_paper_boundary_first",
+        if package_ready
+        else (
+            "expand_positive_expectation_candidate_pool_offline"
+            if rows
+            else "repair_strict_fv_gate_or_manual_paper_boundary_first"
+        ),
+        "positive_expectation_contract": {
+            "guarantee_scope": "offline_evidence_positive_after_cost_expectation_not_profit_guarantee",
+            "requires_after_cost_edge_verified": True,
+            "requires_positive_after_cost_edge_verified": True,
+            "requires_fair_value_available": True,
+            "requires_strict_fv_gate_ready": True,
+            "runtime_or_live_authorization_allowed": False,
+        },
         "authorization_contract": {
             "requires_explicit_user_command": True,
             "accepted_command_scope": "paper_only_canary",

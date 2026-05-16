@@ -142,7 +142,7 @@
 
 ### Slice 4: Paper-only canary package
 
-**Status:** implemented in this PR slice as a machine-readable authorization package only. It prepares caps/runbook/stop conditions/audit schema and one bounded paper-candidate plan when strict-FV gate and manual-review boundary are ready, but it does not authorize paper execution.
+**Status:** implemented in this PR slice as a machine-readable authorization package only. It prepares caps/runbook/stop conditions/audit schema and a bounded multi-candidate paper plan when strict-FV gate and manual-review boundary have at least two offline-positive after-cost candidates, but it does not authorize paper execution.
 
 **Objective:** Build a separate paper-only package for explicitly authorized canary execution; still no live.
 
@@ -150,6 +150,7 @@
 
 **Implemented evidence:**
 - `single_venue_paper_only_canary_authorization_package` is derived only from sanitized manual-review boundary rows plus a ready strict-FV gate.
+- It requires at least two candidates with `after_cost_edge_verified=true`, `positive_after_cost_edge_verified=true`, and `fair_value_available=true`; the guarantee scope is explicitly offline evidence of positive after-cost expectation, not a profit guarantee.
 - Package and rows force `paper_execution_authorized=false`, `live_execution_authorized=false`, `runtime_policy_eligible=false`, `runtime_policy_changed=false`.
 - `authorization_contract.authorization_is_not_implied_by_package_ready=true`; next action is explicit user authorization for a bounded paper-only canary, not runtime/live.
 
