@@ -38,6 +38,16 @@ def test_local_ci_manifest_records_reproducibility_and_safety_fields() -> None:
     assert "live_submit_attempts_in_cycle" in script
     assert "executions_submitted" in script
     assert "runner_must_not_load_live_secrets" in script
+    assert "remote_url" not in script
+    assert "export AI_SCREENER_LIVE_ENABLED=false" in script
+    assert "export AI_SCREENER_EXECUTOR_DRY_RUN=true" in script
+    assert "export AI_SCREENER_KILL_SWITCH=true" in script
+    assert "unset POLYMARKET_PRIVATE_KEY" in script
+    assert "POLYMARKET_L1_PRIVATE_KEY" in script
+    assert "POLYMARKET_TRADER_PRIVATE_KEY" in script
+    assert "POLYMARKET_PASSPHRASE" in script
+    assert "LOCAL_CI_RUN_ID" in script
+    assert "<<'PY'" in script
 
 
 def test_local_ci_artifacts_are_ignored() -> None:

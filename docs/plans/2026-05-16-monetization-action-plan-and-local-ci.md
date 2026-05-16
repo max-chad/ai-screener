@@ -320,8 +320,34 @@ Implement **Phase 0 + Phase 1** first:
 
 Then implement **Phase 4** as the first monetization evidence slice: fresh quote reprobe / FV / after-cost evidence chain, advisory-only.
 
+## Implementation status — 2026-05-16
+
+Implemented in PR #31 / local ops:
+
+- Self-hosted runner provisioned for `max-chad/ai-screener` with label `ai-screener-ci`.
+- Default CI now targets `[self-hosted, Linux, X64, ai-screener-ci]` and runs `scripts/local_ci.sh`.
+- `scripts/local_ci.sh` writes reproducible local validation manifests under `artifacts/local-ci/`.
+- Hosted-style Python 3.11/3.12/3.13/3.14 matrix is manual-only via `workflow_dispatch full_matrix=true` and still targets the self-hosted runner.
+- Read-only broad same-venue reprobe was enabled in the observe cron wrapper with limit `10`.
+- Fresh observe cycle `1778911915` produced `broad-same-venue-reprobe-cycle-1778911915.json`:
+  - `candidate_count=10`
+  - `fresh_quote_candidate_count=10`
+  - `fill_capacity_ready_count=10`
+  - `fair_value_available_count=0`
+  - `after_cost_edge_available_count=0`
+  - `fair_value_unavailable_reason_counts={"no_accepted_forecast_scorecard_segments": 10}`
+  - `fair_value_repair_label_counts={"run_market_baseline_calibration_shadow_experiment_offline": 10}`
+  - `paper_execution_authorized=false`
+  - `live_execution_authorized=false`
+  - `live_submit_attempts_in_cycle=0`
+  - `executions_submitted=0`
+
+Interpretation: Phase 4 fresh quote reprobe is now nonzero and read-only; the next monetization blocker moved from “empty fresh reprobe” to strict FV/forecast scorecard acceptance plus requested-notional/fill-input completion. This is progress, not paper readiness.
+
 ## Progress accounting
 
-- Current plan compliance: `0%` for this new post-PR28 action plan.
+- Current plan compliance: `30%` for this new post-PR28 action plan.
+- CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
+- Monetization evidence chain: `15%` — fresh reprobe is nonzero, but FV/EV/paper shortlist are still zero.
 - Overall monetization readiness remains blocked-before-paper-funnel.
-- Success for the next slice is not profit; it is a reproducible local validation system plus one more specific, nonzero or well-explained blocker in the fresh reprobe/FV/EV chain.
+- Success for the next slice is strict FV/forecast scorecard repair that moves `fair_value_available_count` above zero without changing paper/live authorization.

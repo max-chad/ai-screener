@@ -13,12 +13,19 @@ MD_FILE="$RUN_DIR/manifest.md"
 SNAPSHOT_FILE="$RUN_DIR/money-readiness.json"
 PYTHON_BIN="${PYTHON:-python3}"
 
+export AI_SCREENER_LIVE_ENABLED=false
+export AI_SCREENER_EXECUTOR_DRY_RUN=true
+export AI_SCREENER_KILL_SWITCH=true
+unset POLYMARKET_PRIVATE_KEY POLYMARKET_L1_PRIVATE_KEY POLYMARKET_TRADER_PRIVATE_KEY
+unset POLYMARKET_API_KEY POLYMARKET_API_SECRET POLYMARKET_API_PASSPHRASE POLYMARKET_PASSPHRASE
+unset AI_SCREENER_POLYMARKET_PRIVATE_KEY AI_SCREENER_POLYMARKET_API_KEY AI_SCREENER_POLYMARKET_API_SECRET
+unset AI_SCREENER_POLYMARKET_API_PASSPHRASE AI_SCREENER_CLOB_API_KEY AI_SCREENER_CLOB_API_SECRET
+
 mkdir -p "$RUN_DIR"
 
 branch="$(git branch --show-current 2>/dev/null || true)"
 sha="$(git rev-parse HEAD)"
 short_sha="$(git rev-parse --short HEAD)"
-remote_url="$(git remote get-url origin 2>/dev/null || true)"
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 python_version="$($PYTHON_BIN -c 'import sys; print(sys.version.replace("\n", " "))')"
 
@@ -70,40 +77,66 @@ fi
 
 finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-"$PYTHON_BIN" - "$JSON_FILE" <<PY
-import json, pathlib
+export LOCAL_CI_RUN_ID="$RUN_ID"
+export LOCAL_CI_STATUS="$status"
+export LOCAL_CI_EXIT_CODE="$exit_code"
+export LOCAL_CI_STARTED_AT="$started_at"
+export LOCAL_CI_FINISHED_AT="$finished_at"
+export LOCAL_CI_BRANCH="$branch"
+export LOCAL_CI_HEAD_SHA="$sha"
+export LOCAL_CI_HEAD_SHORT_SHA="$short_sha"
+export LOCAL_CI_PYTHON_VERSION="$python_version"
+export LOCAL_CI_LOG_FILE="$LOG_FILE"
+export LOCAL_CI_SNAPSHOT_FILE="$SNAPSHOT_FILE"
+export LOCAL_CI_MONEY_STATUS="$money_status"
+export LOCAL_CI_CYCLE_ID="$cycle_id"
+export LOCAL_CI_LIVE_SUBMIT_ATTEMPTS="$live_submit_attempts"
+export LOCAL_CI_EXECUTIONS_SUBMITTED="$executions_submitted"
+export LOCAL_CI_PAPER_AUTHORIZED="$paper_authorized"
+export LOCAL_CI_LIVE_AUTHORIZED="$live_authorized"
+
+"$PYTHON_BIN" - "$JSON_FILE" <<'PY'
+import json, os, pathlib, sys
+
+money_status = os.environ["LOCAL_CI_MONEY_STATUS"]
 manifest = {
     "schema_version": 1,
-    "run_id": "$RUN_ID",
-    "status": "$status",
-    "exit_code": $exit_code,
-    "started_at": "$started_at",
-    "finished_at": "$finished_at",
+    "run_id": os.environ["LOCAL_CI_RUN_ID"],
+    "status": os.environ["LOCAL_CI_STATUS"],
+    "exit_code": int(os.environ["LOCAL_CI_EXIT_CODE"]),
+    "started_at": os.environ["LOCAL_CI_STARTED_AT"],
+    "finished_at": os.environ["LOCAL_CI_FINISHED_AT"],
     "repo": "ai-screener",
-    "branch": "$branch",
-    "head_sha": "$sha",
-    "head_short_sha": "$short_sha",
-    "remote_url": "$remote_url",
-    "python_version": "$python_version",
+    "branch": os.environ["LOCAL_CI_BRANCH"],
+    "head_sha": os.environ["LOCAL_CI_HEAD_SHA"],
+    "head_short_sha": os.environ["LOCAL_CI_HEAD_SHORT_SHA"],
+    "python_version": os.environ["LOCAL_CI_PYTHON_VERSION"],
     "commands": [
-        {"command": "./scripts/audit_gates.sh", "exit_code": $exit_code, "log": "$LOG_FILE"},
+        {
+            "command": "./scripts/audit_gates.sh",
+            "exit_code": int(os.environ["LOCAL_CI_EXIT_CODE"]),
+            "log": os.environ["LOCAL_CI_LOG_FILE"],
+        },
     ],
     "money_readiness": {
-        "status": "$money_status",
-        "snapshot": "$SNAPSHOT_FILE" if "$money_status" == "passed" else "",
-        "cycle_id": "$cycle_id",
-        "live_submit_attempts_in_cycle": "$live_submit_attempts",
-        "executions_submitted": "$executions_submitted",
-        "paper_execution_authorized": "$paper_authorized",
-        "live_execution_authorized": "$live_authorized",
+        "status": money_status,
+        "snapshot": os.environ["LOCAL_CI_SNAPSHOT_FILE"] if money_status == "passed" else "",
+        "cycle_id": os.environ["LOCAL_CI_CYCLE_ID"],
+        "live_submit_attempts_in_cycle": os.environ["LOCAL_CI_LIVE_SUBMIT_ATTEMPTS"],
+        "executions_submitted": os.environ["LOCAL_CI_EXECUTIONS_SUBMITTED"],
+        "paper_execution_authorized": os.environ["LOCAL_CI_PAPER_AUTHORIZED"],
+        "live_execution_authorized": os.environ["LOCAL_CI_LIVE_AUTHORIZED"],
     },
     "safety_contract": {
         "live_submit_attempts_expected": "0 in observe/paper validation",
         "executions_submitted_expected": "0 in observe/paper validation",
         "runner_must_not_load_live_secrets": True,
+        "local_ci_forces_live_disabled": True,
+        "local_ci_forces_executor_dry_run": True,
+        "local_ci_forces_kill_switch": True,
     },
 }
-path = pathlib.Path("$JSON_FILE")
+path = pathlib.Path(sys.argv[1])
 path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
 
