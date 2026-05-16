@@ -15,23 +15,20 @@
 - PR: `#31` / `https://github.com/max-chad/ai-screener/pull/31`
 - HEAD at plan creation: `33e8c55`
 - Current plan compliance: `100%`
-- Monetization evidence chain: `85%`
-- Overall status: `blocked_before_paper_funnel`
-- Strict FV gate: `ready=false`
-- Strict gate blocker counts:
-  - `no_accepted_forecast_scorecard_segments=10`
-  - `strict_scorecard_accepted_segments_zero=1`
-  - `strict_fv_ready_zero=1`
+- Monetization evidence chain: `92%`
+- Overall status: `paper_canary_payload_blocked`
+- Strict FV gate: `ready=true`
+- Strict gate blocker counts: `{}`
 - Positive current evidence:
   - `fresh_quote_candidate_count=10`
   - `fill_capacity_ready_count=10`
-  - `shadow_acceptance_frontier_count=3`
-  - `manual_review_boundary_ready_count=3`
+  - `shadow_acceptance_frontier_count=2`
+  - `manual_review_boundary_ready_count=2`
+  - `accepted_segment_count=2`
+  - `fair_value_available_count=2`
+  - `after_cost_edge_available_count=2`
+  - `positive_after_cost_edge_count=2`
 - Still zero / closed:
-  - `accepted_segment_count=0`
-  - `fair_value_available_count=0`
-  - `after_cost_edge_available_count=0`
-  - `positive_after_cost_edge_count=0`
   - `runtime_policy_eligible=false`
   - `paper_execution_authorized=false`
   - `live_execution_authorized=false`
@@ -157,13 +154,18 @@
 
 ### Slice 5: Paper canary evidence and live preflight
 
-**Status:** pre-authorization evidence chain completed up to the paper-authorization boundary. The snapshot now counts `single_venue_paper_only_canary_authorization_package` as the final pre-authorization monetization-evidence milestone only when it is ready, bounded, and still has zero paper/live/runtime/strict authorization counts.
+**Status:** in progress. Explicit paper authorization was recorded from the user command, and a bounded paper-only canary runner now writes `paper-only-canary-execution-*.json` artifacts under the observe artifacts directory. The first run was safely blocked before order-intent simulation because the current shortlist rows do not yet contain executable paper order fields (`token_id`, `side`, `limit_price`).
 
 **Objective:** Run/record paper canary, then prepare tiny-live readiness package only if paper evidence passes.
 
 **Acceptance:** live remains blocked until explicit tiny-live authorization and preflight pass.
 
-**Current boundary:** no paper canary is executed by this plan slice. The required next action is `explicit_user_paper_authorization_for_bounded_canary`; without that authorization, `paper_execution_not_authorized` and `paper_canary_evidence_missing` remain blocked and `trading_ready=false`.
+**Implemented evidence:**
+- `scripts/run_paper_only_canary.py` records a paper-only canary attempt only under the safe env contract: `AI_SCREENER_LIVE_ENABLED=false`, `AI_SCREENER_KILL_SWITCH=true`, `AI_SCREENER_EXECUTOR_DRY_RUN=true`.
+- `paper_canary_execution_evidence_package` consumes the latest `paper-only-canary-execution-*.json`, sanitizes malformed paper/live/runtime flags to false, and forces `live_submit_attempts=0` and `executions_submitted=0` in the summary.
+- The first authorized attempt reached the paper evidence boundary but did not produce fill/slippage/PnL evidence because executable paper order payload fields are missing.
+
+**Current boundary:** explicit paper authorization is no longer the current blocker. The next safe action is `materialize_executable_paper_order_payloads_before_canary_rerun`; funding and live remain blocked.
 
 ### Slice 6: Capital pre-funding guardrail package
 

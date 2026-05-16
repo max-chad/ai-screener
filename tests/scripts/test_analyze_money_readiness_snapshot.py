@@ -3281,6 +3281,103 @@ def test_paper_only_canary_authorization_package_is_machine_readable_and_not_aut
     assert burndown["trading_ready"] is False
 
 
+def test_paper_canary_execution_evidence_package_fails_closed_without_executable_order_fields() -> None:
+    module = _load_module()
+
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 2,
+        "positive_expectation_candidate_count": 2,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 2,
+        "caps": {
+            "max_candidate_count": 2,
+            "max_orders_per_run": 2,
+            "max_notional_per_order_usd": 1.0,
+            "max_total_notional_usd": 2.0,
+            "allow_retries": False,
+            "allow_live_orders": False,
+        },
+    }
+    run_artifact = {
+        "schema_version": "paper_only_canary_execution_v1",
+        "explicit_user_paper_authorization_recorded": True,
+        "paper_only": True,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": True,
+        "live_execution_authorized": True,
+        "runtime_policy_eligible": True,
+        "runtime_policy_changed": True,
+        "live_submit_attempts": 1,
+        "executions_submitted": 1,
+        "rows": [
+            {
+                "candidate_key": "alpha@1",
+                "segment": "alpha@1",
+                "decision_timestamp_utc": "2026-05-16T17:30:00Z",
+                "paper_order_intent": "blocked_missing_executable_order_fields",
+                "simulated_fill_price": None,
+                "simulated_slippage_bps": None,
+                "notional_usd": 0.0,
+                "stop_condition_triggered": True,
+                "post_run_review_status": "blocked_before_paper_order_intent",
+                "missing_order_fields": ["token_id", "side", "limit_price"],
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+            },
+            {
+                "candidate_key": "beta@1",
+                "segment": "beta@1",
+                "decision_timestamp_utc": "2026-05-16T17:30:00Z",
+                "paper_order_intent": "blocked_missing_executable_order_fields",
+                "simulated_fill_price": None,
+                "simulated_slippage_bps": None,
+                "notional_usd": 0.0,
+                "stop_condition_triggered": True,
+                "post_run_review_status": "blocked_before_paper_order_intent",
+                "missing_order_fields": ["token_id", "side", "limit_price"],
+            },
+        ],
+    }
+
+    package = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_artifact=run_artifact,
+    )
+
+    assert package["version"] == 1
+    assert package["advisory_only"] is True
+    assert package["paper_only"] is True
+    assert package["not_for_runtime_policy"] is True
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["trading_ready"] is False
+    assert package["paper_canary_execution_attempted"] is True
+    assert package["bounded_paper_canary_evidence_ready"] is False
+    assert package["row_count"] == 2
+    assert package["submitted_order_count"] == 0
+    assert package["live_submit_attempts"] == 0
+    assert package["executions_submitted"] == 0
+    assert package["blockers"] == [
+        "paper_order_payload_missing_or_incomplete",
+        "paper_canary_rows_triggered_stop_conditions",
+    ]
+    assert package["required_next_action"] == "materialize_executable_paper_order_payloads_before_canary_rerun"
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][0]["live_execution_authorized"] is False
+    assert package["rows"][0]["runtime_policy_eligible"] is False
+
+    missing_auth = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_artifact={"rows": run_artifact["rows"]},
+    )
+    assert missing_auth["paper_canary_execution_attempted"] is False
+    assert missing_auth["blockers"][0] == "explicit_user_paper_authorization_record_missing"
+
+
 def test_capital_prefunding_readiness_package_blocks_loading_funds_until_paper_evidence_and_live_prep() -> None:
     module = _load_module()
 
@@ -3340,6 +3437,9 @@ def test_capital_prefunding_readiness_package_blocks_loading_funds_until_paper_e
         "positive_expectation_candidate_count": 3,
         "minimum_positive_expectation_candidate_count": 2,
         "candidate_count": 3,
+        "explicit_paper_authorization_recorded": False,
+        "bounded_paper_canary_evidence_ready": False,
+        "paper_canary_execution_blockers": [],
     }
     assert package["capital_loading_contract"] == {
         "funding_before_paper_canary_passes_allowed": False,
@@ -3362,6 +3462,20 @@ def test_capital_prefunding_readiness_package_blocks_loading_funds_until_paper_e
         "explicit_funding_approval_missing",
     ]
     assert package["required_next_action"] == "do_not_load_funds_yet__authorize_and_run_bounded_paper_canary_first"
+
+    authorized_but_blocked = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown=burndown,
+        paper_canary_execution_evidence_package={
+            "paper_canary_execution_attempted": True,
+            "bounded_paper_canary_evidence_ready": False,
+            "blockers": ["paper_order_payload_missing_or_incomplete"],
+        },
+    )
+    assert "explicit_paper_authorization_missing" not in authorized_but_blocked["blockers"]
+    assert "bounded_paper_canary_evidence_missing" in authorized_but_blocked["blockers"]
+    assert authorized_but_blocked["source_evidence"]["explicit_paper_authorization_recorded"] is True
+    assert authorized_but_blocked["required_next_action"] == "materialize_executable_paper_order_payloads_before_canary_rerun"
 
     not_ready = module._build_capital_prefunding_readiness_package(
         paper_only_canary_authorization_package={
