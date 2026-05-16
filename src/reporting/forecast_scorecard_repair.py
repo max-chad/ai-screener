@@ -167,6 +167,58 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
     }
 
 
+def _gap_score_components(row: Mapping[str, Any]) -> tuple[float, float, float, str, bool]:
+    brier_gap = _safe_float(row.get("brier_improvement_gap")) or 0.0
+    log_loss_gap = _safe_float(row.get("log_loss_improvement_gap")) or 0.0
+    net_gap = (_safe_float(row.get("net_pnl_delta_gap_bps")) or 0.0) / 10_000.0
+    total = round(max(0.0, brier_gap) + max(0.0, log_loss_gap) + max(0.0, net_gap), 6)
+    shadow = row.get("shadow_calibration")
+    reduction = 0.0
+    label = ""
+    shadow_accepted = False
+    if isinstance(shadow, Mapping):
+        label = _safe_text(shadow.get("candidate_label"))
+        shadow_accepted = bool(shadow.get("accepted", False))
+        reduction += max(0.0, _safe_float(shadow.get("brier_improvement_gap_reduction")) or 0.0)
+        reduction += max(0.0, _safe_float(shadow.get("log_loss_improvement_gap_reduction")) or 0.0)
+        reduction += max(0.0, (_safe_float(shadow.get("net_pnl_delta_gap_bps_reduction")) or 0.0) / 10_000.0)
+    reduction = round(min(total, reduction), 6)
+    return total, reduction, round(max(0.0, total - reduction), 6), label, shadow_accepted
+
+
+def _repair_priority_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    total, reduction, residual, label, shadow_accepted = _gap_score_components(row)
+    return {
+        "segment": row.get("segment"),
+        "family": row.get("family"),
+        "horizon": row.get("horizon"),
+        "rows": row.get("rows"),
+        "repair_action": row.get("repair_action"),
+        "repair_focus": row.get("repair_focus"),
+        "primary_repair_gap": row.get("primary_repair_gap"),
+        "total_repair_gap_score": total,
+        "shadow_gap_reduction_score": reduction,
+        "residual_repair_gap_score": residual,
+        "shadow_calibration_candidate_label": label or None,
+        "shadow_calibration_shadow_accepted": shadow_accepted,
+        "rejection_reasons": list(row.get("rejection_reasons", []) or []),
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
+def _repair_priority_rows(repair_rows: list[dict[str, Any]], *, limit: int = 5) -> list[dict[str, Any]]:
+    priority = [_repair_priority_row(row) for row in repair_rows]
+    priority.sort(
+        key=lambda row: (
+            -float(row.get("shadow_gap_reduction_score") or 0.0),
+            -float(row.get("total_repair_gap_score") or 0.0),
+            str(row.get("segment") or ""),
+        )
+    )
+    return priority[: max(0, int(limit))]
+
+
 def _reason_counts(summary: object) -> dict[str, int]:
     raw = getattr(summary, "rejection_reason_counts", {}) or {}
     if not isinstance(raw, Mapping):
@@ -322,6 +374,7 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
         "shadow_calibration_gap_reduction_totals": {
             key: shadow_calibration_gap_reduction_totals[key] for key in sorted(shadow_calibration_gap_reduction_totals)
         },
+        "repair_priority_rows": _repair_priority_rows(repair_rows),
         "strict_fv_calibration_review": _strict_fv_calibration_review(repair_rows),
         "top_repair_segments": top_repair_segments,
         "repair_rows": repair_rows,

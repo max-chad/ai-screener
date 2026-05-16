@@ -142,6 +142,25 @@ def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() 
         "log_loss_improvement_gap_reduction": 0.37,
         "net_pnl_delta_gap_bps_reduction": 45.0,
     }
+    assert artifact["repair_priority_rows"] == [
+        {
+            "segment": "miscalibrated_family@1",
+            "family": "miscalibrated_family",
+            "horizon": 1,
+            "rows": 12,
+            "repair_action": "recalibrate_probability_baseline_offline",
+            "repair_focus": "probability_calibration",
+            "primary_repair_gap": "net_pnl_delta_gap_bps",
+            "total_repair_gap_score": 0.605,
+            "shadow_gap_reduction_score": 0.5545,
+            "residual_repair_gap_score": 0.0505,
+            "shadow_calibration_candidate_label": "market_prior_only_bias",
+            "shadow_calibration_shadow_accepted": False,
+            "rejection_reasons": ["non_positive_brier_improvement"],
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    ]
     assert artifact["repair_rows"][0]["shadow_calibration"] == {
         "candidate_label": "market_prior_only_bias",
         "accepted": False,
@@ -255,6 +274,7 @@ def test_forecast_scorecard_repair_artifact_does_not_recommend_repair_when_stric
     assert artifact["repair_action_counts"] == {}
     assert artifact["repair_gap_totals"] == {}
     assert artifact["primary_repair_gap_counts"] == {}
+    assert artifact["repair_priority_rows"] == []
     assert artifact["top_repair_segments"] == []
     assert artifact["paper_execution_authorized"] is False
     assert artifact["live_execution_authorized"] is False

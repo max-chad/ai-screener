@@ -344,10 +344,18 @@ Implemented in PR #31 / local ops:
 
 Interpretation: Phase 4 fresh quote reprobe is now nonzero and read-only; the next monetization blocker moved from “empty fresh reprobe” to strict FV/forecast scorecard acceptance plus requested-notional/fill-input completion. This is progress, not paper readiness.
 
+Follow-up in this slice: forecast-scorecard repair artifacts and money-readiness snapshots now expose `repair_priority_rows` so the FV repair frontier is immediately actionable without reading every repair row. Latest observed priority is:
+
+1. `orderbook_imbalance_reversion@2` — `shadow_gap_reduction_score=0.158984`, residual `0.005889`.
+2. `orderbook_imbalance_reversion@3` — `shadow_gap_reduction_score=0.148103`, residual `0.006195`.
+3. `orderbook_imbalance_reversion@1` — `shadow_gap_reduction_score=0.138638`, residual `0.000108`.
+
+All rows remain advisory-only with `paper_execution_authorized=false` and `live_execution_authorized=false`.
+
 ## Progress accounting
 
-- Current plan compliance: `30%` for this new post-PR28 action plan.
+- Current plan compliance: `35%` for this new post-PR28 action plan.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `15%` — fresh reprobe is nonzero, but FV/EV/paper shortlist are still zero.
+- Monetization evidence chain: `20%` — fresh reprobe is nonzero and FV repair priority is explicit, but accepted FV/EV/paper shortlist are still zero.
 - Overall monetization readiness remains blocked-before-paper-funnel.
 - Success for the next slice is strict FV/forecast scorecard repair that moves `fair_value_available_count` above zero without changing paper/live authorization.

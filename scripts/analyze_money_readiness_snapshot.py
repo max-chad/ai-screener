@@ -1042,6 +1042,63 @@ def _reprobe_row(row: Any) -> dict[str, Any]:
     return sanitized
 
 
+def _forecast_repair_gap_score(row: Mapping[str, Any]) -> tuple[float, float, float, str | None, bool]:
+    brier_gap = _as_float(row, "brier_improvement_gap")
+    log_loss_gap = _as_float(row, "log_loss_improvement_gap")
+    net_gap = _as_float(row, "net_pnl_delta_gap_bps") / 10_000.0
+    total = round(max(0.0, brier_gap) + max(0.0, log_loss_gap) + max(0.0, net_gap), 6)
+    shadow = row.get("shadow_calibration")
+    reduction = 0.0
+    label: str | None = None
+    shadow_accepted = False
+    if isinstance(shadow, Mapping):
+        raw_label = str(shadow.get("candidate_label") or "").strip()
+        label = raw_label or None
+        shadow_accepted = shadow.get("accepted") is True
+        reduction += max(0.0, _as_float(shadow, "brier_improvement_gap_reduction"))
+        reduction += max(0.0, _as_float(shadow, "log_loss_improvement_gap_reduction"))
+        reduction += max(0.0, _as_float(shadow, "net_pnl_delta_gap_bps_reduction") / 10_000.0)
+    reduction = round(min(total, reduction), 6)
+    return total, reduction, round(max(0.0, total - reduction), 6), label, shadow_accepted
+
+
+def _forecast_repair_priority_rows_from_repair_rows(rows: object, *, limit: int = 5) -> list[dict[str, Any]]:
+    if not isinstance(rows, list):
+        return []
+    priority: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        total, reduction, residual, label, shadow_accepted = _forecast_repair_gap_score(row)
+        priority.append(
+            {
+                "segment": row.get("segment"),
+                "family": row.get("family"),
+                "horizon": row.get("horizon"),
+                "rows": row.get("rows"),
+                "repair_action": row.get("repair_action"),
+                "repair_focus": row.get("repair_focus"),
+                "primary_repair_gap": row.get("primary_repair_gap"),
+                "total_repair_gap_score": total,
+                "shadow_gap_reduction_score": reduction,
+                "residual_repair_gap_score": residual,
+                "shadow_calibration_candidate_label": label,
+                "shadow_calibration_shadow_accepted": shadow_accepted,
+                "rejection_reasons": list(row.get("rejection_reasons", []) or []),
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        )
+    priority.sort(
+        key=lambda row: (
+            -float(row.get("shadow_gap_reduction_score") or 0.0),
+            -float(row.get("total_repair_gap_score") or 0.0),
+            str(row.get("segment") or ""),
+        )
+    )
+    return priority[: max(0, int(limit))]
+
+
 def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     rows = payload.get("repair_rows", [])
     rows_count = len(rows) if isinstance(rows, list) else 0
@@ -1076,6 +1133,12 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
                 else [],
             }
         )
+    repair_priority_rows_raw = payload.get("repair_priority_rows", [])
+    if not isinstance(repair_priority_rows_raw, list) or not repair_priority_rows_raw:
+        repair_priority_rows_raw = _forecast_repair_priority_rows_from_repair_rows(rows)
+    repair_priority_rows = (
+        [_reprobe_row(row) for row in repair_priority_rows_raw] if isinstance(repair_priority_rows_raw, list) else []
+    )
     return {
         "artifact_available": bool(payload),
         "advisory_only": bool(payload.get("advisory_only", False)),
@@ -1095,6 +1158,7 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_calibration_candidate_count": _as_int(payload, "shadow_calibration_candidate_count"),
         "shadow_calibration_candidate_label_counts": _as_dict(payload, "shadow_calibration_candidate_label_counts"),
         "shadow_calibration_gap_reduction_totals": _as_dict(payload, "shadow_calibration_gap_reduction_totals"),
+        "repair_priority_rows": repair_priority_rows,
         "strict_fv_calibration_review": strict_fv_review,
         "top_repair_segments": [str(segment) for segment in payload.get("top_repair_segments", [])]
         if isinstance(payload.get("top_repair_segments"), list)
