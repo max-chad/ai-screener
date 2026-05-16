@@ -2927,12 +2927,151 @@ def _build_paper_pnl_lcb_review_package(
     }
 
 
+
+
+def _valid_intended_order_size_usd(value: Any) -> float | None:
+    size = _snapshot_finite_float(value)
+    return size if size is not None and size > 0.0 else None
+
+
+def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_order_size_usd: float | None) -> dict[str, Any]:
+    candidate = {
+        "candidate_key": str(row.get("candidate_key", "")),
+        "segment": str(row.get("segment", "")),
+        "token_id": str(row.get("token_id", "")),
+        "side": str(row.get("side", "")),
+        "limit_price": _snapshot_finite_float(row.get("limit_price")),
+        "simulated_fill_price": _snapshot_finite_float(row.get("simulated_fill_price")),
+        "markout_price": _snapshot_finite_float(row.get("markout_price")),
+        "markout_window_seconds": _snapshot_finite_float(row.get("markout_window_seconds")),
+        "notional_usd": _snapshot_finite_float(row.get("notional_usd")),
+        "capacity_notional_p10": _snapshot_finite_float(row.get("capacity_notional_p10"))
+        or _snapshot_finite_float(row.get("max_safe_order_size")),
+        "capacity_divergence_bps": _snapshot_finite_float(row.get("capacity_divergence_bps")),
+        "intended_order_size_usd": intended_order_size_usd,
+        "advisory_only": True,
+        "operator_review_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+    }
+    candidate["capacity_p10_supports_intended_size"] = bool(
+        intended_order_size_usd is not None
+        and candidate["capacity_notional_p10"] is not None
+        and candidate["capacity_notional_p10"] >= intended_order_size_usd
+    )
+    candidate["live_vs_shadow_divergence_ready"] = bool(
+        candidate["capacity_divergence_bps"] is not None and 0.0 <= candidate["capacity_divergence_bps"] <= 1_000.0
+    )
+    candidate["markout_ready"] = _paper_markout_ready(row)
+    return candidate
+
+
+def _build_tiny_live_prep_manifest_package(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    paper_canary_execution_evidence_package: Mapping[str, Any],
+    paper_pnl_lcb_review_package: Mapping[str, Any],
+    explicit_operator_review_approval_recorded: bool = False,
+    intended_order_size_usd: Any = 1.0,
+) -> dict[str, Any]:
+    canary_ready = paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+    paper_evidence_ready = paper_canary_execution_evidence_package.get("bounded_paper_canary_evidence_ready") is True
+    pnl_passed = paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True
+    size = _valid_intended_order_size_usd(intended_order_size_usd)
+    blockers: list[str] = []
+    if not canary_ready:
+        blockers.append("paper_canary_authorization_package_not_ready")
+    if not paper_evidence_ready:
+        blockers.append("bounded_paper_canary_evidence_missing")
+    if not pnl_passed:
+        blockers.append("paper_pnl_lcb_drawdown_capacity_divergence_review_missing")
+    if explicit_operator_review_approval_recorded is not True:
+        blockers.append("explicit_operator_review_approval_marker_missing")
+    if size is None:
+        blockers.append("intended_order_size_invalid")
+
+    rows = paper_canary_execution_evidence_package.get("rows", [])
+    valid_rows = [row for row in rows if isinstance(rows, list) and isinstance(row, Mapping) and row.get("row_valid") is True]
+    if not valid_rows:
+        blockers.append("tiny_live_candidate_missing")
+    selected_rows = valid_rows[:1]
+    rejected_candidate_count = max(len(valid_rows) - len(selected_rows), 0)
+    candidates = [
+        _tiny_live_candidate_from_paper_row(row, intended_order_size_usd=size)
+        for row in selected_rows
+    ]
+    if size is not None and candidates:
+        if not candidates[0].get("capacity_p10_supports_intended_size"):
+            blockers.append("capacity_p10_below_intended_size")
+        if not candidates[0].get("live_vs_shadow_divergence_ready"):
+            blockers.append("live_vs_shadow_divergence_telemetry_missing")
+        if not candidates[0].get("markout_ready"):
+            blockers.append("paper_markout_window_missing")
+    operator_ready = bool(canary_ready and paper_evidence_ready and pnl_passed and explicit_operator_review_approval_recorded is True and size is not None and candidates and not blockers)
+    return {
+        "version": 1,
+        "schema_version": "tiny_live_prep_manifest_v1",
+        "advisory_only": True,
+        "operator_review_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "operator_review_manifest_ready": operator_ready,
+        "ready_for_live_submit": False,
+        "intended_order_size_usd": size,
+        "candidate_count": len(candidates),
+        "max_candidate_count": 1,
+        "rejected_candidate_count": rejected_candidate_count,
+        "source_evidence": {
+            "paper_canary_authorization_package_ready": canary_ready,
+            "bounded_paper_canary_evidence_ready": paper_evidence_ready,
+            "paper_pnl_lcb_passed": pnl_passed,
+            "explicit_operator_review_approval_recorded": explicit_operator_review_approval_recorded is True,
+        },
+        "approval_contract": {
+            "operator_review_marker_is_not_live_submit_approval": True,
+            "requires_separate_user_funding_approval": True,
+            "requires_separate_live_submit_approval": True,
+            "credentials_or_signer_changes_allowed": False,
+            "runtime_policy_change_allowed": False,
+        },
+        "non_goals": [
+            "no_credentials_or_signer_changes",
+            "no_submit_cancel_replace",
+            "no_runtime_policy_change",
+            "no_deployment_or_bankroll_change",
+            "no_live_environment_change",
+        ],
+        "stop_conditions": [
+            "unexpected_submit_count_nonzero",
+            "live_vs_shadow_divergence_detected",
+            "quote_or_book_evidence_stale",
+            "capacity_p10_below_intended_size",
+            "kill_switch_or_runtime_guard_trip",
+        ],
+        "blockers": blockers,
+        "required_next_action": "await_separate_funding_and_live_submit_approval_without_runtime_authorization"
+        if operator_ready
+        else "repair_tiny_live_prep_manifest_inputs_before_funding_review",
+        "candidates": candidates,
+    }
+
 def _build_capital_prefunding_readiness_package(
     *,
     paper_only_canary_authorization_package: Mapping[str, Any],
     trading_readiness_blocker_burndown: Mapping[str, Any],
     paper_canary_execution_evidence_package: Mapping[str, Any] | None = None,
     paper_pnl_lcb_review_package: Mapping[str, Any] | None = None,
+    tiny_live_prep_manifest_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     positive_count = _as_int(paper_only_canary_authorization_package, "positive_expectation_candidate_count")
     minimum_count = max(
@@ -2953,6 +3092,8 @@ def _build_capital_prefunding_readiness_package(
     bounded_paper_canary_evidence_ready = paper_evidence.get("bounded_paper_canary_evidence_ready") is True
     paper_pnl_lcb = paper_pnl_lcb_review_package or {}
     paper_pnl_lcb_passed = paper_pnl_lcb.get("pnl_lcb_passed") is True
+    tiny_live_manifest = tiny_live_prep_manifest_package or {}
+    tiny_live_manifest_ready = tiny_live_manifest.get("operator_review_manifest_ready") is True
     blockers = [] if canary_ready else ["paper_canary_authorization_package_not_ready"]
     if not explicit_paper_authorization_recorded:
         blockers.append("explicit_paper_authorization_missing")
@@ -2960,7 +3101,9 @@ def _build_capital_prefunding_readiness_package(
         blockers.append("bounded_paper_canary_evidence_missing")
     if not paper_pnl_lcb_passed:
         blockers.append("paper_pnl_lcb_drawdown_capacity_divergence_review_missing")
-    blockers.extend(["tiny_live_prep_manifest_missing", "explicit_funding_approval_missing"])
+    if not tiny_live_manifest_ready:
+        blockers.append("tiny_live_prep_manifest_missing")
+    blockers.append("explicit_funding_approval_missing")
     required_next_action = (
         "repair_paper_canary_authorization_package_before_any_funding"
         if not canary_ready
@@ -2973,7 +3116,11 @@ def _build_capital_prefunding_readiness_package(
                 else (
                     "review_paper_pnl_lcb_drawdown_capacity_divergence_before_funding"
                     if not paper_pnl_lcb_passed
-                    else "prepare_tiny_live_manifest_before_separate_funding_approval"
+                    else (
+                        "prepare_tiny_live_manifest_before_separate_funding_approval"
+                        if not tiny_live_manifest_ready
+                        else "await_separate_explicit_funding_approval_without_runtime_authorization"
+                    )
                 )
             )
         )
@@ -3008,6 +3155,10 @@ def _build_capital_prefunding_readiness_package(
             "paper_pnl_lcb_passed": paper_pnl_lcb_passed,
             "paper_pnl_lcb_blockers": list(paper_pnl_lcb.get("blockers", []))
             if isinstance(paper_pnl_lcb.get("blockers", []), list)
+            else [],
+            "tiny_live_prep_manifest_ready": tiny_live_manifest_ready,
+            "tiny_live_prep_manifest_blockers": list(tiny_live_manifest.get("blockers", []))
+            if isinstance(tiny_live_manifest.get("blockers", []), list)
             else [],
             "paper_canary_execution_blockers": list(paper_evidence.get("blockers", []))
             if isinstance(paper_evidence.get("blockers", []), list)
@@ -3937,11 +4088,17 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     paper_pnl_lcb_review_package = _build_paper_pnl_lcb_review_package(
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
     )
+    tiny_live_prep_manifest_package = _build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+    )
     capital_prefunding_readiness_package = _build_capital_prefunding_readiness_package(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
         paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
     )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
@@ -4019,6 +4176,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "trading_readiness_blocker_burndown": trading_readiness_blocker_burndown,
         "paper_canary_execution_evidence_package": paper_canary_execution_evidence_package,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
+        "tiny_live_prep_manifest_package": tiny_live_prep_manifest_package,
         "capital_prefunding_readiness_package": capital_prefunding_readiness_package,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,

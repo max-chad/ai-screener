@@ -3458,6 +3458,8 @@ def test_capital_prefunding_readiness_package_blocks_loading_funds_until_paper_e
         "bounded_paper_canary_evidence_ready": False,
         "paper_pnl_lcb_passed": False,
         "paper_pnl_lcb_blockers": [],
+        "tiny_live_prep_manifest_ready": False,
+        "tiny_live_prep_manifest_blockers": [],
         "paper_canary_execution_blockers": [],
     }
     assert package["capital_loading_contract"] == {
@@ -4089,6 +4091,131 @@ def test_paper_pnl_lcb_rejects_nonpositive_markout_window() -> None:
     assert package["pnl_lcb_passed"] is False
     assert package["markout_ready_count"] == 0
     assert "paper_markout_window_missing" in package["blockers"]
+
+
+
+
+
+def test_tiny_live_prep_manifest_fails_closed_without_operator_marker_and_invalid_size() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    package = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 5,
+            "positive_expectation_candidate_count": 5,
+            "minimum_positive_expectation_candidate_count": 2,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=False,
+        intended_order_size_usd=float("nan"),
+    )
+
+    assert package["operator_review_manifest_ready"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["intended_order_size_usd"] is None
+    assert package["blockers"] == [
+        "explicit_operator_review_approval_marker_missing",
+        "intended_order_size_invalid",
+    ]
+    assert package["candidates"][0]["paper_execution_authorized"] is False
+    assert package["candidates"][0]["live_execution_authorized"] is False
+    assert package["stop_conditions"] == [
+        "unexpected_submit_count_nonzero",
+        "live_vs_shadow_divergence_detected",
+        "quote_or_book_evidence_stale",
+        "capacity_p10_below_intended_size",
+        "kill_switch_or_runtime_guard_trip",
+    ]
+
+
+def test_tiny_live_prep_manifest_operator_ready_but_never_live_submit_ready() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=3.0)
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    package = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 5,
+            "positive_expectation_candidate_count": 5,
+            "minimum_positive_expectation_candidate_count": 2,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=True,
+        intended_order_size_usd=1.0,
+    )
+
+    assert package["operator_review_manifest_ready"] is True
+    assert package["ready_for_live_submit"] is False
+    assert package["readiness_signal_is_authorization"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["blockers"] == []
+    assert package["approval_contract"] == {
+        "operator_review_marker_is_not_live_submit_approval": True,
+        "requires_separate_user_funding_approval": True,
+        "requires_separate_live_submit_approval": True,
+        "credentials_or_signer_changes_allowed": False,
+        "runtime_policy_change_allowed": False,
+    }
+    assert len(package["candidates"]) == 1
+    assert package["candidates"][0]["intended_order_size_usd"] == 1.0
+
+
+def test_capital_prefunding_rollup_uses_tiny_live_prep_without_authorizing_funding() -> None:
+    module = _load_module()
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 5,
+        "positive_expectation_candidate_count": 5,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 5,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+    }
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=3.0)
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+    manifest = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=True,
+        intended_order_size_usd=1.0,
+    )
+
+    package = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown={"trading_ready": True, "next_blocker_id": "tiny_live_prep_manifest_missing"},
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        tiny_live_prep_manifest_package=manifest,
+    )
+
+    assert "tiny_live_prep_manifest_missing" not in package["blockers"]
+    assert package["source_evidence"]["tiny_live_prep_manifest_ready"] is True
+    assert package["blockers"] == ["explicit_funding_approval_missing"]
+    assert package["required_next_action"] == "await_separate_explicit_funding_approval_without_runtime_authorization"
+    assert package["ready_to_load_funds"] is False
+    assert package["capital_deposit_recommended"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
 
 
 def test_capital_prefunding_rollup_uses_paper_pnl_lcb_without_authorizing_funding() -> None:
