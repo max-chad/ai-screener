@@ -232,6 +232,16 @@ Every slice in this plan must preserve:
 - Includes explicit “why not live yet” section.
 - `paper_execution_authorized=false` until user approves a separate package.
 
+**Premortem adjustment:** A6 fails if the package trusts earlier paper-shortlist shape alone. The package therefore rechecks
+strict FV/probability, positive after-cost EV, OOS stability, fill/capacity proof, and lineage before listing a candidate.
+
+**Slice status:** Implemented in PR #28 branch.
+
+- Snapshot analysis now emits `paper_only_monetization_shortlist_package` as a max-3 human-review package.
+- Candidates are included only after A1-A5 proof-chain gates are complete for that row/family.
+- The package includes an explicit `why_not_live` list and forces paper/live authorization false at package and row level.
+- Incomplete lineage, missing strict FV/probability, missing positive after-cost EV, missing OOS stability, or missing fill/capacity proof become blockers.
+
 ---
 
 ## Phase B — Separate tiny-canary package after proof chain
