@@ -259,6 +259,16 @@ Acceptance:
 - Executor remains dry-run.
 - Operational runbook and rollback are documented.
 
+**Premortem adjustment:** B1 fails if it reuses live-canary preflight semantics that require kill-switch-off/live-enabled settings before the proof package exists. B1 therefore has a separate dry-run readiness package that requires `AI_SCREENER_LIVE_ENABLED=false`, `AI_SCREENER_KILL_SWITCH=true`, and `AI_SCREENER_EXECUTOR_DRY_RUN=true`.
+
+**Slice status:** Implemented in separate PR branch.
+
+- Added `scripts/build_tiny_canary_dryrun_readiness.py` to emit a fail-closed B1 readiness JSON package.
+- The package checks capability probe readiness, safe dry-run defaults, and runbook availability without touching credentials or submit paths.
+- Added `docs/runbooks/tiny-canary-dry-run-readiness.md` with safety defaults, readiness command, evidence capture, and rollback.
+- Existing live-canary smoke/preflight gates are intentionally not relaxed in B1; dry-run smoke remains a later explicitly approved canary-package concern.
+- All B1 package outputs force paper/live authorization false and remain advisory/not-runtime-policy.
+
 ### B2. Tiny live-canary preparation
 
 **Objective:** Prepare the smallest possible live test, not “load the bankroll.”
