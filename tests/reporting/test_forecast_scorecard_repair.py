@@ -212,6 +212,58 @@ def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() 
     }
 
 
+def test_forecast_scorecard_repair_artifact_surfaces_near_shadow_acceptance_frontier_rows() -> None:
+    summary = SimpleNamespace(
+        scorecards=(
+            SimpleNamespace(
+                family="near_family",
+                horizon=1,
+                rows=500,
+                evaluation=SimpleNamespace(
+                    accepted=False,
+                    mean_brier_improvement=-0.05,
+                    mean_log_loss_improvement=-0.08,
+                    mean_baseline_net_pnl_bps=0.0,
+                    mean_hybrid_net_pnl_bps=2.0,
+                ),
+                calibration_shadow_experiment=SimpleNamespace(
+                    candidate_label="market_prior_only_bias",
+                    current_brier_improvement_gap=0.05,
+                    shadow_brier_improvement_gap=0.0,
+                    current_log_loss_improvement_gap=0.08,
+                    shadow_log_loss_improvement_gap=0.0004,
+                    current_net_pnl_delta_gap_bps=0.0,
+                    shadow_net_pnl_delta_gap_bps=0.0,
+                    shadow_accepted=False,
+                ),
+            ),
+        ),
+        accepted_segment_keys=(),
+        rejected_segment_keys=("near_family@1",),
+        rejection_reason_counts={"non_positive_log_loss_improvement": 1},
+        rejection_reasons_by_segment={"near_family@1": ("non_positive_log_loss_improvement",)},
+    )
+
+    artifact = build_forecast_scorecard_repair_artifact(cycle_id=105, forecast_scorecard_summary=summary)
+
+    review = artifact["strict_fv_calibration_review"]
+    assert review["shadow_acceptance_frontier_count"] == 0
+    assert review["shadow_near_acceptance_frontier_count"] == 1
+    assert review["shadow_near_acceptance_frontier_rows"] == [
+        {
+            "segment": "near_family@1",
+            "family": "near_family",
+            "horizon": 1,
+            "rows": 500,
+            "candidate_label": "market_prior_only_bias",
+            "shadow_remaining_gap_score": 0.0004,
+            "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    ]
+
+
 def test_forecast_scorecard_repair_artifact_emits_strict_fv_calibration_review_blockers() -> None:
     summary = SimpleNamespace(
         scorecards=(
@@ -270,6 +322,19 @@ def test_forecast_scorecard_repair_artifact_emits_strict_fv_calibration_review_b
     assert review["strict_fv_ready_count"] == 0
     assert review["shadow_acceptance_frontier_count"] == 1
     assert review["shadow_acceptance_frontier_segments"] == ["miscalibrated_family@1"]
+    assert review["shadow_acceptance_frontier_rows"] == [
+        {
+            "segment": "miscalibrated_family@1",
+            "family": "miscalibrated_family",
+            "horizon": 1,
+            "rows": 12,
+            "candidate_label": "market_prior_only_bias",
+            "shadow_remaining_blockers": ["missing_accepted_scorecard", "missing_fv_provenance"],
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    ]
+    assert review["next_shadow_frontier_action"] == "formalize_shadow_frontier_scorecard_provenance_offline"
     assert review["shadow_remaining_primary_gap_counts"] == {}
     assert review["blocker_counts"] == {
         "insufficient_oos_evidence": 1,

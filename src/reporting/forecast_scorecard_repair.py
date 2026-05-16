@@ -213,6 +213,8 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
     shadow_candidate_count = 0
     shadow_accepted_count = 0
     shadow_acceptance_frontier_segments: list[str] = []
+    shadow_acceptance_frontier_rows: list[dict[str, Any]] = []
+    shadow_near_acceptance_frontier_rows: list[dict[str, Any]] = []
     shadow_remaining_primary_gap_counts: dict[str, int] = {}
     for row in repair_rows:
         shadow_calibration = row.get("shadow_calibration")
@@ -223,15 +225,43 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
         shadow_primary_remaining_gap = (
             _safe_text(shadow_calibration.get("shadow_primary_remaining_gap")) if has_shadow_candidate else ""
         )
-        if shadow_primary_remaining_gap and not shadow_accepted:
+        if has_shadow_candidate and shadow_primary_remaining_gap and not shadow_accepted:
             shadow_remaining_primary_gap_counts[shadow_primary_remaining_gap] = (
                 shadow_remaining_primary_gap_counts.get(shadow_primary_remaining_gap, 0) + 1
             )
+            shadow_remaining_gap_score = _safe_float(shadow_calibration.get("shadow_remaining_gap_score"))
+            if shadow_remaining_gap_score is not None and 0.0 < shadow_remaining_gap_score <= 0.001:
+                shadow_near_acceptance_frontier_rows.append(
+                    {
+                        "segment": row.get("segment"),
+                        "family": row.get("family"),
+                        "horizon": row.get("horizon"),
+                        "rows": row.get("rows"),
+                        "candidate_label": _safe_text(shadow_calibration.get("candidate_label")),
+                        "shadow_remaining_gap_score": shadow_remaining_gap_score,
+                        "shadow_primary_remaining_gap": shadow_primary_remaining_gap,
+                        "paper_execution_authorized": False,
+                        "live_execution_authorized": False,
+                    }
+                )
         shadow_frontier_ready = bool(
             shadow_accepted and "insufficient_oos_evidence" not in blockers
         )
         if shadow_frontier_ready:
-            shadow_acceptance_frontier_segments.append(str(row.get("segment") or ""))
+            segment = str(row.get("segment") or "")
+            shadow_acceptance_frontier_segments.append(segment)
+            shadow_acceptance_frontier_rows.append(
+                {
+                    "segment": segment,
+                    "family": row.get("family"),
+                    "horizon": row.get("horizon"),
+                    "rows": row.get("rows"),
+                    "candidate_label": _safe_text(shadow_calibration.get("candidate_label")) if has_shadow_candidate else None,
+                    "shadow_remaining_blockers": shadow_remaining_blockers,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            )
         for blocker in blockers:
             blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
         if has_shadow_candidate:
@@ -266,6 +296,15 @@ def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str
         "shadow_acceptance_frontier_segments": [
             segment for segment in shadow_acceptance_frontier_segments if segment
         ][:5],
+        "shadow_acceptance_frontier_rows": shadow_acceptance_frontier_rows[:5],
+        "shadow_near_acceptance_frontier_count": len(shadow_near_acceptance_frontier_rows),
+        "shadow_near_acceptance_frontier_rows": sorted(
+            shadow_near_acceptance_frontier_rows,
+            key=lambda row: (float(row.get("shadow_remaining_gap_score") or 0.0), str(row.get("segment") or "")),
+        )[:5],
+        "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline"
+        if shadow_acceptance_frontier_rows
+        else "repair_shadow_calibration_thresholds_offline",
         "shadow_remaining_primary_gap_counts": {
             key: shadow_remaining_primary_gap_counts[key] for key in sorted(shadow_remaining_primary_gap_counts)
         },

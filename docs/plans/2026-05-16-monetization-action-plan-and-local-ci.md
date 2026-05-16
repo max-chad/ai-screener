@@ -409,10 +409,20 @@ Latest after-cost repair slice added an isolated `market_prior_no_bias_no_trade`
 
 Interpretation: for 3 rows, the after-cost problem is explained by edge-taking/trade selection and can be neutralized by a no-trade prior lock; this remains diagnostics only. The strict gate stays closed because probability improvements/accepted-scorecard provenance are still absent.
 
+Latest frontier-packaging slice added compact rows for `shadow_acceptance_frontier` and `shadow_near_acceptance_frontier` into the repair artifact, money-readiness snapshot, and family-level FV repair frontier. Fresh observe `cycle 1778920517` shows:
+
+- `shadow_acceptance_frontier_count=1`: `semantic_resolution_risk_monitor@3`
+- `shadow_near_acceptance_frontier_count=3`: `semantic_title_rules_divergence_monitor@2`, `semantic_resolution_risk_monitor@2`, `semantic_title_rules_divergence_monitor@1`
+- `next_shadow_frontier_action=formalize_shadow_frontier_scorecard_provenance_offline`
+- post-shadow remaining primary gaps: `log_loss_improvement_gap=10`, `net_pnl_delta_gap_bps=2`
+- after-cost shadow candidates: `5`, net-gap reduction total `15.966132 bps`
+
+This moves the evidence chain from generic calibration repair to a concrete provenance formalization queue while preserving fail-closed runtime/paper semantics.
+
 ## Progress accounting
 
-- Current plan compliance: `40%` for this new post-PR28 action plan.
+- Current plan compliance: `45%` for this new post-PR28 action plan.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `25%` — fresh reprobe is nonzero, FV repair priority is explicit, and strict-FV gate status is exported; current artifacts have `shadow_acceptance_frontier_count=0`, so accepted FV/EV/paper shortlist are still zero.
+- Monetization evidence chain: `30%` — fresh reprobe is nonzero, FV repair priority is explicit, strict-FV gate status is exported, and at least one shadow acceptance frontier row is now surfaced; accepted FV/EV/paper shortlist are still zero.
 - Overall monetization readiness remains blocked-before-paper-funnel.
 - Success for the next slice is strict FV/forecast scorecard repair that moves `fair_value_available_count` above zero without changing paper/live authorization.

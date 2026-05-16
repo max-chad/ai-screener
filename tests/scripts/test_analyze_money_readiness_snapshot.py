@@ -1868,6 +1868,33 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                     "shadow_calibration_shadow_accepted_count": 1,
                     "shadow_acceptance_frontier_count": 1,
                     "shadow_acceptance_frontier_segments": ["alpha@1"],
+                    "shadow_acceptance_frontier_rows": [
+                        {
+                            "segment": "alpha@1",
+                            "family": "alpha",
+                            "horizon": 1,
+                            "rows": 42,
+                            "candidate_label": "market_prior_only_bias",
+                            "shadow_remaining_blockers": ["missing_accepted_scorecard", "missing_fv_provenance"],
+                            "paper_execution_authorized": True,
+                            "live_execution_authorized": True,
+                        }
+                    ],
+                    "shadow_near_acceptance_frontier_count": 1,
+                    "shadow_near_acceptance_frontier_rows": [
+                        {
+                            "segment": "beta@2",
+                            "family": "beta",
+                            "horizon": 2,
+                            "rows": 100,
+                            "candidate_label": "market_prior_only_bias",
+                            "shadow_remaining_gap_score": 0.0004,
+                            "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+                            "paper_execution_authorized": True,
+                            "live_execution_authorized": True,
+                        }
+                    ],
+                    "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
                     "shadow_remaining_primary_gap_counts": {"log_loss_improvement_gap": 1},
                     "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
                     "candidate_rows": [
@@ -1957,6 +1984,33 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "shadow_calibration_shadow_accepted_count": 1,
         "shadow_acceptance_frontier_count": 1,
         "shadow_acceptance_frontier_segments": ["alpha@1"],
+        "shadow_acceptance_frontier_rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "shadow_remaining_blockers": ["missing_accepted_scorecard", "missing_fv_provenance"],
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        ],
+        "shadow_near_acceptance_frontier_count": 1,
+        "shadow_near_acceptance_frontier_rows": [
+            {
+                "segment": "beta@2",
+                "family": "beta",
+                "horizon": 2,
+                "rows": 100,
+                "candidate_label": "market_prior_only_bias",
+                "shadow_remaining_gap_score": 0.0004,
+                "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        ],
+        "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
         "shadow_remaining_primary_gap_counts": {"log_loss_improvement_gap": 1},
         "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
         "candidate_rows": [
@@ -1985,6 +2039,20 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                         "live_execution_authorized": False,
                     }
                 ],
+                "shadow_acceptance_frontier_count": 1,
+                "shadow_acceptance_frontier_rows": [
+                    {
+                        "segment": "alpha@1",
+                        "family": "alpha",
+                        "horizon": 1,
+                        "rows": 42,
+                        "candidate_label": "market_prior_only_bias",
+                        "shadow_remaining_blockers": ["missing_accepted_scorecard", "missing_fv_provenance"],
+                        "paper_execution_authorized": False,
+                        "live_execution_authorized": False,
+                    }
+                ],
+                "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
             }
         },
     }

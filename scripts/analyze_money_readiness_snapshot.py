@@ -1143,12 +1143,18 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_calibration_shadow_accepted_count": 0,
         "shadow_acceptance_frontier_count": 0,
         "shadow_acceptance_frontier_segments": [],
+        "shadow_acceptance_frontier_rows": [],
+        "shadow_near_acceptance_frontier_count": 0,
+        "shadow_near_acceptance_frontier_rows": [],
+        "next_shadow_frontier_action": "repair_shadow_calibration_thresholds_offline",
         "shadow_remaining_primary_gap_counts": {},
         "blocker_counts": {},
         "candidate_rows": [],
     }
     if isinstance(strict_fv_review_raw, Mapping):
         candidate_rows = strict_fv_review_raw.get("candidate_rows", [])
+        shadow_frontier_rows = strict_fv_review_raw.get("shadow_acceptance_frontier_rows", [])
+        near_frontier_rows = strict_fv_review_raw.get("shadow_near_acceptance_frontier_rows", [])
         strict_fv_review.update(
             {
                 "candidate_count": _as_int(strict_fv_review_raw, "candidate_count"),
@@ -1167,6 +1173,19 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
                 ]
                 if isinstance(strict_fv_review_raw.get("shadow_acceptance_frontier_segments", []), list)
                 else [],
+                "shadow_acceptance_frontier_rows": [_reprobe_row(row) for row in shadow_frontier_rows[:5]]
+                if isinstance(shadow_frontier_rows, list)
+                else [],
+                "shadow_near_acceptance_frontier_count": _as_int(
+                    strict_fv_review_raw, "shadow_near_acceptance_frontier_count"
+                ),
+                "shadow_near_acceptance_frontier_rows": [_reprobe_row(row) for row in near_frontier_rows[:5]]
+                if isinstance(near_frontier_rows, list)
+                else [],
+                "next_shadow_frontier_action": str(
+                    strict_fv_review_raw.get("next_shadow_frontier_action")
+                    or "repair_shadow_calibration_thresholds_offline"
+                ),
                 "shadow_remaining_primary_gap_counts": _as_dict(
                     strict_fv_review_raw, "shadow_remaining_primary_gap_counts"
                 ),
@@ -1472,6 +1491,24 @@ def _build_single_venue_fv_repair_frontier(
     priority_by_family = forecast_scorecard_repair.get("repair_priority_rows_by_family", {})
     if not isinstance(priority_by_family, Mapping):
         priority_by_family = {}
+    strict_fv_review = forecast_scorecard_repair.get("strict_fv_calibration_review", {})
+    frontier_rows_raw = (
+        strict_fv_review.get("shadow_acceptance_frontier_rows", []) if isinstance(strict_fv_review, Mapping) else []
+    )
+    frontier_by_family: dict[str, list[dict[str, Any]]] = {}
+    if isinstance(frontier_rows_raw, list):
+        for row in frontier_rows_raw:
+            clean_row = _reprobe_row(row)
+            family = _repair_family_from_segment(clean_row)
+            if not family and isinstance(clean_row, Mapping):
+                family = str(clean_row.get("family") or "").strip()
+            if family:
+                frontier_by_family.setdefault(family, []).append(clean_row)
+    next_shadow_frontier_action = (
+        str(strict_fv_review.get("next_shadow_frontier_action") or "")
+        if isinstance(strict_fv_review, Mapping)
+        else ""
+    )
 
     families: dict[str, dict[str, Any]] = {}
     for family in sorted(candidate_counts):
@@ -1479,11 +1516,22 @@ def _build_single_venue_fv_repair_frontier(
         rows = [_reprobe_row(row) for row in rows_raw[:3]] if isinstance(rows_raw, list) else []
         if not rows:
             continue
-        families[family] = {
+        family_payload = {
             "candidate_count": candidate_counts[family],
             "fair_value_blocked_count": blocked_counts.get(family, 0),
             "repair_priority_rows": rows,
         }
+        frontier_rows = frontier_by_family.get(family, [])[:3]
+        if frontier_rows:
+            family_payload.update(
+                {
+                    "shadow_acceptance_frontier_count": len(frontier_rows),
+                    "shadow_acceptance_frontier_rows": frontier_rows,
+                    "next_shadow_frontier_action": next_shadow_frontier_action
+                    or "formalize_shadow_frontier_scorecard_provenance_offline",
+                }
+            )
+        families[family] = family_payload
 
     return {
         "advisory_only": True,
