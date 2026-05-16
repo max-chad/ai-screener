@@ -2381,6 +2381,55 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
             }
         ],
     }
+    assert summary["single_venue_strict_scorecard_materialization_audit"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "materialization_candidate_count": 1,
+        "accepted_scorecard_materialization_audit_count": 1,
+        "strict_fv_ready_manifest_audit_count": 1,
+        "materialized_accepted_scorecard_count": 0,
+        "materialized_strict_fv_ready_count": 0,
+        "required_next_action": "write_offline_strict_scorecard_materialization_artifacts",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+                "materialization_status": "blocked_pending_offline_artifact_write",
+                "required_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+            }
+        ],
+    }
     assert summary["single_venue_strict_fv_promotion_gate"] == {
         "advisory_only": True,
         "not_for_runtime_policy": True,
@@ -2407,9 +2456,9 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     }
     assert summary["plan_compliance"] == {
         "version": 1,
-        "current_plan_compliance_percent": 65,
+        "current_plan_compliance_percent": 70,
         "ci_local_validation_substrate_percent": 80,
-        "monetization_evidence_chain_percent": 50,
+        "monetization_evidence_chain_percent": 55,
         "strict_fv_gate_ready": False,
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
