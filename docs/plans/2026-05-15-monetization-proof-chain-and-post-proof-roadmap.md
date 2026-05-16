@@ -284,6 +284,15 @@ Acceptance gates before any real order:
 - Live-vs-shadow divergence telemetry ready.
 - Explicit user approval recorded.
 
+**Premortem adjustment:** B2 fails dangerously if a prep manifest is mistaken for live-submit authorization, or if it selects a candidate using only shortlist presence rather than paper PnL/capacity/divergence gates. B2 therefore emits an operator-review-only manifest with `ready_for_live_submit=false`, forces paper/live authorization false, caps selection at one candidate, and blocks on missing approval/B1/A1-A6/economic gates.
+
+**Slice status:** Implemented in separate stacked PR branch.
+
+- Added `scripts/build_tiny_live_canary_prep.py` to build a no-submit tiny-canary prep manifest.
+- Added `docs/runbooks/tiny-live-canary-prep.md` with required inputs, candidate gates, hard stops, and non-goals.
+- Candidate prep requires A1-A6 package readiness, B1 readiness, explicit approval marker, positive paper PnL, nonnegative median/LCB, bounded drawdown, capacity p10 >= intended size, and divergence telemetry.
+- The prep package remains advisory-only/not-runtime-policy and never authorizes paper/live execution.
+
 Canary shape:
 
 - One family/segment.
