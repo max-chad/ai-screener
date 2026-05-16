@@ -3065,6 +3065,107 @@ def _build_tiny_live_prep_manifest_package(
         "candidates": candidates,
     }
 
+
+
+def _valid_funding_amount_usd(value: Any) -> float | None:
+    amount = _snapshot_finite_float(value)
+    return amount if amount is not None and amount > 0.0 else None
+
+
+def _build_funding_approval_boundary_package(
+    *,
+    capital_prefunding_readiness_package: Mapping[str, Any],
+    tiny_live_prep_manifest_package: Mapping[str, Any],
+    explicit_user_funding_approval_recorded: bool = False,
+    approved_funding_amount_usd: Any = None,
+    max_approval_amount_usd: Any = 5.0,
+) -> dict[str, Any]:
+    tiny_ready = tiny_live_prep_manifest_package.get("operator_review_manifest_ready") is True
+    prefunding_source = capital_prefunding_readiness_package.get("source_evidence", {})
+    prefunding_sources_ready = bool(
+        isinstance(prefunding_source, Mapping)
+        and prefunding_source.get("paper_canary_authorization_package_ready") is True
+        and prefunding_source.get("bounded_paper_canary_evidence_ready") is True
+        and prefunding_source.get("paper_pnl_lcb_passed") is True
+        and prefunding_source.get("tiny_live_prep_manifest_ready") is True
+    )
+    amount = _valid_funding_amount_usd(approved_funding_amount_usd)
+    cap = _valid_funding_amount_usd(max_approval_amount_usd)
+    blockers: list[str] = []
+    if not prefunding_sources_ready:
+        blockers.append("capital_prefunding_evidence_chain_not_ready")
+    if not tiny_ready:
+        blockers.append("tiny_live_prep_manifest_not_ready")
+    if explicit_user_funding_approval_recorded is not True:
+        blockers.append("explicit_user_funding_approval_missing")
+    if amount is None:
+        blockers.append("approved_funding_amount_invalid")
+    if cap is None:
+        blockers.append("max_approval_amount_invalid")
+    if amount is not None and cap is not None and amount > cap:
+        blockers.append("approved_funding_amount_exceeds_cap")
+    source_flags = [
+        capital_prefunding_readiness_package.get("paper_execution_authorized"),
+        capital_prefunding_readiness_package.get("live_execution_authorized"),
+        capital_prefunding_readiness_package.get("runtime_policy_eligible"),
+        capital_prefunding_readiness_package.get("runtime_policy_changed"),
+        tiny_live_prep_manifest_package.get("paper_execution_authorized"),
+        tiny_live_prep_manifest_package.get("live_execution_authorized"),
+        tiny_live_prep_manifest_package.get("runtime_policy_eligible"),
+        tiny_live_prep_manifest_package.get("runtime_policy_changed"),
+        tiny_live_prep_manifest_package.get("ready_for_live_submit"),
+    ]
+    if any(flag is True for flag in source_flags):
+        blockers.append("source_authorization_flags_nonzero")
+    boundary_ready = bool(
+        prefunding_sources_ready
+        and tiny_ready
+        and explicit_user_funding_approval_recorded is True
+        and amount is not None
+        and cap is not None
+        and amount <= cap
+        and not blockers
+    )
+    return {
+        "version": 1,
+        "schema_version": "funding_approval_boundary_v1",
+        "advisory_only": True,
+        "operator_review_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "funding_approval_boundary_ready": boundary_ready,
+        "explicit_user_funding_approval_recorded": explicit_user_funding_approval_recorded is True,
+        "approved_funding_amount_usd": amount,
+        "max_approval_amount_usd": cap,
+        "ready_to_load_funds": False,
+        "capital_deposit_recommended": False,
+        "funding_action_authorized": False,
+        "funding_action_executed": False,
+        "ready_for_live_submit": False,
+        "source_evidence": {
+            "capital_prefunding_evidence_chain_ready": prefunding_sources_ready,
+            "tiny_live_prep_manifest_ready": tiny_ready,
+            "explicit_user_funding_approval_recorded": explicit_user_funding_approval_recorded is True,
+        },
+        "approval_contract": {
+            "approval_record_is_not_transfer_execution": True,
+            "requires_manual_funding_transfer_outside_agent": True,
+            "requires_separate_live_submit_approval": True,
+            "wallet_or_funder_changes_allowed": False,
+            "credentials_or_signer_changes_allowed": False,
+            "runtime_policy_change_allowed": False,
+        },
+        "blockers": blockers,
+        "required_next_action": "manual_funding_transfer_outside_agent_then_separate_live_submit_approval"
+        if boundary_ready
+        else "record_explicit_funding_approval_after_prefunding_chain_ready",
+    }
+
 def _build_capital_prefunding_readiness_package(
     *,
     paper_only_canary_authorization_package: Mapping[str, Any],
@@ -3072,6 +3173,7 @@ def _build_capital_prefunding_readiness_package(
     paper_canary_execution_evidence_package: Mapping[str, Any] | None = None,
     paper_pnl_lcb_review_package: Mapping[str, Any] | None = None,
     tiny_live_prep_manifest_package: Mapping[str, Any] | None = None,
+    funding_approval_boundary_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     positive_count = _as_int(paper_only_canary_authorization_package, "positive_expectation_candidate_count")
     minimum_count = max(
@@ -3094,6 +3196,9 @@ def _build_capital_prefunding_readiness_package(
     paper_pnl_lcb_passed = paper_pnl_lcb.get("pnl_lcb_passed") is True
     tiny_live_manifest = tiny_live_prep_manifest_package or {}
     tiny_live_manifest_ready = tiny_live_manifest.get("operator_review_manifest_ready") is True
+    funding_boundary = funding_approval_boundary_package or {}
+    funding_boundary_ready = funding_boundary.get("funding_approval_boundary_ready") is True
+    approved_funding_amount_usd = _snapshot_finite_float(funding_boundary.get("approved_funding_amount_usd"))
     blockers = [] if canary_ready else ["paper_canary_authorization_package_not_ready"]
     if not explicit_paper_authorization_recorded:
         blockers.append("explicit_paper_authorization_missing")
@@ -3103,7 +3208,10 @@ def _build_capital_prefunding_readiness_package(
         blockers.append("paper_pnl_lcb_drawdown_capacity_divergence_review_missing")
     if not tiny_live_manifest_ready:
         blockers.append("tiny_live_prep_manifest_missing")
-    blockers.append("explicit_funding_approval_missing")
+    if funding_boundary_ready:
+        blockers.append("manual_funding_transfer_outside_agent_required")
+    else:
+        blockers.append("explicit_funding_approval_missing")
     required_next_action = (
         "repair_paper_canary_authorization_package_before_any_funding"
         if not canary_ready
@@ -3119,7 +3227,11 @@ def _build_capital_prefunding_readiness_package(
                     else (
                         "prepare_tiny_live_manifest_before_separate_funding_approval"
                         if not tiny_live_manifest_ready
-                        else "await_separate_explicit_funding_approval_without_runtime_authorization"
+                        else (
+                            "manual_funding_transfer_outside_agent_then_separate_live_submit_approval"
+                            if funding_boundary_ready
+                            else "await_separate_explicit_funding_approval_without_runtime_authorization"
+                        )
                     )
                 )
             )
@@ -3160,14 +3272,22 @@ def _build_capital_prefunding_readiness_package(
             "tiny_live_prep_manifest_blockers": list(tiny_live_manifest.get("blockers", []))
             if isinstance(tiny_live_manifest.get("blockers", []), list)
             else [],
+            "funding_approval_boundary_ready": funding_boundary_ready,
+            "approved_funding_amount_usd": approved_funding_amount_usd,
+            "funding_approval_boundary_blockers": list(funding_boundary.get("blockers", []))
+            if isinstance(funding_boundary.get("blockers", []), list)
+            else [],
             "paper_canary_execution_blockers": list(paper_evidence.get("blockers", []))
             if isinstance(paper_evidence.get("blockers", []), list)
             else [],
         },
+        "funding_action_authorized": False,
+        "funding_action_executed": False,
         "capital_loading_contract": {
             "funding_before_paper_canary_passes_allowed": False,
             "funding_before_tiny_live_prep_review_allowed": False,
-            "requires_separate_user_funding_approval": True,
+            "requires_separate_user_funding_approval": not funding_boundary_ready,
+            "requires_manual_funding_transfer_outside_agent": True,
             "wallet_or_funder_changes_allowed": False,
             "credentials_or_signer_changes_allowed": False,
             "runtime_policy_change_allowed": False,
@@ -4100,6 +4220,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
         tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
     )
+    funding_approval_boundary_package = _build_funding_approval_boundary_package(
+        capital_prefunding_readiness_package=capital_prefunding_readiness_package,
+        tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
+    )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
@@ -4178,6 +4302,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
         "tiny_live_prep_manifest_package": tiny_live_prep_manifest_package,
         "capital_prefunding_readiness_package": capital_prefunding_readiness_package,
+        "funding_approval_boundary_package": funding_approval_boundary_package,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,

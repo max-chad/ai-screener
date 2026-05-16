@@ -3460,12 +3460,16 @@ def test_capital_prefunding_readiness_package_blocks_loading_funds_until_paper_e
         "paper_pnl_lcb_blockers": [],
         "tiny_live_prep_manifest_ready": False,
         "tiny_live_prep_manifest_blockers": [],
+        "funding_approval_boundary_ready": False,
+        "approved_funding_amount_usd": None,
+        "funding_approval_boundary_blockers": [],
         "paper_canary_execution_blockers": [],
     }
     assert package["capital_loading_contract"] == {
         "funding_before_paper_canary_passes_allowed": False,
         "funding_before_tiny_live_prep_review_allowed": False,
         "requires_separate_user_funding_approval": True,
+        "requires_manual_funding_transfer_outside_agent": True,
         "wallet_or_funder_changes_allowed": False,
         "credentials_or_signer_changes_allowed": False,
         "runtime_policy_change_allowed": False,
@@ -4217,6 +4221,128 @@ def test_capital_prefunding_rollup_uses_tiny_live_prep_without_authorizing_fundi
     assert package["paper_execution_authorized"] is False
     assert package["live_execution_authorized"] is False
 
+
+
+
+
+def _ready_tiny_live_stack(module):
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 5,
+        "positive_expectation_candidate_count": 5,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 5,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+    }
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=3.0)
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+    manifest = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=True,
+        intended_order_size_usd=1.0,
+    )
+    capital = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown={"trading_ready": True, "next_blocker_id": "explicit_funding_approval_missing"},
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        tiny_live_prep_manifest_package=manifest,
+    )
+    return canary_package, evidence, pnl, manifest, capital
+
+
+def test_funding_approval_boundary_fails_closed_without_explicit_user_approval_and_invalid_amount() -> None:
+    module = _load_module()
+    _, _, _, manifest, capital = _ready_tiny_live_stack(module)
+
+    package = module._build_funding_approval_boundary_package(
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_user_funding_approval_recorded=False,
+        approved_funding_amount_usd=float("inf"),
+        max_approval_amount_usd=5.0,
+    )
+
+    assert package["funding_approval_boundary_ready"] is False
+    assert package["ready_to_load_funds"] is False
+    assert package["funding_action_authorized"] is False
+    assert package["funding_action_executed"] is False
+    assert package["capital_deposit_recommended"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["approved_funding_amount_usd"] is None
+    assert package["blockers"] == [
+        "explicit_user_funding_approval_missing",
+        "approved_funding_amount_invalid",
+    ]
+
+
+def test_funding_approval_boundary_ready_is_not_live_or_transfer_execution() -> None:
+    module = _load_module()
+    _, _, _, manifest, capital = _ready_tiny_live_stack(module)
+
+    package = module._build_funding_approval_boundary_package(
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_user_funding_approval_recorded=True,
+        approved_funding_amount_usd=2.0,
+        max_approval_amount_usd=5.0,
+    )
+
+    assert package["funding_approval_boundary_ready"] is True
+    assert package["blockers"] == []
+    assert package["ready_to_load_funds"] is False
+    assert package["funding_action_authorized"] is False
+    assert package["funding_action_executed"] is False
+    assert package["readiness_signal_is_authorization"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["approval_contract"] == {
+        "approval_record_is_not_transfer_execution": True,
+        "requires_manual_funding_transfer_outside_agent": True,
+        "requires_separate_live_submit_approval": True,
+        "wallet_or_funder_changes_allowed": False,
+        "credentials_or_signer_changes_allowed": False,
+        "runtime_policy_change_allowed": False,
+    }
+
+
+def test_capital_prefunding_rollup_records_funding_boundary_without_authorizing_live() -> None:
+    module = _load_module()
+    canary_package, evidence, pnl, manifest, capital = _ready_tiny_live_stack(module)
+    funding = module._build_funding_approval_boundary_package(
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_user_funding_approval_recorded=True,
+        approved_funding_amount_usd=2.0,
+        max_approval_amount_usd=5.0,
+    )
+
+    package = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown={"trading_ready": True, "next_blocker_id": "explicit_funding_approval_missing"},
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        tiny_live_prep_manifest_package=manifest,
+        funding_approval_boundary_package=funding,
+    )
+
+    assert "explicit_funding_approval_missing" not in package["blockers"]
+    assert package["blockers"] == ["manual_funding_transfer_outside_agent_required"]
+    assert package["source_evidence"]["funding_approval_boundary_ready"] is True
+    assert package["source_evidence"]["approved_funding_amount_usd"] == 2.0
+    assert package["ready_to_load_funds"] is False
+    assert package["capital_deposit_recommended"] is False
+    assert package["funding_action_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["required_next_action"] == "manual_funding_transfer_outside_agent_then_separate_live_submit_approval"
 
 def test_capital_prefunding_rollup_uses_paper_pnl_lcb_without_authorizing_funding() -> None:
     module = _load_module()
