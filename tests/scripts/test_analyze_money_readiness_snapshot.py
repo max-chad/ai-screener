@@ -2540,6 +2540,66 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
             }
         ],
     }
+    assert summary["single_venue_offline_after_cost_ev_revalidation_report"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "after_cost_revalidation_candidate_count": 1,
+        "after_cost_ev_revalidated_count": 1,
+        "after_cost_edge_verified_count": 0,
+        "positive_after_cost_edge_verified_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "verify_positive_after_cost_edge_offline",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+                "materialization_status": "offline_artifact_materialized_fail_closed",
+                "required_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "offline_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "strict_fv_manifest_status": "materialized_not_ready_pending_after_cost_validation",
+                "after_cost_validation_status": "offline_after_cost_ev_revalidated_fail_closed",
+                "required_downstream_validation": ["positive_after_cost_edge_revalidation"],
+                "after_cost_ev_revalidation_status": "revalidated_not_promoted_pending_positive_edge_check",
+                "after_cost_edge_verified": False,
+                "positive_after_cost_edge_verified": False,
+            }
+        ],
+    }
     assert summary["single_venue_strict_fv_promotion_gate"] == {
         "advisory_only": True,
         "not_for_runtime_policy": True,
@@ -2566,9 +2626,9 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     }
     assert summary["plan_compliance"] == {
         "version": 1,
-        "current_plan_compliance_percent": 80,
+        "current_plan_compliance_percent": 85,
         "ci_local_validation_substrate_percent": 80,
-        "monetization_evidence_chain_percent": 65,
+        "monetization_evidence_chain_percent": 70,
         "strict_fv_gate_ready": False,
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
