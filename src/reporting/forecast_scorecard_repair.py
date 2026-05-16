@@ -111,6 +111,62 @@ def _repair_classification(reasons: tuple[str, ...]) -> tuple[str, str]:
     return ("inspect_forecast_segment_evidence_offline", "segment_evidence")
 
 
+def _strict_fv_calibration_blockers(row: Mapping[str, Any]) -> list[str]:
+    blockers = ["missing_accepted_scorecard"]
+    reasons = tuple(str(reason) for reason in tuple(row.get("rejection_reasons", ()) or ()))
+    if any(reason in {"insufficient_independent_days", "insufficient_distinct_markets"} for reason in reasons):
+        blockers.append("insufficient_oos_evidence")
+    if any(reason in {"non_positive_brier_improvement", "non_positive_log_loss_improvement"} for reason in reasons):
+        blockers.append("missing_market_baseline_improvement")
+    blockers.append("missing_fv_provenance")
+    if any(reason in {"non_positive_after_cost_net_pnl_delta", "non_positive_net_pnl_delta"} for reason in reasons):
+        blockers.append("net_pnl_gap")
+    return blockers
+
+
+def _strict_fv_calibration_review(repair_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    candidate_rows: list[dict[str, Any]] = []
+    blocker_counts: dict[str, int] = {}
+    shadow_candidate_count = 0
+    shadow_accepted_count = 0
+    for row in repair_rows:
+        shadow_calibration = row.get("shadow_calibration")
+        has_shadow_candidate = isinstance(shadow_calibration, Mapping)
+        shadow_accepted = bool(shadow_calibration.get("accepted", False)) if has_shadow_candidate else False
+        blockers = _strict_fv_calibration_blockers(row)
+        for blocker in blockers:
+            blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
+        if has_shadow_candidate:
+            shadow_candidate_count += 1
+        if shadow_accepted:
+            shadow_accepted_count += 1
+        candidate_rows.append(
+            {
+                "segment": row.get("segment"),
+                "family": row.get("family"),
+                "horizon": row.get("horizon"),
+                "strict_fv_ready": False,
+                "shadow_calibration_candidate": has_shadow_candidate,
+                "shadow_calibration_shadow_accepted": shadow_accepted,
+                "blockers": blockers,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        )
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_count": len(candidate_rows),
+        "strict_fv_ready_count": 0,
+        "shadow_calibration_candidate_count": shadow_candidate_count,
+        "shadow_calibration_shadow_accepted_count": shadow_accepted_count,
+        "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
+        "candidate_rows": candidate_rows,
+    }
+
+
 def _reason_counts(summary: object) -> dict[str, int]:
     raw = getattr(summary, "rejection_reason_counts", {}) or {}
     if not isinstance(raw, Mapping):
@@ -266,6 +322,7 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
         "shadow_calibration_gap_reduction_totals": {
             key: shadow_calibration_gap_reduction_totals[key] for key in sorted(shadow_calibration_gap_reduction_totals)
         },
+        "strict_fv_calibration_review": _strict_fv_calibration_review(repair_rows),
         "top_repair_segments": top_repair_segments,
         "repair_rows": repair_rows,
     }

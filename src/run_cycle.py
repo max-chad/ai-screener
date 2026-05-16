@@ -47,6 +47,7 @@ from src.reporting.daily_report import build_daily_operator_report
 from src.reporting.hyperliquid_probability_artifacts import build_hyperliquid_probability_artifact
 from src.reporting.hyperliquid_probability_comparison_artifacts import build_hyperliquid_probability_comparison_artifact
 from src.reporting.metrics import HypothesisMetric
+from src.reporting.oos_window_stability import build_oos_window_stability_artifact
 from src.reporting.broad_same_venue_reprobe import build_broad_same_venue_reprobe_artifact
 from src.reporting.forecast_scorecard_repair import build_forecast_scorecard_repair_artifact
 from src.reporting.prediction_market_alpha_map import build_prediction_market_alpha_map_artifact
@@ -91,6 +92,7 @@ from src.validation.forecast_eval import evaluate_forecast_model
 from src.validation.profitability_scorecards import (
     ProfitabilityScorecardConfig,
     build_family_profitability_scorecards,
+    build_forecast_policy_shadow_pnl_counterfactual,
 )
 
 
@@ -1306,6 +1308,93 @@ def _normalized_blockers(values: Iterable[str]) -> tuple[str, ...]:
 
 def _monetization_segment_id(family: str) -> str:
     return f"family:{family or 'unknown'}"
+
+
+def _forecast_policy_observation_key(row: ShadowTradeObservation) -> str:
+    candidate_key = _candidate_evidence_text(row.candidate_key)
+    prefix = f"{_RELAXED_PAPER_DISCOVERY_PREFIX}|"
+    if candidate_key.startswith(prefix):
+        return candidate_key[len(prefix) :]
+    return candidate_key
+
+
+def _forecast_policy_non_forecast_blockers(evidence_row: Mapping[str, Any]) -> tuple[str, ...]:
+    blockers = []
+    for field in ("governance_reasons", "promotion_block_reasons", "validation_overlay_reasons"):
+        for reason in _candidate_evidence_strings(evidence_row.get(field)):
+            normalized = reason.strip()
+            if normalized and not normalized.startswith("forecast_"):
+                blockers.append(normalized)
+    return tuple(dict.fromkeys(blockers))
+
+
+def _forecast_policy_memberships(
+    observations: list[ShadowTradeObservation],
+    candidate_evidence: list[dict[str, Any]],
+    *,
+    promote_threshold: float,
+) -> dict[str, tuple[str, ...]]:
+    evidence_by_key = {_candidate_evidence_text(row.get("candidate_key")): row for row in candidate_evidence}
+    memberships: dict[str, tuple[str, ...]] = {}
+    score_threshold = max(0.0, min(1.0, _safe_float(promote_threshold, 0.8)))
+    for observation in observations:
+        raw_key = _candidate_evidence_text(observation.candidate_key)
+        evidence_key = _forecast_policy_observation_key(observation)
+        if not raw_key:
+            continue
+        evidence_row = evidence_by_key.get(evidence_key)
+        if evidence_row is None:
+            memberships[raw_key] = ("current_policy",)
+            continue
+        policies: list[str] = []
+        source_type = _shadow_distribution_source_type(observation)
+        if source_type == "shadow_trade_observation":
+            policies.append("current_policy")
+        non_forecast_blockers = _forecast_policy_non_forecast_blockers(evidence_row)
+        score_without_forecast = max(
+            0.0,
+            min(
+                1.0,
+                _safe_float(evidence_row.get("base_validation_score"), 0.0)
+                - max(0.0, _safe_float(evidence_row.get("semantic_penalty"), 0.0)),
+            ),
+        )
+        forecast_only_candidate = not non_forecast_blockers and score_without_forecast >= score_threshold
+        if forecast_only_candidate:
+            policies.append("no_forecast_gate")
+        tier = _candidate_evidence_text(evidence_row.get("forecast_shadow_tier", "")).lower()
+        if forecast_only_candidate and tier == "robust" and _safe_bool(evidence_row.get("shadow_promotion_eligible", False), False):
+            policies.append("family_only_forecast_gate")
+            policies.append("hybrid_forecast")
+        if forecast_only_candidate and _open_unit_probability(observation.market_prior) is not None:
+            policies.append("market_prior_only")
+        if policies:
+            memberships[raw_key] = tuple(dict.fromkeys(policies))
+    return memberships
+
+
+def _build_forecast_policy_shadow_pnl_cycle_summary(
+    observations: list[ShadowTradeObservation],
+    candidate_evidence: list[dict[str, Any]],
+    *,
+    promote_threshold: float = 0.8,
+    min_resolved_or_markout_samples: int = 50,
+) -> dict[str, Any]:
+    memberships = _forecast_policy_memberships(
+        observations,
+        candidate_evidence,
+        promote_threshold=promote_threshold,
+    )
+    payload = build_forecast_policy_shadow_pnl_counterfactual(
+        observations,
+        policy_memberships=memberships,
+        min_resolved_or_markout_samples=max(1, int(min_resolved_or_markout_samples)),
+    )
+    return {
+        **payload,
+        "forecast_policy_pnl_counterfactual_policy_metadata_count": len(memberships),
+        "forecast_policy_pnl_counterfactual_missing_policy_metadata_count": max(0, len(observations) - len(memberships)),
+    }
 
 
 def _build_monetization_scorecard_summary(
@@ -4371,9 +4460,15 @@ def _broad_same_venue_reprobe_disabled_summary() -> dict[str, Any]:
         "broad_same_venue_reprobe_fair_value_available_count": 0,
         "broad_same_venue_reprobe_after_cost_edge_available_count": 0,
         "broad_same_venue_reprobe_positive_after_cost_edge_count": 0,
+        "broad_same_venue_reprobe_capacity_supported_count": 0,
+        "broad_same_venue_reprobe_capacity_constrained_count": 0,
+        "broad_same_venue_reprobe_missing_fill_capacity_inputs_count": 0,
+        "broad_same_venue_reprobe_fill_realism_label_counts": {},
+        "broad_same_venue_reprobe_fill_realism_blocker_counts": {},
         "broad_same_venue_reprobe_total_top_of_book_capacity_notional": 0.0,
         "broad_same_venue_reprobe_fair_value_unavailable_reason_counts": {},
         "broad_same_venue_reprobe_fair_value_repair_label_counts": {},
+        "broad_same_venue_reprobe_after_cost_segment_rollups": {},
         "broad_same_venue_reprobe_blocker_counts": {},
         "broad_same_venue_reprobe_endpoint_error_counts": {},
         "broad_same_venue_reprobe_paper_execution_authorized": False,
@@ -4412,9 +4507,16 @@ def _broad_same_venue_reprobe_candidates(
             "market_id": market_id,
             "token_id": token_id,
             "trade_side": _strict_reprobe_text(row.get("trade_side")),
+            "requested_notional": _safe_float(row.get("requested_notional"), math.nan),
+            "max_spread_bps": _safe_float(row.get("max_spread_bps"), math.nan),
+            "max_depth_utilization": _safe_float(row.get("max_depth_utilization"), math.nan),
             "source_type": source_type,
             "adjusted_validation_score": _safe_float(row.get("adjusted_validation_score"), 0.0),
         }
+        for cost_key in ("slippage_bps", "adverse_selection_bps"):
+            cost_value = _safe_float(row.get(cost_key), math.nan)
+            if math.isfinite(cost_value) and cost_value >= 0.0:
+                candidate_payload[cost_key] = cost_value
         if taker_fee_bps is not None:
             candidate_payload["taker_fee_bps"] = max(0.0, _safe_float(taker_fee_bps, 0.0))
         candidate_payload.update(_fair_value_reprobe_payload(row))
@@ -4487,6 +4589,21 @@ def _build_broad_same_venue_reprobe_summary(
         "broad_same_venue_reprobe_positive_after_cost_edge_count": int(
             artifact_payload.get("positive_after_cost_edge_count", 0)
         ),
+        "broad_same_venue_reprobe_capacity_supported_count": int(
+            artifact_payload.get("capacity_supported_count", 0)
+        ),
+        "broad_same_venue_reprobe_capacity_constrained_count": int(
+            artifact_payload.get("capacity_constrained_count", 0)
+        ),
+        "broad_same_venue_reprobe_missing_fill_capacity_inputs_count": int(
+            artifact_payload.get("missing_fill_capacity_inputs_count", 0)
+        ),
+        "broad_same_venue_reprobe_fill_realism_label_counts": dict(
+            artifact_payload.get("fill_realism_label_counts", {})
+        ),
+        "broad_same_venue_reprobe_fill_realism_blocker_counts": dict(
+            artifact_payload.get("fill_realism_blocker_counts", {})
+        ),
         "broad_same_venue_reprobe_total_top_of_book_capacity_notional": _safe_float(
             artifact_payload.get("total_top_of_book_capacity_notional"),
             0.0,
@@ -4496,6 +4613,9 @@ def _build_broad_same_venue_reprobe_summary(
         ),
         "broad_same_venue_reprobe_fair_value_repair_label_counts": dict(
             artifact_payload.get("fair_value_repair_label_counts", {})
+        ),
+        "broad_same_venue_reprobe_after_cost_segment_rollups": dict(
+            artifact_payload.get("after_cost_segment_rollups", {})
         ),
         "broad_same_venue_reprobe_blocker_counts": dict(artifact_payload.get("blocker_counts", {})),
         "broad_same_venue_reprobe_endpoint_error_counts": dict(endpoint_error_counts),
@@ -4516,6 +4636,9 @@ def _build_forecast_scorecard_repair_summary(
         forecast_scorecard_summary=forecast_scorecard_summary,
     )
     _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
+    strict_fv_review = artifact_payload.get("strict_fv_calibration_review", {})
+    if not isinstance(strict_fv_review, Mapping):
+        strict_fv_review = {}
     return {
         "forecast_scorecard_repair_artifact_path": artifact_name,
         "forecast_scorecard_repair_advisory_only": True,
@@ -4538,6 +4661,18 @@ def _build_forecast_scorecard_repair_summary(
         ),
         "forecast_scorecard_shadow_calibration_gap_reduction_totals": dict(
             artifact_payload.get("shadow_calibration_gap_reduction_totals", {})
+        ),
+        "forecast_scorecard_strict_fv_calibration_review_candidate_count": int(
+            strict_fv_review.get("candidate_count", 0) or 0
+        ),
+        "forecast_scorecard_strict_fv_calibration_review_ready_count": int(
+            strict_fv_review.get("strict_fv_ready_count", 0) or 0
+        ),
+        "forecast_scorecard_strict_fv_calibration_review_shadow_accepted_count": int(
+            strict_fv_review.get("shadow_calibration_shadow_accepted_count", 0) or 0
+        ),
+        "forecast_scorecard_strict_fv_calibration_review_blocker_counts": dict(
+            strict_fv_review.get("blocker_counts", {})
         ),
         "forecast_scorecard_repair_top_segments": list(artifact_payload.get("top_repair_segments", []) or ()),
         "forecast_scorecard_repair_rejection_reason_counts": dict(
@@ -5824,6 +5959,12 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             intended_live_order_size=max(0.0, min(1.0, _safe_float(config.max_order_notional, 1.0))),
             live_readiness_blockers=monetization_live_readiness_blockers,
         )
+        forecast_policy_shadow_pnl_summary = _build_forecast_policy_shadow_pnl_cycle_summary(
+            monetization_observations,
+            candidate_evidence,
+            promote_threshold=active_promote_threshold,
+        )
+        oos_window_stability_summary = build_oos_window_stability_artifact(monetization_observations)
         monetization_candidate_distribution_summary = _build_monetization_candidate_distribution_summary(
             monetization_observations,
         )
@@ -5946,6 +6087,8 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **shadow_markout_enrichment_summary,
             **relaxed_paper_discovery_summary,
             **relaxed_paper_shadow_pnl_summary,
+            **forecast_policy_shadow_pnl_summary,
+            "oos_window_stability": oos_window_stability_summary,
             **monetization_scorecard_summary,
             **monetization_candidate_distribution_summary,
             **hyperliquid_observe_summary,

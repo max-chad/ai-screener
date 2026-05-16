@@ -50,6 +50,7 @@ from src.run_cycle import (
     _build_hypotheses,
     _build_phase4_ev_operator_closeout_summary,
     _build_monetization_candidate_distribution_summary,
+    _build_forecast_policy_shadow_pnl_cycle_summary,
     _build_monetization_scorecard_summary,
     _build_observe_sample_quality_scorecard,
     _build_polymarket_candidate_probe_quality_manifest,
@@ -559,6 +560,119 @@ def test_shadow_execution_replay_artifact_includes_enriched_prior_markouts(tmp_p
     [family] = rollup["family_rollups"]
     assert family["observed_markout_count_by_horizon"] == {"30m": 1, "2h": 1}
     assert family["mean_net_markout_after_entry_cost_bps_by_horizon"] == {"30m": -10.0, "2h": -12.5}
+
+
+def test_forecast_policy_shadow_pnl_cycle_summary_is_advisory_and_fail_closed_for_missing_metadata() -> None:
+    observations = [
+        _shadow_obs(family="alpha", candidate_key="current", net_pnl=1.0, entry_edge_bps=25.0, markout_5m_bps=20.0),
+        _shadow_obs(family="alpha", candidate_key="missing", net_pnl=2.0, entry_edge_bps=30.0, markout_5m_bps=30.0),
+    ]
+    evidence = [
+        {
+            "candidate_key": "current",
+            "base_validation_score": 0.9,
+            "semantic_penalty": 0.0,
+            "forecast_shadow_tier": "robust",
+            "shadow_promotion_eligible": True,
+            "promotion_block_reasons": [],
+            "governance_reasons": [],
+            "validation_overlay_reasons": [],
+        }
+    ]
+
+    summary = _build_forecast_policy_shadow_pnl_cycle_summary(
+        observations,
+        evidence,
+        promote_threshold=0.8,
+        min_resolved_or_markout_samples=1,
+    )
+
+    assert summary["forecast_policy_pnl_counterfactual_advisory_only"] is True
+    assert summary["forecast_policy_pnl_counterfactual_not_for_runtime_policy"] is True
+    assert summary["forecast_policy_pnl_counterfactual_policy_metadata_count"] == 2
+    assert summary["forecast_policy_pnl_counterfactual_missing_policy_metadata_count"] == 0
+    assert summary["current_policy_shadow_pnl"]["status"] == "available"
+    assert summary["current_policy_shadow_pnl"]["total_net_resolution_pnl"] == 3.0
+    assert summary["hybrid_forecast_shadow_pnl"]["total_net_resolution_pnl"] == 1.0
+    assert summary["market_prior_only_shadow_pnl"]["status"] == "no_selection"
+
+
+def test_forecast_policy_shadow_pnl_cycle_summary_recovers_forecast_only_relaxed_rows() -> None:
+    observations = [
+        _shadow_obs(
+            family="alpha",
+            candidate_key="relaxed-paper-v1|forecast-only",
+            net_pnl=4.0,
+            entry_edge_bps=50.0,
+            markout_5m_bps=90.0,
+            event_type="relaxed_paper_discovery_selected",
+        )
+    ]
+    evidence = [
+        {
+            "candidate_key": "forecast-only",
+            "base_validation_score": 0.95,
+            "semantic_penalty": 0.0,
+            "forecast_shadow_tier": "robust",
+            "shadow_promotion_eligible": True,
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+            "governance_reasons": [],
+            "validation_overlay_reasons": [],
+        }
+    ]
+
+    summary = _build_forecast_policy_shadow_pnl_cycle_summary(
+        observations,
+        evidence,
+        promote_threshold=0.8,
+        min_resolved_or_markout_samples=1,
+    )
+
+    assert summary["forecast_policy_pnl_counterfactual_policy_metadata_count"] == 1
+    assert summary["forecast_policy_pnl_counterfactual_missing_policy_metadata_count"] == 0
+    assert summary["current_policy_shadow_pnl"]["status"] == "no_selection"
+    assert summary["no_forecast_gate_shadow_pnl"]["total_net_resolution_pnl"] == 4.0
+    assert summary["family_only_forecast_gate_shadow_pnl"]["total_net_resolution_pnl"] == 4.0
+    assert summary["hybrid_forecast_shadow_pnl"]["total_net_resolution_pnl"] == 4.0
+
+
+def test_forecast_policy_shadow_pnl_cycle_summary_does_not_recover_non_forecast_blocked_rows() -> None:
+    observations = [
+        _shadow_obs(
+            family="alpha",
+            candidate_key="relaxed-paper-v1|blocked",
+            net_pnl=5.0,
+            entry_edge_bps=40.0,
+            markout_5m_bps=80.0,
+            event_type="relaxed_paper_discovery_selected",
+        )
+    ]
+    evidence = [
+        {
+            "candidate_key": "blocked",
+            "base_validation_score": 0.95,
+            "semantic_penalty": 0.0,
+            "forecast_shadow_tier": "robust",
+            "shadow_promotion_eligible": True,
+            "promotion_block_reasons": ["forecast_global_shadow_not_accepted"],
+            "governance_reasons": ["regime_halt"],
+            "validation_overlay_reasons": [],
+        }
+    ]
+
+    summary = _build_forecast_policy_shadow_pnl_cycle_summary(
+        observations,
+        evidence,
+        promote_threshold=0.8,
+        min_resolved_or_markout_samples=1,
+    )
+
+    assert summary["forecast_policy_pnl_counterfactual_advisory_only"] is True
+    assert summary["forecast_policy_pnl_counterfactual_policy_metadata_count"] == 0
+    assert summary["forecast_policy_pnl_counterfactual_missing_policy_metadata_count"] == 1
+    assert summary["current_policy_shadow_pnl"]["status"] == "not_computed"
+    assert summary["no_forecast_gate_shadow_pnl"]["status"] == "not_computed"
+    assert summary["hybrid_forecast_shadow_pnl"]["status"] == "not_computed"
 
 
 def test_monetization_scorecard_labels_segments_without_runtime_policy_effect() -> None:
@@ -9266,6 +9380,9 @@ def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_ar
                 "trade_side": "buy",
                 "source_type": "official",
                 "adjusted_validation_score": 0.9,
+                "requested_notional": 1.0,
+                "max_spread_bps": 1_000.0,
+                "max_depth_utilization": 1.0,
             },
             {
                 "candidate_key": "c2",
@@ -9287,6 +9404,11 @@ def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_ar
     assert summary["broad_same_venue_reprobe_fill_capacity_ready_count"] == 1
     assert summary["broad_same_venue_reprobe_after_cost_edge_available_count"] == 0
     assert summary["broad_same_venue_reprobe_positive_after_cost_edge_count"] == 0
+    assert summary["broad_same_venue_reprobe_capacity_supported_count"] == 1
+    assert summary["broad_same_venue_reprobe_capacity_constrained_count"] == 0
+    assert summary["broad_same_venue_reprobe_missing_fill_capacity_inputs_count"] == 0
+    assert summary["broad_same_venue_reprobe_fill_realism_label_counts"] == {"capacity_supported": 1}
+    assert summary["broad_same_venue_reprobe_fill_realism_blocker_counts"] == {}
     assert summary["broad_same_venue_reprobe_total_top_of_book_capacity_notional"] == 1.32
     assert summary["broad_same_venue_reprobe_paper_execution_authorized"] is False
     assert summary["broad_same_venue_reprobe_live_execution_authorized"] is False
@@ -9295,9 +9417,16 @@ def test_broad_same_venue_reprobe_summary_collects_books_read_only_and_writes_ar
     assert artifact["rows"][0]["fresh_quote_ready"] is True
     assert artifact["rows"][0]["taker_fee_bps"] == 4.0
     assert artifact["rows"][0]["fill_capacity_ready"] is True
+    assert artifact["rows"][0]["fill_realism_label"] == "capacity_supported"
+    assert artifact["rows"][0]["fill_ratio"] == 1.0
+    assert artifact["rows"][0]["depth_utilization"] == 0.757576
     assert artifact["rows"][0]["top_of_book_capacity_notional"] == 1.32
     assert artifact["rows"][0]["after_cost_edge_available"] is False
-    assert artifact["rows"][0]["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert artifact["rows"][0]["diagnostic_blockers"] == [
+        "missing_fair_value_probability",
+        "missing_slippage_bps",
+        "missing_adverse_selection_bps",
+    ]
     assert artifact["rows"][0]["paper_execution_authorized"] is False
     assert artifact["rows"][0]["live_execution_authorized"] is False
 
@@ -9370,6 +9499,8 @@ def test_broad_same_venue_reprobe_attaches_explicit_advisory_fair_value_probabil
                 "trade_side": "buy",
                 "source_type": "official",
                 "adjusted_validation_score": 0.9,
+                "slippage_bps": 5,
+                "adverse_selection_bps": 10,
                 "forecast_probability_advisory": {
                     "available": True,
                     "probability": 0.50,
@@ -9390,6 +9521,14 @@ def test_broad_same_venue_reprobe_attaches_explicit_advisory_fair_value_probabil
     assert summary["broad_same_venue_reprobe_fair_value_available_count"] == 1
     assert summary["broad_same_venue_reprobe_after_cost_edge_available_count"] == 1
     assert summary["broad_same_venue_reprobe_positive_after_cost_edge_count"] == 1
+    assert summary["broad_same_venue_reprobe_after_cost_segment_rollups"] == {
+        "spread_dislocation_mean_reversion|buy": {
+            "candidate_count": 1,
+            "positive_after_cost_edge_count": 1,
+            "mean_probability_margin_bps": 680.760976,
+            "mean_total_probability_cost_bps": 283.902439,
+        }
+    }
     artifact = json.loads((config.artifacts_dir / "broad-same-venue-reprobe-cycle-91.json").read_text())
     row = artifact["rows"][0]
     assert row["fair_value_probability"] == 0.5
@@ -9442,7 +9581,11 @@ def test_broad_same_venue_reprobe_rejects_advisory_probability_without_provenanc
     assert row["fair_value_probability"] is None
     assert row["fair_value_probability_provenance_ready"] is False
     assert row["after_cost_edge_available"] is False
-    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert row["diagnostic_blockers"] == [
+        "missing_fair_value_probability",
+        "missing_slippage_bps",
+        "missing_adverse_selection_bps",
+    ]
 
 
 def test_broad_same_venue_reprobe_rejects_coerced_advisory_probability_flags(tmp_path) -> None:
@@ -9486,7 +9629,11 @@ def test_broad_same_venue_reprobe_rejects_coerced_advisory_probability_flags(tmp
     row = artifact["rows"][0]
     assert row["fair_value_probability_provenance_ready"] is False
     assert row["after_cost_edge_available"] is False
-    assert row["diagnostic_blockers"] == ["missing_fair_value_probability"]
+    assert row["diagnostic_blockers"] == [
+        "missing_fair_value_probability",
+        "missing_slippage_bps",
+        "missing_adverse_selection_bps",
+    ]
 
 
 def test_broad_same_venue_reprobe_carries_unavailable_forecast_repair_diagnostics(tmp_path) -> None:

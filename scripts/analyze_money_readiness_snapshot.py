@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -42,9 +43,15 @@ def _as_int(payload: Mapping[str, Any], key: str) -> int:
     return int(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0
 
 
+def _snapshot_finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def _as_float(payload: Mapping[str, Any], key: str) -> float:
-    value = payload.get(key, 0.0)
-    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
+    return _snapshot_finite_float(payload.get(key, 0.0)) or 0.0
 
 
 def _as_dict(payload: Mapping[str, Any], key: str) -> dict[str, Any]:
@@ -597,8 +604,7 @@ def _texts(value: Any) -> tuple[str, ...]:
 
 
 def _optional_float(payload: Mapping[str, Any], key: str) -> float | None:
-    value = payload.get(key)
-    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+    return _snapshot_finite_float(payload.get(key))
 
 
 def _broad_candidate_blocked_reason(row: Mapping[str, Any]) -> str | None:
@@ -802,6 +808,7 @@ def _build_candidate_readiness_rows(
                 "quote_freshness_ready": quote_freshness_ready,
                 "fresh_quote_reprobe_candidate": fresh_quote_reprobe_candidate,
                 "fill_replay_eligible": fill_replay_eligible,
+                "evidence_lineage_complete": row.get("evidence_lineage_complete") is True,
                 "adjusted_validation_score": _optional_float(row, "adjusted_validation_score"),
                 "net_ev_bps": _optional_float(ev_payload, "net_ev_bps"),
                 "capacity_notional": _optional_float(ev_payload, "capacity_notional"),
@@ -1038,6 +1045,37 @@ def _reprobe_row(row: Any) -> dict[str, Any]:
 def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     rows = payload.get("repair_rows", [])
     rows_count = len(rows) if isinstance(rows, list) else 0
+    strict_fv_review_raw = payload.get("strict_fv_calibration_review", {})
+    strict_fv_review: dict[str, Any] = {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_count": 0,
+        "strict_fv_ready_count": 0,
+        "shadow_calibration_candidate_count": 0,
+        "shadow_calibration_shadow_accepted_count": 0,
+        "blocker_counts": {},
+        "candidate_rows": [],
+    }
+    if isinstance(strict_fv_review_raw, Mapping):
+        candidate_rows = strict_fv_review_raw.get("candidate_rows", [])
+        strict_fv_review.update(
+            {
+                "candidate_count": _as_int(strict_fv_review_raw, "candidate_count"),
+                "strict_fv_ready_count": _as_int(strict_fv_review_raw, "strict_fv_ready_count"),
+                "shadow_calibration_candidate_count": _as_int(
+                    strict_fv_review_raw, "shadow_calibration_candidate_count"
+                ),
+                "shadow_calibration_shadow_accepted_count": _as_int(
+                    strict_fv_review_raw, "shadow_calibration_shadow_accepted_count"
+                ),
+                "blocker_counts": _as_dict(strict_fv_review_raw, "blocker_counts"),
+                "candidate_rows": [_reprobe_row(row) for row in candidate_rows]
+                if isinstance(candidate_rows, list)
+                else [],
+            }
+        )
     return {
         "artifact_available": bool(payload),
         "advisory_only": bool(payload.get("advisory_only", False)),
@@ -1057,10 +1095,202 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_calibration_candidate_count": _as_int(payload, "shadow_calibration_candidate_count"),
         "shadow_calibration_candidate_label_counts": _as_dict(payload, "shadow_calibration_candidate_label_counts"),
         "shadow_calibration_gap_reduction_totals": _as_dict(payload, "shadow_calibration_gap_reduction_totals"),
+        "strict_fv_calibration_review": strict_fv_review,
         "top_repair_segments": [str(segment) for segment in payload.get("top_repair_segments", [])]
         if isinstance(payload.get("top_repair_segments"), list)
         else [],
     }
+
+def _reprobe_after_cost_segment_rollups(payload: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    raw_rollups = payload.get("after_cost_segment_rollups", {})
+    if not isinstance(raw_rollups, Mapping):
+        return {}
+    sanitized: dict[str, dict[str, Any]] = {}
+    for raw_key, raw_value in raw_rollups.items():
+        if not isinstance(raw_value, Mapping):
+            continue
+        sanitized[str(raw_key)] = {
+            "candidate_count": _as_int(raw_value, "candidate_count"),
+            "positive_after_cost_edge_count": _as_int(raw_value, "positive_after_cost_edge_count"),
+            "mean_probability_margin_bps": _as_float(raw_value, "mean_probability_margin_bps"),
+            "mean_total_probability_cost_bps": _as_float(raw_value, "mean_total_probability_cost_bps"),
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    return {key: sanitized[key] for key in sorted(sanitized)}
+
+
+def _build_paper_only_monetization_shortlist_package(
+    *,
+    single_venue_economics_governance_funnel: Mapping[str, Any],
+    broad_same_venue_reprobe: Mapping[str, Any],
+    oos_window_stability: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build a human-review package only when all A1-A5 proof-chain gates are complete."""
+    raw_shortlist = single_venue_economics_governance_funnel.get("paper_review_shortlist", {})
+    shortlist_rows = raw_shortlist.get("candidates", []) if isinstance(raw_shortlist, Mapping) else []
+    candidate_rows = single_venue_economics_governance_funnel.get("candidate_readiness_rows", [])
+    readiness_by_key = {
+        str(row.get("candidate_key")): row
+        for row in candidate_rows
+        if isinstance(row, Mapping) and str(row.get("candidate_key") or "")
+    }
+    reprobe_rows = broad_same_venue_reprobe.get("rows", [])
+    reprobe_by_key = {
+        str(row.get("candidate_key")): row
+        for row in reprobe_rows
+        if isinstance(row, Mapping) and str(row.get("candidate_key") or "")
+    }
+    stable_oos_segments = {
+        str(row.get("segment"))
+        for row in oos_window_stability.get("rows", [])
+        if isinstance(row, Mapping) and row.get("stability_label") == "stable_positive"
+    }
+    packaged_candidates: list[dict[str, Any]] = []
+    blocker_counts: dict[str, int] = {}
+    rows = shortlist_rows if isinstance(shortlist_rows, list) else []
+    for raw_candidate in rows[:3]:
+        if not isinstance(raw_candidate, Mapping):
+            continue
+        candidate_key = str(raw_candidate.get("candidate_key") or "")
+        readiness = readiness_by_key.get(candidate_key, {})
+        reprobe = reprobe_by_key.get(candidate_key, {})
+        family = str(raw_candidate.get("family") or "")
+        blockers: list[str] = []
+        if not candidate_key or not readiness:
+            blockers.append("missing_candidate_readiness_lineage")
+        if readiness.get("evidence_lineage_complete") is not True:
+            blockers.append("evidence_lineage_incomplete")
+        strict_fv_ready = (
+            isinstance(reprobe, Mapping)
+            and reprobe.get("fair_value_probability_provenance_ready") is True
+            and _optional_float(reprobe, "fair_value_probability") is not None
+        )
+        if not strict_fv_ready:
+            blockers.append("strict_probability_fv_missing")
+        net_after_cost_edge_bps = _as_float(reprobe, "net_after_cost_edge_bps") if isinstance(reprobe, Mapping) else None
+        after_cost_ready = (
+            isinstance(reprobe, Mapping)
+            and reprobe.get("after_cost_edge_positive") is True
+            and net_after_cost_edge_bps is not None
+            and net_after_cost_edge_bps > 0.0
+        )
+        if not after_cost_ready:
+            blockers.append("positive_after_cost_ev_missing")
+        oos_ready = bool(family and family in stable_oos_segments)
+        if not oos_ready:
+            blockers.append("oos_stability_missing")
+        capacity_depth_notional = _optional_float(reprobe, "capacity_depth_notional") if isinstance(reprobe, Mapping) else None
+        fill_ratio = _optional_float(reprobe, "fill_ratio") if isinstance(reprobe, Mapping) else None
+        depth_utilization = _optional_float(reprobe, "depth_utilization") if isinstance(reprobe, Mapping) else None
+        fill_capacity_ready = (
+            isinstance(reprobe, Mapping)
+            and reprobe.get("fill_realism_label") == "capacity_supported"
+            and capacity_depth_notional is not None
+            and capacity_depth_notional > 0.0
+            and fill_ratio is not None
+            and fill_ratio > 0.0
+            and depth_utilization is not None
+            and depth_utilization >= 0.0
+        )
+        if not fill_capacity_ready:
+            blockers.append("fill_capacity_proof_missing")
+        if blockers:
+            for blocker in blockers:
+                blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
+            continue
+        packaged_candidates.append(
+            {
+                "candidate_key": candidate_key,
+                "family": family,
+                "market_id": raw_candidate.get("market_id"),
+                "token_id": raw_candidate.get("token_id"),
+                "trade_side": raw_candidate.get("trade_side"),
+                "net_after_cost_edge_bps": net_after_cost_edge_bps,
+                "capacity_depth_notional": capacity_depth_notional,
+                "fill_ratio": fill_ratio,
+                "depth_utilization": depth_utilization,
+                "oos_stability_label": "stable_positive",
+                "strict_probability_fv_ready": True,
+                "after_cost_ev_ready": True,
+                "fill_capacity_ready": True,
+                "evidence_lineage_complete": True,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        )
+    why_not_live = [
+        "explicit_user_approval_required_for_separate_tiny_live_canary_package",
+        "live_canary_runbook_and_kill_switch_evidence_required",
+        "paper_review_package_is_advisory_only_not_runtime_policy",
+    ]
+    ready = bool(packaged_candidates) and not blocker_counts
+    if not packaged_candidates and not blocker_counts:
+        blocker_counts["no_paper_review_shortlist_candidates"] = 1
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_changed": False,
+        "ready": ready,
+        "candidate_limit": 3,
+        "candidate_count": len(packaged_candidates),
+        "candidates": packaged_candidates,
+        "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
+        "why_not_live": why_not_live,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
+def _build_oos_window_stability_summary(cycle: Mapping[str, Any]) -> dict[str, Any]:
+    payload = cycle.get("oos_window_stability", {})
+    if not isinstance(payload, Mapping):
+        payload = {}
+    raw_rows = payload.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw_row in raw_rows:
+            if not isinstance(raw_row, Mapping):
+                continue
+            row = dict(raw_row)
+            row["advisory_only"] = True
+            row["not_for_runtime_policy"] = True
+            row["paper_execution_authorized"] = False
+            row["live_execution_authorized"] = False
+            rows.append(row)
+    return {
+        "schema_version": payload.get("schema_version"),
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "segment_horizon_count": _as_int(payload, "segment_horizon_count"),
+        "stable_positive_count": _as_int(payload, "stable_positive_count"),
+        "label_counts": _as_dict(payload, "label_counts"),
+        "blocker_counts": _as_dict(payload, "blocker_counts"),
+        "rows": rows,
+    }
+
+
+def _build_forecast_policy_pnl_counterfactual_summary(cycle: Mapping[str, Any]) -> dict[str, Any]:
+    fields = (
+        "current_policy_shadow_pnl",
+        "no_forecast_gate_shadow_pnl",
+        "family_only_forecast_gate_shadow_pnl",
+        "market_prior_only_shadow_pnl",
+        "hybrid_forecast_shadow_pnl",
+    )
+    return {
+        "schema_version": cycle.get("forecast_policy_pnl_counterfactual_schema_version"),
+        "advisory_only": bool(cycle.get("forecast_policy_pnl_counterfactual_advisory_only", True)),
+        "not_for_runtime_policy": bool(cycle.get("forecast_policy_pnl_counterfactual_not_for_runtime_policy", True)),
+        "policy_metadata_count": _as_int(cycle, "forecast_policy_pnl_counterfactual_policy_metadata_count"),
+        "missing_policy_metadata_count": _as_int(cycle, "forecast_policy_pnl_counterfactual_missing_policy_metadata_count"),
+        "policies": {field: cycle.get(field, {}) if isinstance(cycle.get(field, {}), Mapping) else {} for field in fields},
+    }
+
 
 def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     rows = payload.get("rows", [])
@@ -1078,9 +1308,15 @@ def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[
         "fair_value_available_count": _as_int(payload, "fair_value_available_count"),
         "after_cost_edge_available_count": _as_int(payload, "after_cost_edge_available_count"),
         "positive_after_cost_edge_count": _as_int(payload, "positive_after_cost_edge_count"),
+        "capacity_supported_count": _as_int(payload, "capacity_supported_count"),
+        "capacity_constrained_count": _as_int(payload, "capacity_constrained_count"),
+        "missing_fill_capacity_inputs_count": _as_int(payload, "missing_fill_capacity_inputs_count"),
+        "fill_realism_label_counts": _as_dict(payload, "fill_realism_label_counts"),
+        "fill_realism_blocker_counts": _as_dict(payload, "fill_realism_blocker_counts"),
         "total_top_of_book_capacity_notional": _as_float(payload, "total_top_of_book_capacity_notional"),
         "fair_value_unavailable_reason_counts": _as_dict(payload, "fair_value_unavailable_reason_counts"),
         "fair_value_repair_label_counts": _as_dict(payload, "fair_value_repair_label_counts"),
+        "after_cost_segment_rollups": _reprobe_after_cost_segment_rollups(payload),
         "blocker_counts": _as_dict(payload, "blocker_counts"),
         "rows": [_reprobe_row(row) for row in rows[:3]] if isinstance(rows, list) else [],
     }
@@ -1544,10 +1780,17 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
     prediction_market_alpha_map = _build_prediction_market_alpha_map_summary(prediction_market_alpha_map_payload)
     broad_same_venue_reprobe = _build_broad_same_venue_reprobe_summary(broad_same_venue_reprobe_payload)
+    oos_window_stability = _build_oos_window_stability_summary(cycle)
+    forecast_policy_pnl_counterfactual = _build_forecast_policy_pnl_counterfactual_summary(cycle)
     forecast_scorecard_repair = _build_forecast_scorecard_repair_summary(forecast_scorecard_repair_payload)
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
         cycle_payload=cycle,
+    )
+    paper_only_monetization_shortlist_package = _build_paper_only_monetization_shortlist_package(
+        single_venue_economics_governance_funnel=single_venue_economics_governance_funnel,
+        broad_same_venue_reprobe=broad_same_venue_reprobe,
+        oos_window_stability=oos_window_stability,
     )
 
     return {
@@ -1579,9 +1822,12 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "same_venue_candidate_audit": same_venue_candidate_audit,
         "broad_same_venue_discovery": broad_same_venue_discovery,
         "broad_same_venue_reprobe": broad_same_venue_reprobe,
+        "forecast_policy_pnl_counterfactual": forecast_policy_pnl_counterfactual,
+        "oos_window_stability": oos_window_stability,
         "forecast_scorecard_repair": forecast_scorecard_repair,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
+        "paper_only_monetization_shortlist_package": paper_only_monetization_shortlist_package,
         "safety": {
             "advisory_only": True,
             "live_authorized": False,

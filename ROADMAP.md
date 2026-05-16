@@ -2,16 +2,18 @@
 
 ## Current stage
 
-The active work is the monetization evidence-chain repair and edge-unblocking track in PR #25.
+PR #26 merged the single-venue economics/governance funnel, Alpha Map diagnostics, broad same-venue reprobe diagnostics, forecast-scorecard repair artifact, and advisory shadow-calibration candidate summaries.
 
-The current system is observe/paper-only. It can collect candidates and produce diagnostics, but it has not yet proven tradable edge because the evidence chain currently stops at structural blockers:
+The canonical next plan is `docs/plans/2026-05-15-monetization-proof-chain-and-post-proof-roadmap.md`.
 
-- no exact cross-venue pairs;
-- no trusted probability provenance;
-- fallback fee provenance;
-- quote freshness not ready;
-- no fill-qualified replay rows;
-- no positive after-cost EV.
+The current system is observe/paper-only. It can collect candidates and produce diagnostics, but it has not yet proven tradable edge because the monetization proof chain still stops at structural blockers:
+
+- fresh observe/canary completion reliability still needs a stable non-timeout verification run;
+- strict forecast scorecard / fair-value probability provenance has not accepted live candidates;
+- shadow-calibrated candidates are advisory diagnostics, not executable probabilities;
+- no trusted after-cost EV candidate has passed probability, fee/spread/slippage/adverse-selection, freshness, fill/capacity, and OOS-stability gates;
+- no paper-only shortlist is ready;
+- live/canary execution remains blocked until a separate explicitly approved package.
 
 ## Roadmap principles
 
