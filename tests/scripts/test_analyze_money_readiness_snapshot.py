@@ -60,6 +60,19 @@ def test_money_readiness_snapshot_surfaces_freshness_and_fill_replay_blockers(tm
                 "quote_book_freshness_row_issue_counts": {"missing_executable_quote_timestamp": 2},
                 "execution_replay_total_count": 3,
                 "execution_replay_fill_qualified_count": 0,
+                "advisory_forecast_probability_available_count": 0,
+                "advisory_forecast_probability_unavailable_reason_counts": {
+                    "no_accepted_forecast_scorecard_segments": 3,
+                },
+                "shadow_calibrated_forecast_probability_candidate_count": 3,
+                "shadow_calibrated_forecast_probability_shadow_accepted_count": 1,
+                "shadow_calibrated_forecast_probability_source_counts": {"market_prior_only_bias": 3},
+                "shadow_calibrated_forecast_probability_segment_counts": {
+                    "spread_dislocation_mean_reversion@1": 2,
+                    "spread_dislocation_mean_reversion@2": 1,
+                },
+                "shadow_calibrated_forecast_probability_gap_reduction_total": 0.12345678,
+                "shadow_calibrated_forecast_probability_not_for_runtime_policy": False,
             }
         ),
         encoding="utf-8",
@@ -87,6 +100,21 @@ def test_money_readiness_snapshot_surfaces_freshness_and_fill_replay_blockers(tm
     assert summary["cycle_summary"]["quote_book_freshness_ready"] is False
     assert summary["cycle_summary"]["quote_book_freshness_row_issue_counts"] == {
         "missing_executable_quote_timestamp": 2
+    }
+    assert summary["cycle_summary"]["forecast_probability_available_count"] == 0
+    assert summary["cycle_summary"]["forecast_probability_unavailable_reason_counts"] == {
+        "no_accepted_forecast_scorecard_segments": 3
+    }
+    assert summary["cycle_summary"]["shadow_calibrated_forecast_probability"] == {
+        "candidate_count": 3,
+        "shadow_accepted_count": 1,
+        "source_counts": {"market_prior_only_bias": 3},
+        "segment_counts": {
+            "spread_dislocation_mean_reversion@1": 2,
+            "spread_dislocation_mean_reversion@2": 1,
+        },
+        "gap_reduction_total": 0.12345678,
+        "not_for_runtime_policy": True,
     }
     assert summary["shadow_execution_replay"]["quote_freshness_blocked_count"] == 3
     assert summary["shadow_execution_replay"]["quote_from_future_count"] == 1

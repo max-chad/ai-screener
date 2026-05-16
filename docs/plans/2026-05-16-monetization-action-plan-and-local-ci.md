@@ -358,6 +358,15 @@ The latest money-readiness snapshot also exposes `single_venue_fv_repair_frontie
 
 All rows remain advisory-only with `paper_execution_authorized=false` and `live_execution_authorized=false`.
 
+Additional summary-only diagnostic added: `cycle_summary.shadow_calibrated_forecast_probability` now exposes the calibration-shadow frontier without opening candidate rows. Latest snapshot:
+
+- candidates: `880`
+- shadow accepted: `0`
+- source: `market_prior_only_bias=880`
+- total gap reduction: `81.158521`
+- top segment counts include `orderbook_imbalance_reversion@1=512`, `semantic_resolution_risk_monitor@2=210`, and `spread_dislocation_mean_reversion@1=59`
+- `not_for_runtime_policy=true` is forced by the summarizer.
+
 ## Progress accounting
 
 - Current plan compliance: `35%` for this new post-PR28 action plan.

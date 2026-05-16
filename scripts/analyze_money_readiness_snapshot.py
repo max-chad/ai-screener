@@ -1868,6 +1868,18 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "forecast_probability_unavailable_reason_counts": _as_dict(
             cycle, "advisory_forecast_probability_unavailable_reason_counts"
         ),
+        "shadow_calibrated_forecast_probability": {
+            "candidate_count": _as_int(cycle, "shadow_calibrated_forecast_probability_candidate_count"),
+            "shadow_accepted_count": _as_int(
+                cycle, "shadow_calibrated_forecast_probability_shadow_accepted_count"
+            ),
+            "source_counts": _as_dict(cycle, "shadow_calibrated_forecast_probability_source_counts"),
+            "segment_counts": _as_dict(cycle, "shadow_calibrated_forecast_probability_segment_counts"),
+            "gap_reduction_total": _as_float(
+                cycle, "shadow_calibrated_forecast_probability_gap_reduction_total"
+            ),
+            "not_for_runtime_policy": True,
+        },
         "execution_replay_total_count": _as_int(cycle, "execution_replay_total_count"),
         "execution_replay_fill_qualified_count": _as_int(cycle, "execution_replay_fill_qualified_count"),
         "shadow_pnl_observation_count": _as_int(cycle, "shadow_pnl_observation_count"),
