@@ -389,6 +389,15 @@ Latest threshold-frontier diagnostics now record remaining shadow gaps after the
 
 This keeps the next repair evidence-first: target log-loss calibration for the 11 dominant remaining-gap rows, while separately auditing the 2 net-PnL rows. No FV/provenance/paper/live flags change.
 
+Latest log-loss repair slice added `market_prior_bias_caps_10pct`, a conservative prior-anchored shadow candidate with residual features disabled and global/family/total bias caps reduced to 10%. Fresh observe `cycle 1778918370` selected it on 5 of 15 rows and materially shrank the remaining frontier:
+
+- label counts: `market_prior_bias_caps_10pct=5`, `market_prior_only_bias=10`
+- `shadow_calibration_remaining_gap_totals`: `brier=0.000625`, `log_loss=0.01301`, `net_pnl_delta_bps=38.440021`
+- `shadow_calibration_primary_remaining_gap_counts`: `log_loss_improvement_gap=9`, `net_pnl_delta_gap_bps=4`
+- `strict_fv_calibration_review.shadow_acceptance_frontier_count=0`
+
+This is still advisory-only and not accepted FV evidence. It cuts the largest previous residual gaps but leaves the gate closed until a strict scorecard segment is accepted and provenance is minted.
+
 ## Progress accounting
 
 - Current plan compliance: `40%` for this new post-PR28 action plan.

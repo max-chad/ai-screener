@@ -108,6 +108,40 @@ def test_build_forecast_scorecards_attaches_advisory_shadow_calibration_for_reje
     assert shadow.current_net_pnl_delta_gap_bps > shadow.shadow_net_pnl_delta_gap_bps
 
 
+def test_build_forecast_scorecards_uses_low_bias_tail_shadow_for_log_loss_frontier() -> None:
+    samples = []
+    for timestamp in range(1, 25):
+        realized = 1.0 if timestamp % 2 else 0.0
+        samples.append(
+            _sample(
+                timestamp,
+                family="logloss_tail_family",
+                horizon=1,
+                prior=0.52 if realized else 0.48,
+                realized=realized,
+                signal_edge=0.0,
+                feedback_edge=0.0,
+                structural_edge=0.0,
+            )
+        )
+
+    summary = build_forecast_scorecards(samples, min_rows_per_slice=8, min_train_size=4, n_splits=4, cost_bps=0.0)
+
+    scorecard = summary.scorecards[0]
+    assert scorecard.evaluation.accepted is False
+    shadow = scorecard.calibration_shadow_experiment
+    assert shadow is not None
+    assert shadow.candidate_label == "market_prior_bias_caps_10pct"
+    assert shadow.shadow_accepted is False
+    assert shadow.current_log_loss_improvement_gap > shadow.shadow_log_loss_improvement_gap
+    assert shadow.shadow_log_loss_improvement_gap < 0.004
+    assert shadow.advisory_only is True
+    assert shadow.not_for_runtime_policy is True
+    assert shadow.paper_execution_authorized is False
+    assert shadow.live_execution_authorized is False
+
+
+
 def test_build_forecast_scorecards_uses_market_specific_fee_context_when_provided() -> None:
     samples = [
         _sample(1, family="strong_family", horizon=1, prior=0.58, realized=1.0, signal_edge=0.18, feedback_edge=0.20, structural_edge=0.22, market_id="market-alpha"),

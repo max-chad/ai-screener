@@ -549,6 +549,26 @@ def _shadow_config_candidates() -> tuple[tuple[str, HybridModelConfig], ...]:
                 max_total_residual=base.max_total_residual * 0.25,
             ),
         ),
+        (
+            "market_prior_bias_caps_10pct",
+            replace(
+                base,
+                signal_edge_weight=0.0,
+                confidence_edge_weight=0.0,
+                semantic_support_weight=0.0,
+                feedback_edge_weight=0.0,
+                structural_edge_weight=0.0,
+                liquidity_edge_weight=0.0,
+                volume_support_weight=0.0,
+                spread_penalty_weight=0.0,
+                monitor_penalty_weight=0.0,
+                stress_penalty_weight=0.0,
+                max_feature_residual=0.0,
+                max_global_bias=base.max_global_bias * 0.10,
+                max_family_bias=base.max_family_bias * 0.10,
+                max_total_residual=base.max_total_residual * 0.10,
+            ),
+        ),
     )
 
 
