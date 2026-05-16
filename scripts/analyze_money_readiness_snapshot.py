@@ -3166,6 +3166,142 @@ def _build_funding_approval_boundary_package(
         else "record_explicit_funding_approval_after_prefunding_chain_ready",
     }
 
+
+
+def _build_live_submit_approval_boundary_package(
+    *,
+    funding_approval_boundary_package: Mapping[str, Any],
+    capital_prefunding_readiness_package: Mapping[str, Any],
+    tiny_live_prep_manifest_package: Mapping[str, Any],
+    explicit_live_submit_approval_recorded: bool = False,
+    manual_funding_transfer_confirmed: bool = False,
+    observed_funded_balance_usd: Any = None,
+    max_live_order_notional_usd: Any = 1.0,
+) -> dict[str, Any]:
+    funding_boundary_ready = funding_approval_boundary_package.get("funding_approval_boundary_ready") is True
+    tiny_ready = tiny_live_prep_manifest_package.get("operator_review_manifest_ready") is True
+    capital_source = capital_prefunding_readiness_package.get("source_evidence", {})
+    capital_chain_ready = bool(
+        isinstance(capital_source, Mapping)
+        and capital_source.get("paper_canary_authorization_package_ready") is True
+        and capital_source.get("bounded_paper_canary_evidence_ready") is True
+        and capital_source.get("paper_pnl_lcb_passed") is True
+        and capital_source.get("tiny_live_prep_manifest_ready") is True
+    )
+    approved_funding_amount_usd = _valid_funding_amount_usd(
+        funding_approval_boundary_package.get("approved_funding_amount_usd")
+    )
+    balance = _valid_funding_amount_usd(observed_funded_balance_usd)
+    max_notional = _valid_funding_amount_usd(max_live_order_notional_usd)
+    blockers: list[str] = []
+    if not funding_boundary_ready:
+        blockers.append("funding_approval_boundary_not_ready")
+    if not capital_chain_ready:
+        blockers.append("capital_prefunding_evidence_chain_not_ready")
+    if not tiny_ready:
+        blockers.append("tiny_live_prep_manifest_not_ready")
+    if explicit_live_submit_approval_recorded is not True:
+        blockers.append("explicit_live_submit_approval_missing")
+    if manual_funding_transfer_confirmed is not True:
+        blockers.append("manual_funding_transfer_confirmation_missing")
+    if balance is None:
+        blockers.append("observed_funded_balance_invalid")
+    if max_notional is None:
+        blockers.append("max_live_order_notional_invalid")
+    if balance is not None and approved_funding_amount_usd is not None and balance < approved_funding_amount_usd:
+        blockers.append("observed_funded_balance_below_approved_amount")
+    if max_notional is not None and approved_funding_amount_usd is not None and max_notional > approved_funding_amount_usd:
+        blockers.append("max_live_order_notional_exceeds_approved_funding")
+    if max_notional is not None and balance is not None and max_notional > balance:
+        blockers.append("max_live_order_notional_exceeds_observed_balance")
+    source_flags = [
+        funding_approval_boundary_package.get("paper_execution_authorized"),
+        funding_approval_boundary_package.get("live_execution_authorized"),
+        funding_approval_boundary_package.get("runtime_policy_eligible"),
+        funding_approval_boundary_package.get("runtime_policy_changed"),
+        funding_approval_boundary_package.get("ready_for_live_submit"),
+        funding_approval_boundary_package.get("funding_action_authorized"),
+        funding_approval_boundary_package.get("funding_action_executed"),
+        capital_prefunding_readiness_package.get("paper_execution_authorized"),
+        capital_prefunding_readiness_package.get("live_execution_authorized"),
+        capital_prefunding_readiness_package.get("runtime_policy_eligible"),
+        capital_prefunding_readiness_package.get("runtime_policy_changed"),
+        capital_prefunding_readiness_package.get("ready_to_load_funds"),
+        capital_prefunding_readiness_package.get("funding_action_authorized"),
+        capital_prefunding_readiness_package.get("funding_action_executed"),
+        tiny_live_prep_manifest_package.get("paper_execution_authorized"),
+        tiny_live_prep_manifest_package.get("live_execution_authorized"),
+        tiny_live_prep_manifest_package.get("runtime_policy_eligible"),
+        tiny_live_prep_manifest_package.get("runtime_policy_changed"),
+        tiny_live_prep_manifest_package.get("ready_for_live_submit"),
+    ]
+    if any(flag is True for flag in source_flags):
+        blockers.append("source_authorization_flags_nonzero")
+    boundary_ready = bool(
+        funding_boundary_ready
+        and capital_chain_ready
+        and tiny_ready
+        and explicit_live_submit_approval_recorded is True
+        and manual_funding_transfer_confirmed is True
+        and balance is not None
+        and max_notional is not None
+        and not blockers
+    )
+    return {
+        "version": 1,
+        "schema_version": "live_submit_approval_boundary_v1",
+        "advisory_only": True,
+        "operator_review_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "live_submit_approval_boundary_ready": boundary_ready,
+        "explicit_live_submit_approval_recorded": explicit_live_submit_approval_recorded is True,
+        "manual_funding_transfer_confirmed": manual_funding_transfer_confirmed is True,
+        "approved_funding_amount_usd": approved_funding_amount_usd,
+        "observed_funded_balance_usd": balance,
+        "max_live_order_notional_usd": max_notional,
+        "ready_for_live_submit": False,
+        "submit_action_authorized": False,
+        "submit_action_executed": False,
+        "cancel_replace_authorized": False,
+        "source_evidence": {
+            "funding_approval_boundary_ready": funding_boundary_ready,
+            "capital_prefunding_evidence_chain_ready": capital_chain_ready,
+            "tiny_live_prep_manifest_ready": tiny_ready,
+            "explicit_live_submit_approval_recorded": explicit_live_submit_approval_recorded is True,
+            "manual_funding_transfer_confirmed": manual_funding_transfer_confirmed is True,
+        },
+        "approval_contract": {
+            "approval_record_is_not_submit_execution": True,
+            "requires_separate_runtime_policy_pr": True,
+            "requires_separate_operator_deploy_window": True,
+            "submit_cancel_replace_allowed": False,
+            "credentials_or_signer_changes_allowed": False,
+            "runtime_policy_change_allowed": False,
+        },
+        "safe_env_requirements": {
+            "AI_SCREENER_LIVE_ENABLED": "false",
+            "AI_SCREENER_KILL_SWITCH": "true",
+            "AI_SCREENER_EXECUTOR_DRY_RUN": "true",
+        },
+        "stop_conditions": [
+            "unexpected_submit_count_nonzero",
+            "kill_switch_or_runtime_guard_trip",
+            "runtime_policy_change_detected",
+            "funded_balance_below_approved_amount",
+            "manual_operator_abort",
+        ],
+        "blockers": blockers,
+        "required_next_action": "open_separate_runtime_policy_pr_and_operator_deploy_window"
+        if boundary_ready
+        else "record_distinct_live_submit_approval_after_manual_funding_confirmation",
+    }
+
 def _build_capital_prefunding_readiness_package(
     *,
     paper_only_canary_authorization_package: Mapping[str, Any],
@@ -4224,6 +4360,11 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         capital_prefunding_readiness_package=capital_prefunding_readiness_package,
         tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
     )
+    live_submit_approval_boundary_package = _build_live_submit_approval_boundary_package(
+        funding_approval_boundary_package=funding_approval_boundary_package,
+        capital_prefunding_readiness_package=capital_prefunding_readiness_package,
+        tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
+    )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
@@ -4303,6 +4444,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "tiny_live_prep_manifest_package": tiny_live_prep_manifest_package,
         "capital_prefunding_readiness_package": capital_prefunding_readiness_package,
         "funding_approval_boundary_package": funding_approval_boundary_package,
+        "live_submit_approval_boundary_package": live_submit_approval_boundary_package,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,

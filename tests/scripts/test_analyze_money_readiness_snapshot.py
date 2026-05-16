@@ -4344,6 +4344,118 @@ def test_capital_prefunding_rollup_records_funding_boundary_without_authorizing_
     assert package["runtime_policy_eligible"] is False
     assert package["required_next_action"] == "manual_funding_transfer_outside_agent_then_separate_live_submit_approval"
 
+
+
+
+def _ready_funding_boundary_stack(module):
+    canary_package, evidence, pnl, manifest, capital = _ready_tiny_live_stack(module)
+    funding = module._build_funding_approval_boundary_package(
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_user_funding_approval_recorded=True,
+        approved_funding_amount_usd=2.0,
+        max_approval_amount_usd=5.0,
+    )
+    return canary_package, evidence, pnl, manifest, capital, funding
+
+
+def test_live_submit_approval_boundary_fails_closed_without_distinct_live_approval_and_funding_evidence() -> None:
+    module = _load_module()
+    _, _, _, manifest, capital, funding = _ready_funding_boundary_stack(module)
+
+    package = module._build_live_submit_approval_boundary_package(
+        funding_approval_boundary_package=funding,
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_live_submit_approval_recorded=False,
+        manual_funding_transfer_confirmed=False,
+        observed_funded_balance_usd=float("nan"),
+        max_live_order_notional_usd=1.0,
+    )
+
+    assert package["live_submit_approval_boundary_ready"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["submit_action_authorized"] is False
+    assert package["submit_action_executed"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["observed_funded_balance_usd"] is None
+    assert package["blockers"] == [
+        "explicit_live_submit_approval_missing",
+        "manual_funding_transfer_confirmation_missing",
+        "observed_funded_balance_invalid",
+    ]
+
+
+def test_live_submit_approval_boundary_ready_is_not_submit_or_runtime_authorization() -> None:
+    module = _load_module()
+    _, _, _, manifest, capital, funding = _ready_funding_boundary_stack(module)
+
+    package = module._build_live_submit_approval_boundary_package(
+        funding_approval_boundary_package=funding,
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_live_submit_approval_recorded=True,
+        manual_funding_transfer_confirmed=True,
+        observed_funded_balance_usd=2.5,
+        max_live_order_notional_usd=1.0,
+    )
+
+    assert package["live_submit_approval_boundary_ready"] is True
+    assert package["blockers"] == []
+    assert package["readiness_signal_is_authorization"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["submit_action_authorized"] is False
+    assert package["submit_action_executed"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["approval_contract"] == {
+        "approval_record_is_not_submit_execution": True,
+        "requires_separate_runtime_policy_pr": True,
+        "requires_separate_operator_deploy_window": True,
+        "submit_cancel_replace_allowed": False,
+        "credentials_or_signer_changes_allowed": False,
+        "runtime_policy_change_allowed": False,
+    }
+
+
+def test_live_submit_approval_boundary_blocks_hostile_upstream_authorization_flags() -> None:
+    module = _load_module()
+    _, _, _, manifest, capital, funding = _ready_funding_boundary_stack(module)
+    hostile_funding = dict(funding)
+    hostile_funding["live_execution_authorized"] = True
+
+    package = module._build_live_submit_approval_boundary_package(
+        funding_approval_boundary_package=hostile_funding,
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_live_submit_approval_recorded=True,
+        manual_funding_transfer_confirmed=True,
+        observed_funded_balance_usd=2.5,
+        max_live_order_notional_usd=1.0,
+    )
+
+    assert package["live_submit_approval_boundary_ready"] is False
+    assert "source_authorization_flags_nonzero" in package["blockers"]
+    assert package["live_execution_authorized"] is False
+    assert package["ready_for_live_submit"] is False
+
+
+def test_build_summary_exposes_live_submit_approval_boundary_package(tmp_path) -> None:
+    module = _load_module()
+    summary = module.build_summary(tmp_path)
+
+    assert "live_submit_approval_boundary_package" in summary
+    package = summary["live_submit_approval_boundary_package"]
+    assert package["live_submit_approval_boundary_ready"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["submit_action_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
 def test_capital_prefunding_rollup_uses_paper_pnl_lcb_without_authorizing_funding() -> None:
     module = _load_module()
     canary_package = {
