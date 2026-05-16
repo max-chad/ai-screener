@@ -2842,6 +2842,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "manual_review_boundary_ready_count": 1,
         "positive_after_cost_edge_verified_count": 1,
         "strict_fv_promotion_candidate_count": 1,
+        "paper_canary_plan_ready_count": 0,
     }
     assert [blocker["id"] for blocker in burndown["blockers"]] == [
         "strict_scorecard_acceptance_zero",
@@ -3051,6 +3052,143 @@ def test_strict_fv_gate_promotion_package_promotes_counts_without_authorization(
     assert promoted_gate["runtime_policy_eligible"] is False
     assert promoted_gate["runtime_policy_changed"] is False
     assert promoted_gate["next_action"] == "prepare_paper_funnel_review_fail_closed"
+
+
+def test_paper_only_canary_authorization_package_is_machine_readable_and_not_authorized() -> None:
+    module = _load_module()
+
+    package = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary={
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": True,
+                    "offline_artifacts": [
+                        "accepted_scorecard_materialization_record",
+                        "strict_fv_ready_manifest_record",
+                    ],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                    "runtime_policy_changed": True,
+                    "strict_fv_ready": True,
+                }
+            ]
+        },
+        strict_fv_gate={
+            "ready": True,
+            "accepted_segment_count": 1,
+            "strict_fv_ready_count": 1,
+            "fair_value_available_count": 1,
+            "after_cost_edge_available_count": 1,
+            "positive_after_cost_edge_count": 1,
+        },
+    )
+
+    assert package["version"] == 1
+    assert package["paper_only"] is True
+    assert package["paper_canary_authorization_package_ready"] is True
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["strict_fv_ready"] is False
+    assert package["candidate_count"] == 1
+    assert package["paper_canary_plan_ready_count"] == 1
+    assert package["paper_authorized_count"] == 0
+    assert package["live_authorized_count"] == 0
+    assert package["required_next_action"] == "await_explicit_user_paper_authorization_for_bounded_canary"
+    assert package["authorization_contract"] == {
+        "requires_explicit_user_command": True,
+        "accepted_command_scope": "paper_only_canary",
+        "live_execution_allowed": False,
+        "runtime_policy_change_allowed": False,
+        "authorization_is_not_implied_by_package_ready": True,
+    }
+    assert package["caps"] == {
+        "max_candidate_count": 1,
+        "max_orders_per_run": 1,
+        "max_notional_per_order_usd": 1.0,
+        "max_total_notional_usd": 1.0,
+        "allow_retries": False,
+        "allow_live_orders": False,
+    }
+    assert package["runbook"] == [
+        "confirm_explicit_paper_only_authorization_command",
+        "run_single_candidate_paper_canary_with_caps",
+        "record_decision_journal_and_fill_simulation",
+        "stop_after_one_run_pending_manual_review",
+    ]
+    assert package["stop_conditions"] == [
+        "missing_explicit_paper_authorization",
+        "strict_fv_gate_not_ready",
+        "candidate_count_not_equal_one",
+        "any_live_or_runtime_flag_true",
+        "missing_decision_journal_writer",
+        "paper_fill_or_slippage_outside_cap",
+    ]
+    assert package["audit_schema"] == {
+        "required_fields": [
+            "candidate_key",
+            "segment",
+            "decision_timestamp_utc",
+            "paper_order_intent",
+            "simulated_fill_price",
+            "simulated_slippage_bps",
+            "notional_usd",
+            "stop_condition_triggered",
+            "post_run_review_status",
+        ],
+        "redacted_fields": ["api_key", "private_key", "signature", "token"],
+    }
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][0]["live_execution_authorized"] is False
+    assert package["rows"][0]["runtime_policy_eligible"] is False
+    assert package["rows"][0]["runtime_policy_changed"] is False
+    assert package["rows"][0]["paper_canary_status"] == "ready_for_explicit_authorization_not_authorized"
+
+    blocked_package = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary={"rows": package["rows"]},
+        strict_fv_gate={"ready": False},
+    )
+    assert blocked_package["paper_canary_authorization_package_ready"] is False
+    assert blocked_package["paper_canary_plan_ready_count"] == 0
+    assert blocked_package["required_next_action"] == "repair_strict_fv_gate_or_manual_paper_boundary_first"
+
+    burndown = module._build_trading_readiness_blocker_burndown(
+        strict_fv_gate={
+            "ready": True,
+            "fresh_quote_candidate_count": 1,
+            "fill_capacity_ready_count": 1,
+            "shadow_acceptance_frontier_count": 1,
+            "accepted_segment_count": 1,
+            "strict_fv_ready_count": 1,
+            "fair_value_available_count": 1,
+            "after_cost_edge_available_count": 1,
+            "positive_after_cost_edge_count": 1,
+            "blocker_counts": {},
+        },
+        manual_paper_review_authorization_boundary={
+            "manual_review_boundary_ready_count": 1,
+            "paper_authorized_count": 0,
+        },
+        positive_after_cost_edge_verification_report={"positive_after_cost_edge_verified_count": 1},
+        strict_fv_promotion_candidate_verification={"promotion_candidate_count": 1},
+        paper_only_canary_authorization_package=package,
+    )
+    assert burndown["next_blocker_id"] == "paper_execution_not_authorized"
+    assert burndown["required_next_action"] == "await_explicit_user_paper_authorization_for_bounded_canary"
+    assert burndown["positive_current_evidence"]["paper_canary_plan_ready_count"] == 1
+    assert burndown["blockers"][3]["evidence"]["paper_canary_plan_ready_count"] == 1
+    assert burndown["paper_execution_authorized"] is False
+    assert burndown["live_execution_authorized"] is False
+    assert burndown["trading_ready"] is False
 
 
 def test_trading_readiness_burndown_does_not_mark_ready_with_missing_paper_canary_evidence() -> None:

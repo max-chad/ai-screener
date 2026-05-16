@@ -142,9 +142,16 @@
 
 ### Slice 4: Paper-only canary package
 
+**Status:** implemented in this PR slice as a machine-readable authorization package only. It prepares caps/runbook/stop conditions/audit schema and one bounded paper-candidate plan when strict-FV gate and manual-review boundary are ready, but it does not authorize paper execution.
+
 **Objective:** Build a separate paper-only package for explicitly authorized canary execution; still no live.
 
 **Acceptance:** caps, runbook, stop conditions, audit schema, decision journal requirements, and paper authorization boundary are machine-readable.
+
+**Implemented evidence:**
+- `single_venue_paper_only_canary_authorization_package` is derived only from sanitized manual-review boundary rows plus a ready strict-FV gate.
+- Package and rows force `paper_execution_authorized=false`, `live_execution_authorized=false`, `runtime_policy_eligible=false`, `runtime_policy_changed=false`.
+- `authorization_contract.authorization_is_not_implied_by_package_ready=true`; next action is explicit user authorization for a bounded paper-only canary, not runtime/live.
 
 ### Slice 5: Paper canary evidence and live preflight
 

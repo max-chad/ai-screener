@@ -2539,15 +2539,129 @@ def _build_manual_paper_review_authorization_boundary(
     }
 
 
+def _build_paper_only_canary_authorization_package(
+    *,
+    manual_paper_review_authorization_boundary: Mapping[str, Any],
+    strict_fv_gate: Mapping[str, Any],
+) -> dict[str, Any]:
+    raw_rows = manual_paper_review_authorization_boundary.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    strict_gate_ready = strict_fv_gate.get("ready") is True
+    if isinstance(raw_rows, list) and strict_gate_ready:
+        for raw in raw_rows[:1]:
+            if not isinstance(raw, Mapping):
+                continue
+            if raw.get("after_cost_validation_status") != "manual_paper_review_authorization_boundary_fail_closed":
+                continue
+            if raw.get("manual_paper_review_status") != "authorization_boundary_ready_not_authorized":
+                continue
+            if raw.get("after_cost_edge_verified") is not True or raw.get("positive_after_cost_edge_verified") is not True:
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["paper_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["paper_execution_authorized"] = False
+            clean["live_execution_authorized"] = False
+            offline_artifacts = raw.get("offline_artifacts", [])
+            clean["offline_artifacts"] = list(offline_artifacts) if isinstance(offline_artifacts, list) else []
+            clean["after_cost_edge_verified"] = True
+            clean["positive_after_cost_edge_verified"] = True
+            clean["paper_canary_status"] = "ready_for_explicit_authorization_not_authorized"
+            clean["after_cost_validation_status"] = "paper_canary_authorization_package_ready_fail_closed"
+            clean["required_downstream_validation"] = [
+                "explicit_user_paper_authorization",
+                "bounded_paper_canary_execution",
+                "post_run_manual_review",
+            ]
+            rows.append(clean)
+    caps = {
+        "max_candidate_count": 1,
+        "max_orders_per_run": 1,
+        "max_notional_per_order_usd": 1.0,
+        "max_total_notional_usd": 1.0,
+        "allow_retries": False,
+        "allow_live_orders": False,
+    }
+    runbook = [
+        "confirm_explicit_paper_only_authorization_command",
+        "run_single_candidate_paper_canary_with_caps",
+        "record_decision_journal_and_fill_simulation",
+        "stop_after_one_run_pending_manual_review",
+    ]
+    stop_conditions = [
+        "missing_explicit_paper_authorization",
+        "strict_fv_gate_not_ready",
+        "candidate_count_not_equal_one",
+        "any_live_or_runtime_flag_true",
+        "missing_decision_journal_writer",
+        "paper_fill_or_slippage_outside_cap",
+    ]
+    audit_schema = {
+        "required_fields": [
+            "candidate_key",
+            "segment",
+            "decision_timestamp_utc",
+            "paper_order_intent",
+            "simulated_fill_price",
+            "simulated_slippage_bps",
+            "notional_usd",
+            "stop_condition_triggered",
+            "post_run_review_status",
+        ],
+        "redacted_fields": ["api_key", "private_key", "signature", "token"],
+    }
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "manual_authorization_required": True,
+        "paper_canary_authorization_package_ready": bool(rows),
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_count": len(rows),
+        "paper_canary_plan_ready_count": len(rows),
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "await_explicit_user_paper_authorization_for_bounded_canary"
+        if rows
+        else "repair_strict_fv_gate_or_manual_paper_boundary_first",
+        "authorization_contract": {
+            "requires_explicit_user_command": True,
+            "accepted_command_scope": "paper_only_canary",
+            "live_execution_allowed": False,
+            "runtime_policy_change_allowed": False,
+            "authorization_is_not_implied_by_package_ready": True,
+        },
+        "caps": caps,
+        "runbook": runbook,
+        "stop_conditions": stop_conditions,
+        "audit_schema": audit_schema,
+        "rows": rows,
+    }
+
+
 def _build_trading_readiness_blocker_burndown(
     *,
     strict_fv_gate: Mapping[str, Any],
     manual_paper_review_authorization_boundary: Mapping[str, Any],
     positive_after_cost_edge_verification_report: Mapping[str, Any],
     strict_fv_promotion_candidate_verification: Mapping[str, Any] | None = None,
+    paper_only_canary_authorization_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     strict_gate_ready = strict_fv_gate.get("ready") is True
     promotion_candidate_verification = strict_fv_promotion_candidate_verification or {}
+    paper_canary_package = paper_only_canary_authorization_package or {}
     positive_evidence = {
         "fresh_quote_candidate_count": _as_int(strict_fv_gate, "fresh_quote_candidate_count"),
         "fill_capacity_ready_count": _as_int(strict_fv_gate, "fill_capacity_ready_count"),
@@ -2561,6 +2675,7 @@ def _build_trading_readiness_blocker_burndown(
         "strict_fv_promotion_candidate_count": _as_int(
             promotion_candidate_verification, "promotion_candidate_count"
         ),
+        "paper_canary_plan_ready_count": _as_int(paper_canary_package, "paper_canary_plan_ready_count"),
     }
     strict_blocker_counts = _as_dict(strict_fv_gate, "blocker_counts")
     blockers = [
@@ -2610,10 +2725,13 @@ def _build_trading_readiness_blocker_burndown(
                 "manual_review_boundary_ready_count": _as_int(
                     manual_paper_review_authorization_boundary, "manual_review_boundary_ready_count"
                 ),
+                "paper_canary_plan_ready_count": _as_int(paper_canary_package, "paper_canary_plan_ready_count"),
                 "paper_authorized_count": _as_int(manual_paper_review_authorization_boundary, "paper_authorized_count"),
                 "paper_execution_authorized": False,
             },
-            "fix_path": "create_separate_paper_only_canary_authorization_package_with_caps_runbook_and_audit",
+            "fix_path": "await_explicit_user_paper_authorization_for_bounded_canary"
+            if _as_int(paper_canary_package, "paper_canary_plan_ready_count") > 0
+            else "create_separate_paper_only_canary_authorization_package_with_caps_runbook_and_audit",
             "acceptance_gate": "explicit_paper_only_authorization_with_live_false",
         },
         {
@@ -3338,11 +3456,16 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     single_venue_manual_paper_review_authorization_boundary = _build_manual_paper_review_authorization_boundary(
         single_venue_paper_only_monetization_shortlist_review_package
     )
+    single_venue_paper_only_canary_authorization_package = _build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
+        strict_fv_gate=single_venue_strict_fv_promotion_gate,
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
         positive_after_cost_edge_verification_report=single_venue_positive_after_cost_edge_verification_report,
         strict_fv_promotion_candidate_verification=single_venue_strict_fv_promotion_candidate_verification,
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
     )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
@@ -3413,6 +3536,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "single_venue_strict_fv_gate_promotion_package": single_venue_strict_fv_gate_promotion_package,
         "single_venue_paper_only_monetization_shortlist_review_package": single_venue_paper_only_monetization_shortlist_review_package,
         "single_venue_manual_paper_review_authorization_boundary": single_venue_manual_paper_review_authorization_boundary,
+        "single_venue_paper_only_canary_authorization_package": single_venue_paper_only_canary_authorization_package,
         "trading_readiness_blocker_burndown": trading_readiness_blocker_burndown,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
