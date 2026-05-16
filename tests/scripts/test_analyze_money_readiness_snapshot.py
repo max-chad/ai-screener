@@ -3281,6 +3281,105 @@ def test_paper_only_canary_authorization_package_is_machine_readable_and_not_aut
     assert burndown["trading_ready"] is False
 
 
+def test_capital_prefunding_readiness_package_blocks_loading_funds_until_paper_evidence_and_live_prep() -> None:
+    module = _load_module()
+
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 3,
+        "positive_expectation_candidate_count": 3,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 3,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "paper_execution_authorized": True,
+        "live_execution_authorized": True,
+        "runtime_policy_eligible": True,
+        "runtime_policy_changed": True,
+        "caps": {
+            "max_candidate_count": 3,
+            "max_orders_per_run": 3,
+            "max_notional_per_order_usd": 1.0,
+            "max_total_notional_usd": 3.0,
+            "allow_retries": False,
+            "allow_live_orders": False,
+        },
+    }
+    burndown = {
+        "trading_ready": True,
+        "paper_execution_authorized": True,
+        "live_execution_authorized": True,
+        "runtime_policy_eligible": True,
+        "next_blocker_id": "paper_execution_not_authorized",
+    }
+
+    package = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown=burndown,
+    )
+
+    assert package["version"] == 1
+    assert package["advisory_only"] is True
+    assert package["not_for_runtime_policy"] is True
+    assert package["pre_funding_review_package_ready"] is True
+    assert package["ready_to_load_funds"] is False
+    assert package["capital_deposit_recommended"] is False
+    assert package["max_recommended_funding_usd"] == 0.0
+    assert package["required_current_balance_usd"] == 0.0
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["trading_ready"] is False
+    assert package["readiness_signal_is_authorization"] is False
+    assert package["source_evidence"] == {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 3,
+        "positive_expectation_candidate_count": 3,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 3,
+    }
+    assert package["capital_loading_contract"] == {
+        "funding_before_paper_canary_passes_allowed": False,
+        "funding_before_tiny_live_prep_review_allowed": False,
+        "requires_separate_user_funding_approval": True,
+        "wallet_or_funder_changes_allowed": False,
+        "credentials_or_signer_changes_allowed": False,
+        "runtime_policy_change_allowed": False,
+    }
+    assert package["safe_env_requirements"] == {
+        "AI_SCREENER_LIVE_ENABLED": "false",
+        "AI_SCREENER_KILL_SWITCH": "true",
+        "AI_SCREENER_EXECUTOR_DRY_RUN": "true",
+    }
+    assert package["blockers"] == [
+        "explicit_paper_authorization_missing",
+        "bounded_paper_canary_evidence_missing",
+        "paper_pnl_lcb_drawdown_capacity_divergence_review_missing",
+        "tiny_live_prep_manifest_missing",
+        "explicit_funding_approval_missing",
+    ]
+    assert package["required_next_action"] == "do_not_load_funds_yet__authorize_and_run_bounded_paper_canary_first"
+
+    not_ready = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 1,
+            "positive_expectation_candidate_count": 1,
+            "minimum_positive_expectation_candidate_count": 2,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        trading_readiness_blocker_burndown={"trading_ready": False},
+    )
+    assert not_ready["pre_funding_review_package_ready"] is False
+    assert not_ready["ready_to_load_funds"] is False
+    assert not_ready["blockers"][0] == "paper_canary_authorization_package_not_ready"
+    assert not_ready["required_next_action"] == "repair_paper_canary_authorization_package_before_any_funding"
+
+
 def test_trading_readiness_burndown_does_not_mark_ready_with_missing_paper_canary_evidence() -> None:
     module = _load_module()
 

@@ -2671,6 +2671,92 @@ def _build_paper_only_canary_authorization_package(
     }
 
 
+def _build_capital_prefunding_readiness_package(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    trading_readiness_blocker_burndown: Mapping[str, Any],
+) -> dict[str, Any]:
+    positive_count = _as_int(paper_only_canary_authorization_package, "positive_expectation_candidate_count")
+    minimum_count = max(
+        _as_int(paper_only_canary_authorization_package, "minimum_positive_expectation_candidate_count"),
+        2,
+    )
+    paper_plan_count = _as_int(paper_only_canary_authorization_package, "paper_canary_plan_ready_count")
+    canary_ready = bool(
+        paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+        and paper_plan_count >= minimum_count
+        and positive_count >= minimum_count
+        and _as_int(paper_only_canary_authorization_package, "paper_authorized_count") == 0
+        and _as_int(paper_only_canary_authorization_package, "live_authorized_count") == 0
+        and _as_int(paper_only_canary_authorization_package, "runtime_policy_eligible_count") == 0
+    )
+    blockers = [] if canary_ready else ["paper_canary_authorization_package_not_ready"]
+    blockers.extend(
+        [
+            "explicit_paper_authorization_missing",
+            "bounded_paper_canary_evidence_missing",
+            "paper_pnl_lcb_drawdown_capacity_divergence_review_missing",
+            "tiny_live_prep_manifest_missing",
+            "explicit_funding_approval_missing",
+        ]
+    )
+    required_next_action = (
+        "do_not_load_funds_yet__authorize_and_run_bounded_paper_canary_first"
+        if canary_ready
+        else "repair_paper_canary_authorization_package_before_any_funding"
+    )
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "pre_funding_review_package_ready": canary_ready,
+        "ready_to_load_funds": False,
+        "capital_deposit_recommended": False,
+        "max_recommended_funding_usd": 0.0,
+        "required_current_balance_usd": 0.0,
+        "source_evidence": {
+            "paper_canary_authorization_package_ready": paper_only_canary_authorization_package.get(
+                "paper_canary_authorization_package_ready"
+            )
+            is True,
+            "paper_canary_plan_ready_count": paper_plan_count,
+            "positive_expectation_candidate_count": positive_count,
+            "minimum_positive_expectation_candidate_count": minimum_count,
+            "candidate_count": _as_int(paper_only_canary_authorization_package, "candidate_count"),
+        },
+        "capital_loading_contract": {
+            "funding_before_paper_canary_passes_allowed": False,
+            "funding_before_tiny_live_prep_review_allowed": False,
+            "requires_separate_user_funding_approval": True,
+            "wallet_or_funder_changes_allowed": False,
+            "credentials_or_signer_changes_allowed": False,
+            "runtime_policy_change_allowed": False,
+        },
+        "safe_env_requirements": {
+            "AI_SCREENER_LIVE_ENABLED": "false",
+            "AI_SCREENER_KILL_SWITCH": "true",
+            "AI_SCREENER_EXECUTOR_DRY_RUN": "true",
+        },
+        "pre_funding_checklist": [
+            "paper_canary_authorization_package_ready_with_2_plus_candidates",
+            "bounded_paper_canary_completed_and_reviewed",
+            "paper_pnl_lcb_drawdown_capacity_divergence_review_passed",
+            "tiny_live_prep_manifest_has_kill_switch_dry_run_and_zero_live_flags",
+            "separate_explicit_user_funding_approval_recorded",
+        ],
+        "blockers": blockers,
+        "required_next_action": required_next_action,
+        "upstream_burndown_next_blocker_id": str(trading_readiness_blocker_burndown.get("next_blocker_id", "")),
+    }
+
+
 def _build_trading_readiness_blocker_burndown(
     *,
     strict_fv_gate: Mapping[str, Any],
@@ -3505,6 +3591,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         strict_fv_promotion_candidate_verification=single_venue_strict_fv_promotion_candidate_verification,
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
     )
+    capital_prefunding_readiness_package = _build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
+    )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
@@ -3577,6 +3667,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "single_venue_manual_paper_review_authorization_boundary": single_venue_manual_paper_review_authorization_boundary,
         "single_venue_paper_only_canary_authorization_package": single_venue_paper_only_canary_authorization_package,
         "trading_readiness_blocker_burndown": trading_readiness_blocker_burndown,
+        "capital_prefunding_readiness_package": capital_prefunding_readiness_package,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,

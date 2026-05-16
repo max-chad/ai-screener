@@ -165,6 +165,21 @@
 
 **Current boundary:** no paper canary is executed by this plan slice. The required next action is `explicit_user_paper_authorization_for_bounded_canary`; without that authorization, `paper_execution_not_authorized` and `paper_canary_evidence_missing` remain blocked and `trading_ready=false`.
 
+### Slice 6: Capital pre-funding guardrail package
+
+**Status:** implemented as `capital_prefunding_readiness_package` in the money-readiness snapshot.
+
+**Objective:** make the pre-funding boundary machine-readable before any wallet funding. The package is deliberately a warning/guardrail artifact, not an authorization artifact.
+
+**Implemented evidence:**
+- `pre_funding_review_package_ready=true` only when the paper canary authorization package already has 2+ offline-positive candidates and zero paper/live/runtime authorization counts.
+- `ready_to_load_funds=false`, `capital_deposit_recommended=false`, `max_recommended_funding_usd=0.0`, and `required_current_balance_usd=0.0` remain hard-coded until paper evidence and tiny-live prep exist.
+- Package-level flags force `paper_execution_authorized=false`, `live_execution_authorized=false`, `runtime_policy_eligible=false`, `runtime_policy_changed=false`, and `trading_ready=false` even if an upstream artifact is malformed.
+- Safe env requirements are explicit: `AI_SCREENER_LIVE_ENABLED=false`, `AI_SCREENER_KILL_SWITCH=true`, `AI_SCREENER_EXECUTOR_DRY_RUN=true`.
+- Funding remains blocked by five gates: explicit paper authorization, bounded paper canary evidence, paper PnL/LCB/drawdown/capacity/divergence review, tiny-live prep manifest, and separate explicit funding approval.
+
+**Current boundary:** do **not** load funds yet. The next safe action is still to authorize and run a bounded paper-only canary; funding is a later, separate user approval after paper evidence and tiny-live prep review.
+
 ## Premortem
 
 **Frame:** 6 months from now, this trading-readiness plan failed.
