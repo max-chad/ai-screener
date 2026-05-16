@@ -1942,6 +1942,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                                 "strict_fv_ready": True,
                                 "fair_value_available": True,
                                 "runtime_policy_eligible": True,
+                                "runtime_policy_changed": True,
                                 "paper_execution_authorized": True,
                                 "live_execution_authorized": True,
                             }
@@ -2138,6 +2139,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                     "strict_fv_ready": False,
                     "fair_value_available": True,
                     "runtime_policy_eligible": False,
+                    "runtime_policy_changed": False,
                     "paper_execution_authorized": False,
                     "live_execution_authorized": False,
                 }
@@ -2260,6 +2262,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                             "strict_fv_ready": False,
                             "fair_value_available": True,
                             "runtime_policy_eligible": False,
+                            "runtime_policy_changed": False,
                             "paper_execution_authorized": False,
                             "live_execution_authorized": False,
                         }
@@ -2298,6 +2301,44 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     }
     assert repair["paper_execution_authorized"] is False
     assert repair["live_execution_authorized"] is False
+    assert summary["single_venue_offline_fv_strict_gate_verification"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "verification_candidate_count": 1,
+        "verified_ready_count": 0,
+        "blocked_count": 1,
+        "blocker_counts": {
+            "missing_strict_scorecard_acceptance": 1,
+            "strict_fv_ready_missing": 1,
+        },
+        "required_next_action": "repair_strict_scorecard_acceptance_offline",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+            }
+        ],
+    }
     assert summary["single_venue_strict_fv_promotion_gate"] == {
         "advisory_only": True,
         "not_for_runtime_policy": True,
@@ -2324,13 +2365,27 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     }
     assert summary["plan_compliance"] == {
         "version": 1,
-        "current_plan_compliance_percent": 55,
+        "current_plan_compliance_percent": 60,
         "ci_local_validation_substrate_percent": 80,
-        "monetization_evidence_chain_percent": 40,
+        "monetization_evidence_chain_percent": 45,
         "strict_fv_gate_ready": False,
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
     }
+
+
+def test_plan_compliance_does_not_jump_to_sixty_from_strict_gate_ready_without_offline_fv_verification() -> None:
+    module = _load_module()
+
+    compliance = module._build_plan_compliance(
+        strict_fv_gate={"ready": True, "shadow_acceptance_frontier_count": 0},
+        broad_same_venue_reprobe={"fresh_quote_candidate_count": 1},
+        forecast_scorecard_repair={"repair_row_count": 1, "strict_fv_calibration_review": {}},
+        offline_fv_strict_gate_verification={"verification_candidate_count": 0},
+    )
+
+    assert compliance["monetization_evidence_chain_percent"] == 45
+    assert compliance["current_plan_compliance_percent"] == 55
 
 
 def test_money_readiness_snapshot_surfaces_forecast_policy_pnl_counterfactual_fail_closed(tmp_path) -> None:

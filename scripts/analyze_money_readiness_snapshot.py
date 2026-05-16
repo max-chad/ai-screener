@@ -1180,6 +1180,7 @@ def _offline_fv_provenance_package(raw: Any, *, allowed_segments: set[str] | Non
                 clean["strict_fv_ready"] = False
                 clean["fair_value_available"] = True
                 clean["runtime_policy_eligible"] = False
+                clean["runtime_policy_changed"] = False
                 sanitized_rows.append(clean)
     return {
         "advisory_only": True,
@@ -1836,11 +1837,82 @@ def _build_strict_fv_promotion_gate(
     }
 
 
+def _build_offline_fv_strict_gate_verification(
+    *,
+    strict_fv_gate: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any],
+) -> dict[str, Any]:
+    strict_fv_review = forecast_scorecard_repair.get("strict_fv_calibration_review", {})
+    offline_package = (
+        strict_fv_review.get("shadow_offline_fv_provenance_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    raw_rows = offline_package.get("rows", []) if isinstance(offline_package, Mapping) else []
+    rows: list[dict[str, Any]] = []
+    blocker_counts: dict[str, int] = {}
+
+    def add_blocker(blockers: list[str], blocker: str) -> None:
+        blockers.append(blocker)
+        blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
+
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = True
+            clean["runtime_policy_eligible"] = False
+            blockers: list[str] = []
+            if _as_int(strict_fv_gate, "accepted_segment_count") <= 0:
+                add_blocker(blockers, "missing_strict_scorecard_acceptance")
+            if _as_int(strict_fv_gate, "strict_fv_ready_count") <= 0:
+                add_blocker(blockers, "strict_fv_ready_missing")
+            if _as_int(strict_fv_gate, "fair_value_available_count") <= 0:
+                add_blocker(blockers, "offline_fv_not_promoted_to_strict_gate")
+            if _as_int(strict_fv_gate, "after_cost_edge_available_count") <= 0:
+                add_blocker(blockers, "after_cost_edge_unverified")
+            if _as_int(strict_fv_gate, "positive_after_cost_edge_count") <= 0:
+                add_blocker(blockers, "positive_after_cost_edge_unverified")
+            clean["strict_gate_verification_status"] = (
+                "blocked_before_strict_fv_gate" if blockers else "ready_for_strict_fv_gate_review"
+            )
+            clean["strict_gate_blockers"] = blockers
+            rows.append(clean)
+
+    blocked_count = sum(1 for row in rows if row.get("strict_gate_blockers"))
+    if any(row.get("strict_gate_blockers") for row in rows):
+        if blocker_counts.get("missing_strict_scorecard_acceptance") or blocker_counts.get("strict_fv_ready_missing"):
+            required_next_action = "repair_strict_scorecard_acceptance_offline"
+        elif blocker_counts.get("after_cost_edge_unverified") or blocker_counts.get("positive_after_cost_edge_unverified"):
+            required_next_action = "repair_after_cost_ev_evidence_offline"
+        else:
+            required_next_action = "verify_offline_fv_provenance_against_strict_gate"
+    elif rows:
+        required_next_action = "prepare_paper_funnel_review_fail_closed"
+    else:
+        required_next_action = "materialize_shadow_accepted_scorecard_provenance_offline"
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "verification_candidate_count": len(rows),
+        "verified_ready_count": max(0, len(rows) - blocked_count),
+        "blocked_count": blocked_count,
+        "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
+        "required_next_action": required_next_action,
+        "rows": rows,
+    }
+
+
 def _build_plan_compliance(
     *,
     strict_fv_gate: Mapping[str, Any],
     broad_same_venue_reprobe: Mapping[str, Any],
     forecast_scorecard_repair: Mapping[str, Any],
+    offline_fv_strict_gate_verification: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     monetization_percent = 20
     if _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count") > 0:
@@ -1860,14 +1932,24 @@ def _build_plan_compliance(
     )
     if _as_int(offline_fv_provenance_package, "offline_provenance_materialized_count") > 0:
         monetization_percent += 5
+    has_offline_fv_strict_gate_verification = bool(
+        offline_fv_strict_gate_verification is not None
+        and _as_int(offline_fv_strict_gate_verification, "verification_candidate_count") > 0
+    )
+    if has_offline_fv_strict_gate_verification:
+        monetization_percent += 5
     if strict_fv_gate.get("ready") is True:
         monetization_percent = max(monetization_percent, 45)
-    monetization_percent = min(monetization_percent, 45)
+    monetization_percent = min(monetization_percent, 50)
     return {
         "version": 1,
-        "current_plan_compliance_percent": 55
-        if monetization_percent >= 40
-        else (50 if monetization_percent >= 35 else (45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35))),
+        "current_plan_compliance_percent": 60
+        if has_offline_fv_strict_gate_verification and monetization_percent >= 45
+        else (
+            55
+            if monetization_percent >= 40
+            else (50 if monetization_percent >= 35 else (45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35)))
+        ),
         "ci_local_validation_substrate_percent": 80,
         "monetization_evidence_chain_percent": monetization_percent,
         "strict_fv_gate_ready": bool(strict_fv_gate.get("ready", False)),
@@ -2357,10 +2439,15 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         forecast_scorecard_repair=forecast_scorecard_repair,
     )
+    single_venue_offline_fv_strict_gate_verification = _build_offline_fv_strict_gate_verification(
+        strict_fv_gate=single_venue_strict_fv_promotion_gate,
+        forecast_scorecard_repair=forecast_scorecard_repair,
+    )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         forecast_scorecard_repair=forecast_scorecard_repair,
+        offline_fv_strict_gate_verification=single_venue_offline_fv_strict_gate_verification,
     )
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
@@ -2406,6 +2493,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "forecast_scorecard_repair": forecast_scorecard_repair,
         "single_venue_fv_repair_frontier": single_venue_fv_repair_frontier,
         "single_venue_strict_fv_promotion_gate": single_venue_strict_fv_promotion_gate,
+        "single_venue_offline_fv_strict_gate_verification": single_venue_offline_fv_strict_gate_verification,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,

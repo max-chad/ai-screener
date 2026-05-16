@@ -430,9 +430,9 @@ Fresh observe `cycle 1778921231` shows the current live sample has no fully shad
 
 ## Progress accounting
 
-- Current plan compliance: `55%` for this new post-PR28 action plan on the latest fresh observe cycle.
+- Current plan compliance: `60%` for this new post-PR28 action plan on the latest fresh observe cycle.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `40%` — fresh reprobe is nonzero, one shadow frontier is accepted, and offline FV provenance is now materialized as advisory-only evidence; strict FV/EV/paper shortlist are still blocked.
+- Monetization evidence chain: `45%` — fresh reprobe is nonzero, shadow frontier is accepted, offline FV provenance is materialized, and the offline FV rows are now checked against the strict-FV promotion gate; strict accepted scorecards/EV/paper shortlist are still blocked.
 - Overall monetization readiness remains blocked-before-paper-funnel.
-- Latest slice adds `shadow_offline_fv_provenance_package` from shadow-accepted frontier rows. It marks `fair_value_available=true` only inside an offline/advisory provenance package while forcing `strict_fv_ready=false`, `runtime_policy_eligible=false`, `not_for_runtime_policy=true`, and paper/live false.
-- Success for the next slice is verifying offline FV provenance against strict scorecard + after-cost EV gates without changing paper/live authorization.
+- Latest slice adds `single_venue_offline_fv_strict_gate_verification`: a fail-closed verification package for offline FV provenance rows. It forces package/row advisory-only flags, keeps `runtime_policy_eligible=false`, paper/live false, and emits exact blockers such as `missing_strict_scorecard_acceptance`, `strict_fv_ready_missing`, `offline_fv_not_promoted_to_strict_gate`, and after-cost EV verification gaps.
+- Success for the next slice is repairing accepted strict-scorecard/FV promotion evidence or after-cost EV evidence for the verified offline FV rows without changing paper/live authorization.
