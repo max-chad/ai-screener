@@ -367,10 +367,19 @@ Additional summary-only diagnostic added: `cycle_summary.shadow_calibrated_forec
 - top segment counts include `orderbook_imbalance_reversion@1=512`, `semantic_resolution_risk_monitor@2=210`, and `spread_dislocation_mean_reversion@1=59`
 - `not_for_runtime_policy=true` is forced by the summarizer.
 
+Latest larger slice adds a top-level `single_venue_strict_fv_promotion_gate` plus `plan_compliance`, so the snapshot now directly says whether the next strict-FV gate is open and what metric moves the plan. Current gate:
+
+- ready: `false`
+- candidates/fresh/fill-ready: `10/10/10`
+- strict FV / after-cost available: `0/0`
+- accepted strict scorecard segments: `0`
+- blocker counts: `no_accepted_forecast_scorecard_segments=10`, `strict_fv_ready_zero=1`, `strict_scorecard_accepted_segments_zero=1`
+- next action: `repair_strict_forecast_scorecard_acceptance_offline`
+
 ## Progress accounting
 
-- Current plan compliance: `35%` for this new post-PR28 action plan.
+- Current plan compliance: `40%` for this new post-PR28 action plan.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `20%` — fresh reprobe is nonzero and FV repair priority is explicit, but accepted FV/EV/paper shortlist are still zero.
+- Monetization evidence chain: `25%` — fresh reprobe is nonzero, FV repair priority is explicit, and strict-FV gate status is exported; accepted FV/EV/paper shortlist are still zero.
 - Overall monetization readiness remains blocked-before-paper-funnel.
 - Success for the next slice is strict FV/forecast scorecard repair that moves `fair_value_available_count` above zero without changing paper/live authorization.

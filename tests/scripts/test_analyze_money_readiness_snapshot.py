@@ -1972,6 +1972,38 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     }
     assert repair["paper_execution_authorized"] is False
     assert repair["live_execution_authorized"] is False
+    assert summary["single_venue_strict_fv_promotion_gate"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready": False,
+        "candidate_count": 2,
+        "fresh_quote_candidate_count": 1,
+        "fill_capacity_ready_count": 1,
+        "fair_value_available_count": 1,
+        "after_cost_edge_available_count": 1,
+        "positive_after_cost_edge_count": 1,
+        "accepted_segment_count": 0,
+        "strict_fv_ready_count": 0,
+        "shadow_calibration_candidate_count": 2,
+        "blocker_counts": {
+            "blocked_candidates": 1,
+            "no_accepted_forecast_scorecard_segments": 1,
+            "strict_fv_ready_zero": 1,
+            "strict_scorecard_accepted_segments_zero": 1,
+        },
+        "next_action": "repair_strict_forecast_scorecard_acceptance_offline",
+    }
+    assert summary["plan_compliance"] == {
+        "version": 1,
+        "current_plan_compliance_percent": 40,
+        "ci_local_validation_substrate_percent": 80,
+        "monetization_evidence_chain_percent": 25,
+        "strict_fv_gate_ready": False,
+        "overall_status": "blocked_before_paper_funnel",
+        "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
+    }
 
 
 def test_money_readiness_snapshot_surfaces_forecast_policy_pnl_counterfactual_fail_closed(tmp_path) -> None:

@@ -1471,6 +1471,115 @@ def _build_single_venue_fv_repair_frontier(
     }
 
 
+def _build_strict_fv_promotion_gate(
+    *,
+    broad_same_venue_reprobe: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any],
+) -> dict[str, Any]:
+    blocker_counts: dict[str, int] = {}
+    candidate_count = _as_int(broad_same_venue_reprobe, "candidate_count")
+    fresh_quote_candidate_count = _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count")
+    fill_capacity_ready_count = _as_int(broad_same_venue_reprobe, "fill_capacity_ready_count")
+    fair_value_available_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
+    after_cost_edge_available_count = _as_int(broad_same_venue_reprobe, "after_cost_edge_available_count")
+    positive_after_cost_edge_count = _as_int(broad_same_venue_reprobe, "positive_after_cost_edge_count")
+    accepted_segment_count = _as_int(forecast_scorecard_repair, "accepted_segment_count")
+    strict_fv_review = forecast_scorecard_repair.get("strict_fv_calibration_review", {})
+    strict_fv_ready_count = _as_int(strict_fv_review, "strict_fv_ready_count") if isinstance(strict_fv_review, Mapping) else 0
+    shadow_calibration_candidate_count = (
+        _as_int(strict_fv_review, "shadow_calibration_candidate_count")
+        if isinstance(strict_fv_review, Mapping)
+        else _as_int(forecast_scorecard_repair, "shadow_calibration_candidate_count")
+    )
+
+    if candidate_count <= 0:
+        blocker_counts["no_reprobe_candidates"] = 1
+    blocked_candidate_count = _as_int(broad_same_venue_reprobe, "blocked_candidate_count")
+    if blocked_candidate_count > 0:
+        blocker_counts["blocked_candidates"] = blocked_candidate_count
+    if fresh_quote_candidate_count <= 0 and candidate_count > 0:
+        blocker_counts["fresh_quote_candidates_zero"] = 1
+    if fill_capacity_ready_count <= 0 and candidate_count > 0:
+        blocker_counts["fill_capacity_ready_zero"] = 1
+    if accepted_segment_count <= 0:
+        blocker_counts["strict_scorecard_accepted_segments_zero"] = 1
+    if strict_fv_ready_count <= 0:
+        blocker_counts["strict_fv_ready_zero"] = 1
+    for reason, count in _as_dict(broad_same_venue_reprobe, "fair_value_unavailable_reason_counts").items():
+        if count:
+            blocker_counts[str(reason)] = _as_int({"count": count}, "count")
+    if after_cost_edge_available_count <= 0 and fair_value_available_count > 0:
+        blocker_counts["after_cost_edge_available_zero"] = 1
+    if positive_after_cost_edge_count <= 0 and after_cost_edge_available_count > 0:
+        blocker_counts["positive_after_cost_edge_zero"] = 1
+
+    ready = bool(
+        candidate_count > 0
+        and fresh_quote_candidate_count > 0
+        and fill_capacity_ready_count > 0
+        and fair_value_available_count > 0
+        and after_cost_edge_available_count > 0
+        and positive_after_cost_edge_count > 0
+        and accepted_segment_count > 0
+        and strict_fv_ready_count > 0
+        and not blocker_counts
+    )
+    if accepted_segment_count <= 0 or strict_fv_ready_count <= 0:
+        next_action = "repair_strict_forecast_scorecard_acceptance_offline"
+    elif fair_value_available_count <= 0:
+        next_action = "debug_strict_fair_value_provenance"
+    elif after_cost_edge_available_count <= 0 or positive_after_cost_edge_count <= 0:
+        next_action = "repair_after_cost_edge_evidence"
+    elif blocker_counts:
+        next_action = "clear_reprobe_blockers"
+    else:
+        next_action = "prepare_paper_funnel_review_fail_closed"
+
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready": ready,
+        "candidate_count": candidate_count,
+        "fresh_quote_candidate_count": fresh_quote_candidate_count,
+        "fill_capacity_ready_count": fill_capacity_ready_count,
+        "fair_value_available_count": fair_value_available_count,
+        "after_cost_edge_available_count": after_cost_edge_available_count,
+        "positive_after_cost_edge_count": positive_after_cost_edge_count,
+        "accepted_segment_count": accepted_segment_count,
+        "strict_fv_ready_count": strict_fv_ready_count,
+        "shadow_calibration_candidate_count": shadow_calibration_candidate_count,
+        "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
+        "next_action": next_action,
+    }
+
+
+def _build_plan_compliance(
+    *,
+    strict_fv_gate: Mapping[str, Any],
+    broad_same_venue_reprobe: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any],
+) -> dict[str, Any]:
+    monetization_percent = 20
+    if _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count") > 0:
+        monetization_percent += 3
+    if _as_int(forecast_scorecard_repair, "repair_row_count") > 0:
+        monetization_percent += 2
+    if strict_fv_gate.get("ready") is True:
+        monetization_percent = max(monetization_percent, 35)
+    monetization_percent = min(monetization_percent, 35)
+    return {
+        "version": 1,
+        "current_plan_compliance_percent": 40 if monetization_percent >= 25 else 35,
+        "ci_local_validation_substrate_percent": 80,
+        "monetization_evidence_chain_percent": monetization_percent,
+        "strict_fv_gate_ready": bool(strict_fv_gate.get("ready", False)),
+        "overall_status": "paper_funnel_review_ready" if strict_fv_gate.get("ready") else "blocked_before_paper_funnel",
+        "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
+    }
+
+
 def _build_prediction_market_alpha_map_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     shortlist = _as_dict(payload, "paper_review_shortlist")
     falsified_no_edge_state = _as_dict(payload, "falsified_no_edge_state")
@@ -1948,6 +2057,15 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         forecast_scorecard_repair=forecast_scorecard_repair,
     )
+    single_venue_strict_fv_promotion_gate = _build_strict_fv_promotion_gate(
+        broad_same_venue_reprobe=broad_same_venue_reprobe,
+        forecast_scorecard_repair=forecast_scorecard_repair,
+    )
+    plan_compliance = _build_plan_compliance(
+        strict_fv_gate=single_venue_strict_fv_promotion_gate,
+        broad_same_venue_reprobe=broad_same_venue_reprobe,
+        forecast_scorecard_repair=forecast_scorecard_repair,
+    )
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
         cycle_payload=cycle,
@@ -1991,6 +2109,8 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "oos_window_stability": oos_window_stability,
         "forecast_scorecard_repair": forecast_scorecard_repair,
         "single_venue_fv_repair_frontier": single_venue_fv_repair_frontier,
+        "single_venue_strict_fv_promotion_gate": single_venue_strict_fv_promotion_gate,
+        "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
         "paper_only_monetization_shortlist_package": paper_only_monetization_shortlist_package,
