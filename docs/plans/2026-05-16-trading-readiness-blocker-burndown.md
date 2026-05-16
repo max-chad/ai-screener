@@ -155,9 +155,13 @@
 
 ### Slice 5: Paper canary evidence and live preflight
 
+**Status:** pre-authorization evidence chain completed up to the paper-authorization boundary. The snapshot now counts `single_venue_paper_only_canary_authorization_package` as the final pre-authorization monetization-evidence milestone only when it is ready, bounded, and still has zero paper/live/runtime/strict authorization counts.
+
 **Objective:** Run/record paper canary, then prepare tiny-live readiness package only if paper evidence passes.
 
 **Acceptance:** live remains blocked until explicit tiny-live authorization and preflight pass.
+
+**Current boundary:** no paper canary is executed by this plan slice. The required next action is `explicit_user_paper_authorization_for_bounded_canary`; without that authorization, `paper_execution_not_authorized` and `paper_canary_evidence_missing` remain blocked and `trading_ready=false`.
 
 ## Premortem
 

@@ -2787,6 +2787,7 @@ def _build_plan_compliance(
     positive_after_cost_edge_verification_report: Mapping[str, Any] | None = None,
     paper_only_shortlist_review_package: Mapping[str, Any] | None = None,
     manual_paper_review_authorization_boundary: Mapping[str, Any] | None = None,
+    paper_only_canary_authorization_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     monetization_percent = 20
     if _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count") > 0:
@@ -2884,6 +2885,19 @@ def _build_plan_compliance(
     )
     if has_manual_paper_review_authorization_boundary:
         monetization_percent += 5
+    has_paper_only_canary_authorization_package = bool(
+        paper_only_canary_authorization_package is not None
+        and paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+        and _as_int(paper_only_canary_authorization_package, "paper_canary_plan_ready_count") > 0
+        and _as_int(paper_only_canary_authorization_package, "paper_authorized_count") == 0
+        and _as_int(paper_only_canary_authorization_package, "live_authorized_count") == 0
+        and _as_int(paper_only_canary_authorization_package, "runtime_policy_eligible_count") == 0
+        and _as_int(paper_only_canary_authorization_package, "strict_fv_ready_count") == 0
+        and paper_only_canary_authorization_package.get("paper_execution_authorized") is False
+        and paper_only_canary_authorization_package.get("live_execution_authorized") is False
+    )
+    if has_paper_only_canary_authorization_package:
+        monetization_percent += 5
     if strict_fv_gate.get("ready") is True:
         monetization_percent = max(monetization_percent, 45)
     monetization_percent = min(monetization_percent, 90)
@@ -2931,8 +2945,12 @@ def _build_plan_compliance(
         "ci_local_validation_substrate_percent": 80,
         "monetization_evidence_chain_percent": monetization_percent,
         "strict_fv_gate_ready": bool(strict_fv_gate.get("ready", False)),
-        "overall_status": "paper_funnel_review_ready" if strict_fv_gate.get("ready") else "blocked_before_paper_funnel",
-        "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
+        "overall_status": "paper_authorization_ready"
+        if has_paper_only_canary_authorization_package
+        else ("paper_funnel_review_ready" if strict_fv_gate.get("ready") else "blocked_before_paper_funnel"),
+        "next_success_metric": "explicit_user_paper_authorization_for_bounded_canary"
+        if has_paper_only_canary_authorization_package
+        else "fair_value_available_count_above_zero_with_paper_live_authorization_false",
     }
 
 
@@ -3480,6 +3498,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         positive_after_cost_edge_verification_report=single_venue_positive_after_cost_edge_verification_report,
         paper_only_shortlist_review_package=single_venue_paper_only_monetization_shortlist_review_package,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
     )
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,

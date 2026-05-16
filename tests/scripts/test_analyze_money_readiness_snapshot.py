@@ -3223,6 +3223,152 @@ def test_trading_readiness_burndown_does_not_mark_ready_with_missing_paper_canar
     assert burndown["required_next_action"] == "create_separate_paper_only_canary_authorization_package_with_caps_runbook_and_audit"
 
 
+def test_plan_compliance_counts_paper_canary_package_as_pre_authorization_milestone_only() -> None:
+    module = _load_module()
+
+    compliance = module._build_plan_compliance(
+        strict_fv_gate={"ready": True, "shadow_acceptance_frontier_count": 1},
+        broad_same_venue_reprobe={"fresh_quote_candidate_count": 1},
+        forecast_scorecard_repair={
+            "repair_row_count": 1,
+            "strict_fv_calibration_review": {
+                "shadow_frontier_formalization_package": {"formalization_ready_count": 1},
+                "shadow_offline_fv_provenance_package": {"offline_provenance_materialized_count": 1},
+            },
+        },
+        offline_fv_strict_gate_verification={"verification_candidate_count": 1},
+        strict_scorecard_acceptance_repair_package={"repair_candidate_count": 1},
+        strict_scorecard_materialization_audit={"materialization_candidate_count": 1},
+        offline_strict_scorecard_artifact_package={
+            "artifact_candidate_count": 1,
+            "offline_accepted_scorecard_artifact_count": 1,
+        },
+        offline_after_cost_edge_verification_package={
+            "after_cost_validation_candidate_count": 1,
+            "after_cost_edge_verified_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        offline_after_cost_ev_revalidation_report={
+            "after_cost_revalidation_candidate_count": 1,
+            "after_cost_ev_revalidated_count": 1,
+            "after_cost_edge_verified_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        positive_after_cost_edge_verification_report={
+            "positive_edge_verification_candidate_count": 1,
+            "after_cost_edge_verified_count": 1,
+            "positive_after_cost_edge_verified_count": 1,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+        },
+        paper_only_shortlist_review_package={
+            "shortlist_candidate_count": 1,
+            "paper_review_ready_count": 1,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        manual_paper_review_authorization_boundary={
+            "manual_authorization_required": True,
+            "paper_authorization_boundary_ready": True,
+            "authorization_candidate_count": 1,
+            "manual_review_boundary_ready_count": 1,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 1,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+    )
+
+    assert compliance["monetization_evidence_chain_percent"] == 90
+    assert compliance["current_plan_compliance_percent"] == 100
+    assert compliance["overall_status"] == "paper_authorization_ready"
+    assert compliance["next_success_metric"] == "explicit_user_paper_authorization_for_bounded_canary"
+
+    unsafe_compliance = module._build_plan_compliance(
+        strict_fv_gate={"ready": True, "shadow_acceptance_frontier_count": 1},
+        broad_same_venue_reprobe={"fresh_quote_candidate_count": 1},
+        forecast_scorecard_repair={
+            "repair_row_count": 1,
+            "strict_fv_calibration_review": {
+                "shadow_frontier_formalization_package": {"formalization_ready_count": 1},
+                "shadow_offline_fv_provenance_package": {"offline_provenance_materialized_count": 1},
+            },
+        },
+        offline_fv_strict_gate_verification={"verification_candidate_count": 1},
+        strict_scorecard_acceptance_repair_package={"repair_candidate_count": 1},
+        strict_scorecard_materialization_audit={"materialization_candidate_count": 1},
+        offline_strict_scorecard_artifact_package={
+            "artifact_candidate_count": 1,
+            "offline_accepted_scorecard_artifact_count": 1,
+        },
+        offline_after_cost_edge_verification_package={
+            "after_cost_validation_candidate_count": 1,
+            "after_cost_edge_verified_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        offline_after_cost_ev_revalidation_report={
+            "after_cost_revalidation_candidate_count": 1,
+            "after_cost_ev_revalidated_count": 1,
+            "after_cost_edge_verified_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        positive_after_cost_edge_verification_report={
+            "positive_edge_verification_candidate_count": 1,
+            "after_cost_edge_verified_count": 1,
+            "positive_after_cost_edge_verified_count": 1,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+        },
+        paper_only_shortlist_review_package={
+            "shortlist_candidate_count": 1,
+            "paper_review_ready_count": 1,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        manual_paper_review_authorization_boundary={
+            "manual_authorization_required": True,
+            "paper_authorization_boundary_ready": True,
+            "authorization_candidate_count": 1,
+            "manual_review_boundary_ready_count": 1,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 1,
+            "paper_authorized_count": 1,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 1,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": False,
+        },
+    )
+    assert unsafe_compliance["monetization_evidence_chain_percent"] == 85
+    assert unsafe_compliance["overall_status"] == "paper_funnel_review_ready"
+    assert unsafe_compliance["next_success_metric"] == "fair_value_available_count_above_zero_with_paper_live_authorization_false"
+
+
 def test_plan_compliance_does_not_jump_to_sixty_from_strict_gate_ready_without_offline_fv_verification() -> None:
     module = _load_module()
 
