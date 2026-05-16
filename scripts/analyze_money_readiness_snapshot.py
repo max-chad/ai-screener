@@ -2786,11 +2786,61 @@ def _paper_row_pnl(row: Mapping[str, Any]) -> float | None:
     if row.get("post_run_review_status") != "paper_fill_simulated":
         return None
     price = _snapshot_finite_float(row.get("simulated_fill_price")) or _snapshot_finite_float(row.get("limit_price"))
+    markout = _snapshot_finite_float(row.get("markout_price"))
     notional = _snapshot_finite_float(row.get("notional_usd"))
-    if price is None or notional is None or price <= 0.0 or notional <= 0.0:
+    side = str(row.get("side") or "").strip().lower()
+    if price is None or markout is None or notional is None or price <= 0.0 or notional <= 0.0:
         return None
-    # Until markout/resolution evidence exists, paper PnL is intentionally neutral and fail-closed.
-    return 0.0
+    if side not in {"buy", "sell"}:
+        return None
+    shares = notional / price
+    pnl = (markout - price) * shares if side == "buy" else (price - markout) * shares
+    return pnl if math.isfinite(pnl) else None
+
+
+def _median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def _sample_stddev(values: list[float], mean: float) -> float:
+    if len(values) < 2:
+        return 0.0
+    return math.sqrt(sum((value - mean) ** 2 for value in values) / (len(values) - 1))
+
+
+def _max_drawdown(values: list[float]) -> float | None:
+    if not values:
+        return None
+    equity = 0.0
+    peak = 0.0
+    drawdown = 0.0
+    for value in values:
+        equity += value
+        peak = max(peak, equity)
+        drawdown = max(drawdown, peak - equity)
+    return drawdown
+
+
+def _paper_capacity_review(row: Mapping[str, Any]) -> bool:
+    notional = _snapshot_finite_float(row.get("notional_usd"))
+    if notional is None or notional <= 0.0:
+        return False
+    explicit_divergence = _snapshot_finite_float(row.get("capacity_divergence_bps"))
+    if explicit_divergence is not None:
+        return 0.0 <= explicit_divergence <= 1_000.0
+    capacity = _snapshot_finite_float(row.get("capacity_notional_p10")) or _snapshot_finite_float(row.get("max_safe_order_size"))
+    return capacity is not None and capacity > 0.0 and notional <= capacity
+
+
+def _paper_markout_ready(row: Mapping[str, Any]) -> bool:
+    markout_window_seconds = _snapshot_finite_float(row.get("markout_window_seconds"))
+    return _paper_row_pnl(row) is not None and markout_window_seconds is not None and markout_window_seconds > 0.0
 
 
 def _build_paper_pnl_lcb_review_package(
@@ -2799,19 +2849,52 @@ def _build_paper_pnl_lcb_review_package(
 ) -> dict[str, Any]:
     evidence_ready = paper_canary_execution_evidence_package.get("bounded_paper_canary_evidence_ready") is True
     raw_rows = paper_canary_execution_evidence_package.get("rows", [])
-    pnls = [
-        pnl
-        for row in raw_rows
-        if isinstance(raw_rows, list) and isinstance(row, Mapping)
-        for pnl in [_paper_row_pnl(row)]
-        if pnl is not None
-    ]
+    rows = [row for row in raw_rows if isinstance(raw_rows, list) and isinstance(row, Mapping)]
+    pnl_rows = [(row, _paper_row_pnl(row)) for row in rows]
+    pnls = [pnl for _row, pnl in pnl_rows if pnl is not None]
+    mean_pnl = sum(pnls) / len(pnls) if pnls else None
+    median_pnl = _median(pnls)
+    stddev = _sample_stddev(pnls, mean_pnl) if mean_pnl is not None else None
+    lower_confidence_bound = (
+        mean_pnl - 1.96 * (stddev / math.sqrt(len(pnls)))
+        if mean_pnl is not None and stddev is not None and pnls
+        else None
+    )
+    max_drawdown = _max_drawdown(pnls)
+    min_sample_count = 5
+    max_drawdown_allowed_usd = 0.25
+    markout_ready_count = sum(1 for row in rows if _paper_markout_ready(row))
+    capacity_ready_count = sum(1 for row in rows if _paper_capacity_review(row))
+    capacity_review_passed = bool(rows and capacity_ready_count == len(rows))
+    outlier_dependency_detected = bool(
+        len(pnls) >= 3
+        and mean_pnl is not None
+        and mean_pnl > 0.0
+        and (median_pnl is None or median_pnl < 0.0 or lower_confidence_bound is None or lower_confidence_bound < 0.0)
+    )
+
     blockers: list[str] = []
     if not evidence_ready:
         blockers.append("bounded_paper_canary_evidence_missing")
+    if len(pnls) < min_sample_count:
+        blockers.append("paper_pnl_sample_count_below_minimum")
     if not pnls:
         blockers.append("paper_pnl_rows_missing")
-    blockers.extend(["paper_markout_window_missing", "drawdown_capacity_divergence_review_missing"])
+    if markout_ready_count < len(rows) or not rows:
+        blockers.append("paper_markout_window_missing")
+    if mean_pnl is None or mean_pnl <= 0.0:
+        blockers.append("paper_pnl_mean_nonpositive")
+    if median_pnl is None or median_pnl < 0.0:
+        blockers.append("paper_pnl_median_negative")
+    if lower_confidence_bound is None or lower_confidence_bound < 0.0:
+        blockers.append("paper_pnl_lcb_negative")
+    if max_drawdown is None or max_drawdown > max_drawdown_allowed_usd:
+        blockers.append("paper_drawdown_proxy_exceeds_cap")
+    if not capacity_review_passed:
+        blockers.append("drawdown_capacity_divergence_review_missing")
+    if outlier_dependency_detected:
+        blockers.append("paper_pnl_outlier_dependency_detected")
+    pnl_lcb_passed = bool(evidence_ready and pnls and not blockers)
     return {
         "version": 1,
         "schema_version": "paper_pnl_lcb_review_v1",
@@ -2824,14 +2907,23 @@ def _build_paper_pnl_lcb_review_package(
         "live_execution_authorized": False,
         "trading_ready": False,
         "review_ready": evidence_ready and bool(pnls),
-        "pnl_lcb_passed": False,
+        "pnl_lcb_passed": pnl_lcb_passed,
+        "minimum_sample_count": min_sample_count,
         "row_count": len(pnls),
-        "mean_paper_pnl": round(sum(pnls) / len(pnls), 8) if pnls else None,
-        "lower_confidence_bound": None,
-        "max_drawdown_proxy": None,
-        "capacity_divergence_review_passed": False,
+        "markout_ready_count": markout_ready_count,
+        "capacity_ready_count": capacity_ready_count,
+        "mean_paper_pnl": round(mean_pnl, 8) if mean_pnl is not None else None,
+        "median_paper_pnl": round(median_pnl, 8) if median_pnl is not None else None,
+        "paper_pnl_stddev": round(stddev, 8) if stddev is not None else None,
+        "lower_confidence_bound": round(lower_confidence_bound, 8) if lower_confidence_bound is not None else None,
+        "max_drawdown_proxy": round(max_drawdown, 8) if max_drawdown is not None else None,
+        "max_drawdown_allowed_usd": max_drawdown_allowed_usd,
+        "capacity_divergence_review_passed": capacity_review_passed,
+        "outlier_dependency_detected": outlier_dependency_detected,
         "blockers": blockers,
-        "required_next_action": "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass",
+        "required_next_action": "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
+        if pnl_lcb_passed
+        else "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass",
     }
 
 
@@ -2840,6 +2932,7 @@ def _build_capital_prefunding_readiness_package(
     paper_only_canary_authorization_package: Mapping[str, Any],
     trading_readiness_blocker_burndown: Mapping[str, Any],
     paper_canary_execution_evidence_package: Mapping[str, Any] | None = None,
+    paper_pnl_lcb_review_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     positive_count = _as_int(paper_only_canary_authorization_package, "positive_expectation_candidate_count")
     minimum_count = max(
@@ -2858,18 +2951,16 @@ def _build_capital_prefunding_readiness_package(
     paper_evidence = paper_canary_execution_evidence_package or {}
     explicit_paper_authorization_recorded = paper_evidence.get("paper_canary_execution_attempted") is True
     bounded_paper_canary_evidence_ready = paper_evidence.get("bounded_paper_canary_evidence_ready") is True
+    paper_pnl_lcb = paper_pnl_lcb_review_package or {}
+    paper_pnl_lcb_passed = paper_pnl_lcb.get("pnl_lcb_passed") is True
     blockers = [] if canary_ready else ["paper_canary_authorization_package_not_ready"]
     if not explicit_paper_authorization_recorded:
         blockers.append("explicit_paper_authorization_missing")
     if not bounded_paper_canary_evidence_ready:
         blockers.append("bounded_paper_canary_evidence_missing")
-    blockers.extend(
-        [
-            "paper_pnl_lcb_drawdown_capacity_divergence_review_missing",
-            "tiny_live_prep_manifest_missing",
-            "explicit_funding_approval_missing",
-        ]
-    )
+    if not paper_pnl_lcb_passed:
+        blockers.append("paper_pnl_lcb_drawdown_capacity_divergence_review_missing")
+    blockers.extend(["tiny_live_prep_manifest_missing", "explicit_funding_approval_missing"])
     required_next_action = (
         "repair_paper_canary_authorization_package_before_any_funding"
         if not canary_ready
@@ -2879,7 +2970,11 @@ def _build_capital_prefunding_readiness_package(
             else (
                 "materialize_executable_paper_order_payloads_before_canary_rerun"
                 if not bounded_paper_canary_evidence_ready
-                else "review_paper_pnl_lcb_drawdown_capacity_divergence_before_funding"
+                else (
+                    "review_paper_pnl_lcb_drawdown_capacity_divergence_before_funding"
+                    if not paper_pnl_lcb_passed
+                    else "prepare_tiny_live_manifest_before_separate_funding_approval"
+                )
             )
         )
     )
@@ -2910,6 +3005,10 @@ def _build_capital_prefunding_readiness_package(
             "candidate_count": _as_int(paper_only_canary_authorization_package, "candidate_count"),
             "explicit_paper_authorization_recorded": explicit_paper_authorization_recorded,
             "bounded_paper_canary_evidence_ready": bounded_paper_canary_evidence_ready,
+            "paper_pnl_lcb_passed": paper_pnl_lcb_passed,
+            "paper_pnl_lcb_blockers": list(paper_pnl_lcb.get("blockers", []))
+            if isinstance(paper_pnl_lcb.get("blockers", []), list)
+            else [],
             "paper_canary_execution_blockers": list(paper_evidence.get("blockers", []))
             if isinstance(paper_evidence.get("blockers", []), list)
             else [],
@@ -3842,6 +3941,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
     )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
