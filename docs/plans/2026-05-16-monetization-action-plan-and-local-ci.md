@@ -430,9 +430,9 @@ Fresh observe `cycle 1778921231` shows the current live sample has no fully shad
 
 ## Progress accounting
 
-- Current plan compliance: `60%` for this new post-PR28 action plan on the latest fresh observe cycle.
+- Current plan compliance: `65%` for this new post-PR28 action plan on the latest fresh observe cycle.
 - CI/local validation substrate: `80%` — self-hosted default runner and local manifest are live; remaining hardening is runner isolation review and optional full-matrix self-hosted proof.
-- Monetization evidence chain: `45%` — fresh reprobe is nonzero, shadow frontier is accepted, offline FV provenance is materialized, and the offline FV rows are now checked against the strict-FV promotion gate; strict accepted scorecards/EV/paper shortlist are still blocked.
+- Monetization evidence chain: `50%` — fresh reprobe is nonzero, shadow frontier is accepted, offline FV provenance is materialized, strict-FV verification exists, and strict scorecard acceptance repair rows are now materialized as an offline-only queue; strict accepted scorecards/EV/paper shortlist are still blocked.
 - Overall monetization readiness remains blocked-before-paper-funnel.
-- Latest slice adds `single_venue_offline_fv_strict_gate_verification`: a fail-closed verification package for offline FV provenance rows. It forces package/row advisory-only flags, keeps `runtime_policy_eligible=false`, paper/live false, and emits exact blockers such as `missing_strict_scorecard_acceptance`, `strict_fv_ready_missing`, `offline_fv_not_promoted_to_strict_gate`, and after-cost EV verification gaps.
-- Success for the next slice is repairing accepted strict-scorecard/FV promotion evidence or after-cost EV evidence for the verified offline FV rows without changing paper/live authorization.
+- Latest slice adds `single_venue_strict_scorecard_acceptance_repair_package`: a fail-closed repair queue derived only from offline FV strict-gate rows blocked by `missing_strict_scorecard_acceptance` or `strict_fv_ready_missing`. It keeps `runtime_policy_eligible=false`, `runtime_policy_changed=false`, strict FV false, paper/live false, and emits required repairs such as `accepted_scorecard_materialization_audit` and `strict_fv_ready_manifest_audit`.
+- Success for the next slice is executing the offline strict scorecard acceptance repair/audit or moving to after-cost EV evidence if strict acceptance is no longer the primary blocker, without changing paper/live authorization.
