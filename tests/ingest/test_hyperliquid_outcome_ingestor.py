@@ -36,7 +36,7 @@ class FakeHyperliquidClient:
 
     def all_mids(self) -> HyperliquidInfoResult:
         self.all_mids_called = True
-        raise AssertionError("allMids must not be used as executable Hyperliquid evidence")
+        return HyperliquidInfoResult(payload={"mids": {"BTC": "100", "ETH": "50", "#420": "0.5"}})
 
 
 def _fixture(name: str) -> dict[str, Any]:
@@ -267,3 +267,30 @@ def test_ingestor_counts_l2_book_schema_miss_without_fake_executable_book() -> N
     assert len(missing_books) == 2
     assert missing_books[0].executable_evidence is False
     assert missing_books[0].block_reason == "schema_miss:l2Book.levels"
+
+
+def test_ingestor_reports_parseable_scope_and_all_mids_reference_count_without_executable_promotion() -> None:
+    payload = {
+        "outcomes": [
+            {"id": 42, "description": "class:priceBinary|underlying:HYPE|expiry:20260310-1100|targetPrice:34.5|period:3m"},
+            {"id": 43, "description": "other"},
+            {"id": 44, "description": "index:0"},
+        ]
+    }
+    client = FakeHyperliquidClient(outcome_meta_payload=payload, books_by_coin=_live_outcome_books())
+
+    report = HyperliquidOutcomeIngestor(
+        client=client,
+        now_ms=1710000060001,
+        reference_diagnostics_enabled=True,
+    ).ingest()
+
+    assert report.hyperliquid_outcomes_seen == 3
+    assert report.hyperliquid_outcomes_parse_success == 1
+    assert report.hyperliquid_outcomes_parse_failed == 2
+    assert report.hyperliquid_outcome_parse_failure_reason_counts == {"non_machine_readable_description": 2}
+    assert report.hyperliquid_outcome_parse_failure_samples == ("other", "index:0")
+    assert report.hyperliquid_all_mids_reference_key_count == 3
+    assert client.all_mids_called is True
+    assert len(report.rows) == 2
+    assert all(row.executable_evidence for row in report.rows)

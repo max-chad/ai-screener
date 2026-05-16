@@ -2691,6 +2691,9 @@ def _paper_canary_row(row: Any) -> dict[str, Any]:
         "segment",
         "decision_timestamp_utc",
         "paper_order_intent",
+        "token_id",
+        "side",
+        "limit_price",
         "notional_usd",
         "stop_condition_triggered",
         "post_run_review_status",
@@ -2698,6 +2701,12 @@ def _paper_canary_row(row: Any) -> dict[str, Any]:
     for key in required:
         if key not in row or row.get(key) in (None, ""):
             missing_fields.append(key)
+    limit_price = _snapshot_finite_float(row.get("limit_price"))
+    if limit_price is None or limit_price <= 0.0 or limit_price >= 1.0:
+        missing_fields.append("limit_price")
+    notional = _snapshot_finite_float(row.get("notional_usd"))
+    if notional is None or notional <= 0.0:
+        missing_fields.append("notional_usd")
     sanitized["missing_order_fields"] = sorted(set(missing_fields))
     sanitized["row_valid"] = not sanitized["missing_order_fields"]
     return sanitized
@@ -2712,7 +2721,19 @@ def _build_paper_canary_execution_evidence_package(
     canary_ready = paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
     raw_rows = paper_canary_execution_artifact.get("rows", [])
     rows = [_paper_canary_row(row) for row in raw_rows] if isinstance(raw_rows, list) else []
+    source_artifact_blockers = [
+        str(item)
+        for item in paper_canary_execution_artifact.get("blockers", [])
+        if isinstance(item, str)
+    ]
+    source_live_submit_attempts = _as_int(paper_canary_execution_artifact, "live_submit_attempts")
+    source_executions_submitted = _as_int(paper_canary_execution_artifact, "executions_submitted")
     blockers: list[str] = []
+    blockers.extend(source_artifact_blockers)
+    if source_live_submit_attempts > 0:
+        blockers.append("source_live_submit_attempts_nonzero_safety_incident")
+    if source_executions_submitted > 0:
+        blockers.append("source_executions_submitted_nonzero_safety_incident")
     if not explicit_auth:
         blockers.append("explicit_user_paper_authorization_record_missing")
     if not canary_ready:
@@ -2743,9 +2764,11 @@ def _build_paper_canary_execution_evidence_package(
         "submitted_order_count": submitted_order_count if evidence_ready else 0,
         "live_submit_attempts": 0,
         "executions_submitted": 0,
+        "source_live_submit_attempts": source_live_submit_attempts,
+        "source_executions_submitted": source_executions_submitted,
         "source_safety_counters": {
-            "source_live_submit_attempts": _as_int(paper_canary_execution_artifact, "live_submit_attempts"),
-            "source_executions_submitted": _as_int(paper_canary_execution_artifact, "executions_submitted"),
+            "source_live_submit_attempts": source_live_submit_attempts,
+            "source_executions_submitted": source_executions_submitted,
         },
         "blockers": blockers,
         "required_next_action": "review_bounded_paper_canary_pnl_lcb_drawdown_capacity_divergence"
@@ -2756,6 +2779,59 @@ def _build_paper_canary_execution_evidence_package(
             else "record_explicit_paper_authorization_before_canary_execution"
         ),
         "rows": rows,
+    }
+
+
+def _paper_row_pnl(row: Mapping[str, Any]) -> float | None:
+    if row.get("post_run_review_status") != "paper_fill_simulated":
+        return None
+    price = _snapshot_finite_float(row.get("simulated_fill_price")) or _snapshot_finite_float(row.get("limit_price"))
+    notional = _snapshot_finite_float(row.get("notional_usd"))
+    if price is None or notional is None or price <= 0.0 or notional <= 0.0:
+        return None
+    # Until markout/resolution evidence exists, paper PnL is intentionally neutral and fail-closed.
+    return 0.0
+
+
+def _build_paper_pnl_lcb_review_package(
+    *,
+    paper_canary_execution_evidence_package: Mapping[str, Any],
+) -> dict[str, Any]:
+    evidence_ready = paper_canary_execution_evidence_package.get("bounded_paper_canary_evidence_ready") is True
+    raw_rows = paper_canary_execution_evidence_package.get("rows", [])
+    pnls = [
+        pnl
+        for row in raw_rows
+        if isinstance(raw_rows, list) and isinstance(row, Mapping)
+        for pnl in [_paper_row_pnl(row)]
+        if pnl is not None
+    ]
+    blockers: list[str] = []
+    if not evidence_ready:
+        blockers.append("bounded_paper_canary_evidence_missing")
+    if not pnls:
+        blockers.append("paper_pnl_rows_missing")
+    blockers.extend(["paper_markout_window_missing", "drawdown_capacity_divergence_review_missing"])
+    return {
+        "version": 1,
+        "schema_version": "paper_pnl_lcb_review_v1",
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "review_ready": evidence_ready and bool(pnls),
+        "pnl_lcb_passed": False,
+        "row_count": len(pnls),
+        "mean_paper_pnl": round(sum(pnls) / len(pnls), 8) if pnls else None,
+        "lower_confidence_bound": None,
+        "max_drawdown_proxy": None,
+        "capacity_divergence_review_passed": False,
+        "blockers": blockers,
+        "required_next_action": "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass",
     }
 
 
@@ -3759,6 +3835,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
     )
+    paper_pnl_lcb_review_package = _build_paper_pnl_lcb_review_package(
+        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+    )
     capital_prefunding_readiness_package = _build_capital_prefunding_readiness_package(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
@@ -3839,6 +3918,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "single_venue_paper_only_canary_authorization_package": single_venue_paper_only_canary_authorization_package,
         "trading_readiness_blocker_burndown": trading_readiness_blocker_burndown,
         "paper_canary_execution_evidence_package": paper_canary_execution_evidence_package,
+        "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
         "capital_prefunding_readiness_package": capital_prefunding_readiness_package,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
