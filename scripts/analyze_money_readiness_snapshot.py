@@ -1205,6 +1205,14 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_calibration_primary_remaining_gap_counts": _as_dict(
             payload, "shadow_calibration_primary_remaining_gap_counts"
         ),
+        "after_cost_shadow_candidate_count": _as_int(payload, "after_cost_shadow_candidate_count"),
+        "after_cost_shadow_candidate_label_counts": _as_dict(payload, "after_cost_shadow_candidate_label_counts"),
+        "after_cost_shadow_net_gap_reduction_bps_total": _as_float(
+            payload, "after_cost_shadow_net_gap_reduction_bps_total"
+        ),
+        "after_cost_shadow_remaining_net_gap_bps_total": _as_float(
+            payload, "after_cost_shadow_remaining_net_gap_bps_total"
+        ),
         "repair_priority_rows": repair_priority_rows,
         "repair_priority_rows_by_family": _forecast_repair_priority_rows_by_family(rows, repair_priority_rows),
         "strict_fv_calibration_review": strict_fv_review,

@@ -398,6 +398,17 @@ Latest log-loss repair slice added `market_prior_bias_caps_10pct`, a conservativ
 
 This is still advisory-only and not accepted FV evidence. It cuts the largest previous residual gaps but leaves the gate closed until a strict scorecard segment is accepted and provenance is minted.
 
+Latest after-cost repair slice added an isolated `market_prior_no_bias_no_trade` diagnostic lane inside the shadow experiment. It is not allowed to replace the selected calibration candidate; it only answers whether the remaining net-PnL gap is caused by taking any edge at all versus probability calibration. Fresh observe `cycle 1778919099` shows:
+
+- main shadow labels: `market_prior_bias_caps_10pct=6`, `market_prior_only_bias=9`
+- after-cost shadow candidates: `market_prior_no_bias_no_trade=3`
+- after-cost net-gap reduction total: `29.686987 bps`
+- after-cost shadow remaining net gap: `0.0 bps`
+- post-shadow remaining primary gaps: `log_loss_improvement_gap=8`, `net_pnl_delta_gap_bps=4`, `brier_improvement_gap=1`
+- `strict_fv_calibration_review.shadow_acceptance_frontier_count=0`
+
+Interpretation: for 3 rows, the after-cost problem is explained by edge-taking/trade selection and can be neutralized by a no-trade prior lock; this remains diagnostics only. The strict gate stays closed because probability improvements/accepted-scorecard provenance are still absent.
+
 ## Progress accounting
 
 - Current plan compliance: `40%` for this new post-PR28 action plan.

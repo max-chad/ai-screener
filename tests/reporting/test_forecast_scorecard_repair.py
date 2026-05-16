@@ -120,6 +120,12 @@ def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() 
                     current_net_pnl_delta_gap_bps=50.0,
                     shadow_net_pnl_delta_gap_bps=5.0,
                     shadow_accepted=False,
+                    after_cost_candidate_label="market_prior_no_bias_no_trade",
+                    after_cost_current_net_pnl_delta_gap_bps=50.0,
+                    after_cost_shadow_net_pnl_delta_gap_bps=0.0,
+                    after_cost_net_pnl_delta_gap_reduction_bps=50.0,
+                    after_cost_shadow_brier_improvement_gap=0.0,
+                    after_cost_shadow_log_loss_improvement_gap=0.0,
                     advisory_only=True,
                     not_for_runtime_policy=True,
                     paper_execution_authorized=False,
@@ -148,6 +154,10 @@ def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() 
         "net_pnl_delta_gap_bps": 5.0,
     }
     assert artifact["shadow_calibration_primary_remaining_gap_counts"] == {"log_loss_improvement_gap": 1}
+    assert artifact["after_cost_shadow_candidate_count"] == 1
+    assert artifact["after_cost_shadow_candidate_label_counts"] == {"market_prior_no_bias_no_trade": 1}
+    assert artifact["after_cost_shadow_net_gap_reduction_bps_total"] == 50.0
+    assert artifact["after_cost_shadow_remaining_net_gap_bps_total"] == 0.0
     assert artifact["repair_priority_rows"] == [
         {
             "segment": "miscalibrated_family@1",
@@ -180,6 +190,18 @@ def test_forecast_scorecard_repair_artifact_surfaces_shadow_calibration_gains() 
         },
         "shadow_primary_remaining_gap": "log_loss_improvement_gap",
         "shadow_remaining_gap_score": 0.0505,
+        "after_cost_shadow": {
+            "candidate_label": "market_prior_no_bias_no_trade",
+            "current_net_pnl_delta_gap_bps": 50.0,
+            "shadow_net_pnl_delta_gap_bps": 0.0,
+            "net_pnl_delta_gap_reduction_bps": 50.0,
+            "shadow_brier_improvement_gap": 0.0,
+            "shadow_log_loss_improvement_gap": 0.0,
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "paper_execution_authorized": False,

@@ -1845,6 +1845,10 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "shadow_calibration_gap_reduction_totals": {"log_loss_improvement_gap_reduction": 0.2},
                 "shadow_calibration_remaining_gap_totals": {"log_loss_improvement_gap": 0.05},
                 "shadow_calibration_primary_remaining_gap_counts": {"log_loss_improvement_gap": 1},
+                "after_cost_shadow_candidate_count": 2,
+                "after_cost_shadow_candidate_label_counts": {"market_prior_no_bias_no_trade": 2},
+                "after_cost_shadow_net_gap_reduction_bps_total": 4.0,
+                "after_cost_shadow_remaining_net_gap_bps_total": 0.0,
                 "repair_priority_rows": [
                     {
                         "segment": "alpha@1",
@@ -1932,6 +1936,10 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert repair["shadow_calibration_gap_reduction_totals"] == {"log_loss_improvement_gap_reduction": 0.2}
     assert repair["shadow_calibration_remaining_gap_totals"] == {"log_loss_improvement_gap": 0.05}
     assert repair["shadow_calibration_primary_remaining_gap_counts"] == {"log_loss_improvement_gap": 1}
+    assert repair["after_cost_shadow_candidate_count"] == 2
+    assert repair["after_cost_shadow_candidate_label_counts"] == {"market_prior_no_bias_no_trade": 2}
+    assert repair["after_cost_shadow_net_gap_reduction_bps_total"] == 4.0
+    assert repair["after_cost_shadow_remaining_net_gap_bps_total"] == 0.0
     assert repair["repair_priority_rows"] == [
         {"segment": "alpha@1", "shadow_gap_reduction_score": 0.12, "paper_execution_authorized": False, "live_execution_authorized": False}
     ]

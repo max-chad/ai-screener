@@ -135,6 +135,10 @@ def test_build_forecast_scorecards_uses_low_bias_tail_shadow_for_log_loss_fronti
     assert shadow.shadow_accepted is False
     assert shadow.current_log_loss_improvement_gap > shadow.shadow_log_loss_improvement_gap
     assert shadow.shadow_log_loss_improvement_gap < 0.004
+    assert shadow.after_cost_candidate_label == "market_prior_no_bias_no_trade"
+    assert shadow.after_cost_current_net_pnl_delta_gap_bps == shadow.current_net_pnl_delta_gap_bps
+    assert shadow.after_cost_shadow_net_pnl_delta_gap_bps == 0.0
+    assert shadow.after_cost_net_pnl_delta_gap_reduction_bps == shadow.current_net_pnl_delta_gap_bps
     assert shadow.advisory_only is True
     assert shadow.not_for_runtime_policy is True
     assert shadow.paper_execution_authorized is False

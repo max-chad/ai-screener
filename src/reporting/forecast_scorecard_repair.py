@@ -110,6 +110,36 @@ def _shadow_primary_remaining_gap(remaining: Mapping[str, float]) -> str | None:
     return max(positive.items(), key=lambda item: (item[1], item[0]))[0]
 
 
+def _after_cost_shadow_payload(shadow: object) -> dict[str, Any] | None:
+    label = _safe_text(getattr(shadow, "after_cost_candidate_label", ""))
+    current_gap = _safe_float(getattr(shadow, "after_cost_current_net_pnl_delta_gap_bps", None))
+    shadow_gap = _safe_float(getattr(shadow, "after_cost_shadow_net_pnl_delta_gap_bps", None))
+    reduction = _safe_float(getattr(shadow, "after_cost_net_pnl_delta_gap_reduction_bps", None))
+    if not label or current_gap is None or shadow_gap is None or reduction is None or reduction <= 0.0:
+        return None
+    payload = {
+        "candidate_label": label,
+        "current_net_pnl_delta_gap_bps": current_gap,
+        "shadow_net_pnl_delta_gap_bps": shadow_gap,
+        "net_pnl_delta_gap_reduction_bps": reduction,
+    }
+    brier_gap = _safe_float(getattr(shadow, "after_cost_shadow_brier_improvement_gap", None))
+    log_loss_gap = _safe_float(getattr(shadow, "after_cost_shadow_log_loss_improvement_gap", None))
+    if brier_gap is not None:
+        payload["shadow_brier_improvement_gap"] = brier_gap
+    if log_loss_gap is not None:
+        payload["shadow_log_loss_improvement_gap"] = log_loss_gap
+    payload.update(
+        {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    )
+    return payload
+
+
 def _shadow_calibration_payload(scorecard: object) -> dict[str, Any] | None:
     shadow = getattr(scorecard, "calibration_shadow_experiment", None)
     if shadow is None:
@@ -133,6 +163,9 @@ def _shadow_calibration_payload(scorecard: object) -> dict[str, Any] | None:
                 "shadow_remaining_gap_score": _shadow_remaining_gap_score(remaining),
             }
         )
+    after_cost_shadow = _after_cost_shadow_payload(shadow)
+    if after_cost_shadow is not None:
+        payload["after_cost_shadow"] = after_cost_shadow
     payload.update(
         {
             "advisory_only": True,
@@ -389,6 +422,9 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
     shadow_calibration_gap_reduction_totals: dict[str, float] = {}
     shadow_calibration_remaining_gap_totals: dict[str, float] = {}
     shadow_calibration_primary_remaining_gap_counts: dict[str, int] = {}
+    after_cost_shadow_candidate_label_counts: dict[str, int] = {}
+    after_cost_shadow_net_gap_reduction_bps_total = 0.0
+    after_cost_shadow_remaining_net_gap_bps_total = 0.0
     for row in repair_rows:
         action = _safe_text(row.get("repair_action"))
         if action:
@@ -430,6 +466,25 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
                 shadow_calibration_primary_remaining_gap_counts[primary_remaining_gap] = (
                     shadow_calibration_primary_remaining_gap_counts.get(primary_remaining_gap, 0) + 1
                 )
+            after_cost_shadow = shadow_calibration.get("after_cost_shadow")
+            if isinstance(after_cost_shadow, Mapping):
+                after_cost_label = _safe_text(after_cost_shadow.get("candidate_label"))
+                if after_cost_label:
+                    after_cost_shadow_candidate_label_counts[after_cost_label] = (
+                        after_cost_shadow_candidate_label_counts.get(after_cost_label, 0) + 1
+                    )
+                after_cost_reduction = after_cost_shadow.get("net_pnl_delta_gap_reduction_bps")
+                if isinstance(after_cost_reduction, (float, int)) and after_cost_reduction > 0.0:
+                    after_cost_shadow_net_gap_reduction_bps_total = round(
+                        after_cost_shadow_net_gap_reduction_bps_total + float(after_cost_reduction),
+                        6,
+                    )
+                after_cost_remaining = after_cost_shadow.get("shadow_net_pnl_delta_gap_bps")
+                if isinstance(after_cost_remaining, (float, int)) and after_cost_remaining > 0.0:
+                    after_cost_shadow_remaining_net_gap_bps_total = round(
+                        after_cost_shadow_remaining_net_gap_bps_total + float(after_cost_remaining),
+                        6,
+                    )
     top_repair_segments = [
         str(row["segment"])
         for row in sorted(
@@ -471,6 +526,12 @@ def build_forecast_scorecard_repair_artifact(*, cycle_id: int, forecast_scorecar
             key: shadow_calibration_primary_remaining_gap_counts[key]
             for key in sorted(shadow_calibration_primary_remaining_gap_counts)
         },
+        "after_cost_shadow_candidate_count": sum(after_cost_shadow_candidate_label_counts.values()),
+        "after_cost_shadow_candidate_label_counts": {
+            key: after_cost_shadow_candidate_label_counts[key] for key in sorted(after_cost_shadow_candidate_label_counts)
+        },
+        "after_cost_shadow_net_gap_reduction_bps_total": round(after_cost_shadow_net_gap_reduction_bps_total, 6),
+        "after_cost_shadow_remaining_net_gap_bps_total": round(after_cost_shadow_remaining_net_gap_bps_total, 6),
         "repair_priority_rows": _repair_priority_rows(repair_rows),
         "strict_fv_calibration_review": _strict_fv_calibration_review(repair_rows),
         "top_repair_segments": top_repair_segments,
