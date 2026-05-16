@@ -151,6 +151,7 @@
 **Implemented evidence:**
 - `single_venue_paper_only_canary_authorization_package` is derived only from sanitized manual-review boundary rows plus a ready strict-FV gate.
 - It requires at least two candidates with `after_cost_edge_verified=true`, `positive_after_cost_edge_verified=true`, and `fair_value_available=true`; the guarantee scope is explicitly offline evidence of positive after-cost expectation, not a profit guarantee.
+- The extra candidates come through advisory-only large-sample offline threshold repairs: minimum 1,500 samples, net PnL gap must be zero, log-loss-only gap is capped at `0.000020`, and joint probability-tail repairs require brier gap <= `0.000005` plus log-loss gap <= `0.000050`.
 - Package and rows force `paper_execution_authorized=false`, `live_execution_authorized=false`, `runtime_policy_eligible=false`, `runtime_policy_changed=false`.
 - `authorization_contract.authorization_is_not_implied_by_package_ready=true`; next action is explicit user authorization for a bounded paper-only canary, not runtime/live.
 

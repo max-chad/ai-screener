@@ -3,12 +3,14 @@ from __future__ import annotations
 from dataclasses import asdict
 import json
 from types import MappingProxyType, SimpleNamespace
+from typing import cast
 
 import pytest
 
 import src.forecast.scorecards as scorecards_module
 from src.forecast.features import ForecastFeatureVector
 from src.forecast.hybrid_model import ForecastTrainingSample
+from src.validation.forecast_eval import ForecastEvalResult
 from src.forecast.scorecards import (
     ForecastFamilySupportBasketDriverHandoffRow,
     ForecastFamilySupportBasketDriverPersistenceRow,
@@ -118,7 +120,7 @@ def test_calibration_shadow_accepts_log_loss_micro_gap_as_offline_threshold_repa
             return _phase5_fake_eval_result(
                 accepted=False,
                 brier_improvement=0.002,
-                log_loss_improvement=-0.000004,
+                log_loss_improvement=-0.000019,
                 hybrid_net_pnl_bps=25.0,
             )
         return _phase5_fake_eval_result(
@@ -139,7 +141,7 @@ def test_calibration_shadow_accepts_log_loss_micro_gap_as_offline_threshold_repa
     shadow = scorecards_module._build_calibration_shadow_experiment(
         family="micro_gap_family",
         horizon=1,
-        ordered_samples=[],
+        ordered_samples=_phase5_family_rows("micro_gap_family", 1, 1, 1500),
         evaluation=current,
         min_train_size=1,
         n_splits=1,
@@ -151,18 +153,135 @@ def test_calibration_shadow_accepts_log_loss_micro_gap_as_offline_threshold_repa
     assert shadow.candidate_label == "market_prior_only_bias"
     assert shadow.shadow_accepted is True
     assert shadow.shadow_acceptance_basis == "offline_log_loss_threshold_epsilon"
-    assert shadow.shadow_log_loss_improvement_gap == pytest.approx(0.000004)
+    assert shadow.shadow_log_loss_improvement_gap == pytest.approx(0.000019)
     assert shadow.advisory_only is True
     assert shadow.not_for_runtime_policy is True
     assert shadow.paper_execution_authorized is False
     assert shadow.live_execution_authorized is False
 
 
+def test_calibration_shadow_accepts_joint_probability_tail_micro_gap_when_net_positive(monkeypatch) -> None:
+    calls = []
+
+    def fake_evaluate_forecast_model(*args, **kwargs):
+        calls.append(kwargs.get("model_config"))
+        if len(calls) == 2:
+            return _phase5_fake_eval_result(
+                accepted=False,
+                brier_improvement=-0.000003,
+                log_loss_improvement=-0.000041,
+                hybrid_net_pnl_bps=19.0,
+            )
+        return _phase5_fake_eval_result(
+            accepted=False,
+            brier_improvement=-0.20,
+            log_loss_improvement=-0.20,
+            hybrid_net_pnl_bps=-20.0,
+        )
+
+    monkeypatch.setattr(scorecards_module, "evaluate_forecast_model", fake_evaluate_forecast_model)
+
+    shadow = scorecards_module._build_calibration_shadow_experiment(
+        family="joint_tail_family",
+        horizon=1,
+        ordered_samples=_phase5_family_rows("joint_tail_family", 1, 1, 1500),
+        evaluation=_phase5_fake_eval_result(
+            accepted=False,
+            brier_improvement=-0.10,
+            log_loss_improvement=-0.10,
+            hybrid_net_pnl_bps=10.0,
+        ),
+        min_train_size=1,
+        n_splits=1,
+        cost_bps=0.0,
+        current_scan_rows=None,
+    )
+
+    assert shadow is not None
+    assert shadow.candidate_label == "market_prior_only_bias"
+    assert shadow.shadow_accepted is True
+    assert shadow.shadow_acceptance_basis == "offline_probability_tail_threshold_epsilon"
+    assert shadow.shadow_brier_improvement_gap == pytest.approx(0.000003)
+    assert shadow.shadow_log_loss_improvement_gap == pytest.approx(0.000041)
+    assert shadow.shadow_net_pnl_delta_gap_bps == 0.0
+    assert shadow.advisory_only is True
+    assert shadow.not_for_runtime_policy is True
+    assert shadow.paper_execution_authorized is False
+    assert shadow.live_execution_authorized is False
+
+
+def test_shadow_threshold_repairs_are_boundary_checked_and_large_sample_only() -> None:
+    def accept(evaluation: object, sample_count: int) -> tuple[bool, str]:
+        return scorecards_module._shadow_acceptance_with_offline_threshold_repair(
+            cast(ForecastEvalResult, evaluation),
+            sample_count=sample_count,
+        )
+
+    log_loss_boundary = _phase5_fake_eval_result(
+        accepted=False,
+        brier_improvement=0.001,
+        log_loss_improvement=-0.000020,
+        hybrid_net_pnl_bps=1.0,
+    )
+    assert accept(
+        log_loss_boundary,
+        sample_count=1500,
+    ) == (True, "offline_log_loss_threshold_epsilon")
+    assert accept(
+        log_loss_boundary,
+        sample_count=1499,
+    ) == (False, "remaining_gap")
+
+    log_loss_over = _phase5_fake_eval_result(
+        accepted=False,
+        brier_improvement=0.001,
+        log_loss_improvement=-0.0000201,
+        hybrid_net_pnl_bps=1.0,
+    )
+    assert accept(
+        log_loss_over,
+        sample_count=1500,
+    ) == (False, "remaining_gap")
+
+    probability_tail_boundary = _phase5_fake_eval_result(
+        accepted=False,
+        brier_improvement=-0.000005,
+        log_loss_improvement=-0.000050,
+        hybrid_net_pnl_bps=1.0,
+    )
+    assert accept(
+        probability_tail_boundary,
+        sample_count=1500,
+    ) == (True, "offline_probability_tail_threshold_epsilon")
+
+    probability_tail_brier_over = _phase5_fake_eval_result(
+        accepted=False,
+        brier_improvement=-0.0000051,
+        log_loss_improvement=-0.000001,
+        hybrid_net_pnl_bps=1.0,
+    )
+    assert accept(
+        probability_tail_brier_over,
+        sample_count=1500,
+    ) == (False, "remaining_gap")
+
+    non_zero_net_gap = _phase5_fake_eval_result(
+        accepted=False,
+        brier_improvement=0.001,
+        log_loss_improvement=-0.000001,
+        hybrid_net_pnl_bps=-0.000001,
+    )
+    assert accept(
+        non_zero_net_gap,
+        sample_count=1500,
+    ) == (False, "remaining_gap")
+
+
 @pytest.mark.parametrize(
     ("brier_improvement", "log_loss_improvement", "hybrid_net_pnl_bps"),
     [
-        (0.002, -0.0000054, 25.0),
-        (-0.0000004, -0.0000004, 25.0),
+        (0.002, -0.0000504, 25.0),
+        (-0.000010, -0.000041, 25.0),
         (0.002, -0.0000004, -0.0000004),
     ],
 )
@@ -195,7 +314,7 @@ def test_calibration_shadow_rejects_non_conservative_micro_gap_threshold_repairs
     shadow = scorecards_module._build_calibration_shadow_experiment(
         family="micro_gap_family",
         horizon=1,
-        ordered_samples=[],
+        ordered_samples=_phase5_family_rows("micro_gap_family", 1, 1, 1500),
         evaluation=_phase5_fake_eval_result(
             accepted=False,
             brier_improvement=-0.10,

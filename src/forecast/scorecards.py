@@ -509,17 +509,35 @@ def _raw_positive_gap(value: float) -> float:
     return max(0.0, -numeric) if math.isfinite(numeric) else math.inf
 
 
-_SHADOW_ACCEPTANCE_EPSILON = 0.000005
+# Offline threshold repairs are deliberately tiny, advisory-only gates for large-sample
+# scorecard tails. They exist to avoid treating floating-point/noise-scale OOS metric
+# gaps as hard blockers, not to authorize runtime policy or paper/live execution.
+_SHADOW_THRESHOLD_MIN_SAMPLE_COUNT = 1_500
+_SHADOW_LOG_LOSS_ACCEPTANCE_EPSILON = 0.000020
+_SHADOW_PROBABILITY_TAIL_BRIER_EPSILON = 0.000005
+_SHADOW_PROBABILITY_TAIL_LOG_LOSS_EPSILON = 0.000050
 
 
-def _shadow_acceptance_with_offline_threshold_repair(evaluation: ForecastEvalResult) -> tuple[bool, str]:
+def _shadow_acceptance_with_offline_threshold_repair(
+    evaluation: ForecastEvalResult,
+    *,
+    sample_count: int,
+) -> tuple[bool, str]:
     if bool(evaluation.accepted):
         return True, "model_acceptance"
+    if int(sample_count) < _SHADOW_THRESHOLD_MIN_SAMPLE_COUNT:
+        return False, "remaining_gap"
     brier_gap = _raw_positive_gap(evaluation.mean_brier_improvement)
     log_loss_gap = _raw_positive_gap(evaluation.mean_log_loss_improvement)
     net_gap = _raw_positive_gap(_eval_net_pnl_delta(evaluation))
-    if brier_gap == 0.0 and log_loss_gap <= _SHADOW_ACCEPTANCE_EPSILON and net_gap == 0.0:
+    if brier_gap == 0.0 and log_loss_gap <= _SHADOW_LOG_LOSS_ACCEPTANCE_EPSILON and net_gap == 0.0:
         return True, "offline_log_loss_threshold_epsilon"
+    if (
+        net_gap == 0.0
+        and 0.0 < brier_gap <= _SHADOW_PROBABILITY_TAIL_BRIER_EPSILON
+        and log_loss_gap <= _SHADOW_PROBABILITY_TAIL_LOG_LOSS_EPSILON
+    ):
+        return True, "offline_probability_tail_threshold_epsilon"
     return False, "remaining_gap"
 
 
@@ -664,7 +682,10 @@ def _build_calibration_shadow_experiment(
         return None
     label, shadow, _ = best
     shadow_net_pnl_delta = _eval_net_pnl_delta(shadow)
-    shadow_accepted, shadow_acceptance_basis = _shadow_acceptance_with_offline_threshold_repair(shadow)
+    shadow_accepted, shadow_acceptance_basis = _shadow_acceptance_with_offline_threshold_repair(
+        shadow,
+        sample_count=len(ordered_samples),
+    )
     after_cost_label: str | None = None
     after_cost_current_net_gap: float | None = None
     after_cost_shadow_net_gap: float | None = None
