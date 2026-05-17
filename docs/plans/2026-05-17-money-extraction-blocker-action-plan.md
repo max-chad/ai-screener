@@ -162,7 +162,23 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 ### Task 3: Same-venue reprobe EV repair queue
 
+**Status:** implemented in PR #32 as `same_venue_reprobe_repair_queue` in the money-readiness snapshot.
+
 **Objective:** Convert reprobe blockers into row-level repair buckets: missing requested notional, missing strict FV linkage, missing/sloppy cost inputs, wide spread, low capacity.
+
+**Implemented evidence:**
+
+- Adds a top-level advisory/fail-closed repair queue from the bounded `broad_same_venue_reprobe` sample rows.
+- Preserves aggregate reprobe counts while surfacing row-level repair buckets:
+  - `missing_requested_notional`
+  - `missing_strict_fv_linkage`
+  - `missing_or_sloppy_cost_inputs`
+  - `wide_spread`
+  - `low_capacity`
+  - `non_positive_after_cost_edge`
+- Current audited artifact state: `candidate_count=10`, `fresh_quote_candidate_count=10`, `fair_value_available_count=0`, `positive_after_cost_edge_count=0`, sampled repair buckets `missing_requested_notional=3`, `missing_strict_fv_linkage=3`, `wide_spread=2`.
+- Current same-venue next action: `repair_reprobe_requested_notional_before_ev_review`.
+- All paper/live/funding/runtime flags stay false.
 
 **Acceptance:** Snapshot can answer “why did this fresh quote candidate not become EV-positive?” without reading raw rows.
 

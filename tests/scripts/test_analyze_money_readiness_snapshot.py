@@ -2036,6 +2036,11 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert reprobe["rows"][0]["candidate_key"] == "fresh"
     assert reprobe["rows"][0]["paper_execution_authorized"] is False
     assert reprobe["rows"][0]["live_execution_authorized"] is False
+    queue = summary["same_venue_reprobe_repair_queue"]
+    assert queue["advisory_only"] is True
+    assert queue["paper_execution_authorized"] is False
+    assert queue["live_execution_authorized"] is False
+    assert queue["repair_bucket_counts"] == {"missing_requested_notional": 2, "missing_strict_fv_linkage": 2}
     repair = summary["forecast_scorecard_repair"]
     assert repair["artifact_available"] is True
     assert repair["repair_experiment_recommended"] is True
@@ -2892,6 +2897,150 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
     }
+
+
+def test_same_venue_reprobe_repair_queue_classifies_row_level_ev_blockers_fail_closed() -> None:
+    module = _load_module()
+
+    queue = module._build_same_venue_reprobe_repair_queue(
+        {
+            "artifact_present": True,
+            "candidate_count": 3,
+            "fresh_quote_candidate_count": 3,
+            "fair_value_available_count": 1,
+            "after_cost_edge_available_count": 1,
+            "positive_after_cost_edge_count": 0,
+            "fill_realism_blocker_counts": {"missing_requested_notional": 1, "wide_spread": 1},
+            "fair_value_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 1},
+            "rows": [
+                {
+                    "candidate_key": "missing-fv-and-notional",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m1",
+                    "token_id": "t1",
+                    "trade_side": "buy",
+                    "requested_notional": 0.0,
+                    "notional_usd": 25.0,
+                    "fair_value_probability_available": False,
+                    "fair_value_probability_unavailable_reason": "no_accepted_forecast_scorecard_segments",
+                    "fill_realism_blockers": ["missing_requested_notional", "wide_spread"],
+                    "spread_bps": 900.0,
+                    "max_spread_bps": 500.0,
+                    "taker_fee_bps": 4.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+                {
+                    "candidate_key": "sloppy-cost-low-capacity",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m2",
+                    "token_id": "t2",
+                    "trade_side": "buy",
+                    "requested_notional": 20.0,
+                    "notional_usd": 50.0,
+                    "fair_value_probability_available": True,
+                    "fair_value_probability": 0.62,
+                    "fill_realism_blockers": ["capacity_constrained"],
+                    "capacity_notional_p10": 0.0,
+                    "max_safe_order_size": 50.0,
+                    "taker_fee_bps": None,
+                    "slippage_bps": None,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+                {
+                    "candidate_key": "positive-ev-missing",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m3",
+                    "token_id": "t3",
+                    "trade_side": "sell",
+                    "requested_notional": 1.0,
+                    "fair_value_probability_available": True,
+                    "fair_value_probability": 0.45,
+                    "taker_fee_bps": 4.0,
+                    "slippage_bps": 2.0,
+                    "after_cost_edge_available": True,
+                    "after_cost_edge_positive": False,
+                    "net_after_cost_edge_bps": -15.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+            ],
+        }
+    )
+
+    assert queue["advisory_only"] is True
+    assert queue["not_for_runtime_policy"] is True
+    assert queue["paper_execution_authorized"] is False
+    assert queue["live_execution_authorized"] is False
+    assert queue["runtime_policy_eligible"] is False
+    assert queue["runtime_policy_changed"] is False
+    assert queue["ready_for_live_submit"] is False
+    assert queue["ready_to_load_funds"] is False
+    assert queue["repair_bucket_counts"] == {
+        "missing_requested_notional": 1,
+        "missing_strict_fv_linkage": 1,
+        "missing_or_sloppy_cost_inputs": 1,
+        "wide_spread": 1,
+        "low_capacity": 1,
+        "non_positive_after_cost_edge": 1,
+    }
+    assert queue["primary_repair_bucket"] == "missing_requested_notional"
+    assert queue["required_next_action"] == "repair_reprobe_requested_notional_before_ev_review"
+    assert [row["candidate_key"] for row in queue["repair_rows"]] == [
+        "missing-fv-and-notional",
+        "sloppy-cost-low-capacity",
+        "positive-ev-missing",
+    ]
+    first = queue["repair_rows"][0]
+    assert first["repair_buckets"] == ["missing_requested_notional", "missing_strict_fv_linkage", "wide_spread"]
+    assert first["requested_notional"] == 0.0
+    assert first["paper_execution_authorized"] is False
+    assert first["live_execution_authorized"] is False
+
+
+def test_same_venue_reprobe_repair_queue_uses_full_artifact_rows_not_summary_sample(tmp_path) -> None:
+    rows = [
+        {
+            "candidate_key": f"sample-{idx}",
+            "requested_notional": 1.0,
+            "fair_value_probability_available": True,
+            "fair_value_probability": 0.55,
+            "taker_fee_bps": 4.0,
+            "slippage_bps": 1.0,
+            "after_cost_edge_available": True,
+            "after_cost_edge_positive": True,
+            "net_after_cost_edge_bps": 10.0,
+        }
+        for idx in range(3)
+    ]
+    rows.append(
+        {
+            "candidate_key": "outside-summary-limit",
+            "requested_notional": 0.0,
+            "notional_usd": 10.0,
+            "fair_value_probability_available": False,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        }
+    )
+    (tmp_path / "broad-same-venue-reprobe-cycle-54.json").write_text(
+        json.dumps({"candidate_count": 4, "fresh_quote_candidate_count": 4, "rows": rows}),
+        encoding="utf-8",
+    )
+
+    summary = _load_module().build_summary(tmp_path)
+    queue = summary["same_venue_reprobe_repair_queue"]
+
+    assert [row["candidate_key"] for row in summary["broad_same_venue_reprobe"]["rows"]] == [
+        "sample-0",
+        "sample-1",
+        "sample-2",
+    ]
+    assert [row["candidate_key"] for row in queue["repair_rows"]] == ["outside-summary-limit"]
+    assert queue["repair_bucket_counts"] == {"missing_requested_notional": 1, "missing_strict_fv_linkage": 1}
+    assert queue["repair_rows"][0]["paper_execution_authorized"] is False
+    assert queue["repair_rows"][0]["live_execution_authorized"] is False
 
 
 def test_strict_fv_promotion_candidate_verification_stays_fail_closed() -> None:

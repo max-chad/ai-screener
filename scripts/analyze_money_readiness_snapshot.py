@@ -1577,6 +1577,143 @@ def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[
     }
 
 
+def _reprobe_first_finite(row: Mapping[str, Any], *keys: str) -> float | None:
+    for key in keys:
+        value = _snapshot_finite_float(row.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _reprobe_row_repair_buckets(row: Mapping[str, Any]) -> list[str]:
+    blockers = set(_string_list(row.get("fill_realism_blockers", [])))
+    buckets: list[str] = []
+    requested_notional = _reprobe_first_finite(row, "requested_notional", "notional_usd")
+    if requested_notional is None or requested_notional <= 0.0 or "missing_requested_notional" in blockers:
+        buckets.append("missing_requested_notional")
+
+    fair_value = _snapshot_finite_float(row.get("fair_value_probability"))
+    if row.get("fair_value_probability_available") is not True or fair_value is None:
+        buckets.append("missing_strict_fv_linkage")
+
+    if requested_notional is not None and requested_notional > 0.0 and row.get("fair_value_probability_available") is True:
+        fee = _snapshot_finite_float(row.get("taker_fee_bps"))
+        slippage = _snapshot_finite_float(row.get("slippage_bps"))
+        if fee is None or fee < 0.0 or slippage is None or slippage < 0.0:
+            buckets.append("missing_or_sloppy_cost_inputs")
+
+    spread = _snapshot_finite_float(row.get("spread_bps"))
+    max_spread = _snapshot_finite_float(row.get("max_spread_bps")) or 500.0
+    if "wide_spread" in blockers or (spread is not None and spread > max_spread):
+        buckets.append("wide_spread")
+
+    capacity = _reprobe_first_finite(row, "capacity_notional_p10", "max_safe_order_size")
+    if "capacity_constrained" in blockers or "low_capacity" in blockers or (
+        requested_notional is not None and requested_notional > 0.0 and capacity is not None and capacity < requested_notional
+    ):
+        buckets.append("low_capacity")
+
+    net_edge = _snapshot_finite_float(row.get("net_after_cost_edge_bps"))
+    if row.get("after_cost_edge_available") is True and (row.get("after_cost_edge_positive") is not True or net_edge is None or net_edge <= 0.0):
+        buckets.append("non_positive_after_cost_edge")
+
+    if not buckets and row.get("after_cost_edge_positive") is not True:
+        buckets.append("unknown_reprobe_blocker")
+    return list(dict.fromkeys(buckets))
+
+
+def _build_same_venue_reprobe_repair_queue(
+    broad_same_venue_reprobe: Mapping[str, Any],
+    *,
+    source_payload: Mapping[str, Any] | None = None,
+    limit: int = 5,
+) -> dict[str, Any]:
+    source = source_payload or broad_same_venue_reprobe
+    rows_raw = source.get("rows", [])
+    repair_rows: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    if isinstance(rows_raw, list):
+        for raw in rows_raw:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _reprobe_row(raw)
+            buckets = _reprobe_row_repair_buckets(clean)
+            if not buckets:
+                continue
+            for bucket in buckets:
+                counts[bucket] = counts.get(bucket, 0) + 1
+            repair_rows.append(
+                {
+                    "candidate_key": clean.get("candidate_key"),
+                    "family": clean.get("family"),
+                    "market_id": clean.get("market_id"),
+                    "token_id": clean.get("token_id"),
+                    "trade_side": clean.get("trade_side") or clean.get("side"),
+                    "repair_buckets": buckets,
+                    "fair_value_probability_unavailable_reason": clean.get("fair_value_probability_unavailable_reason"),
+                    "fill_realism_blockers": _string_list(clean.get("fill_realism_blockers", [])),
+                    "spread_bps": _snapshot_finite_float(clean.get("spread_bps")),
+                    "requested_notional": _reprobe_first_finite(clean, "requested_notional", "notional_usd"),
+                    "capacity_notional_p10": _snapshot_finite_float(clean.get("capacity_notional_p10")),
+                    "max_safe_order_size": _snapshot_finite_float(clean.get("max_safe_order_size")),
+                    "taker_fee_bps": _snapshot_finite_float(clean.get("taker_fee_bps")),
+                    "slippage_bps": _snapshot_finite_float(clean.get("slippage_bps")),
+                    "net_after_cost_edge_bps": _snapshot_finite_float(clean.get("net_after_cost_edge_bps")),
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            )
+
+    priority = [
+        "missing_requested_notional",
+        "missing_strict_fv_linkage",
+        "missing_or_sloppy_cost_inputs",
+        "wide_spread",
+        "low_capacity",
+        "non_positive_after_cost_edge",
+        "unknown_reprobe_blocker",
+    ]
+    primary = next((bucket for bucket in priority if counts.get(bucket, 0) > 0), None)
+    action_by_bucket = {
+        "missing_requested_notional": "repair_reprobe_requested_notional_before_ev_review",
+        "missing_strict_fv_linkage": "repair_reprobe_strict_fv_linkage_before_after_cost_ev",
+        "missing_or_sloppy_cost_inputs": "repair_reprobe_fee_slippage_cost_inputs_before_ev_review",
+        "wide_spread": "filter_or_reprobe_tighter_spread_candidates_before_ev_review",
+        "low_capacity": "repair_reprobe_capacity_or_reduce_intended_notional_before_ev_review",
+        "non_positive_after_cost_edge": "recompute_after_cost_ev_or_drop_non_positive_reprobe_candidates",
+        "unknown_reprobe_blocker": "inspect_reprobe_rows_before_ev_review",
+    }
+    return {
+        "version": 1,
+        "schema_version": "same_venue_reprobe_repair_queue_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "artifact_present": broad_same_venue_reprobe.get("artifact_present") is True,
+        "candidate_count": _as_int(broad_same_venue_reprobe, "candidate_count"),
+        "fresh_quote_candidate_count": _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count"),
+        "fair_value_available_count": _as_int(broad_same_venue_reprobe, "fair_value_available_count"),
+        "after_cost_edge_available_count": _as_int(broad_same_venue_reprobe, "after_cost_edge_available_count"),
+        "positive_after_cost_edge_count": _as_int(broad_same_venue_reprobe, "positive_after_cost_edge_count"),
+        "repair_bucket_counts": {bucket: counts[bucket] for bucket in priority if counts.get(bucket, 0) > 0},
+        "primary_repair_bucket": primary,
+        "required_next_action": action_by_bucket.get(primary or "", "wait_for_broad_same_venue_reprobe_artifact"),
+        "source_aggregate_blockers": {
+            "fill_realism_blocker_counts": _as_dict(broad_same_venue_reprobe, "fill_realism_blocker_counts"),
+            "fair_value_unavailable_reason_counts": _as_dict(
+                broad_same_venue_reprobe, "fair_value_unavailable_reason_counts"
+            ),
+        },
+        "repair_rows": repair_rows[: max(0, int(limit))],
+    }
+
+
 def _repair_family_from_segment(row: Mapping[str, Any]) -> str:
     family = str(row.get("family") or "").strip()
     if family:
@@ -4846,6 +4983,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
     prediction_market_alpha_map = _build_prediction_market_alpha_map_summary(prediction_market_alpha_map_payload)
     broad_same_venue_reprobe = _build_broad_same_venue_reprobe_summary(broad_same_venue_reprobe_payload)
+    same_venue_reprobe_repair_queue = _build_same_venue_reprobe_repair_queue(
+        broad_same_venue_reprobe,
+        source_payload=broad_same_venue_reprobe_payload,
+    )
     oos_window_stability = _build_oos_window_stability_summary(cycle)
     forecast_policy_pnl_counterfactual = _build_forecast_policy_pnl_counterfactual_summary(cycle)
     forecast_scorecard_repair = _build_forecast_scorecard_repair_summary(forecast_scorecard_repair_payload)
@@ -5008,6 +5149,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "same_venue_candidate_audit": same_venue_candidate_audit,
         "broad_same_venue_discovery": broad_same_venue_discovery,
         "broad_same_venue_reprobe": broad_same_venue_reprobe,
+        "same_venue_reprobe_repair_queue": same_venue_reprobe_repair_queue,
         "forecast_policy_pnl_counterfactual": forecast_policy_pnl_counterfactual,
         "oos_window_stability": oos_window_stability,
         "forecast_scorecard_repair": forecast_scorecard_repair,
