@@ -3066,10 +3066,18 @@ def _live_vs_shadow_divergence_telemetry(row: Mapping[str, Any]) -> dict[str, An
         "adverse_selection_delta_bps",
         "post_trade_markout_price",
     ]
+    max_quote_age_seconds = 300.0
     missing: list[str] = []
+    stale: list[str] = []
+    finite_values: dict[str, float | None] = {}
     for field in finite_fields:
-        if _snapshot_finite_float(row.get(field)) is None:
+        value = _snapshot_finite_float(row.get(field))
+        finite_values[field] = value
+        if value is None:
             missing.append(field)
+    quote_age_seconds = finite_values.get("quote_age_seconds")
+    if quote_age_seconds is not None and quote_age_seconds > max_quote_age_seconds:
+        stale.append("quote_age_seconds")
     if "live_observed_fill_price" not in row:
         missing.append("live_observed_fill_price")
     elif row.get("live_observed_fill_price") is not None and _snapshot_finite_float(row.get("live_observed_fill_price")) is None:
@@ -3087,8 +3095,10 @@ def _live_vs_shadow_divergence_telemetry(row: Mapping[str, Any]) -> dict[str, An
     if capacity_divergence_bps is None or not (0.0 <= capacity_divergence_bps <= 1_000.0):
         missing.append("capacity_divergence_bps")
     return {
-        "ready": not missing,
+        "ready": not missing and not stale,
         "missing_fields": sorted(set(missing)),
+        "stale_fields": sorted(set(stale)),
+        "max_quote_age_seconds": max_quote_age_seconds,
         "mode": mode if isinstance(mode, str) and mode.strip() else None,
     }
 
@@ -3114,6 +3124,7 @@ def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_orde
         "spread_at_decision_bps": _snapshot_finite_float(row.get("spread_at_decision_bps")),
         "spread_at_submit_bps": _snapshot_finite_float(row.get("spread_at_submit_bps")),
         "quote_age_seconds": _snapshot_finite_float(row.get("quote_age_seconds")),
+        "max_quote_age_seconds": telemetry["max_quote_age_seconds"],
         "slippage_delta_bps": _snapshot_finite_float(row.get("slippage_delta_bps")),
         "adverse_selection_delta_bps": _snapshot_finite_float(row.get("adverse_selection_delta_bps")),
         "rejection_reason": row.get("rejection_reason") if isinstance(row.get("rejection_reason"), str) else None,
@@ -3121,6 +3132,7 @@ def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_orde
         "post_trade_markout_price": _snapshot_finite_float(row.get("post_trade_markout_price")),
         "live_vs_shadow_mode": telemetry["mode"],
         "missing_live_vs_shadow_fields": telemetry["missing_fields"],
+        "stale_live_vs_shadow_fields": telemetry["stale_fields"],
         "intended_order_size_usd": intended_order_size_usd,
         "advisory_only": True,
         "operator_review_only": True,
@@ -3176,9 +3188,13 @@ def _build_tiny_live_prep_manifest_package(
         for row in selected_rows
     ]
     live_vs_shadow_divergence_ready_count = sum(1 for candidate in candidates if candidate.get("live_vs_shadow_divergence_ready") is True)
+    stale_live_vs_shadow_count = sum(1 for candidate in candidates if candidate.get("stale_live_vs_shadow_fields"))
+    max_quote_age_seconds = 300.0
     if size is not None and candidates:
         if not candidates[0].get("capacity_p10_supports_intended_size"):
             blockers.append("capacity_p10_below_intended_size")
+        if candidates[0].get("stale_live_vs_shadow_fields"):
+            blockers.append("quote_or_book_evidence_stale")
         if not candidates[0].get("live_vs_shadow_divergence_ready"):
             blockers.append("live_vs_shadow_divergence_telemetry_missing")
         if not candidates[0].get("markout_ready"):
@@ -3203,6 +3219,8 @@ def _build_tiny_live_prep_manifest_package(
         "candidate_count": len(candidates),
         "max_candidate_count": 1,
         "live_vs_shadow_divergence_ready_count": live_vs_shadow_divergence_ready_count,
+        "stale_live_vs_shadow_count": stale_live_vs_shadow_count,
+        "max_quote_age_seconds": max_quote_age_seconds,
         "rejected_candidate_count": rejected_candidate_count,
         "source_evidence": {
             "paper_canary_authorization_package_ready": canary_ready,

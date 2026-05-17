@@ -4319,6 +4319,62 @@ def test_tiny_live_prep_manifest_operator_ready_but_never_live_submit_ready() ->
     assert package["candidates"][0]["intended_order_size_usd"] == 1.0
 
 
+
+
+def test_tiny_live_prep_manifest_blocks_stale_quote_even_with_complete_telemetry() -> None:
+    module = _load_module()
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 5,
+        "positive_expectation_candidate_count": 5,
+        "minimum_positive_expectation_candidate_count": 2,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+    }
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=3.0)
+    for row in evidence["rows"]:
+        row["quote_age_seconds"] = 301.0
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    package = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=True,
+        intended_order_size_usd=1.0,
+    )
+
+    assert package["operator_review_manifest_ready"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["max_quote_age_seconds"] == 300.0
+    assert package["live_vs_shadow_divergence_ready_count"] == 0
+    assert "quote_or_book_evidence_stale" in package["blockers"]
+    assert "quote_age_seconds" in package["candidates"][0]["stale_live_vs_shadow_fields"]
+    assert package["candidates"][0]["live_vs_shadow_divergence_ready"] is False
+
+
+def test_paper_pnl_lcb_allows_exact_sample_concentration_cap() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])
+    for idx, row in enumerate(evidence["rows"]):
+        if idx < 3:
+            row["candidate_key"] = "cap-candidate"
+            row["market_id"] = "cap-market"
+        else:
+            row["candidate_key"] = f"other-candidate-{idx}"
+            row["market_id"] = f"other-market-{idx}"
+
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert package["pnl_lcb_passed"] is True
+    assert package["top_candidate_sample_share"] == 0.6
+    assert package["top_market_sample_share"] == 0.6
+    assert package["candidate_concentration_detected"] is False
+    assert package["market_concentration_detected"] is False
+    assert "paper_pnl_candidate_concentration_too_high" not in package["blockers"]
+    assert "paper_pnl_market_concentration_too_high" not in package["blockers"]
+
 def test_capital_prefunding_rollup_uses_tiny_live_prep_without_authorizing_funding() -> None:
     module = _load_module()
     canary_package = {
