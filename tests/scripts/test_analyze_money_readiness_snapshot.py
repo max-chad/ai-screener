@@ -5034,6 +5034,38 @@ def test_paper_pnl_lcb_review_can_pass_only_with_complete_conservative_evidence(
     assert package["required_next_action"] == "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
 
 
+def test_paper_pnl_lcb_review_preserves_zero_capacity_as_blocker() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(
+        module,
+        [0.04, 0.05, 0.06, 0.05, 0.07],
+        capacity_p10=10.0,
+        notional=1.0,
+    )
+    rows = evidence["rows"]
+    assert isinstance(rows, list)
+    for row in rows:
+        assert isinstance(row, dict)
+        row["capacity_notional_p10"] = 0.0
+        row["max_safe_order_size"] = 10.0
+        row["capacity_divergence_bps"] = 0.0
+
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert package["review_ready"] is True
+    assert package["mean_paper_pnl"] > 0
+    assert package["lower_confidence_bound"] >= 0
+    assert package["capacity_ready_count"] == 0
+    assert package["capacity_p10_supports_intended_size"] is False
+    assert package["capacity_divergence_review_passed"] is False
+    assert "capacity_p10_below_intended_size" in package["blockers"]
+    assert "drawdown_capacity_divergence_review_missing" in package["blockers"]
+    assert package["pnl_lcb_passed"] is False
+    assert package["trading_ready"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
 def test_money_extraction_blocker_plan_prioritizes_paper_lcb_and_secondary_market_repairs() -> None:
     module = _load_module()
 

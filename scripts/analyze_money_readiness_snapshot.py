@@ -3155,7 +3155,10 @@ def _paper_capacity_review(row: Mapping[str, Any]) -> bool:
     notional = _snapshot_finite_float(row.get("notional_usd"))
     if notional is None or notional <= 0.0:
         return False
-    capacity = _snapshot_finite_float(row.get("capacity_notional_p10")) or _snapshot_finite_float(row.get("max_safe_order_size"))
+    if "capacity_notional_p10" in row and row.get("capacity_notional_p10") is not None:
+        capacity = _snapshot_finite_float(row.get("capacity_notional_p10"))
+    else:
+        capacity = _snapshot_finite_float(row.get("max_safe_order_size"))
     capacity_supports_notional = capacity is not None and capacity > 0.0 and notional <= capacity
     explicit_divergence = _snapshot_finite_float(row.get("capacity_divergence_bps"))
     divergence_ok = explicit_divergence is None or 0.0 <= explicit_divergence <= 1_000.0

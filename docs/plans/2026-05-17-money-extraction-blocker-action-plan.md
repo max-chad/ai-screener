@@ -230,6 +230,21 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 **Acceptance:** Future fresh observe + paper-only canary artifacts can satisfy telemetry completeness when source quote/book evidence is fresh, while malformed/missing/future evidence still fails closed.
 
+### Task 6: Paper PnL capacity-p10 fail-closed hardening
+
+**Status:** implemented in PR #32 as a follow-up analyzer hardening slice.
+
+**Objective:** Prevent Paper PnL/LCB review from treating explicit zero `capacity_notional_p10` as if the row had positive capacity via `max_safe_order_size` fallback.
+
+**Implemented evidence:**
+
+- The paper PnL capacity review now preserves explicit `capacity_notional_p10=0.0` as a blocking value instead of using a truthy fallback.
+- `max_safe_order_size` remains a fallback only when p10 capacity is absent/null, not when the p10 field is present and finite zero.
+- Added a regression where otherwise positive PnL/LCB rows have `capacity_notional_p10=0.0`, `max_safe_order_size=10.0`, and `capacity_divergence_bps=0.0`; the review must keep `pnl_lcb_passed=false` with `capacity_p10_below_intended_size` and `drawdown_capacity_divergence_review_missing`.
+- All paper/live/funding/runtime flags stay false.
+
+**Acceptance:** Zero p10 liquidity cannot be hidden by a positive max-safe fallback during the final Paper PnL/LCB capacity gate.
+
 ---
 
 ## Premortem
