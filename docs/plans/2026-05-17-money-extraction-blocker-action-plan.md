@@ -506,6 +506,30 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The analyzer can report 100% monetization evidence-chain completion for the current plan only because the remaining blocker is explicit, actionable, and fail-closed. Tiny-live/funding remain blocked behind separate gates and explicit approvals.
 
+### Task 18: Quarantine negative Paper PnL segments before any new paper canary
+
+**Status:** implemented in PR #32 as the first actual candidate-quality repair slice.
+
+**Objective:** Stop the current paper-canary authorization package from reusing candidate segments that the cumulative Paper PnL history already proved negative. This is a fail-closed upstream repair: remove bad segments from the next candidate pool, do not collect another similar paper batch, and keep all live/funding/runtime authorization false.
+
+**Implemented evidence:**
+
+- `_build_paper_only_canary_authorization_package(...)` now accepts `paper_candidate_quality_repair_plan`.
+- Segments in the full `negative_segment_quarantine_keys` repair index are quarantined before they can become next paper canary rows; `segment_repair_rows` remains a capped human summary, not the source of truth for quarantine.
+- The package now emits:
+  - `quarantined_negative_segment_candidate_count`;
+  - `quarantined_negative_segments`;
+  - `quarantined_rows` with paper/live/runtime fields forced false;
+  - `blockers=[negative_paper_pnl_segments_quarantined, candidate_count_below_minimum_after_negative_segment_quarantine]` when quarantine drops the remaining pool below the LCB sample floor.
+- Current real snapshot after quarantine:
+  - `candidate_count=1` remaining next-paper candidate;
+  - `quarantined_negative_segment_candidate_count=4`;
+  - `paper_canary_authorization_package_ready=false`;
+  - `required_next_action=repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine`.
+- The existing Paper PnL history remains valid evidence; the repair only blocks future reuse of bad segments.
+
+**Acceptance:** The system no longer presents the stale five-row candidate pool as ready for another paper canary after those segments produced persistent negative Paper PnL. More paper sampling is blocked until enough new/repaired positive-expectation segments exist after quarantine.
+
 ---
 
 ## Premortem

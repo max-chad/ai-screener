@@ -3490,6 +3490,30 @@ def test_paper_only_canary_authorization_package_is_machine_readable_and_not_aut
     assert chained_package["paper_canary_authorization_package_ready"] is True
     assert chained_package["candidate_count"] == 5
 
+    repaired_package = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary=manual_boundary,
+        strict_fv_gate={"ready": True},
+        paper_candidate_quality_repair_plan={
+            "candidate_quality_repair_required": True,
+            "segment_repair_rows": [
+                {"segment": "alpha@1", "repair_bucket": "negative_paper_pnl_segment"},
+                {"segment": "beta@1", "repair_bucket": "negative_paper_pnl_segment"},
+                {"segment": "epsilon@1", "repair_bucket": "negative_paper_pnl_segment"},
+                {"segment": "zeta@1", "repair_bucket": "negative_paper_pnl_segment"},
+            ],
+        },
+    )
+    assert repaired_package["candidate_count"] == 1
+    assert repaired_package["paper_canary_authorization_package_ready"] is False
+    assert repaired_package["paper_canary_plan_ready_count"] == 0
+    assert repaired_package["quarantined_negative_segment_candidate_count"] == 4
+    assert repaired_package["quarantined_negative_segments"] == ["alpha@1", "beta@1", "epsilon@1", "zeta@1"]
+    assert repaired_package["blockers"] == ["negative_paper_pnl_segments_quarantined", "candidate_count_below_minimum_after_negative_segment_quarantine"]
+    assert repaired_package["required_next_action"] == "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine"
+    assert [row["segment"] for row in repaired_package["rows"]] == ["eta@1"]
+    assert all(row["paper_execution_authorized"] is False for row in repaired_package["quarantined_rows"])
+    assert all(row["live_execution_authorized"] is False for row in repaired_package["quarantined_rows"])
+
     single_candidate_package = module._build_paper_only_canary_authorization_package(
         manual_paper_review_authorization_boundary={
             "rows": [
@@ -3576,6 +3600,71 @@ def test_paper_only_canary_authorization_package_is_machine_readable_and_not_aut
     assert burndown["paper_execution_authorized"] is False
     assert burndown["live_execution_authorized"] is False
     assert burndown["trading_ready"] is False
+
+
+def test_negative_segment_quarantine_uses_full_repair_index_not_truncated_summary_rows() -> None:
+    module = _load_module()
+    segment_reviews = []
+    for idx in range(25):
+        segment_reviews.append(
+            {
+                "segment": f"worse@{idx}",
+                "row_count": 1,
+                "unique_candidate_count": 1,
+                "unique_market_count": 1,
+                "mean_paper_pnl": -1.0 - idx,
+                "median_paper_pnl": -1.0 - idx,
+                "lower_confidence_bound": -1.0 - idx,
+                "pnl_lcb_passed": False,
+            }
+        )
+    segment_reviews.append(
+        {
+            "segment": "least_bad_but_still_negative@1",
+            "row_count": 1,
+            "unique_candidate_count": 1,
+            "unique_market_count": 1,
+            "mean_paper_pnl": -0.001,
+            "median_paper_pnl": -0.001,
+            "lower_confidence_bound": -0.001,
+            "pnl_lcb_passed": False,
+        }
+    )
+    repair_plan = module._build_paper_candidate_quality_repair_plan(
+        {
+            "paper_pnl_sample_count": 26,
+            "mean_paper_pnl": -0.2,
+            "pnl_lcb_passed": False,
+            "blockers": ["paper_pnl_lcb_negative", "paper_pnl_lcb_persistent_negative_across_fresh_samples"],
+            "segment_reviews": segment_reviews,
+        }
+    )
+    assert len(repair_plan["segment_repair_rows"]) == 20
+    assert "least_bad_but_still_negative@1" not in {row["segment"] for row in repair_plan["segment_repair_rows"]}
+    assert "least_bad_but_still_negative@1" in repair_plan["negative_segment_quarantine_keys"]
+
+    package = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary={
+            "rows": [
+                {
+                    "segment": "least_bad_but_still_negative@1",
+                    "family": "least_bad_but_still_negative",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": True,
+                }
+            ]
+        },
+        strict_fv_gate={"ready": True},
+        paper_candidate_quality_repair_plan=repair_plan,
+    )
+
+    assert package["candidate_count"] == 0
+    assert package["quarantined_negative_segment_candidate_count"] == 1
+    assert package["quarantined_negative_segments"] == ["least_bad_but_still_negative@1"]
 
 
 def test_paper_canary_execution_evidence_package_fails_closed_without_executable_order_fields() -> None:
@@ -4718,6 +4807,105 @@ def test_plan_compliance_does_not_treat_unsafe_candidate_quality_repair_as_hundr
 
     assert compliance["monetization_evidence_chain_percent"] < 100
     assert compliance["overall_status"] == "paper_canary_evidence_ready"
+
+
+def test_plan_compliance_stays_hundred_when_negative_segments_are_quarantined_fail_closed() -> None:
+    module = _load_module()
+
+    compliance = module._build_plan_compliance(
+        strict_fv_gate={"ready": True, "shadow_acceptance_frontier_count": 1},
+        broad_same_venue_reprobe={"fresh_quote_candidate_count": 1},
+        forecast_scorecard_repair={
+            "repair_row_count": 1,
+            "strict_fv_calibration_review": {
+                "shadow_frontier_formalization_package": {"formalization_ready_count": 1},
+                "shadow_offline_fv_provenance_package": {"offline_provenance_materialized_count": 1},
+            },
+        },
+        offline_fv_strict_gate_verification={"verification_candidate_count": 1},
+        strict_scorecard_acceptance_repair_package={"repair_candidate_count": 1},
+        strict_scorecard_materialization_audit={"materialization_candidate_count": 1},
+        offline_strict_scorecard_artifact_package={
+            "artifact_candidate_count": 1,
+            "offline_accepted_scorecard_artifact_count": 1,
+        },
+        offline_after_cost_edge_verification_package={
+            "after_cost_validation_candidate_count": 1,
+            "after_cost_edge_verified_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        offline_after_cost_ev_revalidation_report={
+            "after_cost_revalidation_candidate_count": 1,
+            "after_cost_ev_revalidated_count": 1,
+            "after_cost_edge_verified_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        positive_after_cost_edge_verification_report={
+            "positive_edge_verification_candidate_count": 1,
+            "after_cost_edge_verified_count": 1,
+            "positive_after_cost_edge_verified_count": 1,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+        },
+        paper_only_shortlist_review_package={
+            "shortlist_candidate_count": 5,
+            "paper_review_ready_count": 5,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        manual_paper_review_authorization_boundary={
+            "manual_authorization_required": True,
+            "paper_authorization_boundary_ready": True,
+            "authorization_candidate_count": 5,
+            "manual_review_boundary_ready_count": 5,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": False,
+            "paper_canary_plan_ready_count": 0,
+            "quarantined_negative_segment_candidate_count": 4,
+            "blockers": [
+                "negative_paper_pnl_segments_quarantined",
+                "candidate_count_below_minimum_after_negative_segment_quarantine",
+            ],
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        paper_canary_execution_evidence_package={
+            "paper_canary_execution_attempted": True,
+            "bounded_paper_canary_evidence_ready": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        },
+        paper_candidate_quality_repair_plan={
+            "candidate_quality_repair_required": True,
+            "required_next_action": "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine",
+            "negative_segment_count": 7,
+            "positive_segment_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+            "ready_to_load_funds": False,
+            "ready_for_live_submit": False,
+        },
+    )
+
+    assert compliance["monetization_evidence_chain_percent"] == 100
+    assert compliance["overall_status"] == "paper_lcb_failed_candidate_quality_repair_ready"
+    assert compliance["next_success_metric"] == "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine"
+    assert compliance["capital_or_live_ready"] is False
 
 
 def test_plan_compliance_does_not_jump_to_sixty_from_strict_gate_ready_without_offline_fv_verification() -> None:

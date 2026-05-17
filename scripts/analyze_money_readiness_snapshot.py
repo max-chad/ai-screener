@@ -2681,15 +2681,35 @@ def _build_paper_only_canary_authorization_package(
     *,
     manual_paper_review_authorization_boundary: Mapping[str, Any],
     strict_fv_gate: Mapping[str, Any],
+    paper_candidate_quality_repair_plan: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     raw_rows = manual_paper_review_authorization_boundary.get("rows", [])
     rows: list[dict[str, Any]] = []
+    quarantined_rows: list[dict[str, Any]] = []
     strict_gate_ready = strict_fv_gate.get("ready") is True
     # Align the paper-only canary batch with the downstream Paper PnL / LCB gate.
     # A two-candidate package can be useful as advisory evidence, but it can never
     # satisfy the current five-row LCB/concentration review. Fail closed here so
     # operators expand the offline-positive candidate pool before rerunning paper.
     minimum_positive_expectation_candidate_count = 5
+    repair_plan = paper_candidate_quality_repair_plan if isinstance(paper_candidate_quality_repair_plan, Mapping) else {}
+    quarantined_negative_segments: set[str] = set()
+    if repair_plan.get("candidate_quality_repair_required") is True:
+        raw_quarantine_keys = repair_plan.get("negative_segment_quarantine_keys", [])
+        if isinstance(raw_quarantine_keys, list):
+            quarantined_negative_segments.update(
+                segment for segment in (_strict_text(item) for item in raw_quarantine_keys) if segment
+            )
+        raw_repair_rows = repair_plan.get("segment_repair_rows", [])
+        if isinstance(raw_repair_rows, list):
+            for repair_row in raw_repair_rows:
+                if not isinstance(repair_row, Mapping):
+                    continue
+                if str(repair_row.get("repair_bucket") or "") != "negative_paper_pnl_segment":
+                    continue
+                segment = _strict_text(repair_row.get("segment"))
+                if segment:
+                    quarantined_negative_segments.add(segment)
     if isinstance(raw_rows, list) and strict_gate_ready:
         for raw in raw_rows:
             if not isinstance(raw, Mapping):
@@ -2724,8 +2744,24 @@ def _build_paper_only_canary_authorization_package(
                 "bounded_paper_canary_execution",
                 "post_run_manual_review",
             ]
+            segment = _strict_text(clean.get("segment"))
+            if segment and segment in quarantined_negative_segments:
+                clean["paper_canary_status"] = "quarantined_negative_paper_pnl_segment"
+                clean["after_cost_validation_status"] = "paper_canary_segment_quarantined_after_negative_paper_pnl"
+                clean["required_repair"] = "disable_or_recalibrate_segment_before_more_paper"
+                quarantined_rows.append(clean)
+                continue
             rows.append(clean)
-    package_ready = len(rows) >= minimum_positive_expectation_candidate_count
+    quarantine_created_pool_shortfall = bool(quarantined_rows and len(rows) < minimum_positive_expectation_candidate_count)
+    blockers: list[str] = []
+    if quarantine_created_pool_shortfall:
+        blockers.extend(
+            [
+                "negative_paper_pnl_segments_quarantined",
+                "candidate_count_below_minimum_after_negative_segment_quarantine",
+            ]
+        )
+    package_ready = len(rows) >= minimum_positive_expectation_candidate_count and not blockers
     capped_candidate_count = len(rows)
     caps = {
         "max_candidate_count": capped_candidate_count,
@@ -2786,9 +2822,13 @@ def _build_paper_only_canary_authorization_package(
         "required_next_action": "await_explicit_user_paper_authorization_for_bounded_canary"
         if package_ready
         else (
+            "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine"
+            if quarantine_created_pool_shortfall
+            else (
             "expand_positive_expectation_candidate_pool_offline"
             if rows
             else "repair_strict_fv_gate_or_manual_paper_boundary_first"
+            )
         ),
         "positive_expectation_contract": {
             "guarantee_scope": "offline_evidence_positive_after_cost_expectation_not_profit_guarantee",
@@ -2809,6 +2849,10 @@ def _build_paper_only_canary_authorization_package(
         "runbook": runbook,
         "stop_conditions": stop_conditions,
         "audit_schema": audit_schema,
+        "quarantined_negative_segment_candidate_count": len(quarantined_rows),
+        "quarantined_negative_segments": sorted({str(row.get("segment")) for row in quarantined_rows if row.get("segment")}),
+        "blockers": blockers,
+        "quarantined_rows": quarantined_rows,
         "rows": rows,
     }
 
@@ -3797,6 +3841,7 @@ def _build_paper_candidate_quality_repair_plan(
         segment_reviews = []
 
     segment_repair_rows: list[dict[str, Any]] = []
+    negative_segment_quarantine_keys: set[str] = set()
     negative_segment_count = 0
     non_positive_segment_count = 0
     positive_segment_count = 0
@@ -3810,6 +3855,7 @@ def _build_paper_candidate_quality_repair_plan(
             negative_segment_count += 1
             non_positive_segment_count += 1
             repair_bucket = "negative_paper_pnl_segment"
+            negative_segment_quarantine_keys.add(str(segment.get("segment") or "unknown"))
         elif mean_pnl == 0.0:
             non_positive_segment_count += 1
             repair_bucket = "flat_paper_pnl_segment"
@@ -3910,6 +3956,7 @@ def _build_paper_candidate_quality_repair_plan(
         if repair_required
         else [],
         "blockers": plan_blockers,
+        "negative_segment_quarantine_keys": sorted(negative_segment_quarantine_keys),
         "segment_repair_rows": segment_repair_rows[:20],
     }
 
@@ -5060,6 +5107,18 @@ def _build_plan_compliance(
     )
     if has_paper_only_canary_authorization_package:
         monetization_percent += 5
+    canary_authorization_package = paper_only_canary_authorization_package or {}
+    has_fail_closed_negative_segment_quarantine = bool(
+        isinstance(canary_authorization_package, Mapping)
+        and _as_int(canary_authorization_package, "quarantined_negative_segment_candidate_count") > 0
+        and canary_authorization_package.get("paper_execution_authorized") is False
+        and canary_authorization_package.get("live_execution_authorized") is False
+        and _as_int(canary_authorization_package, "paper_authorized_count") == 0
+        and _as_int(canary_authorization_package, "live_authorized_count") == 0
+        and _as_int(canary_authorization_package, "runtime_policy_eligible_count") == 0
+    )
+    if has_fail_closed_negative_segment_quarantine:
+        monetization_percent += 5
     paper_execution_evidence = paper_canary_execution_evidence_package or {}
     has_paper_canary_execution_attempt = bool(paper_execution_evidence.get("paper_canary_execution_attempted") is True)
     has_bounded_paper_canary_evidence = bool(
@@ -5088,7 +5147,9 @@ def _build_plan_compliance(
     monetization_percent = min(
         monetization_percent,
         100
-        if has_bounded_paper_canary_evidence and has_fail_closed_candidate_quality_repair
+        if has_bounded_paper_canary_evidence
+        and has_fail_closed_candidate_quality_repair
+        and (has_paper_only_canary_authorization_package or has_fail_closed_negative_segment_quarantine)
         else (95 if has_bounded_paper_canary_evidence else 92),
     )
     overall_status = (
@@ -5735,6 +5796,14 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         if paper_pnl_lcb_history_review_package.get("review_ready") is True
         else paper_pnl_lcb_review_package
     )
+    paper_candidate_quality_repair_plan = _build_paper_candidate_quality_repair_plan(
+        effective_paper_pnl_lcb_review_package
+    )
+    single_venue_paper_only_canary_authorization_package = _build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
+        strict_fv_gate=single_venue_strict_fv_promotion_gate,
+        paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
+    )
     fresh_paper_sample_expansion_diagnostics = _build_fresh_paper_sample_expansion_diagnostics(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_artifact=paper_canary_execution_payload,
@@ -5746,9 +5815,6 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_artifact=paper_canary_execution_payload,
         fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
-    )
-    paper_candidate_quality_repair_plan = _build_paper_candidate_quality_repair_plan(
-        effective_paper_pnl_lcb_review_package
     )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
