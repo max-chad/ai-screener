@@ -4789,6 +4789,122 @@ def test_paper_only_canary_runner_expands_segment_authorization_to_full_executab
     assert all(row["live_execution_authorized"] is False for row in artifact["rows"])
 
 
+def test_paper_only_canary_runner_allocates_payloads_across_authorized_families_before_extra_expansion(tmp_path) -> None:
+    paper_module = _load_paper_module()
+
+    class FakeSnapshotModule:
+        @staticmethod
+        def build_summary(_artifacts_dir):
+            return {
+                "single_venue_paper_only_canary_authorization_package": {
+                    "paper_canary_authorization_package_ready": True,
+                    "caps": {"max_candidate_count": 3, "max_notional_per_order_usd": 1.0},
+                    "positive_expectation_candidate_count": 3,
+                    "rows": [
+                        {"segment": "alpha@1", "family": "alpha", "horizon": 1},
+                        {"segment": "beta@1", "family": "beta", "horizon": 1},
+                        {"segment": "gamma@1", "family": "gamma", "horizon": 1},
+                    ],
+                }
+            }
+
+    setattr(paper_module, "_load_snapshot_module", lambda: FakeSnapshotModule)
+    rows = []
+    for family, count in [("alpha", 5), ("beta", 1), ("gamma", 1)]:
+        for idx in range(count):
+            rows.append(
+                {
+                    "family": family,
+                    "candidate_key": f"v1|{family}|token-{idx}|buy",
+                    "market_id": f"m-{family}-{idx}",
+                    "condition_id": f"c-{family}-{idx}",
+                    "token_id": f"token-{family}-{idx}",
+                    "trade_side": "buy",
+                    "entry_price": 0.40 + idx / 100,
+                    "executable_notional": 2.0,
+                }
+            )
+    (tmp_path / "cycle-11.json").write_text(
+        json.dumps({"monetization_candidate_distribution_rows": rows}),
+        encoding="utf-8",
+    )
+
+    artifact = paper_module.build_artifact(artifacts_dir=tmp_path, explicit_authorization=True)
+
+    assert artifact["submitted_order_count"] == 3
+    assert [row["family"] for row in artifact["rows"]] == ["alpha", "beta", "gamma"]
+    assert [row["segment"] for row in artifact["rows"]] == ["alpha@1", "beta@1", "gamma@1"]
+    assert artifact["omitted_missing_payload_authorization_count"] == 0
+
+
+def test_paper_only_canary_runner_materializes_semantic_monitor_payloads_from_reference_price(tmp_path) -> None:
+    paper_module = _load_paper_module()
+
+    class FakeSnapshotModule:
+        @staticmethod
+        def build_summary(_artifacts_dir):
+            return {
+                "single_venue_paper_only_canary_authorization_package": {
+                    "paper_canary_authorization_package_ready": True,
+                    "caps": {"max_candidate_count": 2, "max_notional_per_order_usd": 1.0},
+                    "positive_expectation_candidate_count": 2,
+                    "rows": [
+                        {"segment": "semantic_resolution_risk_monitor@1", "family": "semantic_resolution_risk_monitor", "horizon": 1},
+                        {"segment": "semantic_title_rules_divergence_monitor@1", "family": "semantic_title_rules_divergence_monitor", "horizon": 1},
+                    ],
+                }
+            }
+
+    setattr(paper_module, "_load_snapshot_module", lambda: FakeSnapshotModule)
+    (tmp_path / "cycle-11.json").write_text(
+        json.dumps(
+            {
+                "candidate_evidence": [
+                    {
+                        "family": "semantic_resolution_risk_monitor",
+                        "candidate_key": "v1|family=semantic_resolution_risk_monitor|market_id=m-sem-1|token_id=token-sem-1|trade_side=|hypothesis_id=sem-res:m-sem-1:token-sem-1",
+                        "market_id": "m-sem-1",
+                        "condition_id": "c-sem-1",
+                        "token_id": "token-sem-1",
+                        "trade_side": "",
+                        "monitor_only": True,
+                        "expected_value_diagnostics": {"price": 0.37, "price_source": "reference_price"},
+                    },
+                    {
+                        "family": "semantic_title_rules_divergence_monitor",
+                        "candidate_key": "v1|family=semantic_title_rules_divergence_monitor|market_id=m-sem-2|token_id=token-sem-2|trade_side=|hypothesis_id=sem-div:m-sem-2:token-sem-2",
+                        "market_id": "m-sem-2",
+                        "condition_id": "c-sem-2",
+                        "token_id": "token-sem-2",
+                        "trade_side": "",
+                        "monitor_only": True,
+                        "expected_value_diagnostics": {"price": 0.41, "price_source": "reference_price"},
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    artifact = paper_module.build_artifact(artifacts_dir=tmp_path, explicit_authorization=True)
+
+    assert artifact["submitted_order_count"] == 2
+    assert artifact["selected_candidate_count"] == 2
+    assert artifact["skipped_candidate_count"] == 0
+    assert artifact["omitted_missing_payload_authorization_count"] == 0
+    assert artifact["blockers"] == []
+    assert [row["family"] for row in artifact["rows"]] == [
+        "semantic_resolution_risk_monitor",
+        "semantic_title_rules_divergence_monitor",
+    ]
+    assert [row["token_id"] for row in artifact["rows"]] == ["token-sem-1", "token-sem-2"]
+    assert [row["side"] for row in artifact["rows"]] == ["buy", "buy"]
+    assert [row["limit_price"] for row in artifact["rows"]] == [0.37, 0.41]
+    assert all(row["payload_provenance"] == "monitor_only_reference_price_buy_side_paper_only" for row in artifact["rows"])
+    assert all(row["paper_execution_authorized"] is False for row in artifact["rows"])
+    assert all(row["live_execution_authorized"] is False for row in artifact["rows"])
+
+
 def test_paper_only_canary_runner_excludes_previously_sampled_payload_candidates(tmp_path) -> None:
     paper_module = _load_paper_module()
 

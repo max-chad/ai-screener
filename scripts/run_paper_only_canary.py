@@ -135,6 +135,37 @@ def _previous_paper_payload_identities(artifacts_dir: Path) -> set[str]:
     return identities
 
 
+_MONITOR_ONLY_REFERENCE_PRICE_BUY_FAMILIES = {
+    "semantic_resolution_risk_monitor",
+    "semantic_title_rules_divergence_monitor",
+}
+
+
+def _candidate_ev_diagnostics(raw: Mapping[str, Any]) -> Mapping[str, Any]:
+    diagnostics = raw.get("expected_value_diagnostics")
+    return diagnostics if isinstance(diagnostics, Mapping) else {}
+
+
+def _candidate_trade_side(raw: Mapping[str, Any], *, family: str) -> str:
+    side = str(raw.get("trade_side") or raw.get("side") or "").strip().lower()
+    if side in {"buy", "sell"}:
+        return side
+    if family in _MONITOR_ONLY_REFERENCE_PRICE_BUY_FAMILIES:
+        return "buy"
+    return ""
+
+
+def _candidate_key_with_side(raw: Mapping[str, Any], *, family: str, side: str) -> str:
+    candidate_key = str(raw.get("candidate_key") or "").strip()
+    if candidate_key:
+        if "|trade_side=|" in candidate_key and side:
+            return candidate_key.replace("|trade_side=|", f"|trade_side={side}|")
+        return candidate_key
+    market_id = str(raw.get("market_id") or "").strip()
+    token_id = str(raw.get("token_id") or raw.get("clob_token_id") or "").strip()
+    return f"v1|family={family}|market_id={market_id}|token_id={token_id}|trade_side={side}"
+
+
 def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, Any]]]:
     by_family: dict[str, list[dict[str, Any]]] = {}
     latest_cycle = _latest_cycle_payload(artifacts_dir)
@@ -151,21 +182,24 @@ def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, A
         if not isinstance(raw, Mapping):
             continue
         family = str(raw.get("family") or "").strip()
+        ev_diagnostics = _candidate_ev_diagnostics(raw)
         token_id = str(raw.get("token_id") or raw.get("clob_token_id") or "").strip()
-        side = str(raw.get("trade_side") or raw.get("side") or "").strip().lower()
+        side = _candidate_trade_side(raw, family=family)
         price = _first_finite(
             raw.get("entry_price"),
             raw.get("executable_price"),
             raw.get("reference_price"),
             raw.get("best_ask") if side == "buy" else raw.get("best_bid"),
+            ev_diagnostics.get("price"),
         )
         capacity = _first_finite(
             raw.get("max_safe_order_size"),
             raw.get("executable_notional"),
             raw.get("capacity_notional"),
             raw.get("top_of_book_capacity_notional"),
+            ev_diagnostics.get("capacity_notional"),
         )
-        capacity_p10 = _first_finite(raw.get("capacity_notional_p10"), capacity)
+        capacity_p10 = _first_finite(raw.get("capacity_notional_p10"), ev_diagnostics.get("capacity_notional_p10"), capacity)
         capacity_divergence = _first_finite(raw.get("capacity_divergence_bps"))
         if capacity_divergence is None:
             capacity_divergence = _capacity_divergence_bps(capacity_p10, capacity)
@@ -173,7 +207,7 @@ def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, A
             continue
         by_family.setdefault(family, []).append(
             {
-                "candidate_key": str(raw.get("candidate_key") or ""),
+                "candidate_key": _candidate_key_with_side(raw, family=family, side=side),
                 "market_id": str(raw.get("market_id") or ""),
                 "condition_id": str(raw.get("condition_id") or ""),
                 "token_id": token_id,
@@ -200,7 +234,12 @@ def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, A
                 "cancel_replace_status": str(raw.get("cancel_replace_status") or "not_applicable_paper_only"),
                 "post_trade_markout_price": _finite_float(raw.get("post_trade_markout_price")) or _finite_float(raw.get("markout_price")),
                 "live_vs_shadow_mode": str(raw.get("live_vs_shadow_mode") or "paper_only_pre_live"),
-                "payload_provenance": "latest_observe_artifact_candidate_by_family",
+                "payload_provenance": (
+                    "monitor_only_reference_price_buy_side_paper_only"
+                    if family in _MONITOR_ONLY_REFERENCE_PRICE_BUY_FAMILIES
+                    and not str(raw.get("trade_side") or raw.get("side") or "").strip()
+                    else "latest_observe_artifact_candidate_by_family"
+                ),
             }
         )
     return by_family
@@ -365,19 +404,19 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
     omitted_missing_payload_rows: list[dict[str, Any]] = []
     used_candidate_keys: set[str] = set()
 
-    for row in payload_backed_rows:
-        if len(materialized_rows) >= max_candidates:
-            break
+    def append_next_fresh_candidate(row_index: int, row: Mapping[str, Any]) -> bool:
+        nonlocal excluded_reused_candidate_count
         family = str(row.get("family") or "").strip()
         candidates = payload_candidates.get(family, []) if family else []
-        if not candidates:
-            continue
-        for candidate in candidates:
-            if len(materialized_rows) >= max_candidates:
-                break
+        start_index = candidate_positions.get(row_index, 0)
+        for candidate_index in range(start_index, len(candidates)):
+            candidate_positions[row_index] = candidate_index + 1
+            candidate = candidates[candidate_index]
             dedupe_key = _payload_identity(candidate)
             if dedupe_key and dedupe_key in previous_payload_identities:
-                excluded_reused_candidate_count += 1
+                if dedupe_key not in excluded_reused_candidate_keys:
+                    excluded_reused_candidate_keys.add(dedupe_key)
+                    excluded_reused_candidate_count += 1
                 continue
             if dedupe_key and dedupe_key in used_candidate_keys:
                 continue
@@ -392,6 +431,20 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
                     candidate_override=candidate,
                 )
             )
+            return True
+        candidate_positions[row_index] = len(candidates)
+        return False
+
+    candidate_positions: dict[int, int] = {}
+    excluded_reused_candidate_keys: set[str] = set()
+    while len(materialized_rows) < max_candidates:
+        made_progress = False
+        for row_index, row in enumerate(payload_backed_rows):
+            if len(materialized_rows) >= max_candidates:
+                break
+            made_progress = append_next_fresh_candidate(row_index, row) or made_progress
+        if not made_progress:
+            break
 
     remaining_missing_capacity = max(0, max_candidates - len(materialized_rows))
     emitted_missing_payload_rows = missing_payload_source_rows[:remaining_missing_capacity]

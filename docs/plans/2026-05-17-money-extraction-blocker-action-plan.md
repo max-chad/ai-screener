@@ -341,6 +341,30 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 **Acceptance:** The snapshot now distinguishes “need any fresh candidates” from “authorized semantic families lack executable order payloads,” so the next repair lane is concrete and not another paper rerun.
 
+### Task 12: Materialize authorized-family payloads without first-family batch domination
+
+**Status:** implemented in PR #32 as the next paper-only runner repair slice.
+
+**Objective:** Make the next bounded paper-only canary batch cover the authorized family frontier instead of refilling all five slots from the first executable family and leaving semantic authorization rows omitted.
+
+**Implemented evidence:**
+
+- `run_paper_only_canary.py` now allocates fresh payload candidates across authorized segment/family rows before using extra candidates from a single family.
+- Segment-level semantic monitor authorization rows can be materialized from bounded paper-only candidate evidence when they have `market_id`, `token_id`, and finite reference-price diagnostics but no explicit `trade_side`:
+  - side is set to paper-only `buy` for the known semantic monitor families;
+  - `limit_price` comes from `expected_value_diagnostics.price` / reference-price evidence;
+  - `candidate_key` is normalized to include `trade_side=buy` so reuse/concentration diagnostics see the real payload identity;
+  - `payload_provenance=monitor_only_reference_price_buy_side_paper_only` makes the assumption explicit.
+- A current real-artifact dry build now produces a five-row paper-only batch spanning:
+  - `orderbook_imbalance_reversion@1`;
+  - `semantic_resolution_risk_monitor@1`;
+  - `semantic_resolution_risk_monitor@2`;
+  - `semantic_title_rules_divergence_monitor@1`;
+  - `semantic_title_rules_divergence_monitor@2`.
+- Existing paper/live/funding/runtime flags stay false; no submit/cancel/replace/signer paths changed.
+
+**Acceptance:** The next paper-only canary run can generate fresh executable payload rows for the currently authorized semantic families, while preserving paper-only provenance and leaving live/funding closed.
+
 ---
 
 ## Premortem
