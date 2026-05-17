@@ -436,3 +436,24 @@ Fresh observe `cycle 1778921231` shows the current live sample has no fully shad
 - Overall monetization readiness remains blocked-before-paper-funnel.
 - Latest slice adds `single_venue_manual_paper_review_authorization_boundary`: a fail-closed manual-decision boundary derived only from paper-only shortlist review rows. It marks the review boundary ready while forcing `runtime_policy_eligible=false`, `strict_fv_ready=false`, `paper_execution_authorized=false`, and `live_execution_authorized=false` until a separate explicit authorization command/runbook exists.
 - Success for the next slice is strict scorecard/FV gate repair or a separately approved paper-only canary package; runtime/live authorization is still out of scope.
+
+## Implementation status — 2026-05-17 paper PnL / LCB hardening
+
+Follow-up slice after PR #31 adds the first paper-PnL proof hardening without changing live/funding authorization:
+
+- `scripts/run_paper_only_canary.py` now carries richer paper-fill evidence from observe artifacts into the bounded paper-only artifact:
+  - executable order-book snapshot id;
+  - book timestamp;
+  - quote age;
+  - capacity p10 / max safe order size;
+  - markout price/window;
+  - adverse-selection reserve;
+  - book-walk simulated fill metadata and fill-quality label.
+- `scripts/analyze_money_readiness_snapshot.py` now treats `capacity_divergence_bps` as necessary but not sufficient: capacity p10 / max safe size must support intended paper notional.
+- Paper PnL / LCB review now surfaces unique candidate/market counts and per-segment review rows, and blocks aggregate positive LCB if one candidate or one market dominates the sample.
+
+Safety contract preserved:
+
+- no live submit/cancel/replace/signer/runtime-policy paths touched;
+- paper/live execution authorization remains fail-closed in summary packages;
+- `ready_for_live_submit` and `ready_to_load_funds` remain outside this slice.

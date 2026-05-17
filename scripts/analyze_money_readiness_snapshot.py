@@ -2831,11 +2831,37 @@ def _paper_capacity_review(row: Mapping[str, Any]) -> bool:
     notional = _snapshot_finite_float(row.get("notional_usd"))
     if notional is None or notional <= 0.0:
         return False
-    explicit_divergence = _snapshot_finite_float(row.get("capacity_divergence_bps"))
-    if explicit_divergence is not None:
-        return 0.0 <= explicit_divergence <= 1_000.0
     capacity = _snapshot_finite_float(row.get("capacity_notional_p10")) or _snapshot_finite_float(row.get("max_safe_order_size"))
-    return capacity is not None and capacity > 0.0 and notional <= capacity
+    capacity_supports_notional = capacity is not None and capacity > 0.0 and notional <= capacity
+    explicit_divergence = _snapshot_finite_float(row.get("capacity_divergence_bps"))
+    divergence_ok = explicit_divergence is None or 0.0 <= explicit_divergence <= 1_000.0
+    return bool(capacity_supports_notional and divergence_ok)
+
+
+def _paper_identity_key(row: Mapping[str, Any], *keys: str) -> str:
+    for key in keys:
+        value = row.get(key)
+        if value not in (None, ""):
+            return str(value)
+    fallback = "|".join(str(row.get(key) or "") for key in ("segment", "token_id", "side", "limit_price"))
+    return fallback.strip("|")
+
+
+def _paper_pnl_stats(pnls: list[float]) -> dict[str, float | None]:
+    mean_pnl = sum(pnls) / len(pnls) if pnls else None
+    median_pnl = _median(pnls)
+    stddev = _sample_stddev(pnls, mean_pnl) if mean_pnl is not None else None
+    lower_confidence_bound = (
+        mean_pnl - 1.96 * (stddev / math.sqrt(len(pnls)))
+        if mean_pnl is not None and stddev is not None and pnls
+        else None
+    )
+    return {
+        "mean_pnl": mean_pnl,
+        "median_pnl": median_pnl,
+        "stddev": stddev,
+        "lower_confidence_bound": lower_confidence_bound,
+    }
 
 
 def _paper_markout_ready(row: Mapping[str, Any]) -> bool:
@@ -2851,27 +2877,73 @@ def _build_paper_pnl_lcb_review_package(
     raw_rows = paper_canary_execution_evidence_package.get("rows", [])
     rows = [row for row in raw_rows if isinstance(raw_rows, list) and isinstance(row, Mapping)]
     pnl_rows = [(row, _paper_row_pnl(row)) for row in rows]
-    pnls = [pnl for _row, pnl in pnl_rows if pnl is not None]
-    mean_pnl = sum(pnls) / len(pnls) if pnls else None
-    median_pnl = _median(pnls)
-    stddev = _sample_stddev(pnls, mean_pnl) if mean_pnl is not None else None
-    lower_confidence_bound = (
-        mean_pnl - 1.96 * (stddev / math.sqrt(len(pnls)))
-        if mean_pnl is not None and stddev is not None and pnls
-        else None
-    )
+    valid_pnl_rows = [(row, pnl) for row, pnl in pnl_rows if pnl is not None]
+    pnls = [pnl for _row, pnl in valid_pnl_rows]
+    stats = _paper_pnl_stats(pnls)
+    mean_pnl = stats["mean_pnl"]
+    median_pnl = stats["median_pnl"]
+    stddev = stats["stddev"]
+    lower_confidence_bound = stats["lower_confidence_bound"]
     max_drawdown = _max_drawdown(pnls)
     min_sample_count = 5
     max_drawdown_allowed_usd = 0.25
     markout_ready_count = sum(1 for row in rows if _paper_markout_ready(row))
     capacity_ready_count = sum(1 for row in rows if _paper_capacity_review(row))
     capacity_review_passed = bool(rows and capacity_ready_count == len(rows))
+    capacity_p10_supports_intended_size = capacity_review_passed
+    candidate_keys = {
+        _paper_identity_key(row, "candidate_key", "token_id") for row, _pnl in valid_pnl_rows
+    }
+    market_keys = {
+        _paper_identity_key(row, "market_id", "condition_id", "token_id") for row, _pnl in valid_pnl_rows
+    }
+    unique_candidate_count = len({key for key in candidate_keys if key})
+    unique_market_count = len({key for key in market_keys if key})
+    candidate_domination_detected = bool(len(pnls) >= min_sample_count and unique_candidate_count < 2)
+    market_domination_detected = bool(len(pnls) >= min_sample_count and unique_market_count < 2)
     outlier_dependency_detected = bool(
         len(pnls) >= 3
         and mean_pnl is not None
         and mean_pnl > 0.0
         and (median_pnl is None or median_pnl < 0.0 or lower_confidence_bound is None or lower_confidence_bound < 0.0)
     )
+    segment_reviews: list[dict[str, Any]] = []
+    by_segment: dict[str, list[tuple[Mapping[str, Any], float]]] = {}
+    for row, pnl in valid_pnl_rows:
+        segment = str(row.get("segment") or row.get("family") or "unknown")
+        by_segment.setdefault(segment, []).append((row, pnl))
+    for segment, segment_rows in sorted(by_segment.items()):
+        segment_pnls = [pnl for _row, pnl in segment_rows]
+        segment_stats = _paper_pnl_stats(segment_pnls)
+        segment_candidate_count = len({
+            _paper_identity_key(row, "candidate_key", "token_id") for row, _pnl in segment_rows
+        })
+        segment_market_count = len({
+            _paper_identity_key(row, "market_id", "condition_id", "token_id") for row, _pnl in segment_rows
+        })
+        segment_lcb = segment_stats["lower_confidence_bound"]
+        segment_reviews.append(
+            {
+                "segment": segment,
+                "row_count": len(segment_pnls),
+                "unique_candidate_count": segment_candidate_count,
+                "unique_market_count": segment_market_count,
+                "mean_paper_pnl": round(segment_stats["mean_pnl"], 8) if segment_stats["mean_pnl"] is not None else None,
+                "median_paper_pnl": round(segment_stats["median_pnl"], 8) if segment_stats["median_pnl"] is not None else None,
+                "lower_confidence_bound": round(segment_lcb, 8) if segment_lcb is not None else None,
+                "pnl_lcb_passed": bool(
+                    len(segment_pnls) >= min_sample_count
+                    and segment_stats["mean_pnl"] is not None
+                    and segment_stats["mean_pnl"] > 0.0
+                    and segment_stats["median_pnl"] is not None
+                    and segment_stats["median_pnl"] >= 0.0
+                    and segment_lcb is not None
+                    and segment_lcb >= 0.0
+                    and segment_candidate_count >= 2
+                    and segment_market_count >= 2
+                ),
+            }
+        )
 
     blockers: list[str] = []
     if not evidence_ready:
@@ -2890,8 +2962,14 @@ def _build_paper_pnl_lcb_review_package(
         blockers.append("paper_pnl_lcb_negative")
     if max_drawdown is None or max_drawdown > max_drawdown_allowed_usd:
         blockers.append("paper_drawdown_proxy_exceeds_cap")
+    if not capacity_p10_supports_intended_size:
+        blockers.append("capacity_p10_below_intended_size")
     if not capacity_review_passed:
         blockers.append("drawdown_capacity_divergence_review_missing")
+    if candidate_domination_detected:
+        blockers.append("paper_pnl_one_candidate_domination")
+    if market_domination_detected:
+        blockers.append("paper_pnl_one_market_domination")
     if outlier_dependency_detected:
         blockers.append("paper_pnl_outlier_dependency_detected")
     pnl_lcb_passed = bool(evidence_ready and pnls and not blockers)
@@ -2912,6 +2990,9 @@ def _build_paper_pnl_lcb_review_package(
         "row_count": len(pnls),
         "markout_ready_count": markout_ready_count,
         "capacity_ready_count": capacity_ready_count,
+        "capacity_p10_supports_intended_size": capacity_p10_supports_intended_size,
+        "unique_candidate_count": unique_candidate_count,
+        "unique_market_count": unique_market_count,
         "mean_paper_pnl": round(mean_pnl, 8) if mean_pnl is not None else None,
         "median_paper_pnl": round(median_pnl, 8) if median_pnl is not None else None,
         "paper_pnl_stddev": round(stddev, 8) if stddev is not None else None,
@@ -2920,6 +3001,9 @@ def _build_paper_pnl_lcb_review_package(
         "max_drawdown_allowed_usd": max_drawdown_allowed_usd,
         "capacity_divergence_review_passed": capacity_review_passed,
         "outlier_dependency_detected": outlier_dependency_detected,
+        "candidate_domination_detected": candidate_domination_detected,
+        "market_domination_detected": market_domination_detected,
+        "segment_reviews": segment_reviews,
         "blockers": blockers,
         "required_next_action": "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
         if pnl_lcb_passed

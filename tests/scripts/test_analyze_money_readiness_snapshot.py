@@ -3833,6 +3833,13 @@ def test_paper_only_canary_runner_materializes_safe_payload_from_observe_artifac
                         "trade_side": "buy",
                         "entry_price": 0.42,
                         "executable_notional": 4.0,
+                        "capacity_notional_p10": 2.5,
+                        "book_snapshot_id": "book-alpha-1",
+                        "book_timestamp_utc": "2026-05-16T17:29:45Z",
+                        "quote_age_seconds": 15,
+                        "markout_price": 0.46,
+                        "markout_window_seconds": 300,
+                        "adverse_selection_bps": 12.5,
                     },
                     {
                         "family": "beta",
@@ -3863,6 +3870,14 @@ def test_paper_only_canary_runner_materializes_safe_payload_from_observe_artifac
     assert artifact["rows"][0]["limit_price"] == 0.42
     assert artifact["rows"][0]["post_run_review_status"] == "paper_fill_simulated"
     assert artifact["rows"][0]["paper_order_payload_materialized"] is True
+    assert artifact["rows"][0]["executable_order_book_snapshot_id"] == "book-alpha-1"
+    assert artifact["rows"][0]["book_timestamp_utc"] == "2026-05-16T17:29:45Z"
+    assert artifact["rows"][0]["quote_age_seconds"] == 15.0
+    assert artifact["rows"][0]["capacity_notional_p10"] == 2.5
+    assert artifact["rows"][0]["markout_price"] == 0.46
+    assert artifact["rows"][0]["markout_window_seconds"] == 300.0
+    assert artifact["rows"][0]["adverse_selection_bps"] == 12.5
+    assert artifact["rows"][0]["paper_fill_simulation_version"] == "book_snapshot_v1"
 
 
 def test_paper_only_canary_runner_fails_closed_when_some_selected_payloads_are_skipped(tmp_path) -> None:
@@ -4099,6 +4114,41 @@ def test_paper_pnl_lcb_rejects_nonpositive_markout_window() -> None:
 
 
 
+
+
+def test_paper_pnl_lcb_requires_capacity_p10_not_just_divergence_flag() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=0.50, notional=1.0)
+    for row in evidence["rows"]:
+        row["capacity_divergence_bps"] = 0.0
+
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert package["pnl_lcb_passed"] is False
+    assert package["capacity_ready_count"] == 0
+    assert package["capacity_p10_supports_intended_size"] is False
+    assert "capacity_p10_below_intended_size" in package["blockers"]
+    assert "drawdown_capacity_divergence_review_missing" in package["blockers"]
+
+
+def test_paper_pnl_lcb_blocks_one_candidate_or_market_dominating_positive_lcb() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])
+    for idx, row in enumerate(evidence["rows"]):
+        row["candidate_key"] = "dominant-candidate"
+        row["market_id"] = "dominant-market"
+        row["decision_timestamp_utc"] = f"2026-05-16T17:3{idx}:00Z"
+
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert package["review_ready"] is True
+    assert package["pnl_lcb_passed"] is False
+    assert package["unique_candidate_count"] == 1
+    assert package["unique_market_count"] == 1
+    assert "paper_pnl_one_candidate_domination" in package["blockers"]
+    assert "paper_pnl_one_market_domination" in package["blockers"]
+    assert package["segment_reviews"][0]["segment"] == "alpha@1"
+    assert package["segment_reviews"][0]["pnl_lcb_passed"] is False
 
 def test_tiny_live_prep_manifest_fails_closed_without_operator_marker_and_invalid_size() -> None:
     module = _load_module()

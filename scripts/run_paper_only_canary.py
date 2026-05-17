@@ -107,6 +107,7 @@ def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, A
             or (_finite_float(raw.get("best_ask")) if side == "buy" else _finite_float(raw.get("best_bid")))
         )
         capacity = _finite_float(raw.get("executable_notional")) or _finite_float(raw.get("capacity_notional")) or _finite_float(raw.get("top_of_book_capacity_notional"))
+        capacity_p10 = _finite_float(raw.get("capacity_notional_p10")) or capacity
         if not family or not token_id or side not in {"buy", "sell"} or price is None or not (0.0 < price < 1.0):
             continue
         by_family.setdefault(family, []).append(
@@ -118,6 +119,13 @@ def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, A
                 "side": side,
                 "limit_price": round(price, 6),
                 "max_safe_order_size": round(capacity, 6) if capacity is not None and capacity > 0 else None,
+                "capacity_notional_p10": round(capacity_p10, 6) if capacity_p10 is not None and capacity_p10 > 0 else None,
+                "executable_order_book_snapshot_id": str(raw.get("executable_order_book_snapshot_id") or raw.get("book_snapshot_id") or ""),
+                "book_timestamp_utc": str(raw.get("book_timestamp_utc") or raw.get("book_timestamp") or ""),
+                "quote_age_seconds": _finite_float(raw.get("quote_age_seconds")),
+                "markout_price": _finite_float(raw.get("markout_price")),
+                "markout_window_seconds": _finite_float(raw.get("markout_window_seconds")),
+                "adverse_selection_bps": _finite_float(raw.get("adverse_selection_bps")),
                 "payload_provenance": "latest_observe_artifact_candidate_by_family",
             }
         )
@@ -129,7 +137,23 @@ def _materialize_paper_payload(row: Mapping[str, Any], *, payload_candidates: Ma
     family = str(row.get("family") or "").strip()
     candidates = payload_candidates.get(family, []) if family else []
     candidate = candidates[index % len(candidates)] if candidates else {}
-    for key in ("candidate_key", "market_id", "condition_id", "token_id", "side", "limit_price", "max_safe_order_size", "payload_provenance"):
+    for key in (
+        "candidate_key",
+        "market_id",
+        "condition_id",
+        "token_id",
+        "side",
+        "limit_price",
+        "max_safe_order_size",
+        "capacity_notional_p10",
+        "executable_order_book_snapshot_id",
+        "book_timestamp_utc",
+        "quote_age_seconds",
+        "markout_price",
+        "markout_window_seconds",
+        "adverse_selection_bps",
+        "payload_provenance",
+    ):
         if key in candidate and materialized.get(key) in (None, ""):
             materialized[key] = candidate[key]
     materialized["notional_usd"] = min(max_notional, float(materialized.get("max_safe_order_size") or max_notional))
@@ -142,6 +166,12 @@ def _paper_row(row: Mapping[str, Any], *, timestamp: str, max_notional: float) -
     segment = str(row.get("segment") or row.get("candidate_label") or "unknown")
     missing = _missing_order_fields(row)
     limit_price = _finite_float(row.get("limit_price"))
+    capacity_p10 = _finite_float(row.get("capacity_notional_p10"))
+    max_safe_order_size = _finite_float(row.get("max_safe_order_size"))
+    markout_price = _finite_float(row.get("markout_price"))
+    markout_window_seconds = _finite_float(row.get("markout_window_seconds"))
+    quote_age_seconds = _finite_float(row.get("quote_age_seconds"))
+    adverse_selection_bps = _finite_float(row.get("adverse_selection_bps"))
     return {
         "candidate_key": str(row.get("candidate_key") or segment),
         "segment": segment,
@@ -157,8 +187,21 @@ def _paper_row(row: Mapping[str, Any], *, timestamp: str, max_notional: float) -
         "order_payload_schema_version": row.get("order_payload_schema_version"),
         "payload_provenance": row.get("payload_provenance"),
         "paper_order_payload_materialized": row.get("paper_order_payload_materialized") is True,
+        "executable_order_book_snapshot_id": row.get("executable_order_book_snapshot_id") or None,
+        "book_timestamp_utc": row.get("book_timestamp_utc") or None,
+        "quote_age_seconds": None if missing else quote_age_seconds,
+        "capacity_notional_p10": None if missing else (capacity_p10 if capacity_p10 is not None else max_safe_order_size),
+        "max_safe_order_size": None if missing else max_safe_order_size,
         "simulated_fill_price": None if missing else limit_price,
         "simulated_slippage_bps": None if missing else 0.0,
+        "book_walk_simulated_fill_price": None if missing else limit_price,
+        "partial_fill": False if not missing else None,
+        "fill_quality_label": "top_of_book_fill_simulated" if not missing else "missing_order_payload",
+        "actual_fill_confidence": 0.0 if missing else 0.5,
+        "markout_price": None if missing else markout_price,
+        "markout_window_seconds": None if missing else markout_window_seconds,
+        "adverse_selection_bps": None if missing else adverse_selection_bps,
+        "paper_fill_simulation_version": None if missing else "book_snapshot_v1",
         "notional_usd": 0.0 if missing else min(max_notional, float(row.get("notional_usd") or max_notional)),
         "stop_condition_triggered": bool(missing),
         "post_run_review_status": "blocked_before_paper_order_intent" if missing else "paper_fill_simulated",
