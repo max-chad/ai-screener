@@ -2732,6 +2732,14 @@ def _build_paper_canary_execution_evidence_package(
     ]
     source_live_submit_attempts = _as_int(paper_canary_execution_artifact, "live_submit_attempts")
     source_executions_submitted = _as_int(paper_canary_execution_artifact, "executions_submitted")
+    authorized_plan_ready_count = _as_int(paper_only_canary_authorization_package, "paper_canary_plan_ready_count")
+    if authorized_plan_ready_count <= 0:
+        authorized_plan_ready_count = _as_int(paper_only_canary_authorization_package, "positive_expectation_candidate_count")
+    caps = paper_only_canary_authorization_package.get("caps", {})
+    if isinstance(caps, Mapping):
+        cap_count = _as_int(caps, "max_candidate_count")
+        if cap_count > 0 and authorized_plan_ready_count > 0:
+            authorized_plan_ready_count = min(authorized_plan_ready_count, cap_count)
     blockers: list[str] = []
     blockers.extend(source_artifact_blockers)
     if source_live_submit_attempts > 0:
@@ -2744,6 +2752,8 @@ def _build_paper_canary_execution_evidence_package(
         blockers.append("paper_canary_authorization_package_not_ready")
     if not rows:
         blockers.append("paper_canary_execution_rows_missing")
+    if authorized_plan_ready_count > 0 and len(rows) < authorized_plan_ready_count:
+        blockers.append("paper_canary_execution_row_count_below_authorized_plan")
     if any(row.get("missing_order_fields") for row in rows):
         blockers.append("paper_order_payload_missing_or_incomplete")
     if any(row.get("stop_condition_triggered") is True for row in rows):
@@ -2765,6 +2775,7 @@ def _build_paper_canary_execution_evidence_package(
         "paper_canary_execution_attempted": explicit_auth and bool(rows),
         "bounded_paper_canary_evidence_ready": evidence_ready,
         "row_count": len(rows),
+        "authorized_plan_ready_count": authorized_plan_ready_count,
         "submitted_order_count": submitted_order_count if evidence_ready else 0,
         "live_submit_attempts": 0,
         "executions_submitted": 0,
@@ -2780,7 +2791,11 @@ def _build_paper_canary_execution_evidence_package(
         else (
             "materialize_executable_paper_order_payloads_before_canary_rerun"
             if "paper_order_payload_missing_or_incomplete" in blockers
-            else "record_explicit_paper_authorization_before_canary_execution"
+            else (
+                "rerun_paper_canary_with_full_authorized_candidate_batch"
+                if "paper_canary_execution_row_count_below_authorized_plan" in blockers
+                else "record_explicit_paper_authorization_before_canary_execution"
+            )
         ),
         "rows": rows,
     }

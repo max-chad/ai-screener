@@ -42,12 +42,13 @@ Plan changes from premortem:
   - `single_venue_paper_only_canary_authorization_package`
 - Paper-only canary execution evidence package exists:
   - `paper_canary_execution_evidence_package`
-  - latest audited snapshot had `row_count=2`, `submitted_order_count=2`, `live_submit_attempts=0`, `executions_submitted=0`.
+  - latest audited snapshot has `row_count=2`, `authorized_plan_ready_count=5`, `submitted_order_count=0`, `live_submit_attempts=0`, `executions_submitted=0`.
+  - the two-row historical execution artifact is now treated as insufficient for the current five-row paper canary plan and blocks with `paper_canary_execution_row_count_below_authorized_plan`.
 - Paper-only canary authorization is aligned with downstream Paper PnL / LCB evidence:
   - shortlist review carries up to five offline-positive rows;
   - manual paper review boundary carries up to five shortlist rows forward;
   - requires at least five offline-positive candidates before the paper canary authorization package is ready;
-  - prevents a two- or three-candidate advisory package from being treated as enough to generate a batch that can never satisfy the five-row LCB/concentration review.
+  - prevents a two- or three-candidate advisory/execution package from being treated as enough to generate a batch that can never satisfy the five-row LCB/concentration review.
 - Paper PnL / LCB review package exists and is fail-closed:
   - derives PnL from fill/markout fields rather than trusting asserted PnL;
   - requires minimum rows, positive mean, nonnegative median/LCB, drawdown cap, capacity p10 support, markout readiness;

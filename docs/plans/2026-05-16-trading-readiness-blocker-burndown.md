@@ -23,12 +23,11 @@
 - Positive current evidence:
   - `fresh_quote_candidate_count=10`
   - `fill_capacity_ready_count=10`
-  - `shadow_acceptance_frontier_count=2`
-  - `manual_review_boundary_ready_count=2`
-  - `accepted_segment_count=2`
-  - `fair_value_available_count=2`
-  - `after_cost_edge_available_count=2`
-  - `positive_after_cost_edge_count=2`
+  - `shortlist_candidate_count=5`
+  - `manual_review_boundary_ready_count=5`
+  - `paper_canary_plan_ready_count=5`
+  - `paper_canary_execution_row_count=2`
+  - `authorized_plan_ready_count=5`
 - Still zero / closed:
   - `runtime_policy_eligible=false`
   - `paper_execution_authorized=false`
@@ -164,9 +163,9 @@
 **Implemented evidence:**
 - `scripts/run_paper_only_canary.py` records a paper-only canary attempt only under the safe env contract: `AI_SCREENER_LIVE_ENABLED=false`, `AI_SCREENER_KILL_SWITCH=true`, `AI_SCREENER_EXECUTOR_DRY_RUN=true`.
 - `paper_canary_execution_evidence_package` consumes the latest `paper-only-canary-execution-*.json`, sanitizes malformed paper/live/runtime flags to false, and forces `live_submit_attempts=0` and `executions_submitted=0` in the summary.
-- The first authorized attempt reached the paper evidence boundary but did not produce fill/slippage/PnL evidence because executable paper order payload fields are missing.
+- Historical two-row paper execution artifacts are now insufficient for the current five-row authorized paper-canary plan: `row_count=2`, `authorized_plan_ready_count=5`, `submitted_order_count=0`, blocker `paper_canary_execution_row_count_below_authorized_plan`.
 
-**Current boundary:** explicit paper authorization is no longer the current blocker. The next safe action is `materialize_executable_paper_order_payloads_before_canary_rerun`; funding and live remain blocked.
+**Current boundary:** explicit paper authorization is no longer the current blocker. The next safe action is `rerun_paper_canary_with_full_authorized_candidate_batch`; funding and live remain blocked.
 
 ### Slice 6: Capital pre-funding guardrail package
 
@@ -175,7 +174,7 @@
 **Objective:** make the pre-funding boundary machine-readable before any wallet funding. The package is deliberately a warning/guardrail artifact, not an authorization artifact.
 
 **Implemented evidence:**
-- `pre_funding_review_package_ready=true` only when the paper canary authorization package already has 2+ offline-positive candidates and zero paper/live/runtime authorization counts.
+- `pre_funding_review_package_ready=true` only when the paper canary authorization package already has 5+ offline-positive candidates and zero paper/live/runtime authorization counts.
 - `ready_to_load_funds=false`, `capital_deposit_recommended=false`, `max_recommended_funding_usd=0.0`, and `required_current_balance_usd=0.0` remain hard-coded until paper evidence and tiny-live prep exist.
 - Package-level flags force `paper_execution_authorized=false`, `live_execution_authorized=false`, `runtime_policy_eligible=false`, `runtime_policy_changed=false`, and `trading_ready=false` even if an upstream artifact is malformed.
 - Safe env requirements are explicit: `AI_SCREENER_LIVE_ENABLED=false`, `AI_SCREENER_KILL_SWITCH=true`, `AI_SCREENER_EXECUTOR_DRY_RUN=true`.

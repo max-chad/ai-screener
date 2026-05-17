@@ -3517,6 +3517,53 @@ def test_paper_canary_execution_evidence_package_fails_closed_without_executable
     assert missing_auth["blockers"][0] == "explicit_user_paper_authorization_record_missing"
 
 
+def test_paper_canary_execution_evidence_requires_full_authorized_five_row_plan() -> None:
+    module = _load_module()
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 5,
+        "positive_expectation_candidate_count": 5,
+        "minimum_positive_expectation_candidate_count": 5,
+        "candidate_count": 5,
+        "caps": {"max_candidate_count": 5, "max_orders_per_run": 5},
+    }
+    rows = []
+    for idx in range(2):
+        rows.append(
+            {
+                "candidate_key": f"v1|alpha|token-{idx}|buy",
+                "segment": f"alpha@{idx}",
+                "decision_timestamp_utc": "2026-05-16T17:30:00Z",
+                "paper_order_intent": "simulate_paper_order",
+                "token_id": f"token-{idx}",
+                "side": "buy",
+                "limit_price": 0.5,
+                "simulated_fill_price": 0.5,
+                "simulated_slippage_bps": 0.0,
+                "notional_usd": 1.0,
+                "stop_condition_triggered": False,
+                "post_run_review_status": "paper_fill_simulated",
+            }
+        )
+
+    package = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "live_submit_attempts": 0,
+            "executions_submitted": 0,
+            "rows": rows,
+        },
+    )
+
+    assert package["row_count"] == 2
+    assert package["authorized_plan_ready_count"] == 5
+    assert package["bounded_paper_canary_evidence_ready"] is False
+    assert package["submitted_order_count"] == 0
+    assert "paper_canary_execution_row_count_below_authorized_plan" in package["blockers"]
+    assert package["required_next_action"] == "rerun_paper_canary_with_full_authorized_candidate_batch"
+
+
 def test_capital_prefunding_readiness_package_blocks_loading_funds_until_paper_evidence_and_live_prep() -> None:
     module = _load_module()
 
