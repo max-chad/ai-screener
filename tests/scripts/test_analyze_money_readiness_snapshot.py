@@ -3667,6 +3667,81 @@ def test_negative_segment_quarantine_uses_full_repair_index_not_truncated_summar
     assert package["quarantined_negative_segments"] == ["least_bad_but_still_negative@1"]
 
 
+def test_negative_family_quarantine_blocks_same_family_replacements_after_persistent_pnl_failure() -> None:
+    module = _load_module()
+    repair_plan = module._build_paper_candidate_quality_repair_plan(
+        {
+            "paper_pnl_sample_count": 10,
+            "mean_paper_pnl": -0.02,
+            "pnl_lcb_passed": False,
+            "blockers": ["paper_pnl_lcb_negative", "paper_pnl_lcb_persistent_negative_across_fresh_samples"],
+            "segment_reviews": [
+                {
+                    "segment": "orderbook_imbalance_reversion@1",
+                    "row_count": 5,
+                    "unique_candidate_count": 5,
+                    "unique_market_count": 5,
+                    "mean_paper_pnl": -0.03,
+                    "median_paper_pnl": -0.03,
+                    "lower_confidence_bound": -0.04,
+                    "pnl_lcb_passed": False,
+                },
+                {
+                    "segment": "orderbook_imbalance_reversion@3",
+                    "row_count": 5,
+                    "unique_candidate_count": 5,
+                    "unique_market_count": 5,
+                    "mean_paper_pnl": -0.01,
+                    "median_paper_pnl": -0.01,
+                    "lower_confidence_bound": -0.02,
+                    "pnl_lcb_passed": False,
+                },
+            ],
+        }
+    )
+    assert repair_plan["negative_family_quarantine_keys"] == ["orderbook_imbalance_reversion"]
+
+    package = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary={
+            "rows": [
+                {
+                    "segment": "orderbook_imbalance_reversion@2",
+                    "family": "orderbook_imbalance_reversion",
+                    "horizon": 2,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": True,
+                },
+                {
+                    "segment": "unrelated_positive_family@1",
+                    "family": "unrelated_positive_family",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": True,
+                },
+            ]
+        },
+        strict_fv_gate={"ready": True},
+        paper_candidate_quality_repair_plan=repair_plan,
+    )
+
+    assert package["candidate_count"] == 1
+    assert [row["segment"] for row in package["rows"]] == ["unrelated_positive_family@1"]
+    assert package["quarantined_negative_segment_candidate_count"] == 0
+    assert package["quarantined_negative_segments"] == []
+    assert package["quarantined_negative_family_candidate_count"] == 1
+    assert package["quarantined_negative_families"] == ["orderbook_imbalance_reversion"]
+    assert "negative_paper_pnl_families_quarantined" in package["blockers"]
+    assert package["quarantined_rows"][0]["paper_canary_status"] == "quarantined_negative_paper_pnl_family"
+    assert package["paper_canary_authorization_package_ready"] is False
+    assert package["required_next_action"] == "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine"
+
+
 def test_paper_canary_execution_evidence_package_fails_closed_without_executable_order_fields() -> None:
     module = _load_module()
 

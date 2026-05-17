@@ -530,6 +530,37 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The system no longer presents the stale five-row candidate pool as ready for another paper canary after those segments produced persistent negative Paper PnL. More paper sampling is blocked until enough new/repaired positive-expectation segments exist after quarantine.
 
+### Task 19: Quarantine negative Paper PnL families before replacement/backfill
+
+**Status:** implemented in PR #32 as the second candidate-quality repair slice.
+
+**Premortem frame:** If this repair failed, it would be because we quarantined exact losing segment IDs but immediately replaced them with another horizon from the same strategy family that had already shown persistent non-positive paper PnL. The hidden assumption was that an unsampled sibling horizon is independent evidence; it is not safe enough after the whole paper batch failed.
+
+**Objective:** Prevent same-family replacements from silently refilling the paper candidate pool after exact-segment quarantine. A family with negative Paper PnL segments and no positive Paper PnL segment is quarantined as a family until recalibrated or replaced by new positive-expectation evidence.
+
+**Implemented evidence:**
+
+- `_build_paper_candidate_quality_repair_plan(...)` now emits:
+  - `negative_family_quarantine_keys`;
+  - `negative_family_count`;
+  - existing full `negative_segment_quarantine_keys` remains the exact segment source of truth.
+- `_build_paper_only_canary_authorization_package(...)` now quarantines rows when either exact segment or unrepaired negative family matches.
+- Package output separates:
+  - `quarantined_candidate_count` total;
+  - `quarantined_negative_segment_candidate_count` exact segment matches;
+  - `quarantined_negative_family_candidate_count` family-level matches;
+  - `quarantined_negative_families`;
+  - `blockers` now includes `negative_paper_pnl_families_quarantined` when a sibling-horizon/family replacement is blocked.
+- Current real snapshot after family quarantine:
+  - `candidate_count=0` remaining next-paper candidates;
+  - `quarantined_candidate_count=5`;
+  - `quarantined_negative_segment_candidate_count=4`;
+  - `quarantined_negative_family_candidate_count=1`;
+  - `negative_family_quarantine_keys=[orderbook_imbalance_reversion, semantic_resolution_risk_monitor, semantic_title_rules_divergence_monitor]`;
+  - `paper_canary_authorization_package_ready=false`.
+
+**Acceptance:** The system no longer backfills the next paper canary with a sibling horizon from a paper-negative family. More paper sampling is blocked until enough non-quarantined or recalibrated positive-expectation candidates exist.
+
 ---
 
 ## Premortem

@@ -2694,11 +2694,17 @@ def _build_paper_only_canary_authorization_package(
     minimum_positive_expectation_candidate_count = 5
     repair_plan = paper_candidate_quality_repair_plan if isinstance(paper_candidate_quality_repair_plan, Mapping) else {}
     quarantined_negative_segments: set[str] = set()
+    quarantined_negative_families: set[str] = set()
     if repair_plan.get("candidate_quality_repair_required") is True:
         raw_quarantine_keys = repair_plan.get("negative_segment_quarantine_keys", [])
         if isinstance(raw_quarantine_keys, list):
             quarantined_negative_segments.update(
                 segment for segment in (_strict_text(item) for item in raw_quarantine_keys) if segment
+            )
+        raw_family_quarantine_keys = repair_plan.get("negative_family_quarantine_keys", [])
+        if isinstance(raw_family_quarantine_keys, list):
+            quarantined_negative_families.update(
+                family for family in (_strict_text(item) for item in raw_family_quarantine_keys) if family
             )
         raw_repair_rows = repair_plan.get("segment_repair_rows", [])
         if isinstance(raw_repair_rows, list):
@@ -2745,10 +2751,17 @@ def _build_paper_only_canary_authorization_package(
                 "post_run_manual_review",
             ]
             segment = _strict_text(clean.get("segment"))
+            family = _strict_text(clean.get("family")) or _repair_family_from_segment(clean)
             if segment and segment in quarantined_negative_segments:
                 clean["paper_canary_status"] = "quarantined_negative_paper_pnl_segment"
                 clean["after_cost_validation_status"] = "paper_canary_segment_quarantined_after_negative_paper_pnl"
                 clean["required_repair"] = "disable_or_recalibrate_segment_before_more_paper"
+                quarantined_rows.append(clean)
+                continue
+            if family and family in quarantined_negative_families:
+                clean["paper_canary_status"] = "quarantined_negative_paper_pnl_family"
+                clean["after_cost_validation_status"] = "paper_canary_family_quarantined_after_negative_paper_pnl"
+                clean["required_repair"] = "disable_or_recalibrate_family_before_more_paper"
                 quarantined_rows.append(clean)
                 continue
             rows.append(clean)
@@ -2761,6 +2774,8 @@ def _build_paper_only_canary_authorization_package(
                 "candidate_count_below_minimum_after_negative_segment_quarantine",
             ]
         )
+        if any(row.get("paper_canary_status") == "quarantined_negative_paper_pnl_family" for row in quarantined_rows):
+            blockers.insert(1, "negative_paper_pnl_families_quarantined")
     package_ready = len(rows) >= minimum_positive_expectation_candidate_count and not blockers
     capped_candidate_count = len(rows)
     caps = {
@@ -2849,8 +2864,29 @@ def _build_paper_only_canary_authorization_package(
         "runbook": runbook,
         "stop_conditions": stop_conditions,
         "audit_schema": audit_schema,
-        "quarantined_negative_segment_candidate_count": len(quarantined_rows),
-        "quarantined_negative_segments": sorted({str(row.get("segment")) for row in quarantined_rows if row.get("segment")}),
+        "quarantined_candidate_count": len(quarantined_rows),
+        "quarantined_negative_segment_candidate_count": sum(
+            1 for row in quarantined_rows if row.get("paper_canary_status") == "quarantined_negative_paper_pnl_segment"
+        ),
+        "quarantined_negative_segments": sorted(
+            {
+                str(row.get("segment"))
+                for row in quarantined_rows
+                if row.get("paper_canary_status") == "quarantined_negative_paper_pnl_segment"
+                and row.get("segment")
+            }
+        ),
+        "quarantined_negative_family_candidate_count": sum(
+            1 for row in quarantined_rows if row.get("paper_canary_status") == "quarantined_negative_paper_pnl_family"
+        ),
+        "quarantined_negative_families": sorted(
+            {
+                str(row.get("family") or _repair_family_from_segment(row))
+                for row in quarantined_rows
+                if row.get("paper_canary_status") == "quarantined_negative_paper_pnl_family"
+                and (row.get("family") or _repair_family_from_segment(row))
+            }
+        ),
         "blockers": blockers,
         "quarantined_rows": quarantined_rows,
         "rows": rows,
@@ -3842,6 +3878,7 @@ def _build_paper_candidate_quality_repair_plan(
 
     segment_repair_rows: list[dict[str, Any]] = []
     negative_segment_quarantine_keys: set[str] = set()
+    family_pnl_buckets: dict[str, set[str]] = {}
     negative_segment_count = 0
     non_positive_segment_count = 0
     positive_segment_count = 0
@@ -3849,6 +3886,7 @@ def _build_paper_candidate_quality_repair_plan(
         if not isinstance(segment, Mapping):
             continue
         mean_pnl = _snapshot_finite_float(segment.get("mean_paper_pnl"))
+        family = _repair_family_from_segment(segment)
         if mean_pnl is None:
             repair_bucket = "segment_pnl_unavailable"
         elif mean_pnl < 0.0:
@@ -3856,12 +3894,18 @@ def _build_paper_candidate_quality_repair_plan(
             non_positive_segment_count += 1
             repair_bucket = "negative_paper_pnl_segment"
             negative_segment_quarantine_keys.add(str(segment.get("segment") or "unknown"))
+            if family:
+                family_pnl_buckets.setdefault(family, set()).add("negative")
         elif mean_pnl == 0.0:
             non_positive_segment_count += 1
             repair_bucket = "flat_paper_pnl_segment"
+            if family:
+                family_pnl_buckets.setdefault(family, set()).add("flat")
         else:
             positive_segment_count += 1
             repair_bucket = "positive_paper_pnl_segment"
+            if family:
+                family_pnl_buckets.setdefault(family, set()).add("positive")
         required_repair = (
             "disable_or_recalibrate_segment_before_more_paper"
             if repair_bucket in {"negative_paper_pnl_segment", "flat_paper_pnl_segment"}
@@ -3896,6 +3940,11 @@ def _build_paper_candidate_quality_repair_plan(
         )
     )
     worst_segment_row = segment_repair_rows[0] if segment_repair_rows else {}
+    negative_family_quarantine_keys = sorted(
+        family
+        for family, buckets in family_pnl_buckets.items()
+        if "negative" in buckets and "positive" not in buckets
+    )
     repair_required = bool(persistent_negative and non_positive_segment_count > 0)
     plan_blockers = list(blockers)
     if persistent_negative and negative_segment_count > 0:
@@ -3944,6 +3993,7 @@ def _build_paper_candidate_quality_repair_plan(
             paper_pnl_lcb_review_package.get("lower_confidence_bound")
         ),
         "negative_segment_count": negative_segment_count,
+        "negative_family_count": len(negative_family_quarantine_keys),
         "non_positive_segment_count": non_positive_segment_count,
         "positive_segment_count": positive_segment_count,
         "worst_segment": worst_segment_row.get("segment"),
@@ -3957,6 +4007,7 @@ def _build_paper_candidate_quality_repair_plan(
         else [],
         "blockers": plan_blockers,
         "negative_segment_quarantine_keys": sorted(negative_segment_quarantine_keys),
+        "negative_family_quarantine_keys": negative_family_quarantine_keys,
         "segment_repair_rows": segment_repair_rows[:20],
     }
 
