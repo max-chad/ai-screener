@@ -3901,6 +3901,158 @@ def test_fresh_paper_sample_expansion_diagnostics_routes_reused_sample_history_t
     assert diagnostics["trading_ready"] is False
 
 
+def test_fresh_payload_candidate_expansion_plan_prioritizes_authorized_families_missing_executable_payloads() -> None:
+    module = _load_module()
+
+    plan = module._build_fresh_payload_candidate_expansion_plan(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 5,
+            "rows": [
+                {"family": "orderbook_imbalance_reversion"},
+                {"family": "semantic_resolution_risk_monitor"},
+                {"family": "semantic_resolution_risk_monitor"},
+                {"family": "semantic_title_rules_divergence_monitor"},
+            ],
+        },
+        paper_canary_execution_artifact={
+            "rows": [
+                {"family": "orderbook_imbalance_reversion", "candidate_key": "ob-1"},
+                {"family": "orderbook_imbalance_reversion", "candidate_key": "ob-2"},
+            ],
+            "omitted_missing_payload_authorization_rows": [
+                {
+                    "family": "semantic_resolution_risk_monitor",
+                    "candidate_key": "semantic_resolution_risk_monitor@1",
+                    "missing_order_fields": ["limit_price", "side", "token_id"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+                {
+                    "family": "semantic_resolution_risk_monitor",
+                    "candidate_key": "semantic_resolution_risk_monitor@2",
+                    "missing_order_fields": ["side", "token_id"],
+                },
+                {
+                    "family": "semantic_title_rules_divergence_monitor",
+                    "candidate_key": "semantic_title_rules_divergence_monitor@1",
+                    "missing_order_fields": ["limit_price", "side", "token_id"],
+                },
+            ],
+        },
+        fresh_paper_sample_expansion_diagnostics={
+            "status": "blocked_reused_paper_sample_identities_need_candidate_expansion",
+            "required_next_action": "expand_fresh_payload_candidate_pool_before_next_paper_batch",
+            "latest_batch_reused_identity_count": 5,
+            "latest_batch_fresh_identity_count": 0,
+        },
+    )
+
+    assert plan["schema_version"] == "fresh_payload_candidate_expansion_plan_v1"
+    assert plan["status"] == "blocked_authorized_family_payload_materialization_missing"
+    assert plan["required_next_action"] == "materialize_executable_payloads_for_authorized_families_before_next_paper_batch"
+    assert plan["missing_executable_payload_count"] == 3
+    assert plan["missing_payload_family_count"] == 2
+    assert plan["latest_batch_reused_identity_count"] == 5
+    assert plan["latest_batch_fresh_identity_count"] == 0
+    assert plan["blockers"] == [
+        "authorized_family_executable_payloads_missing",
+        "latest_paper_batch_reused_all_payload_identities",
+    ]
+    assert plan["family_rows"] == [
+        {
+            "family": "orderbook_imbalance_reversion",
+            "authorized_count": 1,
+            "latest_materialized_count": 2,
+            "missing_executable_payload_count": 0,
+            "missing_order_fields": [],
+            "required_repair": "none",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        },
+        {
+            "family": "semantic_resolution_risk_monitor",
+            "authorized_count": 2,
+            "latest_materialized_count": 0,
+            "missing_executable_payload_count": 2,
+            "missing_order_fields": ["limit_price", "side", "token_id"],
+            "required_repair": "materialize_executable_payload_fields_offline",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        },
+        {
+            "family": "semantic_title_rules_divergence_monitor",
+            "authorized_count": 1,
+            "latest_materialized_count": 0,
+            "missing_executable_payload_count": 1,
+            "missing_order_fields": ["limit_price", "side", "token_id"],
+            "required_repair": "materialize_executable_payload_fields_offline",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        },
+    ]
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["ready_to_load_funds"] is False
+    assert plan["ready_for_live_submit"] is False
+    assert plan["runtime_policy_eligible"] is False
+    assert plan["runtime_policy_changed"] is False
+    assert plan["trading_ready"] is False
+
+
+def test_money_extraction_blocker_plan_uses_fresh_payload_expansion_plan_when_authorized_families_lack_payloads() -> None:
+    module = _load_module()
+
+    blocker_plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_review_missing"},
+        paper_pnl_lcb_review_package={
+            "review_ready": True,
+            "pnl_lcb_passed": False,
+            "paper_pnl_sample_count": 5,
+            "blockers": ["paper_pnl_lcb_negative"],
+        },
+        fresh_paper_sample_expansion_diagnostics={
+            "status": "blocked_reused_paper_sample_identities_need_candidate_expansion",
+            "required_next_action": "expand_fresh_payload_candidate_pool_before_next_paper_batch",
+            "blockers": ["reused_paper_sample_identities_exhausted"],
+        },
+        fresh_payload_candidate_expansion_plan={
+            "status": "blocked_authorized_family_payload_materialization_missing",
+            "required_next_action": "materialize_executable_payloads_for_authorized_families_before_next_paper_batch",
+            "missing_executable_payload_count": 3,
+            "missing_payload_family_count": 2,
+            "blockers": ["authorized_family_executable_payloads_missing"],
+        },
+        broad_same_venue_reprobe={},
+        cross_venue_outcome_arbitrage={},
+        cross_venue_ev={},
+        tiny_live_prep_manifest_package={},
+        capital_prefunding_readiness_package={},
+    )
+
+    assert blocker_plan["required_next_action"] == "materialize_executable_payloads_for_authorized_families_before_next_paper_batch"
+    paper_track = blocker_plan["tracks"][0]
+    assert paper_track["next_action"] == "materialize_executable_payloads_for_authorized_families_before_next_paper_batch"
+    assert paper_track["evidence"]["fresh_payload_candidate_expansion_status"] == "blocked_authorized_family_payload_materialization_missing"
+    assert paper_track["evidence"]["missing_executable_payload_count"] == 3
+    assert paper_track["evidence"]["missing_payload_family_count"] == 2
+    assert paper_track["blockers"] == [
+        "paper_pnl_lcb_negative",
+        "reused_paper_sample_identities_exhausted",
+        "authorized_family_executable_payloads_missing",
+    ]
+    assert blocker_plan["paper_execution_authorized"] is False
+    assert blocker_plan["live_execution_authorized"] is False
+    assert blocker_plan["ready_to_load_funds"] is False
+    assert blocker_plan["ready_for_live_submit"] is False
+    assert blocker_plan["runtime_policy_eligible"] is False
+    assert blocker_plan["runtime_policy_changed"] is False
+    assert blocker_plan["trading_ready"] is False
+
+
 def test_fresh_paper_sample_expansion_diagnostics_routes_missing_markout_to_later_observe_cycle() -> None:
     module = _load_module()
 

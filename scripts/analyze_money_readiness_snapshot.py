@@ -3222,6 +3222,116 @@ def _build_fresh_paper_sample_expansion_diagnostics(
     }
 
 
+def _family_counts(rows: Any) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if not isinstance(rows, list):
+        return counts
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        family = _strict_text(row.get("family"))
+        if not family:
+            continue
+        counts[family] = counts.get(family, 0) + 1
+    return counts
+
+
+def _build_fresh_payload_candidate_expansion_plan(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    paper_canary_execution_artifact: Mapping[str, Any],
+    fresh_paper_sample_expansion_diagnostics: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    diagnostics = (
+        fresh_paper_sample_expansion_diagnostics
+        if isinstance(fresh_paper_sample_expansion_diagnostics, Mapping)
+        else {}
+    )
+    authorized_counts = _family_counts(paper_only_canary_authorization_package.get("rows", []))
+    materialized_counts = _family_counts(paper_canary_execution_artifact.get("rows", []))
+    omitted_rows = paper_canary_execution_artifact.get("omitted_missing_payload_authorization_rows", [])
+    omitted_counts = _family_counts(omitted_rows)
+    missing_fields_by_family: dict[str, set[str]] = {}
+    if isinstance(omitted_rows, list):
+        for row in omitted_rows:
+            if not isinstance(row, Mapping):
+                continue
+            family = _strict_text(row.get("family"))
+            if not family:
+                continue
+            missing_fields_by_family.setdefault(family, set()).update(_string_list(row.get("missing_order_fields", [])))
+
+    families = sorted(set(authorized_counts) | set(materialized_counts) | set(omitted_counts))
+    family_rows = []
+    for family in families:
+        missing_count = omitted_counts.get(family, 0)
+        family_rows.append(
+            {
+                "family": family,
+                "authorized_count": authorized_counts.get(family, 0),
+                "latest_materialized_count": materialized_counts.get(family, 0),
+                "missing_executable_payload_count": missing_count,
+                "missing_order_fields": sorted(missing_fields_by_family.get(family, set())),
+                "required_repair": "materialize_executable_payload_fields_offline" if missing_count > 0 else "none",
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "runtime_policy_eligible": False,
+            }
+        )
+
+    missing_executable_payload_count = sum(omitted_counts.values())
+    missing_payload_family_count = sum(1 for count in omitted_counts.values() if count > 0)
+    reused_all_latest = bool(
+        _as_int(diagnostics, "latest_batch_reused_identity_count") > 0
+        and _as_int(diagnostics, "latest_batch_fresh_identity_count") == 0
+    )
+    blockers: list[str] = []
+    if missing_executable_payload_count > 0:
+        blockers.append("authorized_family_executable_payloads_missing")
+    if reused_all_latest:
+        blockers.append("latest_paper_batch_reused_all_payload_identities")
+    status = (
+        "blocked_authorized_family_payload_materialization_missing"
+        if missing_executable_payload_count > 0
+        else (
+            "blocked_fresh_payload_identity_pool_exhausted" if reused_all_latest else "ready_for_fresh_payload_candidate_review"
+        )
+    )
+    next_action = (
+        "materialize_executable_payloads_for_authorized_families_before_next_paper_batch"
+        if missing_executable_payload_count > 0
+        else (
+            "expand_fresh_payload_candidate_pool_before_next_paper_batch"
+            if reused_all_latest
+            else "review_fresh_payload_candidate_pool_before_next_paper_batch"
+        )
+    )
+    return {
+        "version": 1,
+        "schema_version": "fresh_payload_candidate_expansion_plan_v1",
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_to_load_funds": False,
+        "ready_for_live_submit": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": next_action,
+        "authorized_family_count": len(authorized_counts),
+        "materialized_family_count": len(materialized_counts),
+        "missing_payload_family_count": missing_payload_family_count,
+        "missing_executable_payload_count": missing_executable_payload_count,
+        "latest_batch_reused_identity_count": _as_int(diagnostics, "latest_batch_reused_identity_count"),
+        "latest_batch_fresh_identity_count": _as_int(diagnostics, "latest_batch_fresh_identity_count"),
+        "blockers": blockers,
+        "family_rows": family_rows,
+    }
+
+
 def _paper_row_pnl(row: Mapping[str, Any]) -> float | None:
     if row.get("post_run_review_status") != "paper_fill_simulated":
         return None
@@ -4284,6 +4394,7 @@ def _build_money_extraction_blocker_plan(
     trading_readiness_blocker_burndown: Mapping[str, Any],
     paper_pnl_lcb_review_package: Mapping[str, Any],
     fresh_paper_sample_expansion_diagnostics: Mapping[str, Any] | None = None,
+    fresh_payload_candidate_expansion_plan: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -4295,19 +4406,32 @@ def _build_money_extraction_blocker_plan(
     fresh_sample_diagnostics = (
         fresh_paper_sample_expansion_diagnostics if isinstance(fresh_paper_sample_expansion_diagnostics, Mapping) else {}
     )
+    fresh_payload_expansion = (
+        fresh_payload_candidate_expansion_plan if isinstance(fresh_payload_candidate_expansion_plan, Mapping) else {}
+    )
     fresh_sample_action = str(fresh_sample_diagnostics.get("required_next_action") or "")
+    fresh_payload_action = str(fresh_payload_expansion.get("required_next_action") or "")
     fresh_sample_status = str(fresh_sample_diagnostics.get("status") or "")
+    fresh_payload_status = str(fresh_payload_expansion.get("status") or "")
     if fresh_sample_status and not paper_pnl_passed:
         paper_pnl_blockers = list(
             dict.fromkeys(paper_pnl_blockers + _string_list(fresh_sample_diagnostics.get("blockers", [])))
         )
+    if fresh_payload_status.startswith("blocked_") and not paper_pnl_passed:
+        paper_pnl_blockers = list(
+            dict.fromkeys(paper_pnl_blockers + _string_list(fresh_payload_expansion.get("blockers", [])))
+        )
     paper_pnl_next_action = (
-        fresh_sample_action
-        if fresh_sample_action and not paper_pnl_passed
+        fresh_payload_action
+        if fresh_payload_status.startswith("blocked_") and fresh_payload_action and not paper_pnl_passed
         else (
-            "collect_fresh_paper_samples_until_lcb_passes"
-            if not paper_pnl_passed
-            else "prepare_tiny_live_prep_manifest_inputs_without_authorization"
+            fresh_sample_action
+            if fresh_sample_action and not paper_pnl_passed
+            else (
+                "collect_fresh_paper_samples_until_lcb_passes"
+                if not paper_pnl_passed
+                else "prepare_tiny_live_prep_manifest_inputs_without_authorization"
+            )
         )
     )
     paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
@@ -4348,6 +4472,15 @@ def _build_money_extraction_blocker_plan(
                     paper_pnl_lcb_review_package.get("lower_confidence_bound")
                 ),
                 "fresh_sample_expansion_status": fresh_sample_status,
+                "fresh_payload_candidate_expansion_status": fresh_payload_status,
+                "missing_executable_payload_count": _as_int(
+                    fresh_payload_expansion,
+                    "missing_executable_payload_count",
+                ),
+                "missing_payload_family_count": _as_int(
+                    fresh_payload_expansion,
+                    "missing_payload_family_count",
+                ),
                 "current_positive_expectation_candidate_count": _as_int(
                     fresh_sample_diagnostics,
                     "current_positive_expectation_candidate_count",
@@ -5223,6 +5356,11 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
         paper_canary_execution_history=paper_canary_execution_history,
     )
+    fresh_payload_candidate_expansion_plan = _build_fresh_payload_candidate_expansion_plan(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_canary_execution_artifact=paper_canary_execution_payload,
+        fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -5257,6 +5395,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
         paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
         fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
+        fresh_payload_candidate_expansion_plan=fresh_payload_candidate_expansion_plan,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
@@ -5340,6 +5479,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "trading_readiness_blocker_burndown": trading_readiness_blocker_burndown,
         "paper_canary_execution_evidence_package": paper_canary_execution_evidence_package,
         "fresh_paper_sample_expansion_diagnostics": fresh_paper_sample_expansion_diagnostics,
+        "fresh_payload_candidate_expansion_plan": fresh_payload_candidate_expansion_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
         "tiny_live_prep_manifest_package": tiny_live_prep_manifest_package,
         "capital_prefunding_readiness_package": capital_prefunding_readiness_package,

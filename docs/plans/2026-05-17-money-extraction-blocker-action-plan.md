@@ -318,6 +318,29 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 **Acceptance:** Repeated paper batches over the same market/token/side payloads route to fresh payload candidate expansion, not to another misleading LCB review or live/funding.
 
+### Task 11: Prioritize executable payload materialization for authorized families
+
+**Status:** implemented in PR #32 as a follow-up blocker-frontier slice.
+
+**Objective:** After the reused-identity diagnostic fires, identify whether the blocker is a generic shortage of candidates or a more concrete mismatch: the paper authorization package contains families that do not have executable order payload fields (`token_id`, `side`, `limit_price`), causing the latest paper batch to be filled by reused substitute identities from another family.
+
+**Implemented evidence:**
+
+- Added top-level `fresh_payload_candidate_expansion_plan` with fail-closed fields and per-family rows:
+  - `authorized_count`;
+  - `latest_materialized_count`;
+  - `missing_executable_payload_count`;
+  - `missing_order_fields`;
+  - `required_repair`.
+- When authorized family rows were omitted from the latest paper artifact because executable payload fields are missing, the plan reports:
+  - `status=blocked_authorized_family_payload_materialization_missing`;
+  - `required_next_action=materialize_executable_payloads_for_authorized_families_before_next_paper_batch`;
+  - blockers `authorized_family_executable_payloads_missing` and `latest_paper_batch_reused_all_payload_identities`.
+- `money_extraction_blocker_plan` now prefers this more precise next action over the generic fresh-pool expansion action when Paper PnL/LCB is still blocked.
+- Existing paper/live/funding/runtime fields stay forced false.
+
+**Acceptance:** The snapshot now distinguishes “need any fresh candidates” from “authorized semantic families lack executable order payloads,” so the next repair lane is concrete and not another paper rerun.
+
 ---
 
 ## Premortem
