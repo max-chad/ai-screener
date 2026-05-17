@@ -3389,6 +3389,151 @@ def _build_non_quarantined_family_offline_recalibration_experiment_results_packa
     }
 
 
+def _residual_gap_repair_for_gap(gap_key: str) -> str:
+    if gap_key == "brier_improvement_gap":
+        return "brier_probability_baseline_repair"
+    if gap_key == "log_loss_improvement_gap":
+        return "log_loss_probability_tail_repair"
+    if gap_key in {"net_pnl_delta_gap_bps", "after_cost_shadow_remaining_net_gap_bps"}:
+        return "after_cost_net_pnl_repair"
+    return "inspect_residual_gap_offline"
+
+
+def _primary_residual_gap(gaps: Mapping[str, float]) -> str | None:
+    weighted: dict[str, float] = {}
+    for key, value in gaps.items():
+        finite = _snapshot_finite_float(value)
+        if finite is None or finite <= 0.0:
+            continue
+        weighted[key] = finite / 10_000.0 if key.endswith("_bps") else finite
+    if not weighted:
+        return None
+    return max(weighted.items(), key=lambda item: (item[1], item[0]))[0]
+
+
+def _row_residual_repair_action(repair_actions: list[str]) -> str:
+    probability = any(action in {"brier_probability_baseline_repair", "log_loss_probability_tail_repair"} for action in repair_actions)
+    after_cost = "after_cost_net_pnl_repair" in repair_actions
+    if probability and after_cost:
+        return "repair_probability_and_after_cost_residual_gaps_offline"
+    if probability:
+        return "repair_probability_residual_gaps_offline"
+    if after_cost:
+        return "repair_after_cost_residual_gaps_offline"
+    return "inspect_residual_gap_offline"
+
+
+def _build_non_quarantined_recalibration_residual_gap_repair_package(
+    *,
+    non_quarantined_family_offline_recalibration_experiment_results_package: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    raw_rows = non_quarantined_family_offline_recalibration_experiment_results_package.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    gap_repair_counts: dict[str, int] = {}
+    action_order = {
+        "brier_probability_baseline_repair": 0,
+        "log_loss_probability_tail_repair": 1,
+        "after_cost_net_pnl_repair": 2,
+        "inspect_residual_gap_offline": 3,
+    }
+    if isinstance(raw_rows, list):
+        for raw in raw_rows:
+            if not isinstance(raw, Mapping):
+                continue
+            family = _strict_text(raw.get("family"))
+            if not family:
+                continue
+            raw_gaps = raw.get("residual_gaps", {})
+            gaps: dict[str, float] = {}
+            if isinstance(raw_gaps, Mapping):
+                for key, raw_value in raw_gaps.items():
+                    value = _snapshot_finite_float(raw_value)
+                    if isinstance(key, str) and key and value is not None and value > 0.0:
+                        gaps[key] = round(value, 6)
+            if not gaps:
+                continue
+            repairs = sorted(
+                {_residual_gap_repair_for_gap(key) for key in gaps},
+                key=lambda action: (action_order.get(action, 99), action),
+            )
+            for action in repairs:
+                gap_repair_counts[action] = gap_repair_counts.get(action, 0) + 1
+            primary_gap = _primary_residual_gap(gaps)
+            rows.append(
+                {
+                    "family": family,
+                    "segment": raw.get("segment"),
+                    "horizon": raw.get("horizon"),
+                    "residual_gaps": gaps,
+                    "primary_residual_gap": primary_gap,
+                    "required_residual_gap_repairs": repairs,
+                    "row_repair_action": _row_residual_repair_action(repairs),
+                    "same_venue_reprobe_candidate_count": _as_int(raw, "same_venue_reprobe_candidate_count"),
+                    "repair_status": "blocked_pending_offline_residual_gap_repair",
+                    "paper_candidate_pool_additions_ready_count": 0,
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "runtime_policy_eligible": False,
+                    "runtime_policy_changed": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "ready_for_live_submit": False,
+                    "ready_to_load_funds": False,
+                    "trading_ready": False,
+                }
+            )
+
+    rows.sort(
+        key=lambda row: (
+            -_as_int(row, "same_venue_reprobe_candidate_count"),
+            str(row.get("family") or ""),
+            str(row.get("segment") or ""),
+        )
+    )
+    bounded_limit = max(0, int(limit))
+    visible_rows = rows[:bounded_limit]
+    repair_candidate_count = len(rows)
+    candidate_shortfall = _as_int(
+        non_quarantined_family_offline_recalibration_experiment_results_package,
+        "candidate_shortfall_after_experiments",
+    )
+    if repair_candidate_count > 0:
+        status = "blocked_pending_non_quarantined_residual_gap_repair"
+        required_next_action = "run_non_quarantined_residual_gap_repair_experiments_offline"
+    else:
+        status = "blocked_no_non_quarantined_residual_gap_repairs"
+        required_next_action = "discover_new_non_quarantined_candidate_families_offline"
+    return {
+        "version": 1,
+        "schema_version": "non_quarantined_recalibration_residual_gap_repair_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": required_next_action,
+        "source_schema_version": non_quarantined_family_offline_recalibration_experiment_results_package.get(
+            "schema_version"
+        ),
+        "repair_candidate_count": repair_candidate_count,
+        "gap_repair_counts": {
+            action: gap_repair_counts[action]
+            for action in sorted(gap_repair_counts, key=lambda action: (action_order.get(action, 99), action))
+        },
+        "preferred_family_order": [str(row.get("family")) for row in visible_rows],
+        "paper_candidate_pool_additions_ready_count": 0,
+        "candidate_shortfall_before_repair_package": candidate_shortfall,
+        "candidate_shortfall_after_repair_package": candidate_shortfall,
+        "rows": visible_rows,
+    }
+
+
 def _paper_canary_row(row: Any) -> dict[str, Any]:
     if not isinstance(row, Mapping):
         return {
@@ -5315,6 +5460,7 @@ def _build_money_extraction_blocker_plan(
     post_quarantine_candidate_pool_repair_package: Mapping[str, Any] | None = None,
     non_quarantined_family_offline_recalibration_package: Mapping[str, Any] | None = None,
     non_quarantined_family_offline_recalibration_experiment_results_package: Mapping[str, Any] | None = None,
+    non_quarantined_recalibration_residual_gap_repair_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -5358,6 +5504,17 @@ def _build_money_extraction_blocker_plan(
     non_quarantined_recalibration_results_active = bool(
         non_quarantined_recalibration_results.get("status")
         or _as_int(non_quarantined_recalibration_results, "experiment_attempted_count") > 0
+    )
+    non_quarantined_residual_gap_repair = (
+        non_quarantined_recalibration_residual_gap_repair_package
+        if isinstance(non_quarantined_recalibration_residual_gap_repair_package, Mapping)
+        else {}
+    )
+    non_quarantined_residual_gap_repair_action = str(
+        non_quarantined_residual_gap_repair.get("required_next_action") or ""
+    )
+    non_quarantined_residual_gap_repair_active = (
+        _as_int(non_quarantined_residual_gap_repair, "repair_candidate_count") > 0
     )
     candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
     candidate_quality_status = str(candidate_quality_repair.get("status") or "")
@@ -5409,6 +5566,14 @@ def _build_money_extraction_blocker_plan(
         and non_quarantined_recalibration_results_action
     ):
         paper_pnl_next_action = non_quarantined_recalibration_results_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and non_quarantined_residual_gap_repair_active
+        and non_quarantined_residual_gap_repair_action
+    ):
+        paper_pnl_next_action = non_quarantined_residual_gap_repair_action
     paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
 
     same_venue_fv_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
@@ -5503,6 +5668,20 @@ def _build_money_extraction_blocker_plan(
                 "non_quarantined_offline_recalibration_residual_gap_counts": _as_dict(
                     non_quarantined_recalibration_results,
                     "residual_gap_counts",
+                ),
+                "non_quarantined_residual_gap_repair_status": non_quarantined_residual_gap_repair.get(
+                    "status"
+                ),
+                "non_quarantined_residual_gap_repair_candidate_count": _as_int(
+                    non_quarantined_residual_gap_repair,
+                    "repair_candidate_count",
+                ),
+                "non_quarantined_residual_gap_repair_counts": _as_dict(
+                    non_quarantined_residual_gap_repair,
+                    "gap_repair_counts",
+                ),
+                "non_quarantined_residual_gap_repair_preferred_family_order": _string_list(
+                    non_quarantined_residual_gap_repair.get("preferred_family_order", [])
                 ),
             },
             "blockers": paper_pnl_blockers,
@@ -6457,6 +6636,13 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             non_quarantined_family_offline_recalibration_package=non_quarantined_family_offline_recalibration_package,
         )
     )
+    non_quarantined_recalibration_residual_gap_repair_package = (
+        _build_non_quarantined_recalibration_residual_gap_repair_package(
+            non_quarantined_family_offline_recalibration_experiment_results_package=(
+                non_quarantined_family_offline_recalibration_experiment_results_package
+            ),
+        )
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -6497,6 +6683,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         non_quarantined_family_offline_recalibration_package=non_quarantined_family_offline_recalibration_package,
         non_quarantined_family_offline_recalibration_experiment_results_package=(
             non_quarantined_family_offline_recalibration_experiment_results_package
+        ),
+        non_quarantined_recalibration_residual_gap_repair_package=(
+            non_quarantined_recalibration_residual_gap_repair_package
         ),
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
@@ -6588,6 +6777,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "non_quarantined_family_offline_recalibration_package": non_quarantined_family_offline_recalibration_package,
         "non_quarantined_family_offline_recalibration_experiment_results_package": (
             non_quarantined_family_offline_recalibration_experiment_results_package
+        ),
+        "non_quarantined_recalibration_residual_gap_repair_package": (
+            non_quarantined_recalibration_residual_gap_repair_package
         ),
         "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,

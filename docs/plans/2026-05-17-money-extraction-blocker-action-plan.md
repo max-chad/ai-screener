@@ -641,6 +641,35 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** We have now executed/materialized the offline recalibration result layer honestly: both non-quarantined family lanes remain blocked by residual calibration/economics gaps, and no candidates were reintroduced into the paper pool.
 
+### Task 23: Materialize non-quarantined residual-gap repair package
+
+**Status:** implemented in PR #32 as the next fail-closed repair-lane slice after Task 22 residual experiment results.
+
+**Premortem frame:** If this failed, it would be because the analyzer said `repair_non_quarantined_recalibration_residual_gaps_offline` but still left the next agent/operator to infer whether the blocker is Brier baseline quality, log-loss tail calibration, after-cost net PnL, or a mixed lane. The dangerous version would be allowing a repair queue to look like paper/live/runtime eligibility.
+
+**Decision:** Convert the current residual gaps into an explicit offline-only repair queue. Keep the queue advisory-only, preserve candidate shortfall, and keep paper/live/runtime/funding flags false at package and row level.
+
+**Implemented evidence:**
+
+- Added `non_quarantined_recalibration_residual_gap_repair_package` with:
+  - `schema_version=non_quarantined_recalibration_residual_gap_repair_package_v1`;
+  - `required_next_action=run_non_quarantined_residual_gap_repair_experiments_offline`;
+  - `repair_candidate_count=2` on the current real snapshot;
+  - `paper_candidate_pool_additions_ready_count=0` and `candidate_shortfall_after_repair_package=5`;
+  - package-level and row-level paper/live/runtime/funding flags forced false.
+- Latest validated closeout snapshot during Task 23 (`cycle-1779052240.json`) shows:
+  - `repair_candidate_count=2`;
+  - `candidate_shortfall_after_repair_package=5`;
+  - `brier_probability_baseline_repair=2`;
+  - `log_loss_probability_tail_repair=2`;
+  - `after_cost_net_pnl_repair=1`.
+- Snapshot preferred repair order is artifact-dependent and bounded; the closeout snapshot emitted:
+  - `liquidity_vacuum_dislocation`: primary residual gap `log_loss_improvement_gap`; repairs `brier_probability_baseline_repair` + `log_loss_probability_tail_repair`;
+  - `spread_dislocation_mean_reversion`: primary residual gap `log_loss_improvement_gap`; repairs `brier_probability_baseline_repair` + `log_loss_probability_tail_repair` + `after_cost_net_pnl_repair`.
+- `money_extraction_blocker_plan.required_next_action` now routes to the concrete offline residual-gap repair experiments instead of the raw post-result blocker label.
+
+**Acceptance:** The post-quarantine path no longer stops at an abstract residual-gap label. It now exposes the exact offline repair classes needed before any non-quarantined family can add fresh paper candidates; the candidate pool remains empty and no authorization/promotion signal is emitted.
+
 ---
 
 ## Premortem
