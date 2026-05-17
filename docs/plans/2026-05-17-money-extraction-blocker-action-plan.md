@@ -245,6 +245,23 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 **Acceptance:** Zero p10 liquidity cannot be hidden by a positive max-safe fallback during the final Paper PnL/LCB capacity gate.
 
+### Task 7: Route failed paper PnL review to fresh-sample collection
+
+**Status:** implemented in PR #32 as a follow-up diagnostics slice.
+
+**Objective:** Stop the fresh-paper diagnostics from saying only `ready_for_paper_pnl_lcb_review` after the PnL/LCB review has already run and failed.
+
+**Implemented evidence:**
+
+- `fresh_paper_sample_expansion_diagnostics` now consumes the Paper PnL/LCB review package when built from `build_summary`.
+- When bounded paper evidence is ready but the PnL review is review-ready and not passing, the diagnostics report:
+  - `status=blocked_paper_pnl_lcb_requires_fresh_samples`;
+  - `required_next_action=collect_additional_fresh_paper_samples_until_lcb_passes`;
+  - `paper_pnl_lcb_blockers`, sample count, markout/capacity counts, mean/median/LCB fields.
+- Existing authorization/funding/runtime fields stay forced false.
+
+**Acceptance:** A reviewed-but-failed paper batch points operators/dev agents at fresh sample collection rather than implying the batch still only needs review.
+
 ---
 
 ## Premortem
