@@ -4745,6 +4745,97 @@ def test_paper_pnl_lcb_review_can_pass_only_with_complete_conservative_evidence(
     assert package["required_next_action"] == "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
 
 
+def test_money_extraction_blocker_plan_prioritizes_paper_lcb_and_secondary_market_repairs() -> None:
+    module = _load_module()
+
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={
+            "next_blocker_id": "paper_pnl_lcb_review_missing",
+            "required_next_action": "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass",
+            "trading_ready": False,
+        },
+        paper_pnl_lcb_review_package={
+            "review_ready": True,
+            "pnl_lcb_passed": False,
+            "paper_pnl_sample_count": 5,
+            "markout_ready_count": 5,
+            "capacity_ready_count": 5,
+            "mean_paper_pnl": 0.07924528,
+            "median_paper_pnl": 0.0,
+            "lower_confidence_bound": -0.07607547,
+            "blockers": ["paper_pnl_lcb_negative", "paper_pnl_outlier_dependency_detected"],
+        },
+        broad_same_venue_reprobe={
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fill_capacity_ready_count": 10,
+            "fair_value_available_count": 0,
+            "after_cost_edge_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "fair_value_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 10},
+            "fill_realism_blocker_counts": {"missing_requested_notional": 10, "wide_spread": 5},
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 3388,
+            "exact_pair_count": 0,
+            "fee_provenance_ready": False,
+            "fee_state_counts": {"fallback_fee": 60},
+            "non_exact_reason_counts": {
+                "missing_expiry": 60,
+                "missing_settlement_source": 60,
+                "missing_target_price": 60,
+                "missing_underlying": 60,
+                "side_polarity_mismatch": 30,
+            },
+        },
+        cross_venue_ev={
+            "ev_available_count": 0,
+            "positive_after_cost_count": 0,
+            "fee_state_counts": {"fallback_fee": 60},
+        },
+        tiny_live_prep_manifest_package={
+            "operator_review_manifest_ready": False,
+            "ready_for_live_submit": False,
+            "live_vs_shadow_divergence_ready_count": 0,
+            "blockers": [
+                "paper_pnl_lcb_drawdown_capacity_divergence_review_missing",
+                "live_vs_shadow_divergence_telemetry_missing",
+            ],
+        },
+        capital_prefunding_readiness_package={
+            "ready_to_load_funds": False,
+            "capital_deposit_recommended": False,
+            "max_recommended_funding_usd": 0.0,
+            "blockers": [
+                "paper_pnl_lcb_drawdown_capacity_divergence_review_missing",
+                "tiny_live_prep_manifest_missing",
+            ],
+        },
+    )
+
+    assert plan["primary_blocker_id"] == "paper_pnl_lcb_review_missing"
+    assert plan["required_next_action"] == "collect_fresh_paper_samples_until_lcb_passes"
+    assert plan["trading_ready"] is False
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["ready_to_load_funds"] is False
+    assert plan["ready_for_live_submit"] is False
+    assert plan["runtime_policy_eligible"] is False
+    assert plan["tracks"][0]["id"] == "paper_pnl_lcb"
+    assert plan["tracks"][0]["status"] == "blocked"
+    assert plan["tracks"][0]["blockers"] == [
+        "paper_pnl_lcb_negative",
+        "paper_pnl_outlier_dependency_detected",
+    ]
+    tracks = {track["id"]: track for track in plan["tracks"]}
+    assert tracks["same_venue_reprobe"]["status"] == "blocked"
+    assert tracks["same_venue_reprobe"]["next_action"] == "repair_reprobe_requested_notional_and_strict_fv_linkage"
+    assert tracks["cross_venue_locked_arbitrage"]["status"] == "blocked"
+    assert tracks["cross_venue_locked_arbitrage"]["next_action"] == "repair_contract_exactness_side_polarity_and_fee_provenance"
+    assert tracks["tiny_live_prep"]["status"] == "blocked"
+    assert tracks["funding_and_live_submit"]["status"] == "blocked"
+
+
 def test_paper_execution_evidence_derives_markout_from_later_cycle_reference_prices() -> None:
     module = _load_module()
     decision_ts = "2026-05-17T10:17:17Z"

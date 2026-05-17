@@ -1,0 +1,178 @@
+# Money Extraction Blocker Action Plan
+
+> **For Hermes:** Continue this plan in the current ai-screener monetization work package with strict TDD, bounded diff-only review, and fail-closed paper/live/funding semantics. Use this as the concise operator plan for turning current paper evidence into money-readiness without weakening gates.
+
+**Goal:** Convert the current “paper canary evidence exists, but money extraction is blocked” state into an explicit, machine-readable blocker/action plan and then burn down blockers in order.
+
+**Architecture:** Keep live/funding/runtime policy closed. First make the current blockers visible in the snapshot as an ordered development queue, then add evidence slices that increase fresh paper sample quality, paper PnL LCB confidence, live-vs-shadow telemetry completeness, and only later tiny-live/funding approval packages.
+
+**Tech Stack:** Python snapshot analyzer (`scripts/analyze_money_readiness_snapshot.py`), paper canary runner (`scripts/run_paper_only_canary.py`), observe artifacts under `data/observe/artifacts`, pytest, local/self-hosted CI.
+
+---
+
+## Current evidence baseline
+
+Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
+
+- Observe process is paper-only: `execution_mode=paper`, `live_allowed=0`, `live_submit_attempts_in_cycle=0`, `executions_submitted=0`.
+- Strict single-venue FV gate is open for offline/paper review:
+  - `accepted_segment_count=5`
+  - `strict_fv_ready_count=5`
+  - `fair_value_available_count=5`
+  - `after_cost_edge_available_count=5`
+  - `positive_after_cost_edge_count=5`
+- Bounded paper canary evidence exists:
+  - `row_count=5`
+  - `authorized_plan_ready_count=5`
+  - `submitted_order_count=5`
+  - `live_submit_attempts=0`
+  - `executions_submitted=0`
+- Current blocker is paper PnL quality:
+  - `paper_pnl_sample_count=5`
+  - `markout_ready_count=5`
+  - `capacity_ready_count=5`
+  - `mean_paper_pnl=0.07924528`
+  - `median_paper_pnl=0.0`
+  - `lower_confidence_bound=-0.07607547`
+  - blockers: `paper_pnl_lcb_negative`, `paper_pnl_outlier_dependency_detected`
+- Tiny live and funding remain correctly closed:
+  - `ready_for_live_submit=false`
+  - `ready_to_load_funds=false`
+  - `runtime_policy_eligible=false`
+  - `paper_execution_authorized=false`
+  - `live_execution_authorized=false`
+
+---
+
+## Ordered blocker burndown
+
+### 1. Primary blocker: paper PnL / LCB quality
+
+**Objective:** Move from “one lucky paper sample” to a conservative paper-PnL package that passes without outlier dependence.
+
+**Current failure:** LCB is negative and aggregate mean depends on one positive outlier.
+
+**Required evidence:**
+
+- minimum sample count remains explicit and met;
+- fresh candidate identities, not reused stale payloads;
+- mean PnL > 0;
+- median PnL >= 0;
+- lower confidence bound >= 0;
+- drawdown proxy within cap;
+- capacity p10 supports intended size;
+- no candidate/market concentration;
+- no outlier dependence.
+
+**First implementation task:** Add a top-level `money_extraction_blocker_plan` summary to the money-readiness snapshot that names this blocker as primary, includes the exact failed gates, and tells operators/dev agents to collect fresh paper samples rather than touch live/funding.
+
+### 2. Same-venue reprobe follow-up: turn fresh quote candidates into usable EV rows
+
+**Objective:** Make broad same-venue reprobe diagnostics actionable without confusing them with paper readiness.
+
+**Current state:** `candidate_count=10`, `fresh_quote_candidate_count=10`, `fill_capacity_ready_count=10`, but `fair_value_available_count=0` and `positive_after_cost_edge_count=0` for reprobe rows.
+
+**Current blockers:** `no_accepted_forecast_scorecard_segments`, `missing_requested_notional`, `wide_spread`.
+
+**Next implementation after primary plan summary:** Surface same-venue reprobe as a secondary blocker/action track with named next repairs: requested-notional propagation, strict FV linkage, and spread/liquidity filtering.
+
+### 3. Cross-venue locked arbitrage remains blocked
+
+**Objective:** Keep cross-venue as a separate repair track without letting it monopolize monetization work.
+
+**Current state:** `candidate_pair_count=3388`, `exact_pair_count=0`, `ev_available_count=0`, `positive_after_cost_count=0`, fee state `fallback_fee`.
+
+**Current blockers:** `missing_expiry`, `missing_settlement_source`, `missing_target_price`, `missing_underlying`, `side_polarity_mismatch`, missing fee provenance.
+
+**Next repair:** Contract identity/exactness + side polarity + fee provenance before any EV claim. Do not route this into paper/live authorization.
+
+### 4. Tiny-live prep only after paper PnL clears
+
+**Objective:** Prepare operator-review-only tiny-live manifest only after paper PnL/LCB passes.
+
+**Current blockers:** paper PnL review missing, explicit operator marker missing, live-vs-shadow telemetry missing.
+
+**Required telemetry:** expected limit/fill, paper simulated fill, live observed placeholder, spread fields, quote age, slippage/adverse-selection deltas, rejection/cancel fields, post-trade markout, and capacity divergence.
+
+### 5. Funding/live submit are last, explicit approvals
+
+**Objective:** Keep capital and submit blocked until paper PnL, tiny-live prep, funding boundary, and live-submit approval all pass in separate reviewed packages.
+
+**Non-goals:** No funding, no live submit, no signer/private-key changes, no runtime policy flips, no threshold relaxation.
+
+---
+
+## Implementation tasks
+
+### Task 1: Add machine-readable `money_extraction_blocker_plan`
+
+**Files:**
+
+- Modify: `scripts/analyze_money_readiness_snapshot.py`
+- Modify: `tests/scripts/test_analyze_money_readiness_snapshot.py`
+
+**TDD steps:**
+
+1. RED: add a test that creates a failing paper PnL package plus same-venue/cross-venue blockers and expects `money_extraction_blocker_plan.primary_blocker_id == "paper_pnl_lcb_review_missing"`.
+2. GREEN: add a pure builder that summarizes primary/secondary blockers and forced-false authorization flags.
+3. Integrate it into `build_summary`.
+4. Verify targeted tests and latest real snapshot.
+
+**Acceptance:**
+
+- Top-level summary exists.
+- It names paper PnL/LCB as primary when LCB is blocked.
+- It includes secondary same-venue and cross-venue repair tracks.
+- It forces `paper_execution_authorized=false`, `live_execution_authorized=false`, `ready_to_load_funds=false`, `ready_for_live_submit=false`, `runtime_policy_eligible=false`.
+- It never changes runtime behavior.
+
+### Task 2: Fresh paper-sample expansion diagnostics
+
+**Files:**
+
+- Modify: `scripts/run_paper_only_canary.py`
+- Modify: `scripts/analyze_money_readiness_snapshot.py`
+- Modify tests under `tests/scripts/`
+
+**Objective:** Make it obvious whether the next paper batch is blocked by reused payload identities, expired authorization, missing current canary package, or insufficient fresh same-family candidates.
+
+**Acceptance:** Fresh-sample blockers are named and no live/funding flags change.
+
+### Task 3: Same-venue reprobe EV repair queue
+
+**Objective:** Convert reprobe blockers into row-level repair buckets: missing requested notional, missing strict FV linkage, missing/sloppy cost inputs, wide spread, low capacity.
+
+**Acceptance:** Snapshot can answer “why did this fresh quote candidate not become EV-positive?” without reading raw rows.
+
+### Task 4: Live-vs-shadow telemetry completeness package
+
+**Objective:** Once paper PnL passes, make tiny-live prep fail only on concrete missing telemetry fields, not generic readiness.
+
+**Acceptance:** `operator_review_manifest_ready` can become true only with full telemetry and still `ready_for_live_submit=false`.
+
+---
+
+## Premortem
+
+**Frame:** Six months from now this plan failed.
+
+**Most likely failure:** We built more downstream summary objects while the actual paper sample stayed five rows with one positive outlier. The reports became clearer but the trading system still had no robust edge evidence.
+
+**Most dangerous failure:** We treated “strict FV gate ready” or “paper canary submitted_order_count=5” as permission to fund/live-submit, skipping the negative LCB and live-vs-shadow telemetry gaps.
+
+**Hidden assumption:** More paper samples from the same narrow segment will improve the LCB rather than reveal that the current edge is not tradable after spread/adverse selection.
+
+**Plan changes from premortem:**
+
+- Task 1 must explicitly label the plan summary as advisory-only/not-runtime.
+- Task 1 must name paper PnL/LCB as primary over cross-venue/broad-reprobe diagnostics when it is blocked.
+- Subsequent slices must collect fresh candidate identities and report outlier/concentration risk, not reuse the same paper payloads.
+- Funding/live boundaries remain separate even after a paper LCB pass.
+
+**Pre-execution checklist:**
+
+- [ ] No live submit/cancel/replace/signer paths touched.
+- [ ] RED test observed before implementation.
+- [ ] Snapshot output preserves all authorization/funding flags as false.
+- [ ] Latest real artifacts show the new plan summary and the current primary blocker.
+- [ ] Targeted tests and local gates pass before publishing.

@@ -3906,6 +3906,166 @@ def _build_trading_readiness_blocker_burndown(
     }
 
 
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if isinstance(item, str) and item]
+
+
+def _build_money_extraction_blocker_plan(
+    *,
+    trading_readiness_blocker_burndown: Mapping[str, Any],
+    paper_pnl_lcb_review_package: Mapping[str, Any],
+    broad_same_venue_reprobe: Mapping[str, Any],
+    cross_venue_outcome_arbitrage: Mapping[str, Any],
+    cross_venue_ev: Mapping[str, Any],
+    tiny_live_prep_manifest_package: Mapping[str, Any],
+    capital_prefunding_readiness_package: Mapping[str, Any],
+) -> dict[str, Any]:
+    paper_pnl_passed = paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True
+    paper_pnl_blockers = _string_list(paper_pnl_lcb_review_package.get("blockers", []))
+    paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
+
+    same_venue_fv_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
+    same_venue_positive_count = _as_int(broad_same_venue_reprobe, "positive_after_cost_edge_count")
+    same_venue_blockers: dict[str, Any] = {}
+    same_venue_fv_reasons = _as_dict(broad_same_venue_reprobe, "fair_value_unavailable_reason_counts")
+    same_venue_fill_reasons = _as_dict(broad_same_venue_reprobe, "fill_realism_blocker_counts")
+    if same_venue_fv_reasons:
+        same_venue_blockers["fair_value_unavailable_reason_counts"] = same_venue_fv_reasons
+    if same_venue_fill_reasons:
+        same_venue_blockers["fill_realism_blocker_counts"] = same_venue_fill_reasons
+    same_venue_status = "cleared" if same_venue_positive_count > 0 else "blocked"
+
+    exact_pair_count = _as_int(cross_venue_outcome_arbitrage, "exact_pair_count")
+    cross_venue_ev_available = _as_int(cross_venue_ev, "ev_available_count")
+    cross_venue_positive = _as_int(cross_venue_ev, "positive_after_cost_count")
+    cross_venue_status = "cleared" if exact_pair_count > 0 and cross_venue_positive > 0 else "blocked"
+
+    tiny_live_ready = tiny_live_prep_manifest_package.get("operator_review_manifest_ready") is True
+    funding_ready = capital_prefunding_readiness_package.get("ready_to_load_funds") is True
+
+    tracks = [
+        {
+            "id": "paper_pnl_lcb",
+            "priority": 1,
+            "status": paper_pnl_status,
+            "evidence": {
+                "review_ready": paper_pnl_lcb_review_package.get("review_ready") is True,
+                "pnl_lcb_passed": paper_pnl_passed,
+                "paper_pnl_sample_count": _as_int(paper_pnl_lcb_review_package, "paper_pnl_sample_count"),
+                "markout_ready_count": _as_int(paper_pnl_lcb_review_package, "markout_ready_count"),
+                "capacity_ready_count": _as_int(paper_pnl_lcb_review_package, "capacity_ready_count"),
+                "mean_paper_pnl": _snapshot_finite_float(paper_pnl_lcb_review_package.get("mean_paper_pnl")),
+                "median_paper_pnl": _snapshot_finite_float(paper_pnl_lcb_review_package.get("median_paper_pnl")),
+                "lower_confidence_bound": _snapshot_finite_float(
+                    paper_pnl_lcb_review_package.get("lower_confidence_bound")
+                ),
+            },
+            "blockers": paper_pnl_blockers,
+            "next_action": "collect_fresh_paper_samples_until_lcb_passes"
+            if not paper_pnl_passed
+            else "prepare_tiny_live_prep_manifest_inputs_without_authorization",
+        },
+        {
+            "id": "same_venue_reprobe",
+            "priority": 2,
+            "status": same_venue_status,
+            "evidence": {
+                "candidate_count": _as_int(broad_same_venue_reprobe, "candidate_count"),
+                "fresh_quote_candidate_count": _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count"),
+                "fill_capacity_ready_count": _as_int(broad_same_venue_reprobe, "fill_capacity_ready_count"),
+                "fair_value_available_count": same_venue_fv_count,
+                "after_cost_edge_available_count": _as_int(
+                    broad_same_venue_reprobe,
+                    "after_cost_edge_available_count",
+                ),
+                "positive_after_cost_edge_count": same_venue_positive_count,
+            },
+            "blockers": same_venue_blockers,
+            "next_action": "repair_reprobe_requested_notional_and_strict_fv_linkage"
+            if same_venue_status == "blocked"
+            else "promote_only_through_paper_review_boundary",
+        },
+        {
+            "id": "cross_venue_locked_arbitrage",
+            "priority": 3,
+            "status": cross_venue_status,
+            "evidence": {
+                "candidate_pair_count": _as_int(cross_venue_outcome_arbitrage, "candidate_pair_count"),
+                "exact_pair_count": exact_pair_count,
+                "ev_available_count": cross_venue_ev_available,
+                "positive_after_cost_count": cross_venue_positive,
+                "fee_provenance_ready": cross_venue_outcome_arbitrage.get("fee_provenance_ready") is True,
+                "fee_state_counts": _as_dict(cross_venue_outcome_arbitrage, "fee_state_counts")
+                or _as_dict(cross_venue_ev, "fee_state_counts"),
+                "non_exact_reason_counts": _as_dict(cross_venue_outcome_arbitrage, "non_exact_reason_counts"),
+            },
+            "blockers": {
+                "non_exact_reason_counts": _as_dict(cross_venue_outcome_arbitrage, "non_exact_reason_counts"),
+                "fee_state_counts": _as_dict(cross_venue_outcome_arbitrage, "fee_state_counts")
+                or _as_dict(cross_venue_ev, "fee_state_counts"),
+            },
+            "next_action": "repair_contract_exactness_side_polarity_and_fee_provenance"
+            if cross_venue_status == "blocked"
+            else "rank_exact_positive_after_cost_pairs_for_paper_review_only",
+        },
+        {
+            "id": "tiny_live_prep",
+            "priority": 4,
+            "status": "cleared" if tiny_live_ready else "blocked",
+            "evidence": {
+                "operator_review_manifest_ready": tiny_live_ready,
+                "ready_for_live_submit": False,
+                "live_vs_shadow_divergence_ready_count": _as_int(
+                    tiny_live_prep_manifest_package,
+                    "live_vs_shadow_divergence_ready_count",
+                ),
+            },
+            "blockers": _string_list(tiny_live_prep_manifest_package.get("blockers", [])),
+            "next_action": "complete_live_vs_shadow_telemetry_after_paper_lcb_passes",
+        },
+        {
+            "id": "funding_and_live_submit",
+            "priority": 5,
+            "status": "cleared" if funding_ready else "blocked",
+            "evidence": {
+                "ready_to_load_funds": False,
+                "capital_deposit_recommended": False,
+                "max_recommended_funding_usd": 0.0,
+                "ready_for_live_submit": False,
+            },
+            "blockers": _string_list(capital_prefunding_readiness_package.get("blockers", [])),
+            "next_action": "await_separate_funding_and_live_submit_approval_after_all_evidence_gates",
+        },
+    ]
+    primary_blocker = next((track for track in tracks if track["status"] != "cleared"), tracks[-1])
+    return {
+        "version": 1,
+        "schema_version": "money_extraction_blocker_plan_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_to_load_funds": False,
+        "ready_for_live_submit": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "primary_blocker_id": str(trading_readiness_blocker_burndown.get("next_blocker_id") or primary_blocker["id"]),
+        "primary_track_id": str(primary_blocker["id"]),
+        "required_next_action": str(primary_blocker["next_action"]),
+        "do_not_do": [
+            "do_not_enable_live_submit",
+            "do_not_load_funds",
+            "do_not_change_runtime_policy",
+            "do_not_relax_probability_fee_freshness_or_lcb_gates",
+        ],
+        "tracks": tracks,
+    }
+
+
 def _build_plan_compliance(
     *,
     strict_fv_gate: Mapping[str, Any],
@@ -4688,6 +4848,15 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         capital_prefunding_readiness_package=capital_prefunding_readiness_package,
         tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
     )
+    money_extraction_blocker_plan = _build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
+        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        broad_same_venue_reprobe=broad_same_venue_reprobe,
+        cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
+        cross_venue_ev=cross_venue_ev,
+        tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
+        capital_prefunding_readiness_package=capital_prefunding_readiness_package,
+    )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
@@ -4768,6 +4937,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "capital_prefunding_readiness_package": capital_prefunding_readiness_package,
         "funding_approval_boundary_package": funding_approval_boundary_package,
         "live_submit_approval_boundary_package": live_submit_approval_boundary_package,
+        "money_extraction_blocker_plan": money_extraction_blocker_plan,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
