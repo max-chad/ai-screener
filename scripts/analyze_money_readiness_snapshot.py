@@ -3052,6 +3052,14 @@ def _build_fresh_paper_sample_expansion_diagnostics(
     pnl_review_ready = pnl_review.get("review_ready") is True
     pnl_lcb_passed = pnl_review.get("pnl_lcb_passed") is True
     pnl_review_failed = bool(evidence_ready and pnl_review_ready and not pnl_lcb_passed)
+    markout_pending = bool(
+        evidence_ready
+        and not pnl_review_ready
+        and (
+            "paper_markout_window_missing" in pnl_blockers
+            or "paper_pnl_rows_missing" in pnl_blockers
+        )
+    )
 
     if "paper_canary_fresh_payload_candidates_missing" in blockers:
         status = "blocked_fresh_payload_candidates_missing"
@@ -3068,6 +3076,10 @@ def _build_fresh_paper_sample_expansion_diagnostics(
     elif "paper_canary_execution_row_count_below_authorized_plan" in blockers:
         status = "blocked_incomplete_authorized_batch"
         next_action = "rerun_paper_canary_with_full_authorized_candidate_batch"
+    elif markout_pending:
+        status = "blocked_pending_post_paper_markout"
+        next_action = "collect_later_observe_cycle_markouts_before_lcb_review"
+        blockers = list(dict.fromkeys(blockers + pnl_blockers))
     elif pnl_review_failed:
         status = "blocked_paper_pnl_lcb_requires_fresh_samples"
         next_action = "collect_additional_fresh_paper_samples_until_lcb_passes"

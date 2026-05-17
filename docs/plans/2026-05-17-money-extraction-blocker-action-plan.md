@@ -262,6 +262,22 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 **Acceptance:** A reviewed-but-failed paper batch points operators/dev agents at fresh sample collection rather than implying the batch still only needs review.
 
+### Task 8: Route fresh paper batches without later markouts to observe collection
+
+**Status:** implemented in PR #32 as a follow-up diagnostics slice.
+
+**Objective:** After a new bounded paper batch is recorded, avoid claiming it is ready for LCB review until a strictly later observe cycle provides markout/PnL rows.
+
+**Implemented evidence:**
+
+- `fresh_paper_sample_expansion_diagnostics` now distinguishes two post-paper states:
+  - `blocked_pending_post_paper_markout` → paper evidence exists, but `paper_markout_window_missing` / `paper_pnl_rows_missing` means a later observe cycle is required;
+  - `blocked_paper_pnl_lcb_requires_fresh_samples` → markout/PNL review exists, but LCB/outlier gates failed.
+- The markout-pending branch reports `required_next_action=collect_later_observe_cycle_markouts_before_lcb_review`.
+- Existing authorization/funding/runtime fields stay forced false.
+
+**Acceptance:** A fresh paper batch without later-cycle markout evidence routes to observe/markout collection, not to repeated manual review or live/funding.
+
 ---
 
 ## Premortem

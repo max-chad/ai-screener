@@ -3780,6 +3780,50 @@ def test_fresh_paper_sample_expansion_diagnostics_routes_failed_lcb_to_fresh_sam
     assert diagnostics["trading_ready"] is False
 
 
+def test_fresh_paper_sample_expansion_diagnostics_routes_missing_markout_to_later_observe_cycle() -> None:
+    module = _load_module()
+
+    diagnostics = module._build_fresh_paper_sample_expansion_diagnostics(
+        paper_only_canary_authorization_package={"paper_canary_authorization_package_ready": True, "paper_canary_plan_ready_count": 5},
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "submitted_order_count": 5,
+            "blockers": [],
+        },
+        paper_canary_execution_evidence_package={
+            "bounded_paper_canary_evidence_ready": True,
+            "row_count": 5,
+            "authorized_plan_ready_count": 5,
+            "submitted_order_count": 5,
+            "blockers": [],
+        },
+        paper_pnl_lcb_review_package={
+            "review_ready": False,
+            "pnl_lcb_passed": False,
+            "paper_pnl_sample_count": 0,
+            "markout_ready_count": 0,
+            "capacity_ready_count": 5,
+            "blockers": ["paper_pnl_rows_missing", "paper_markout_window_missing"],
+        },
+    )
+
+    assert diagnostics["status"] == "blocked_pending_post_paper_markout"
+    assert diagnostics["required_next_action"] == "collect_later_observe_cycle_markouts_before_lcb_review"
+    assert diagnostics["paper_pnl_lcb_review_ready"] is False
+    assert diagnostics["paper_pnl_lcb_passed"] is False
+    assert diagnostics["paper_pnl_lcb_blockers"] == ["paper_pnl_rows_missing", "paper_markout_window_missing"]
+    assert diagnostics["paper_pnl_sample_count"] == 0
+    assert diagnostics["markout_ready_count"] == 0
+    assert diagnostics["submitted_order_count"] == 5
+    assert diagnostics["paper_execution_authorized"] is False
+    assert diagnostics["live_execution_authorized"] is False
+    assert diagnostics["ready_to_load_funds"] is False
+    assert diagnostics["ready_for_live_submit"] is False
+    assert diagnostics["runtime_policy_eligible"] is False
+    assert diagnostics["runtime_policy_changed"] is False
+    assert diagnostics["trading_ready"] is False
+
+
 def test_fresh_paper_sample_expansion_diagnostics_branch_statuses_remain_fail_closed() -> None:
     module = _load_module()
     cases = [
