@@ -278,6 +278,23 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 **Acceptance:** A fresh paper batch without later-cycle markout evidence routes to observe/markout collection, not to repeated manual review or live/funding.
 
+### Task 9: Route failed LCB to candidate-pool expansion when the current paper plan is below the LCB floor
+
+**Status:** implemented in PR #32 as a follow-up diagnostics honesty slice.
+
+**Objective:** After a reviewed-but-failed paper PnL/LCB batch, do not tell the operator merely to collect fresh samples when the current paper-canary authorization package has fewer offline-positive candidates than the five-row LCB floor. The actionable next step is to expand/repair the positive-expectation candidate pool first.
+
+**Implemented evidence:**
+
+- `fresh_paper_sample_expansion_diagnostics` now reports:
+  - `status=blocked_current_paper_canary_pool_below_lcb_minimum`;
+  - `required_next_action=expand_positive_expectation_candidate_pool_offline_before_next_paper_batch`;
+  - current positive candidate count and minimum positive candidate floor.
+- `money_extraction_blocker_plan` now consumes that fresh-sample diagnostic so the top-level primary track points at candidate-pool expansion instead of an impossible fresh-paper rerun.
+- Existing paper/live/funding/runtime fields stay forced false.
+
+**Acceptance:** The snapshot can distinguish “collect more fresh paper samples now” from “first create enough eligible fresh paper candidates to make a five-row LCB batch possible.”
+
 ---
 
 ## Premortem

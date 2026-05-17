@@ -3030,10 +3030,10 @@ def _build_fresh_paper_sample_expansion_diagnostics(
     blockers = list(dict.fromkeys(source_blockers + evidence_blockers))
     evidence_ready = paper_canary_execution_evidence_package.get("bounded_paper_canary_evidence_ready") is True
     explicit_auth = paper_canary_execution_artifact.get("explicit_user_paper_authorization_recorded") is True
-    canary_ready = (
-        paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
-        or paper_canary_execution_artifact.get("canary_package_ready") is True
-    )
+    current_canary_ready = paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+    canary_ready = current_canary_ready or paper_canary_execution_artifact.get("canary_package_ready") is True
+    current_positive_count = _as_int(paper_only_canary_authorization_package, "positive_expectation_candidate_count")
+    minimum_positive_count = max(_as_int(paper_only_canary_authorization_package, "minimum_positive_expectation_candidate_count"), 5)
     selected_count = _as_int(paper_canary_execution_artifact, "selected_candidate_count")
     row_count = _as_int(paper_canary_execution_evidence_package, "row_count")
     if selected_count <= 0:
@@ -3052,6 +3052,9 @@ def _build_fresh_paper_sample_expansion_diagnostics(
     pnl_review_ready = pnl_review.get("review_ready") is True
     pnl_lcb_passed = pnl_review.get("pnl_lcb_passed") is True
     pnl_review_failed = bool(evidence_ready and pnl_review_ready and not pnl_lcb_passed)
+    current_candidate_pool_below_lcb_floor = bool(
+        pnl_review_failed and not current_canary_ready and current_positive_count < minimum_positive_count
+    )
     markout_pending = bool(
         evidence_ready
         and not pnl_review_ready
@@ -3080,6 +3083,12 @@ def _build_fresh_paper_sample_expansion_diagnostics(
         status = "blocked_pending_post_paper_markout"
         next_action = "collect_later_observe_cycle_markouts_before_lcb_review"
         blockers = list(dict.fromkeys(blockers + pnl_blockers))
+    elif current_candidate_pool_below_lcb_floor:
+        status = "blocked_current_paper_canary_pool_below_lcb_minimum"
+        next_action = "expand_positive_expectation_candidate_pool_offline_before_next_paper_batch"
+        blockers = list(
+            dict.fromkeys(blockers + pnl_blockers + ["current_paper_canary_candidate_pool_below_lcb_minimum"])
+        )
     elif pnl_review_failed:
         status = "blocked_paper_pnl_lcb_requires_fresh_samples"
         next_action = "collect_additional_fresh_paper_samples_until_lcb_passes"
@@ -3107,6 +3116,9 @@ def _build_fresh_paper_sample_expansion_diagnostics(
         "status": status,
         "required_next_action": next_action,
         "canary_authorization_package_ready": canary_ready,
+        "current_authorization_package_ready": current_canary_ready,
+        "current_positive_expectation_candidate_count": current_positive_count,
+        "minimum_positive_expectation_candidate_count": minimum_positive_count,
         "explicit_user_paper_authorization_recorded": explicit_auth,
         "bounded_paper_canary_evidence_ready": evidence_ready,
         "paper_pnl_lcb_review_ready": pnl_review_ready,
@@ -4199,6 +4211,7 @@ def _build_money_extraction_blocker_plan(
     *,
     trading_readiness_blocker_burndown: Mapping[str, Any],
     paper_pnl_lcb_review_package: Mapping[str, Any],
+    fresh_paper_sample_expansion_diagnostics: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -4207,6 +4220,24 @@ def _build_money_extraction_blocker_plan(
 ) -> dict[str, Any]:
     paper_pnl_passed = paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True
     paper_pnl_blockers = _string_list(paper_pnl_lcb_review_package.get("blockers", []))
+    fresh_sample_diagnostics = (
+        fresh_paper_sample_expansion_diagnostics if isinstance(fresh_paper_sample_expansion_diagnostics, Mapping) else {}
+    )
+    fresh_sample_action = str(fresh_sample_diagnostics.get("required_next_action") or "")
+    fresh_sample_status = str(fresh_sample_diagnostics.get("status") or "")
+    if fresh_sample_status and not paper_pnl_passed:
+        paper_pnl_blockers = list(
+            dict.fromkeys(paper_pnl_blockers + _string_list(fresh_sample_diagnostics.get("blockers", [])))
+        )
+    paper_pnl_next_action = (
+        fresh_sample_action
+        if fresh_sample_action and not paper_pnl_passed
+        else (
+            "collect_fresh_paper_samples_until_lcb_passes"
+            if not paper_pnl_passed
+            else "prepare_tiny_live_prep_manifest_inputs_without_authorization"
+        )
+    )
     paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
 
     same_venue_fv_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
@@ -4244,11 +4275,18 @@ def _build_money_extraction_blocker_plan(
                 "lower_confidence_bound": _snapshot_finite_float(
                     paper_pnl_lcb_review_package.get("lower_confidence_bound")
                 ),
+                "fresh_sample_expansion_status": fresh_sample_status,
+                "current_positive_expectation_candidate_count": _as_int(
+                    fresh_sample_diagnostics,
+                    "current_positive_expectation_candidate_count",
+                ),
+                "minimum_positive_expectation_candidate_count": _as_int(
+                    fresh_sample_diagnostics,
+                    "minimum_positive_expectation_candidate_count",
+                ),
             },
             "blockers": paper_pnl_blockers,
-            "next_action": "collect_fresh_paper_samples_until_lcb_passes"
-            if not paper_pnl_passed
-            else "prepare_tiny_live_prep_manifest_inputs_without_authorization",
+            "next_action": paper_pnl_next_action,
         },
         {
             "id": "same_venue_reprobe",
@@ -5144,6 +5182,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     money_extraction_blocker_plan = _build_money_extraction_blocker_plan(
         trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
         paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,

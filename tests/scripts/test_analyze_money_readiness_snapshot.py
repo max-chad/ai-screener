@@ -3780,6 +3780,63 @@ def test_fresh_paper_sample_expansion_diagnostics_routes_failed_lcb_to_fresh_sam
     assert diagnostics["trading_ready"] is False
 
 
+def test_fresh_paper_sample_expansion_diagnostics_routes_failed_lcb_to_candidate_pool_expansion_when_current_plan_below_floor() -> None:
+    module = _load_module()
+
+    diagnostics = module._build_fresh_paper_sample_expansion_diagnostics(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": False,
+            "positive_expectation_candidate_count": 3,
+            "minimum_positive_expectation_candidate_count": 5,
+            "paper_canary_plan_ready_count": 0,
+            "caps": {"max_candidate_count": 3},
+        },
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "canary_package_ready": True,
+            "selected_candidate_count": 5,
+            "submitted_order_count": 5,
+            "blockers": [],
+        },
+        paper_canary_execution_evidence_package={
+            "bounded_paper_canary_evidence_ready": True,
+            "row_count": 5,
+            "authorized_plan_ready_count": 3,
+            "submitted_order_count": 5,
+            "blockers": [],
+        },
+        paper_pnl_lcb_review_package={
+            "review_ready": True,
+            "pnl_lcb_passed": False,
+            "paper_pnl_sample_count": 5,
+            "markout_ready_count": 5,
+            "capacity_ready_count": 5,
+            "mean_paper_pnl": 0.07924528,
+            "median_paper_pnl": 0.0,
+            "lower_confidence_bound": -0.07607547,
+            "blockers": ["paper_pnl_lcb_negative", "paper_pnl_outlier_dependency_detected"],
+        },
+    )
+
+    assert diagnostics["status"] == "blocked_current_paper_canary_pool_below_lcb_minimum"
+    assert diagnostics["required_next_action"] == "expand_positive_expectation_candidate_pool_offline_before_next_paper_batch"
+    assert diagnostics["current_authorization_package_ready"] is False
+    assert diagnostics["current_positive_expectation_candidate_count"] == 3
+    assert diagnostics["minimum_positive_expectation_candidate_count"] == 5
+    assert diagnostics["blockers"] == [
+        "paper_pnl_lcb_negative",
+        "paper_pnl_outlier_dependency_detected",
+        "current_paper_canary_candidate_pool_below_lcb_minimum",
+    ]
+    assert diagnostics["paper_execution_authorized"] is False
+    assert diagnostics["live_execution_authorized"] is False
+    assert diagnostics["ready_to_load_funds"] is False
+    assert diagnostics["ready_for_live_submit"] is False
+    assert diagnostics["runtime_policy_eligible"] is False
+    assert diagnostics["runtime_policy_changed"] is False
+    assert diagnostics["trading_ready"] is False
+
+
 def test_fresh_paper_sample_expansion_diagnostics_routes_missing_markout_to_later_observe_cycle() -> None:
     module = _load_module()
 
@@ -5248,6 +5305,61 @@ def test_money_extraction_blocker_plan_prioritizes_paper_lcb_and_secondary_marke
     assert tracks["cross_venue_locked_arbitrage"]["next_action"] == "repair_contract_exactness_side_polarity_and_fee_provenance"
     assert tracks["tiny_live_prep"]["status"] == "blocked"
     assert tracks["funding_and_live_submit"]["status"] == "blocked"
+
+
+def test_money_extraction_blocker_plan_uses_fresh_sample_diagnostics_when_candidate_pool_blocks_next_batch() -> None:
+    module = _load_module()
+
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_review_missing", "trading_ready": False},
+        paper_pnl_lcb_review_package={
+            "review_ready": True,
+            "pnl_lcb_passed": False,
+            "paper_pnl_sample_count": 5,
+            "markout_ready_count": 5,
+            "capacity_ready_count": 5,
+            "mean_paper_pnl": 0.07924528,
+            "median_paper_pnl": 0.0,
+            "lower_confidence_bound": -0.07607547,
+            "blockers": ["paper_pnl_lcb_negative", "paper_pnl_outlier_dependency_detected"],
+        },
+        fresh_paper_sample_expansion_diagnostics={
+            "status": "blocked_current_paper_canary_pool_below_lcb_minimum",
+            "required_next_action": "expand_positive_expectation_candidate_pool_offline_before_next_paper_batch",
+            "current_positive_expectation_candidate_count": 3,
+            "minimum_positive_expectation_candidate_count": 5,
+            "blockers": [
+                "paper_pnl_lcb_negative",
+                "paper_pnl_outlier_dependency_detected",
+                "current_paper_canary_candidate_pool_below_lcb_minimum",
+            ],
+        },
+        broad_same_venue_reprobe={"candidate_count": 10, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"candidate_pair_count": 3388, "exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False, "ready_for_live_submit": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False, "capital_deposit_recommended": False},
+    )
+
+    assert plan["primary_blocker_id"] == "paper_pnl_lcb_review_missing"
+    assert plan["required_next_action"] == "expand_positive_expectation_candidate_pool_offline_before_next_paper_batch"
+    paper_track = plan["tracks"][0]
+    assert paper_track["id"] == "paper_pnl_lcb"
+    assert paper_track["evidence"]["fresh_sample_expansion_status"] == "blocked_current_paper_canary_pool_below_lcb_minimum"
+    assert paper_track["evidence"]["current_positive_expectation_candidate_count"] == 3
+    assert paper_track["evidence"]["minimum_positive_expectation_candidate_count"] == 5
+    assert paper_track["blockers"] == [
+        "paper_pnl_lcb_negative",
+        "paper_pnl_outlier_dependency_detected",
+        "current_paper_canary_candidate_pool_below_lcb_minimum",
+    ]
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["ready_to_load_funds"] is False
+    assert plan["ready_for_live_submit"] is False
+    assert plan["runtime_policy_eligible"] is False
+    assert plan["runtime_policy_changed"] is False
+    assert plan["trading_ready"] is False
 
 
 def test_paper_execution_evidence_derives_markout_from_later_cycle_reference_prices() -> None:
