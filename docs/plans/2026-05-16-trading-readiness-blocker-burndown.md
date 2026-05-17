@@ -1,7 +1,8 @@
 # Trading Readiness Blocker Burndown Implementation Plan
 
-> **For Hermes:** Keep work in PR #31 on `bot/20260516-monetization-local-ci-plan`; implement as large, safe TDD slices with bounded Codex `gpt-5.3-codex-spark` xhigh review before publish.
+> **Archived baseline:** This plan was originally written for PR #31 on `bot/20260516-monetization-local-ci-plan`. Do not use that branch/PR line as current routing.
 
+> Current implementation truth is audited in `2026-05-17-plan-implementation-audit.md`; stale PR #31 baseline references below are historical provenance, not current routing.
 **Goal:** Convert the current advisory-only monetization evidence into true trading readiness without weakening fail-closed safety boundaries.
 
 **Architecture:** Add an explicit machine-readable trading-readiness blocker burndown to `scripts/analyze_money_readiness_snapshot.py`, then burn blockers down in order: strict scorecard/FV promotion, paper-only authorization/runbook, paper canary evidence, and finally tiny-live preflight/canary. The current PR remains advisory/fail-closed until a separate authorization package is explicitly approved.

@@ -1,8 +1,10 @@
 # Alpha Factory Current Slice
 
-Updated: 2026-05-15
+Updated: 2026-05-17
 
-## Active PR
+> Historical status file. This is not the active slice. Current monetization/trading-readiness work is tracked in PR #32 and audited in `2026-05-17-plan-implementation-audit.md`.
+
+## Historical PR
 
 - PR: https://github.com/max-chad/ai-screener/pull/25
 - Branch: `bot/20260514-forecast-dataset-zero-row-root-cause`
