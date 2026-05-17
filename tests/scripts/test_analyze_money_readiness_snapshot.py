@@ -4414,6 +4414,39 @@ def test_paper_canary_evidence_deduplicates_source_and_computed_blockers() -> No
     assert evidence["blockers"].count("paper_order_payload_missing_or_incomplete") == 1
 
 
+def test_paper_canary_execution_evidence_preserves_source_authorization_snapshot_when_current_plan_drifts() -> None:
+    module = _load_module()
+    evidence = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package={"paper_canary_authorization_package_ready": False},
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "canary_package_ready": True,
+            "source_positive_expectation_candidate_count": 1,
+            "live_submit_attempts": 0,
+            "executions_submitted": 0,
+            "rows": [
+                {
+                    "candidate_key": "alpha",
+                    "segment": "alpha@1",
+                    "decision_timestamp_utc": "2026-05-17T09:30:00Z",
+                    "paper_order_intent": "simulate_paper_order",
+                    "token_id": "token-a",
+                    "side": "buy",
+                    "limit_price": 0.42,
+                    "notional_usd": 1.0,
+                    "stop_condition_triggered": False,
+                    "post_run_review_status": "paper_fill_simulated",
+                }
+            ],
+        },
+    )
+
+    assert evidence["bounded_paper_canary_evidence_ready"] is True
+    assert evidence["submitted_order_count"] == 1
+    assert "paper_canary_authorization_package_not_ready" not in evidence["blockers"]
+
+
+
 def test_paper_canary_execution_evidence_ready_with_complete_payload_but_lcb_fails_closed() -> None:
     module = _load_module()
     canary_package = {"paper_canary_authorization_package_ready": True}
@@ -4551,6 +4584,106 @@ def test_paper_pnl_lcb_review_can_pass_only_with_complete_conservative_evidence(
     assert package["trading_ready"] is False
     assert package["required_next_action"] == "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
 
+
+def test_paper_execution_evidence_derives_markout_from_later_cycle_reference_prices() -> None:
+    module = _load_module()
+    decision_ts = "2026-05-17T10:17:17Z"
+    decision_epoch = 1779013037
+    rows = []
+    cycle_rows = []
+    for idx, pnl in enumerate([0.04, 0.05, 0.06, 0.05, 0.07]):
+        token = f"token-{idx}"
+        rows.append(
+            {
+                "candidate_key": f"v1|alpha|{token}|buy",
+                "segment": "alpha@1",
+                "market_id": f"m{idx}",
+                "decision_timestamp_utc": decision_ts,
+                "paper_order_intent": "simulate_paper_order",
+                "token_id": token,
+                "side": "buy",
+                "limit_price": 0.5,
+                "simulated_fill_price": 0.5,
+                "notional_usd": 1.0,
+                "capacity_notional_p10": 10.0,
+                "max_safe_order_size": 10.0,
+                "capacity_divergence_bps": 0.0,
+                "stop_condition_triggered": False,
+                "post_run_review_status": "paper_fill_simulated",
+            }
+        )
+        cycle_rows.append(
+            {
+                "market_id": f"m{idx}",
+                "token_id": token,
+                "trade_side": "buy",
+                "reference_price": 0.5 + pnl / 2.0,
+            }
+        )
+
+    evidence = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package={"paper_canary_authorization_package_ready": True},
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "live_submit_attempts": 0,
+            "executions_submitted": 0,
+            "rows": rows,
+        },
+        markout_cycle_payload={"cycle_id": decision_epoch + 300, "monetization_candidate_distribution_rows": cycle_rows},
+    )
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert evidence["rows"][0]["markout_source"] == "later_cycle_reference_price"
+    assert evidence["rows"][0]["markout_window_seconds"] == 300.0
+    assert package["pnl_lcb_passed"] is True
+    assert package["markout_ready_count"] == 5
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+def test_paper_execution_evidence_rejects_same_or_prior_cycle_markout_prices() -> None:
+    module = _load_module()
+    rows = [
+        {
+            "candidate_key": "v1|alpha|token-0|buy",
+            "segment": "alpha@1",
+            "market_id": "m0",
+            "decision_timestamp_utc": "2026-05-17T10:17:17Z",
+            "paper_order_intent": "simulate_paper_order",
+            "token_id": "token-0",
+            "side": "buy",
+            "limit_price": 0.5,
+            "simulated_fill_price": 0.5,
+            "notional_usd": 1.0,
+            "capacity_notional_p10": 10.0,
+            "max_safe_order_size": 10.0,
+            "capacity_divergence_bps": 0.0,
+            "stop_condition_triggered": False,
+            "post_run_review_status": "paper_fill_simulated",
+        }
+    ]
+
+    evidence = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package={"paper_canary_authorization_package_ready": True},
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "live_submit_attempts": 0,
+            "executions_submitted": 0,
+            "rows": rows,
+        },
+        markout_cycle_payload={
+            "cycle_id": 1779013037,
+            "monetization_candidate_distribution_rows": [
+                {"market_id": "m0", "token_id": "token-0", "trade_side": "buy", "reference_price": 0.9}
+            ],
+        },
+    )
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert evidence["rows"][0].get("markout_source") is None
+    assert evidence["rows"][0].get("markout_price") is None
+    assert package["pnl_lcb_passed"] is False
+    assert "paper_markout_window_missing" in package["blockers"]
 
 
 

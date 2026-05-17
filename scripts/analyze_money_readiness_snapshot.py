@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -2716,13 +2717,79 @@ def _paper_canary_row(row: Any) -> dict[str, Any]:
     return sanitized
 
 
+def _parse_utc_epoch_seconds(value: Any) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).timestamp()
+
+
+def _markout_cycle_index(markout_cycle_payload: Mapping[str, Any]) -> tuple[float | None, dict[tuple[str, str, str], float]]:
+    cycle_epoch = _snapshot_finite_float(markout_cycle_payload.get("cycle_id"))
+    raw_rows = markout_cycle_payload.get("monetization_candidate_distribution_rows", [])
+    index: dict[tuple[str, str, str], float] = {}
+    if not isinstance(raw_rows, list):
+        return cycle_epoch, index
+    for raw in raw_rows:
+        if not isinstance(raw, Mapping):
+            continue
+        token_id = str(raw.get("token_id") or "").strip()
+        market_id = str(raw.get("market_id") or "").strip()
+        side = str(raw.get("trade_side") or raw.get("side") or "").strip().lower()
+        markout_price = _snapshot_finite_float(raw.get("reference_price"))
+        if markout_price is None:
+            markout_price = _snapshot_finite_float(raw.get("entry_price"))
+        if token_id and market_id and side in {"buy", "sell"} and markout_price is not None:
+            index[(market_id, token_id, side)] = markout_price
+    return cycle_epoch, index
+
+
+def _enrich_rows_with_later_cycle_markouts(
+    rows: list[dict[str, Any]], markout_cycle_payload: Mapping[str, Any] | None
+) -> list[dict[str, Any]]:
+    if not markout_cycle_payload:
+        return rows
+    cycle_epoch, index = _markout_cycle_index(markout_cycle_payload)
+    if cycle_epoch is None or not index:
+        return rows
+    enriched: list[dict[str, Any]] = []
+    for row in rows:
+        updated = dict(row)
+        if _snapshot_finite_float(updated.get("markout_price")) is None:
+            decision_epoch = _parse_utc_epoch_seconds(updated.get("decision_timestamp_utc"))
+            if decision_epoch is not None and cycle_epoch > decision_epoch:
+                key = (
+                    str(updated.get("market_id") or "").strip(),
+                    str(updated.get("token_id") or "").strip(),
+                    str(updated.get("side") or "").strip().lower(),
+                )
+                markout_price = index.get(key)
+                if markout_price is not None:
+                    updated["markout_price"] = markout_price
+                    updated["post_trade_markout_price"] = markout_price
+                    updated["markout_window_seconds"] = float(cycle_epoch - decision_epoch)
+                    updated["markout_source"] = "later_cycle_reference_price"
+        enriched.append(updated)
+    return enriched
+
+
 def _build_paper_canary_execution_evidence_package(
     *,
     paper_only_canary_authorization_package: Mapping[str, Any],
     paper_canary_execution_artifact: Mapping[str, Any],
+    markout_cycle_payload: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     explicit_auth = paper_canary_execution_artifact.get("explicit_user_paper_authorization_recorded") is True
-    canary_ready = paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+    source_canary_ready = paper_canary_execution_artifact.get("canary_package_ready") is True
+    canary_ready = (
+        paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+        or source_canary_ready
+    )
     raw_rows = paper_canary_execution_artifact.get("rows", [])
     raw_skipped_rows = paper_canary_execution_artifact.get("skipped_rows", [])
     combined_raw_rows: list[Any] = []
@@ -2730,7 +2797,9 @@ def _build_paper_canary_execution_evidence_package(
         combined_raw_rows.extend(raw_rows)
     if isinstance(raw_skipped_rows, list):
         combined_raw_rows.extend(raw_skipped_rows)
-    rows = [_paper_canary_row(row) for row in combined_raw_rows]
+    rows = _enrich_rows_with_later_cycle_markouts(
+        [_paper_canary_row(row) for row in combined_raw_rows], markout_cycle_payload
+    )
     source_artifact_blockers = [
         str(item)
         for item in paper_canary_execution_artifact.get("blockers", [])
@@ -2741,6 +2810,8 @@ def _build_paper_canary_execution_evidence_package(
     authorized_plan_ready_count = _as_int(paper_only_canary_authorization_package, "paper_canary_plan_ready_count")
     if authorized_plan_ready_count <= 0:
         authorized_plan_ready_count = _as_int(paper_only_canary_authorization_package, "positive_expectation_candidate_count")
+    if authorized_plan_ready_count <= 0:
+        authorized_plan_ready_count = _as_int(paper_canary_execution_artifact, "source_positive_expectation_candidate_count")
     caps = paper_only_canary_authorization_package.get("caps", {})
     if isinstance(caps, Mapping):
         cap_count = _as_int(caps, "max_candidate_count")
@@ -4582,6 +4653,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     paper_canary_execution_evidence_package = _build_paper_canary_execution_evidence_package(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_artifact=paper_canary_execution_payload,
+        markout_cycle_payload=cycle,
     )
     paper_pnl_lcb_review_package = _build_paper_pnl_lcb_review_package(
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,

@@ -16,7 +16,7 @@
 - PR: `#31` / `https://github.com/max-chad/ai-screener/pull/31`
 - HEAD at plan creation: `33e8c55`
 - Current plan compliance: `100%` (implementation-plan adherence, not capital/live-trading readiness)
-- Monetization readiness / evidence chain: `95%`
+- Monetization readiness / evidence chain: `90%` on the fresh snapshot after first post-paper markout observation; still not live/capital ready.
 - Overall status: `paper_canary_evidence_ready`
 - Strict FV gate: `ready=true`
 - Strict gate blocker counts: `{}`
@@ -27,8 +27,8 @@
   - `manual_review_boundary_ready_count=5`
   - `paper_canary_plan_ready_count=5`
   - `paper_canary_execution_row_count=5` full executable batch coverage (`5` executable payload rows, `0` skipped rows, `submitted_order_count=5`, `3` non-payload-backed authorization rows preserved in an omitted audit list)
-  - `authorized_plan_ready_count=5`
-  - `paper_pnl_lcb_review_missing` is now the next blocker: current paper canary evidence has executable paper intents, but no markout/PnL/LCB sample rows yet.
+  - the execution-evidence summary now preserves the source authorization snapshot from the paper canary artifact, so a later current-cycle candidate-plan drift does not erase the already-recorded bounded paper attempt.
+  - `paper_pnl_lcb_review_missing` is still the next blocker: first post-paper markout rows exist (`paper_pnl_sample_count=5`, `markout_ready_count=5`), but LCB remains negative and outlier-dependent.
 - Still zero / closed:
   - `runtime_policy_eligible=false`
   - `paper_execution_authorized=false`
@@ -82,9 +82,9 @@
 
 ### Blocker 6: Paper PnL/LCB/drawdown/capacity/divergence review is missing
 
-**Evidence:** current executable paper canary has no realized/simulated markout/PnL rows yet: `paper_pnl_sample_count=0`, `markout_ready_count=0`, `pnl_lcb_passed=false`, blockers include `paper_markout_window_missing` and `paper_pnl_sample_count_below_minimum`.
+**Evidence:** current executable paper canary now has first post-paper markout/PnL rows from later cycle reference prices: `paper_pnl_sample_count=5`, `markout_ready_count=5`, `pnl_lcb_passed=false`. The current blockers are economic quality blockers: `paper_pnl_lcb_negative` and `paper_pnl_outlier_dependency_detected`.
 
-**Fix path:** collect/derive bounded paper fill, markout, drawdown, capacity, and divergence evidence from the paper canary rows before any tiny-live prep can be considered.
+**Fix path:** keep collecting/deriving bounded paper fill, markout, drawdown, capacity, and divergence evidence from the paper canary rows until the aggregate evidence passes without outlier dependence before any tiny-live prep can be considered.
 
 **Acceptance gate:** `paper_pnl_lcb_review_package.pnl_lcb_passed=true` with adequate sample count, positive mean/median/LCB, acceptable drawdown proxy, capacity evidence, and fail-closed live/runtime flags.
 
@@ -177,8 +177,10 @@
 - The runner now expands a segment-level authorization row across same-family executable payload candidates, yielding the full bounded executable batch: `row_count=5`, `authorized_plan_ready_count=5`, `submitted_order_count=5`, `skipped_candidate_count=0`, `omitted_missing_payload_authorization_count=3`, `live_submit_attempts=0`, `executions_submitted=0`.
 - `trading_readiness_blocker_burndown` now inserts `paper_pnl_lcb_review_missing` between paper canary evidence and live runtime authorization, so the next blocker is markout/PnL/LCB/drawdown/capacity/divergence evidence rather than live prep.
 - `plan_compliance` now carries explicit metric semantics and a `monetization_readiness_percent` alias so reports do not confuse plan adherence with live/capital readiness.
+- The analyzer derives paper markout evidence only from a later cycle (`cycle_id > decision_timestamp_utc`) matched by market/token/side and rejects same/prior-cycle prices, preserving fail-closed markout semantics.
+- First derived markout package is review-ready (`paper_pnl_sample_count=5`, `markout_ready_count=5`) but not passing: LCB is negative and the positive mean is outlier-dependent, so tiny-live/funding remain blocked.
 
-**Current boundary:** executable paper canary evidence is present, but PnL/LCB/markout review is still missing. The next safe action is `collect_markout_and_drawdown_capacity_evidence_before_lcb_pass`; funding and live remain blocked.
+**Current boundary:** executable paper canary evidence and first markout-derived PnL sample are present, but PnL/LCB quality is not sufficient. The next safe action is still `collect_markout_and_drawdown_capacity_evidence_before_lcb_pass`; funding and live remain blocked.
 
 ### Slice 6: Capital pre-funding guardrail package
 
