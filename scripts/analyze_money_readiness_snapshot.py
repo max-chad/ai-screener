@@ -1090,6 +1090,29 @@ def _forecast_repair_priority_rows_from_repair_rows(rows: object, *, limit: int 
                 "live_execution_authorized": False,
             }
         )
+        shadow = row.get("shadow_calibration")
+        if isinstance(shadow, Mapping):
+            current = priority[-1]
+            remaining = shadow.get("shadow_remaining_gaps")
+            if isinstance(remaining, Mapping):
+                current["shadow_remaining_gaps"] = dict(remaining)
+            primary_remaining = _strict_text(shadow.get("shadow_primary_remaining_gap"))
+            if primary_remaining:
+                current["shadow_primary_remaining_gap"] = primary_remaining
+            shadow_gap_score = _snapshot_finite_float(shadow.get("shadow_remaining_gap_score"))
+            if shadow_gap_score is not None:
+                current["shadow_remaining_gap_score"] = round(shadow_gap_score, 6)
+            after_cost_shadow = shadow.get("after_cost_shadow")
+            if isinstance(after_cost_shadow, Mapping):
+                after_label = _strict_text(after_cost_shadow.get("candidate_label"))
+                if after_label:
+                    current["after_cost_shadow_candidate_label"] = after_label
+                reduction_bps = _snapshot_finite_float(after_cost_shadow.get("net_pnl_delta_gap_reduction_bps"))
+                if reduction_bps is not None:
+                    current["after_cost_shadow_net_gap_reduction_bps"] = round(reduction_bps, 6)
+                remaining_net_bps = _snapshot_finite_float(after_cost_shadow.get("shadow_net_pnl_delta_gap_bps"))
+                if remaining_net_bps is not None:
+                    current["after_cost_shadow_remaining_net_gap_bps"] = round(remaining_net_bps, 6)
     priority.sort(
         key=lambda row: (
             -float(row.get("shadow_gap_reduction_score") or 0.0),
@@ -1119,12 +1142,46 @@ def _forecast_repair_priority_rows_by_family(
                 continue
             sanitized = _reprobe_row(row)
             segment = str(sanitized.get("segment") or "")
+            previous = next(
+                (
+                    current
+                    for current in by_family.get(family, [])
+                    if str(current.get("segment") or "") == segment
+                ),
+                {},
+            )
+            supplemental_keys = (
+                "total_repair_gap_score",
+                "shadow_gap_reduction_score",
+                "residual_repair_gap_score",
+                "shadow_calibration_candidate_label",
+                "shadow_calibration_shadow_accepted",
+                "shadow_remaining_gaps",
+                "shadow_primary_remaining_gap",
+                "shadow_remaining_gap_score",
+                "after_cost_shadow_candidate_label",
+                "after_cost_shadow_net_gap_reduction_bps",
+                "after_cost_shadow_remaining_net_gap_bps",
+            )
+            supplemental: dict[str, Any] = {}
+            for key in supplemental_keys:
+                if key not in previous or key in sanitized:
+                    continue
+                value = previous.get(key)
+                if value in (None, "", [], {}):
+                    continue
+                if isinstance(value, bool) and value is False:
+                    continue
+                if isinstance(value, int | float) and not isinstance(value, bool) and float(value) == 0.0:
+                    continue
+                supplemental[key] = value
+            merged = {**sanitized, **supplemental}
             existing = [
                 current
                 for current in by_family.get(family, [])
                 if str(current.get("segment") or "") != segment
             ]
-            by_family[family] = [sanitized, *existing]
+            by_family[family] = [merged, *existing]
 
     return {family: by_family[family][:3] for family in sorted(by_family)}
 
@@ -3046,6 +3103,163 @@ def _build_post_quarantine_candidate_pool_repair_package(
         "non_quarantined_repair_rows": non_quarantined_rows[:bounded_limit],
         "quarantined_repair_rows": quarantined_rows[:bounded_limit],
         "same_venue_reprobe_repair_rows": reprobe_rows[:bounded_limit],
+    }
+
+
+def _offline_recalibration_experiment_for_action(action: str) -> tuple[str, str, int]:
+    if action == "recalibrate_probability_baseline_offline":
+        return (
+            "probability_baseline_recalibration",
+            "blocked_pending_probability_baseline_recalibration",
+            0,
+        )
+    if action == "recalibrate_probability_then_after_cost_baseline_offline":
+        return (
+            "probability_then_after_cost_recalibration",
+            "blocked_pending_after_cost_economics_repair",
+            1,
+        )
+    if action == "audit_after_cost_baseline_offline":
+        return ("after_cost_baseline_audit", "blocked_pending_after_cost_economics_repair", 2)
+    return ("inspect_segment_evidence", "blocked_pending_segment_evidence_inspection", 3)
+
+
+def _build_non_quarantined_family_offline_recalibration_package(
+    *,
+    post_quarantine_candidate_pool_repair_package: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    forecast_rows_raw = post_quarantine_candidate_pool_repair_package.get("non_quarantined_repair_rows", [])
+    reprobe_rows_raw = post_quarantine_candidate_pool_repair_package.get("same_venue_reprobe_repair_rows", [])
+    reprobe_by_family: dict[str, list[dict[str, Any]]] = {}
+    if isinstance(reprobe_rows_raw, list):
+        for raw in reprobe_rows_raw:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _post_quarantine_repair_row(raw, source="same_venue_reprobe_repair_queue")
+            family = _strict_text(clean.get("family"))
+            if family:
+                reprobe_by_family.setdefault(family, []).append(clean)
+
+    family_rows: list[dict[str, Any]] = []
+    if isinstance(forecast_rows_raw, list):
+        for raw in forecast_rows_raw:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _post_quarantine_repair_row(raw, source="forecast_scorecard_repair")
+            family = _strict_text(clean.get("family"))
+            if not family:
+                continue
+            action = _strict_text(clean.get("repair_action"))
+            experiment, status, priority = _offline_recalibration_experiment_for_action(action)
+            reprobe_rows = reprobe_by_family.get(family, [])
+            row = {
+                "family": family,
+                "segment": clean.get("segment"),
+                "horizon": clean.get("horizon"),
+                "rows": clean.get("rows"),
+                "repair_action": action,
+                "repair_focus": clean.get("repair_focus"),
+                "primary_repair_gap": clean.get("primary_repair_gap"),
+                "total_repair_gap_score": _snapshot_finite_float(clean.get("total_repair_gap_score")),
+                "shadow_gap_reduction_score": _snapshot_finite_float(clean.get("shadow_gap_reduction_score")),
+                "residual_repair_gap_score": _snapshot_finite_float(clean.get("residual_repair_gap_score")),
+                "recommended_offline_experiment": experiment,
+                "pool_inclusion_status": status,
+                "shadow_calibration_candidate_label": clean.get("shadow_calibration_candidate_label"),
+                "shadow_calibration_shadow_accepted": clean.get("shadow_calibration_shadow_accepted") is True,
+                "shadow_remaining_gaps": dict(clean.get("shadow_remaining_gaps", {}))
+                if isinstance(clean.get("shadow_remaining_gaps"), Mapping)
+                else {},
+                "same_venue_reprobe_candidate_count": len(reprobe_rows),
+                "same_venue_reprobe_repair_buckets": sorted(
+                    {
+                        str(bucket)
+                        for reprobe in reprobe_rows
+                        for bucket in (
+                            reprobe.get("repair_buckets", []) if isinstance(reprobe.get("repair_buckets"), list) else []
+                        )
+                        if isinstance(bucket, str) and bucket
+                    }
+                ),
+                "paper_candidate_pool_additions_ready_count": 0,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "ready_for_live_submit": False,
+                "ready_to_load_funds": False,
+                "trading_ready": False,
+                "_priority": priority,
+            }
+            after_label = _strict_text(clean.get("after_cost_shadow_candidate_label"))
+            if after_label:
+                row["after_cost_shadow_candidate_label"] = after_label
+            remaining_net_bps = _snapshot_finite_float(clean.get("after_cost_shadow_remaining_net_gap_bps"))
+            if remaining_net_bps is not None:
+                row["after_cost_shadow_remaining_net_gap_bps"] = round(remaining_net_bps, 6)
+            reduction_bps = _snapshot_finite_float(clean.get("after_cost_shadow_net_gap_reduction_bps"))
+            if reduction_bps is not None:
+                row["after_cost_shadow_net_gap_reduction_bps"] = round(reduction_bps, 6)
+            family_rows.append(row)
+
+    family_rows.sort(
+        key=lambda row: (
+            -int(row.get("same_venue_reprobe_candidate_count", 0) or 0),
+            _snapshot_finite_float(row.get("residual_repair_gap_score"))
+            if _snapshot_finite_float(row.get("residual_repair_gap_score")) is not None
+            else math.inf,
+            int(row.get("_priority", 99)),
+            -_as_int(row, "rows"),
+            str(row.get("family") or ""),
+            str(row.get("segment") or ""),
+        )
+    )
+    for row in family_rows:
+        row.pop("_priority", None)
+
+    bounded_limit = max(0, int(limit))
+    visible_rows = family_rows[:bounded_limit]
+    candidate_shortfall = _as_int(post_quarantine_candidate_pool_repair_package, "candidate_shortfall")
+    ready_additions = sum(_as_int(row, "paper_candidate_pool_additions_ready_count") for row in family_rows)
+    if family_rows:
+        required_next_action = "run_non_quarantined_family_offline_recalibration_experiments"
+        status = "blocked_pending_non_quarantined_offline_recalibration"
+    else:
+        required_next_action = "discover_new_non_quarantined_candidate_families_offline"
+        status = "blocked_no_non_quarantined_recalibration_targets"
+    return {
+        "version": 1,
+        "schema_version": "non_quarantined_family_offline_recalibration_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": required_next_action,
+        "source_schema_version": post_quarantine_candidate_pool_repair_package.get("schema_version"),
+        "quarantine_created_pool_shortfall": post_quarantine_candidate_pool_repair_package.get(
+            "quarantine_created_pool_shortfall"
+        )
+        is True,
+        "current_candidate_count": _as_int(post_quarantine_candidate_pool_repair_package, "current_candidate_count"),
+        "minimum_positive_expectation_candidate_count": _as_int(
+            post_quarantine_candidate_pool_repair_package,
+            "minimum_positive_expectation_candidate_count",
+        ),
+        "candidate_shortfall_before_package": candidate_shortfall,
+        "paper_candidate_pool_additions_ready_count": ready_additions,
+        "candidate_shortfall_after_package": max(0, candidate_shortfall - ready_additions),
+        "family_candidate_count": len(family_rows),
+        "preferred_family_order": [str(row.get("family")) for row in visible_rows],
+        "family_rows": visible_rows,
     }
 
 
@@ -4973,6 +5187,7 @@ def _build_money_extraction_blocker_plan(
     fresh_payload_candidate_expansion_plan: Mapping[str, Any] | None = None,
     paper_candidate_quality_repair_plan: Mapping[str, Any] | None = None,
     post_quarantine_candidate_pool_repair_package: Mapping[str, Any] | None = None,
+    non_quarantined_family_offline_recalibration_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -4999,6 +5214,12 @@ def _build_money_extraction_blocker_plan(
     )
     post_quarantine_pool_action = str(post_quarantine_pool_repair.get("required_next_action") or "")
     post_quarantine_pool_active = post_quarantine_pool_repair.get("quarantine_created_pool_shortfall") is True
+    non_quarantined_recalibration = (
+        non_quarantined_family_offline_recalibration_package
+        if isinstance(non_quarantined_family_offline_recalibration_package, Mapping)
+        else {}
+    )
+    non_quarantined_recalibration_action = str(non_quarantined_recalibration.get("required_next_action") or "")
     candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
     candidate_quality_status = str(candidate_quality_repair.get("status") or "")
     candidate_quality_repair_required = candidate_quality_repair.get("candidate_quality_repair_required") is True
@@ -5017,21 +5238,28 @@ def _build_money_extraction_blocker_plan(
             dict.fromkeys(paper_pnl_blockers + _string_list(candidate_quality_repair.get("blockers", [])))
         )
     paper_pnl_next_action = (
-        post_quarantine_pool_action
-        if candidate_quality_repair_required and post_quarantine_pool_active and post_quarantine_pool_action and not paper_pnl_passed
+        non_quarantined_recalibration_action
+        if candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and non_quarantined_recalibration_action
+        and not paper_pnl_passed
         else (
-            candidate_quality_action
-            if candidate_quality_repair_required and candidate_quality_action and not paper_pnl_passed
+            post_quarantine_pool_action
+            if candidate_quality_repair_required and post_quarantine_pool_active and post_quarantine_pool_action and not paper_pnl_passed
             else (
-                fresh_payload_action
-                if fresh_payload_status.startswith("blocked_") and fresh_payload_action and not paper_pnl_passed
+                candidate_quality_action
+                if candidate_quality_repair_required and candidate_quality_action and not paper_pnl_passed
                 else (
-                    fresh_sample_action
-                    if fresh_sample_action and not paper_pnl_passed
+                    fresh_payload_action
+                    if fresh_payload_status.startswith("blocked_") and fresh_payload_action and not paper_pnl_passed
                     else (
-                        "collect_fresh_paper_samples_until_lcb_passes"
-                        if not paper_pnl_passed
-                        else "prepare_tiny_live_prep_manifest_inputs_without_authorization"
+                        fresh_sample_action
+                        if fresh_sample_action and not paper_pnl_passed
+                        else (
+                            "collect_fresh_paper_samples_until_lcb_passes"
+                            if not paper_pnl_passed
+                            else "prepare_tiny_live_prep_manifest_inputs_without_authorization"
+                        )
                     )
                 )
             )
@@ -5108,6 +5336,14 @@ def _build_money_extraction_blocker_plan(
                 "post_quarantine_non_quarantined_repair_candidate_count": _as_int(
                     post_quarantine_pool_repair,
                     "non_quarantined_repair_candidate_count",
+                ),
+                "non_quarantined_offline_recalibration_status": non_quarantined_recalibration.get("status"),
+                "non_quarantined_offline_recalibration_family_count": _as_int(
+                    non_quarantined_recalibration,
+                    "family_candidate_count",
+                ),
+                "non_quarantined_offline_recalibration_preferred_family_order": _string_list(
+                    non_quarantined_recalibration.get("preferred_family_order", [])
                 ),
             },
             "blockers": paper_pnl_blockers,
@@ -6054,6 +6290,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         forecast_scorecard_repair=forecast_scorecard_repair,
         same_venue_reprobe_repair_queue=same_venue_reprobe_repair_queue,
     )
+    non_quarantined_family_offline_recalibration_package = _build_non_quarantined_family_offline_recalibration_package(
+        post_quarantine_candidate_pool_repair_package=post_quarantine_candidate_pool_repair_package,
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -6091,6 +6330,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         fresh_payload_candidate_expansion_plan=fresh_payload_candidate_expansion_plan,
         paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
         post_quarantine_candidate_pool_repair_package=post_quarantine_candidate_pool_repair_package,
+        non_quarantined_family_offline_recalibration_package=non_quarantined_family_offline_recalibration_package,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
@@ -6178,6 +6418,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "fresh_paper_sample_expansion_diagnostics": fresh_paper_sample_expansion_diagnostics,
         "fresh_payload_candidate_expansion_plan": fresh_payload_candidate_expansion_plan,
         "post_quarantine_candidate_pool_repair_package": post_quarantine_candidate_pool_repair_package,
+        "non_quarantined_family_offline_recalibration_package": non_quarantined_family_offline_recalibration_package,
         "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
         "paper_pnl_lcb_history_review_package": paper_pnl_lcb_history_review_package,

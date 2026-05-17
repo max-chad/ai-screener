@@ -591,6 +591,30 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The next safe implementation lane is no longer “sample again” or “reuse sibling horizons”; it is to repair non-quarantined families until the positive-expectation candidate pool reaches the five-row LCB floor.
 
+### Task 21: Materialize non-quarantined family offline recalibration package
+
+**Status:** implemented in PR #32 as the second post-quarantine pool-expansion routing slice.
+
+**Premortem frame:** If this repair failed, it would be because we said “repair non-quarantined families” but still left the next agent/operator to guess which family should be first, which residual gap remains, and whether the repair would add any paper candidates. The most dangerous failure would be letting an offline recalibration row look like a paper/live authorization signal.
+
+**Decision:** Keep this as an explicit fail-closed offline experiment manifest, not FV provenance or paper readiness. Prioritize families that have current same-venue reprobe rows and the smallest residual repair gap, while keeping `paper_candidate_pool_additions_ready_count=0` until strict FV / after-cost / paper review gates actually pass.
+
+**Implemented evidence:**
+
+- Added `non_quarantined_family_offline_recalibration_package` with:
+  - `schema_version=non_quarantined_family_offline_recalibration_package_v1`;
+  - `required_next_action=run_non_quarantined_family_offline_recalibration_experiments`;
+  - `paper_candidate_pool_additions_ready_count=0`;
+  - `candidate_shortfall_after_package=5` on the current snapshot;
+  - package-level and row-level paper/live/runtime/funding flags forced false.
+- The current real snapshot now orders the offline repair families as:
+  - `spread_dislocation_mean_reversion` first: 5 same-venue reprobe candidates, tiny residual repair gap, still blocked on after-cost/probability recalibration;
+  - `liquidity_vacuum_dislocation` second: no current reprobe candidate in the bounded post-quarantine sample, blocked on probability baseline recalibration.
+- `money_extraction_blocker_plan.required_next_action` now routes to the concrete offline recalibration experiment package instead of the older generic non-quarantined repair label.
+- Forecast repair priority rows now preserve shadow remaining-gap / after-cost-shadow diagnostics when the source artifact has detailed repair rows, while keeping legacy explicit priority rows backward compatible.
+
+**Acceptance:** The post-quarantine blocker is now concrete enough to execute offline recalibration without unquarantining losing families or pretending the repaired rows are paper-ready. The candidate pool remains empty until repaired non-quarantined families produce strict FV + positive after-cost evidence and then fresh paper PnL samples.
+
 ---
 
 ## Premortem

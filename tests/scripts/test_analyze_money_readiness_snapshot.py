@@ -3878,6 +3878,98 @@ def test_money_extraction_plan_routes_post_quarantine_pool_repair_action() -> No
     assert plan["runtime_policy_changed"] is False
 
 
+def test_non_quarantined_family_offline_recalibration_package_prioritizes_probability_positive_economics() -> None:
+    module = _load_module()
+    package = module._build_non_quarantined_family_offline_recalibration_package(
+        post_quarantine_candidate_pool_repair_package={
+            "quarantine_created_pool_shortfall": True,
+            "current_candidate_count": 0,
+            "minimum_positive_expectation_candidate_count": 5,
+            "candidate_shortfall": 5,
+            "non_quarantined_repair_rows": [
+                {
+                    "segment": "liquidity_vacuum_dislocation@1",
+                    "family": "liquidity_vacuum_dislocation",
+                    "horizon": 1,
+                    "rows": 72,
+                    "repair_action": "recalibrate_probability_then_after_cost_baseline_offline",
+                    "primary_repair_gap": "net_pnl_delta_gap_bps",
+                    "shadow_calibration_candidate_label": "market_prior_bias_caps_10pct",
+                    "shadow_calibration_shadow_accepted": False,
+                    "shadow_remaining_gaps": {"net_pnl_delta_gap_bps": 59.2},
+                    "after_cost_shadow_candidate_label": "market_prior_no_bias_no_trade",
+                    "after_cost_shadow_remaining_net_gap_bps": 0.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "segment": "spread_dislocation_mean_reversion@1",
+                    "family": "spread_dislocation_mean_reversion",
+                    "horizon": 1,
+                    "rows": 3790,
+                    "repair_action": "recalibrate_probability_baseline_offline",
+                    "primary_repair_gap": "log_loss_improvement_gap",
+                    "shadow_calibration_candidate_label": "market_prior_bias_caps_10pct",
+                    "shadow_calibration_shadow_accepted": False,
+                    "shadow_remaining_gaps": {"log_loss_improvement_gap": 0.004528},
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+            ],
+            "same_venue_reprobe_repair_rows": [
+                {
+                    "candidate_key": "spread-1",
+                    "family": "spread_dislocation_mean_reversion",
+                    "repair_buckets": ["missing_strict_fv_linkage"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "candidate_key": "liq-1",
+                    "family": "liquidity_vacuum_dislocation",
+                    "repair_buckets": ["missing_strict_fv_linkage"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+            ],
+        }
+    )
+
+    assert package["schema_version"] == "non_quarantined_family_offline_recalibration_package_v1"
+    assert package["required_next_action"] == "run_non_quarantined_family_offline_recalibration_experiments"
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall_after_package"] == 5
+    assert package["preferred_family_order"] == [
+        "spread_dislocation_mean_reversion",
+        "liquidity_vacuum_dislocation",
+    ]
+
+    spread, liquidity = package["family_rows"]
+    assert spread["family"] == "spread_dislocation_mean_reversion"
+    assert spread["recommended_offline_experiment"] == "probability_baseline_recalibration"
+    assert spread["pool_inclusion_status"] == "blocked_pending_probability_baseline_recalibration"
+    assert spread["same_venue_reprobe_candidate_count"] == 1
+    assert spread["paper_execution_authorized"] is False
+    assert spread["live_execution_authorized"] is False
+    assert spread["runtime_policy_eligible"] is False
+
+    assert liquidity["family"] == "liquidity_vacuum_dislocation"
+    assert liquidity["recommended_offline_experiment"] == "probability_then_after_cost_recalibration"
+    assert liquidity["pool_inclusion_status"] == "blocked_pending_after_cost_economics_repair"
+    assert liquidity["after_cost_shadow_candidate_label"] == "market_prior_no_bias_no_trade"
+    assert liquidity["same_venue_reprobe_candidate_count"] == 1
+    assert liquidity["paper_execution_authorized"] is False
+    assert liquidity["live_execution_authorized"] is False
+    assert liquidity["runtime_policy_eligible"] is False
+
+
 def test_paper_canary_execution_evidence_package_fails_closed_without_executable_order_fields() -> None:
     module = _load_module()
 
