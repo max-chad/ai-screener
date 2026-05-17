@@ -2866,10 +2866,10 @@ def _parse_utc_epoch_seconds(value: Any) -> float | None:
     return parsed.astimezone(timezone.utc).timestamp()
 
 
-def _markout_cycle_index(markout_cycle_payload: Mapping[str, Any]) -> tuple[float | None, dict[tuple[str, str, str], float]]:
+def _markout_cycle_index(markout_cycle_payload: Mapping[str, Any]) -> tuple[float | None, dict[tuple[str, str, str], dict[str, float]]]:
     cycle_epoch = _snapshot_finite_float(markout_cycle_payload.get("cycle_id"))
     raw_rows = markout_cycle_payload.get("monetization_candidate_distribution_rows", [])
-    index: dict[tuple[str, str, str], float] = {}
+    index: dict[tuple[str, str, str], dict[str, float]] = {}
     if not isinstance(raw_rows, list):
         return cycle_epoch, index
     for raw in raw_rows:
@@ -2878,11 +2878,18 @@ def _markout_cycle_index(markout_cycle_payload: Mapping[str, Any]) -> tuple[floa
         token_id = str(raw.get("token_id") or "").strip()
         market_id = str(raw.get("market_id") or "").strip()
         side = str(raw.get("trade_side") or raw.get("side") or "").strip().lower()
+        row_evidence: dict[str, float] = {}
         markout_price = _snapshot_finite_float(raw.get("reference_price"))
         if markout_price is None:
             markout_price = _snapshot_finite_float(raw.get("entry_price"))
-        if token_id and market_id and side in {"buy", "sell"} and markout_price is not None:
-            index[(market_id, token_id, side)] = markout_price
+        if markout_price is not None:
+            row_evidence["markout_price"] = markout_price
+        for capacity_key in ("capacity_notional_p10", "max_safe_order_size", "capacity_divergence_bps"):
+            value = _snapshot_finite_float(raw.get(capacity_key))
+            if value is not None:
+                row_evidence[capacity_key] = value
+        if token_id and market_id and side in {"buy", "sell"} and row_evidence:
+            index[(market_id, token_id, side)] = row_evidence
     return cycle_epoch, index
 
 
@@ -2897,20 +2904,24 @@ def _enrich_rows_with_later_cycle_markouts(
     enriched: list[dict[str, Any]] = []
     for row in rows:
         updated = dict(row)
-        if _snapshot_finite_float(updated.get("markout_price")) is None:
-            decision_epoch = _parse_utc_epoch_seconds(updated.get("decision_timestamp_utc"))
-            if decision_epoch is not None and cycle_epoch > decision_epoch:
-                key = (
-                    str(updated.get("market_id") or "").strip(),
-                    str(updated.get("token_id") or "").strip(),
-                    str(updated.get("side") or "").strip().lower(),
-                )
-                markout_price = index.get(key)
-                if markout_price is not None:
+        decision_epoch = _parse_utc_epoch_seconds(updated.get("decision_timestamp_utc"))
+        if decision_epoch is not None and cycle_epoch > decision_epoch:
+            key = (
+                str(updated.get("market_id") or "").strip(),
+                str(updated.get("token_id") or "").strip(),
+                str(updated.get("side") or "").strip().lower(),
+            )
+            cycle_evidence = index.get(key)
+            if cycle_evidence is not None:
+                markout_price = cycle_evidence.get("markout_price")
+                if _snapshot_finite_float(updated.get("markout_price")) is None and markout_price is not None:
                     updated["markout_price"] = markout_price
                     updated["post_trade_markout_price"] = markout_price
                     updated["markout_window_seconds"] = float(cycle_epoch - decision_epoch)
                     updated["markout_source"] = "later_cycle_reference_price"
+                for capacity_key in ("capacity_notional_p10", "max_safe_order_size", "capacity_divergence_bps"):
+                    if _snapshot_finite_float(updated.get(capacity_key)) is None and capacity_key in cycle_evidence:
+                        updated[capacity_key] = cycle_evidence[capacity_key]
         enriched.append(updated)
     return enriched
 
@@ -3039,6 +3050,37 @@ def _paper_artifact_payload_identities(payload: Mapping[str, Any]) -> set[str]:
     return identities
 
 
+def _paper_pending_evidence_field_diagnostics(
+    paper_canary_execution_evidence_package: Mapping[str, Any],
+) -> dict[str, Any]:
+    rows = paper_canary_execution_evidence_package.get("rows", [])
+    if not isinstance(rows, list):
+        rows = []
+    missing_markout_count = 0
+    missing_capacity_count = 0
+    missing_capacity_fields: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        markout_window = _snapshot_finite_float(row.get("markout_window_seconds"))
+        if _snapshot_finite_float(row.get("markout_price")) is None or markout_window is None or markout_window <= 0.0:
+            missing_markout_count += 1
+        if _snapshot_finite_float(row.get("capacity_notional_p10")) is None:
+            missing_capacity_fields.add("capacity_notional_p10")
+        if _snapshot_finite_float(row.get("max_safe_order_size")) is None:
+            missing_capacity_fields.add("max_safe_order_size")
+        if missing_capacity_fields and (
+            _snapshot_finite_float(row.get("capacity_notional_p10")) is None
+            or _snapshot_finite_float(row.get("max_safe_order_size")) is None
+        ):
+            missing_capacity_count += 1
+    return {
+        "paper_rows_missing_markout_count": missing_markout_count,
+        "paper_rows_missing_capacity_count": missing_capacity_count,
+        "paper_rows_missing_capacity_fields": sorted(missing_capacity_fields),
+    }
+
+
 def _paper_history_identity_diagnostics(
     *,
     latest_artifact: Mapping[str, Any],
@@ -3111,6 +3153,16 @@ def _build_fresh_paper_sample_expansion_diagnostics(
         latest_artifact=paper_canary_execution_artifact,
         history=paper_canary_execution_history,
     )
+    pending_field_diagnostics = _paper_pending_evidence_field_diagnostics(
+        paper_canary_execution_evidence_package
+    )
+    capacity_collection_missing = bool(
+        pending_field_diagnostics["paper_rows_missing_capacity_count"] > 0
+        and (
+            "capacity_p10_below_intended_size" in pnl_blockers
+            or "drawdown_capacity_divergence_review_missing" in pnl_blockers
+        )
+    )
     reused_sample_history_exhausted = bool(
         pnl_review_failed
         and history_identity_diagnostics["historical_paper_sample_artifact_count"] >= 2
@@ -3148,7 +3200,11 @@ def _build_fresh_paper_sample_expansion_diagnostics(
         next_action = "rerun_paper_canary_with_full_authorized_candidate_batch"
     elif markout_pending:
         status = "blocked_pending_post_paper_markout"
-        next_action = "collect_later_observe_cycle_markouts_before_lcb_review"
+        next_action = (
+            "collect_later_observe_cycle_markouts_and_capacity_evidence_before_lcb_review"
+            if capacity_collection_missing
+            else "collect_later_observe_cycle_markouts_before_lcb_review"
+        )
         blockers = list(dict.fromkeys(blockers + pnl_blockers))
     elif current_candidate_pool_below_lcb_floor:
         status = "blocked_current_paper_canary_pool_below_lcb_minimum"
@@ -3201,6 +3257,7 @@ def _build_fresh_paper_sample_expansion_diagnostics(
         "mean_paper_pnl": _snapshot_finite_float(pnl_review.get("mean_paper_pnl")),
         "median_paper_pnl": _snapshot_finite_float(pnl_review.get("median_paper_pnl")),
         "lower_confidence_bound": _snapshot_finite_float(pnl_review.get("lower_confidence_bound")),
+        **pending_field_diagnostics,
         "fresh_payload_candidate_reuse_guard_enabled": paper_canary_execution_artifact.get(
             "fresh_payload_candidate_reuse_guard_enabled"
         )

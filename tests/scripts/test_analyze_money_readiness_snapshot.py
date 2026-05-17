@@ -4097,6 +4097,66 @@ def test_fresh_paper_sample_expansion_diagnostics_routes_missing_markout_to_late
     assert diagnostics["trading_ready"] is False
 
 
+def test_fresh_paper_sample_expansion_diagnostics_routes_missing_markout_and_capacity_to_combined_collection() -> None:
+    module = _load_module()
+
+    diagnostics = module._build_fresh_paper_sample_expansion_diagnostics(
+        paper_only_canary_authorization_package={"paper_canary_authorization_package_ready": True, "paper_canary_plan_ready_count": 5},
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "submitted_order_count": 5,
+            "blockers": [],
+        },
+        paper_canary_execution_evidence_package={
+            "bounded_paper_canary_evidence_ready": True,
+            "row_count": 5,
+            "authorized_plan_ready_count": 5,
+            "submitted_order_count": 5,
+            "blockers": [],
+            "rows": [
+                {
+                    "market_id": f"m{idx}",
+                    "token_id": f"token-{idx}",
+                    "side": "buy",
+                    "limit_price": 0.4,
+                    "notional_usd": 1.0,
+                    "markout_price": None,
+                    "markout_window_seconds": None,
+                    "capacity_notional_p10": None,
+                    "max_safe_order_size": None,
+                }
+                for idx in range(5)
+            ],
+        },
+        paper_pnl_lcb_review_package={
+            "review_ready": False,
+            "pnl_lcb_passed": False,
+            "paper_pnl_sample_count": 0,
+            "markout_ready_count": 0,
+            "capacity_ready_count": 0,
+            "blockers": [
+                "paper_pnl_rows_missing",
+                "paper_markout_window_missing",
+                "capacity_p10_below_intended_size",
+                "drawdown_capacity_divergence_review_missing",
+            ],
+        },
+    )
+
+    assert diagnostics["status"] == "blocked_pending_post_paper_markout"
+    assert diagnostics["required_next_action"] == "collect_later_observe_cycle_markouts_and_capacity_evidence_before_lcb_review"
+    assert diagnostics["paper_rows_missing_markout_count"] == 5
+    assert diagnostics["paper_rows_missing_capacity_count"] == 5
+    assert diagnostics["paper_rows_missing_capacity_fields"] == ["capacity_notional_p10", "max_safe_order_size"]
+    assert diagnostics["paper_execution_authorized"] is False
+    assert diagnostics["live_execution_authorized"] is False
+    assert diagnostics["ready_to_load_funds"] is False
+    assert diagnostics["ready_for_live_submit"] is False
+    assert diagnostics["runtime_policy_eligible"] is False
+    assert diagnostics["runtime_policy_changed"] is False
+    assert diagnostics["trading_ready"] is False
+
+
 def test_fresh_paper_sample_expansion_diagnostics_branch_statuses_remain_fail_closed() -> None:
     module = _load_module()
     cases = [
@@ -5748,6 +5808,76 @@ def test_paper_execution_evidence_derives_markout_from_later_cycle_reference_pri
     assert package["markout_ready_count"] == 5
     assert package["paper_execution_authorized"] is False
     assert package["live_execution_authorized"] is False
+
+
+def test_paper_execution_evidence_derives_capacity_from_later_cycle_rows() -> None:
+    module = _load_module()
+    decision_ts = "2026-05-17T10:17:17Z"
+    decision_epoch = 1779013037
+    rows = []
+    cycle_rows = []
+    for idx in range(5):
+        asset_id = f"asset-capacity-{idx}"
+        rows.append(
+            {
+                "candidate_key": f"v1|alpha|{asset_id}|buy",
+                "segment": "alpha@1",
+                "market_id": f"m{idx}",
+                "decision_timestamp_utc": decision_ts,
+                "paper_order_intent": "simulate_paper_order",
+                "token_id": asset_id,
+                "side": "buy",
+                "limit_price": 0.5,
+                "simulated_fill_price": 0.5,
+                "notional_usd": 1.0,
+                "capacity_notional_p10": None,
+                "max_safe_order_size": None,
+                "capacity_divergence_bps": None,
+                "stop_condition_triggered": False,
+                "post_run_review_status": "paper_fill_simulated",
+            }
+        )
+        cycle_rows.append(
+            {
+                "market_id": f"m{idx}",
+                "token_id": asset_id,
+                "trade_side": "buy",
+                "reference_price": 0.55,
+                "capacity_notional_p10": 10.0,
+                "max_safe_order_size": 12.0,
+                "capacity_divergence_bps": 0.0,
+            }
+        )
+
+    evidence = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package={"paper_canary_authorization_package_ready": True},
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "live_submit_attempts": 0,
+            "executions_submitted": 0,
+            "rows": rows,
+        },
+        markout_cycle_payload={"cycle_id": decision_epoch + 300, "monetization_candidate_distribution_rows": cycle_rows},
+    )
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+    diagnostics = module._build_fresh_paper_sample_expansion_diagnostics(
+        paper_only_canary_authorization_package={"paper_canary_authorization_package_ready": True, "paper_canary_plan_ready_count": 5},
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "submitted_order_count": 5,
+            "blockers": [],
+        },
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=package,
+    )
+
+    assert evidence["rows"][0]["capacity_notional_p10"] == 10.0
+    assert evidence["rows"][0]["max_safe_order_size"] == 12.0
+    assert evidence["rows"][0]["capacity_divergence_bps"] == 0.0
+    assert diagnostics["paper_rows_missing_capacity_count"] == 0
+    assert diagnostics["paper_rows_missing_capacity_fields"] == []
+    assert diagnostics["ready_to_load_funds"] is False
+    assert diagnostics["ready_for_live_submit"] is False
 
 
 def test_paper_execution_evidence_rejects_same_or_prior_cycle_markout_prices() -> None:

@@ -365,6 +365,34 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 **Acceptance:** The next paper-only canary run can generate fresh executable payload rows for the currently authorized semantic families, while preserving paper-only provenance and leaving live/funding closed.
 
+### Task 13: Execute fresh paper batch and expose pending markout/capacity evidence
+
+**Status:** implemented in PR #32 as the post-materialization evidence slice.
+
+**Objective:** Exercise the Task 12 runner on current artifacts, prove the latest paper-only batch uses fresh identities across the authorized semantic frontier, and make the next blocker actionable instead of ambiguously saying only “markouts missing.”
+
+**Implemented evidence:**
+
+- Ran a bounded paper-only canary artifact after Task 12 materialization:
+  - `row_count=5`;
+  - `submitted_order_count=5`;
+  - `latest_batch_fresh_identity_count=5`;
+  - `latest_batch_reused_identity_count=0`;
+  - `fresh_payload_candidate_reuse_guard_enabled=true`;
+  - `missing_executable_payload_count=0`;
+  - semantic families are materialized in the latest batch.
+- `fresh_payload_candidate_expansion_plan` now reaches `status=ready_for_fresh_payload_candidate_review` for the current batch instead of reporting authorized-family payload materialization missing.
+- Later observe-cycle enrichment can now copy matched capacity fields (`capacity_notional_p10`, `max_safe_order_size`, `capacity_divergence_bps`) onto paper rows, preserving fail-closed behavior when those fields are still absent.
+- `fresh_paper_sample_expansion_diagnostics` now surfaces row-level pending evidence counts:
+  - `paper_rows_missing_markout_count`;
+  - `paper_rows_missing_capacity_count`;
+  - `paper_rows_missing_capacity_fields`.
+- When fresh paper rows are executable but lack both later markouts and capacity evidence, the routed next action is now:
+  - `collect_later_observe_cycle_markouts_and_capacity_evidence_before_lcb_review`.
+- Existing paper/live/funding/runtime flags stay false; this is still advisory paper evidence, not trading/funding readiness.
+
+**Acceptance:** The current primary blocker moved from payload materialization/reused identities to missing post-paper markout plus capacity evidence. The next step is to collect a strictly later observe cycle that can enrich these five paper rows before recomputing Paper PnL/LCB/drawdown/capacity/concentration.
+
 ---
 
 ## Premortem
