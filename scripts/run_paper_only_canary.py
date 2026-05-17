@@ -17,6 +17,33 @@ def _finite_float(value: Any) -> float | None:
     return number if number == number and number not in (float("inf"), float("-inf")) else None
 
 
+def _first_finite(*values: Any) -> float | None:
+    for value in values:
+        number = _finite_float(value)
+        if number is not None:
+            return number
+    return None
+
+
+def _capacity_divergence_bps(capacity_p10: float | None, max_safe_order_size: float | None) -> float | None:
+    if capacity_p10 is None or max_safe_order_size is None:
+        return None
+    if capacity_p10 < 0.0 or max_safe_order_size < 0.0:
+        return None
+    if max_safe_order_size == 0.0:
+        return 0.0 if capacity_p10 == 0.0 else None
+    return abs(capacity_p10 - max_safe_order_size) / max_safe_order_size * 10_000.0
+
+
+def _positive_or_zero(value: float | None) -> float | None:
+    return value if value is not None and value >= 0.0 else None
+
+
+def _round_nonnegative(value: float | None) -> float | None:
+    number = _positive_or_zero(value)
+    return round(number, 6) if number is not None else None
+
+
 def _load_snapshot_module() -> Any:
     module_path = Path(__file__).with_name("analyze_money_readiness_snapshot.py")
     spec = importlib.util.spec_from_file_location("analyze_money_readiness_snapshot", module_path)
@@ -126,14 +153,22 @@ def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, A
         family = str(raw.get("family") or "").strip()
         token_id = str(raw.get("token_id") or raw.get("clob_token_id") or "").strip()
         side = str(raw.get("trade_side") or raw.get("side") or "").strip().lower()
-        price = (
-            _finite_float(raw.get("entry_price"))
-            or _finite_float(raw.get("executable_price"))
-            or _finite_float(raw.get("reference_price"))
-            or (_finite_float(raw.get("best_ask")) if side == "buy" else _finite_float(raw.get("best_bid")))
+        price = _first_finite(
+            raw.get("entry_price"),
+            raw.get("executable_price"),
+            raw.get("reference_price"),
+            raw.get("best_ask") if side == "buy" else raw.get("best_bid"),
         )
-        capacity = _finite_float(raw.get("executable_notional")) or _finite_float(raw.get("capacity_notional")) or _finite_float(raw.get("top_of_book_capacity_notional"))
-        capacity_p10 = _finite_float(raw.get("capacity_notional_p10")) or capacity
+        capacity = _first_finite(
+            raw.get("max_safe_order_size"),
+            raw.get("executable_notional"),
+            raw.get("capacity_notional"),
+            raw.get("top_of_book_capacity_notional"),
+        )
+        capacity_p10 = _first_finite(raw.get("capacity_notional_p10"), capacity)
+        capacity_divergence = _first_finite(raw.get("capacity_divergence_bps"))
+        if capacity_divergence is None:
+            capacity_divergence = _capacity_divergence_bps(capacity_p10, capacity)
         if not family or not token_id or side not in {"buy", "sell"} or price is None or not (0.0 < price < 1.0):
             continue
         by_family.setdefault(family, []).append(
@@ -148,8 +183,9 @@ def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, A
                 "shadow_expected_fill_price": _finite_float(raw.get("shadow_expected_fill_price")) or round(price, 6),
                 "paper_simulated_fill_price": _finite_float(raw.get("paper_simulated_fill_price")) or round(price, 6),
                 "live_observed_fill_price": _finite_float(raw.get("live_observed_fill_price")),
-                "max_safe_order_size": round(capacity, 6) if capacity is not None and capacity > 0 else None,
-                "capacity_notional_p10": round(capacity_p10, 6) if capacity_p10 is not None and capacity_p10 > 0 else None,
+                "max_safe_order_size": _round_nonnegative(capacity),
+                "capacity_notional_p10": _round_nonnegative(capacity_p10),
+                "capacity_divergence_bps": _round_nonnegative(capacity_divergence),
                 "executable_order_book_snapshot_id": str(raw.get("executable_order_book_snapshot_id") or raw.get("book_snapshot_id") or ""),
                 "book_timestamp_utc": str(raw.get("book_timestamp_utc") or raw.get("book_timestamp") or ""),
                 "quote_age_seconds": _finite_float(raw.get("quote_age_seconds")),
@@ -191,6 +227,7 @@ def _materialize_paper_payload(
         "limit_price",
         "max_safe_order_size",
         "capacity_notional_p10",
+        "capacity_divergence_bps",
         "executable_order_book_snapshot_id",
         "book_timestamp_utc",
         "quote_age_seconds",
@@ -216,7 +253,8 @@ def _materialize_paper_payload(
             continue
         if candidate_override is not None or materialized.get(key) in (None, ""):
             materialized[key] = candidate[key]
-    materialized["notional_usd"] = min(max_notional, float(materialized.get("max_safe_order_size") or max_notional))
+    max_safe_order_size = _finite_float(materialized.get("max_safe_order_size"))
+    materialized["notional_usd"] = min(max_notional, max_safe_order_size) if max_safe_order_size is not None else max_notional
     materialized["order_payload_schema_version"] = "paper_order_payload_v1"
     materialized["paper_order_payload_materialized"] = bool(candidate)
     return materialized
@@ -228,6 +266,7 @@ def _paper_row(row: Mapping[str, Any], *, timestamp: str, max_notional: float) -
     limit_price = _finite_float(row.get("limit_price"))
     capacity_p10 = _finite_float(row.get("capacity_notional_p10"))
     max_safe_order_size = _finite_float(row.get("max_safe_order_size"))
+    capacity_divergence_bps = _finite_float(row.get("capacity_divergence_bps"))
     markout_price = _finite_float(row.get("markout_price"))
     markout_window_seconds = _finite_float(row.get("markout_window_seconds"))
     quote_age_seconds = _finite_float(row.get("quote_age_seconds"))
@@ -261,6 +300,7 @@ def _paper_row(row: Mapping[str, Any], *, timestamp: str, max_notional: float) -
         "quote_age_seconds": None if missing else quote_age_seconds,
         "capacity_notional_p10": None if missing else (capacity_p10 if capacity_p10 is not None else max_safe_order_size),
         "max_safe_order_size": None if missing else max_safe_order_size,
+        "capacity_divergence_bps": None if missing else capacity_divergence_bps,
         "simulated_fill_price": None if missing else limit_price,
         "simulated_slippage_bps": None if missing else 0.0,
         "book_walk_simulated_fill_price": None if missing else limit_price,

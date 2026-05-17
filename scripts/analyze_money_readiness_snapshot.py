@@ -3401,7 +3401,7 @@ def _live_vs_shadow_divergence_telemetry(row: Mapping[str, Any]) -> dict[str, An
         if value is None:
             missing.append(field)
     quote_age_seconds = finite_values.get("quote_age_seconds")
-    if quote_age_seconds is not None and quote_age_seconds > max_quote_age_seconds:
+    if quote_age_seconds is not None and (quote_age_seconds < 0.0 or quote_age_seconds > max_quote_age_seconds):
         stale.append("quote_age_seconds")
     if "live_observed_fill_price" not in row:
         missing.append("live_observed_fill_price")

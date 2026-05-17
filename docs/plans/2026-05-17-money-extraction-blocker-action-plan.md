@@ -211,6 +211,25 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 **Acceptance:** `operator_review_manifest_ready` can become true only with full telemetry and still `ready_for_live_submit=false`.
 
+### Task 5: Producer-side paper telemetry propagation
+
+**Status:** implemented in PR #32 as producer-side propagation for the live-vs-shadow telemetry fields required by Task 4.
+
+**Objective:** Stop future paper-canary artifacts from losing fields that tiny-live prep now requires.
+
+**Implemented evidence:**
+
+- `monetization_candidate_distribution_rows` now carry paper-mode telemetry from shadow observations:
+  - `book_timestamp_utc`;
+  - derived `quote_age_seconds` from `entry_ts - book_ts` with `max_quote_age_seconds=300`;
+  - `max_safe_order_size`, `capacity_notional_p10`, and `capacity_divergence_bps`;
+  - expected/shadow/paper fill placeholders, spread-at-decision/submit, slippage/adverse-selection deltas, cancel/replace status, post-trade markout, and `live_vs_shadow_mode`.
+- `run_paper_only_canary.py` now preserves explicit `capacity_divergence_bps`, prefers explicit `max_safe_order_size`, and uses first-finite numeric selection instead of falsy fallbacks so `0.0` remains a blocking value rather than being silently replaced.
+- Tiny-live telemetry treats negative `quote_age_seconds` as stale/future quote evidence and keeps operator review closed.
+- All paper/live/funding/runtime flags stay false.
+
+**Acceptance:** Future fresh observe + paper-only canary artifacts can satisfy telemetry completeness when source quote/book evidence is fresh, while malformed/missing/future evidence still fails closed.
+
 ---
 
 ## Premortem

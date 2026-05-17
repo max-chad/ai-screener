@@ -4299,6 +4299,8 @@ def test_paper_only_canary_runner_materializes_safe_payload_from_observe_artifac
                         "entry_price": 0.42,
                         "executable_notional": 4.0,
                         "capacity_notional_p10": 2.5,
+                        "max_safe_order_size": 2.5,
+                        "capacity_divergence_bps": 0.0,
                         "book_snapshot_id": "book-alpha-1",
                         "book_timestamp_utc": "2026-05-16T17:29:45Z",
                         "quote_age_seconds": 15,
@@ -4343,6 +4345,8 @@ def test_paper_only_canary_runner_materializes_safe_payload_from_observe_artifac
     assert artifact["rows"][0]["book_timestamp_utc"] == "2026-05-16T17:29:45Z"
     assert artifact["rows"][0]["quote_age_seconds"] == 15.0
     assert artifact["rows"][0]["capacity_notional_p10"] == 2.5
+    assert artifact["rows"][0]["max_safe_order_size"] == 2.5
+    assert artifact["rows"][0]["capacity_divergence_bps"] == 0.0
     assert artifact["rows"][0]["markout_price"] == 0.46
     assert artifact["rows"][0]["markout_window_seconds"] == 300.0
     assert artifact["rows"][0]["adverse_selection_bps"] == 12.5
@@ -5492,6 +5496,38 @@ def test_tiny_live_prep_manifest_blocks_stale_quote_even_with_complete_telemetry
     assert "quote_or_book_evidence_stale" in package["blockers"]
     assert "quote_age_seconds" in package["candidates"][0]["stale_live_vs_shadow_fields"]
     assert package["candidates"][0]["live_vs_shadow_divergence_ready"] is False
+
+
+def test_tiny_live_prep_manifest_blocks_future_quote_age_even_with_complete_telemetry() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=3.0)
+    for row in evidence["rows"]:
+        row["quote_age_seconds"] = -1.0
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    package = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 5,
+            "positive_expectation_candidate_count": 5,
+            "minimum_positive_expectation_candidate_count": 2,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=True,
+        intended_order_size_usd=1.0,
+    )
+
+    assert package["operator_review_manifest_ready"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["live_vs_shadow_divergence_ready_count"] == 0
+    assert "quote_or_book_evidence_stale" in package["blockers"]
+    assert package["live_vs_shadow_stale_field_counts"] == {"quote_age_seconds": 1}
+    assert "quote_age_seconds" in package["candidates"][0]["stale_live_vs_shadow_fields"]
+
 
 
 def test_tiny_live_prep_manifest_preserves_zero_capacity_and_summarizes_missing_telemetry_fields() -> None:
