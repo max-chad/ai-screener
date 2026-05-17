@@ -284,9 +284,6 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
     all_rows = [_paper_row(row, timestamp=timestamp, max_notional=max_notional) for row in materialized_rows]
     rows = [row for row in all_rows if not row.get("missing_order_fields")]
     skipped_rows = [row for row in all_rows if row.get("missing_order_fields")]
-    if not rows:
-        rows = all_rows
-        skipped_rows = []
     row_blockers = sorted({field for row in all_rows for field in row.get("missing_order_fields", [])})
     return {
         "schema_version": "paper_only_canary_execution_v1",
@@ -316,6 +313,7 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
         + (["paper_order_payload_missing_or_incomplete"] if row_blockers else [])
         + ([] if explicit_authorization else ["explicit_user_paper_authorization_record_missing"]),
         "rows": rows,
+        "skipped_rows": skipped_rows,
     }
 
 

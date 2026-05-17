@@ -2724,7 +2724,13 @@ def _build_paper_canary_execution_evidence_package(
     explicit_auth = paper_canary_execution_artifact.get("explicit_user_paper_authorization_recorded") is True
     canary_ready = paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
     raw_rows = paper_canary_execution_artifact.get("rows", [])
-    rows = [_paper_canary_row(row) for row in raw_rows] if isinstance(raw_rows, list) else []
+    raw_skipped_rows = paper_canary_execution_artifact.get("skipped_rows", [])
+    combined_raw_rows: list[Any] = []
+    if isinstance(raw_rows, list):
+        combined_raw_rows.extend(raw_rows)
+    if isinstance(raw_skipped_rows, list):
+        combined_raw_rows.extend(raw_skipped_rows)
+    rows = [_paper_canary_row(row) for row in combined_raw_rows]
     source_artifact_blockers = [
         str(item)
         for item in paper_canary_execution_artifact.get("blockers", [])
@@ -2759,6 +2765,7 @@ def _build_paper_canary_execution_evidence_package(
     if any(row.get("stop_condition_triggered") is True for row in rows):
         blockers.append("paper_canary_rows_triggered_stop_conditions")
 
+    blockers = list(dict.fromkeys(blockers))
     submitted_order_count = sum(1 for row in rows if row.get("post_run_review_status") == "paper_fill_simulated")
     evidence_ready = bool(explicit_auth and canary_ready and rows and not blockers and submitted_order_count > 0)
     return {

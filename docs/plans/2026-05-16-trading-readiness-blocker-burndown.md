@@ -26,7 +26,7 @@
   - `shortlist_candidate_count=5`
   - `manual_review_boundary_ready_count=5`
   - `paper_canary_plan_ready_count=5`
-  - `paper_canary_execution_row_count=2`
+  - `paper_canary_execution_row_count=5` full authorized batch coverage (`1` executable payload row + `4` skipped rows with missing payload fields)
   - `authorized_plan_ready_count=5`
 - Still zero / closed:
   - `runtime_policy_eligible=false`

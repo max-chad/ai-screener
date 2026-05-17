@@ -4115,12 +4115,132 @@ def test_paper_only_canary_runner_fails_closed_when_some_selected_payloads_are_s
 
     artifact = paper_module.build_artifact(artifacts_dir=tmp_path, explicit_authorization=True)
 
+    assert artifact["submitted_order_count"] == 0
     assert artifact["selected_candidate_count"] == 1
     assert artifact["skipped_candidate_count"] == 1
     assert artifact["skipped_missing_payload_fields"] == ["limit_price", "side", "token_id"]
+    assert "paper_order_payload_missing_or_incomplete" in artifact["blockers"]
+    assert artifact["rows"][0]["token_id"] == "token-a"
+    assert len(artifact["skipped_rows"]) == 1
+    assert artifact["skipped_rows"][0]["family"] == "beta"
+    assert artifact["skipped_rows"][0]["post_run_review_status"] == "blocked_before_paper_order_intent"
+
+
+def test_paper_only_canary_runner_preserves_skipped_rows_when_all_payloads_missing(tmp_path) -> None:
+    paper_module = _load_paper_module()
+
+    class FakeSnapshotModule:
+        @staticmethod
+        def build_summary(_artifacts_dir):
+            return {
+                "single_venue_paper_only_canary_authorization_package": {
+                    "paper_canary_authorization_package_ready": True,
+                    "caps": {"max_candidate_count": 2, "max_notional_per_order_usd": 1.0},
+                    "positive_expectation_candidate_count": 2,
+                    "rows": [
+                        {"segment": "alpha@1", "family": "alpha", "horizon": 1},
+                        {"segment": "beta@1", "family": "beta", "horizon": 1},
+                    ],
+                }
+            }
+
+    setattr(paper_module, "_load_snapshot_module", lambda: FakeSnapshotModule)
+
+    artifact = paper_module.build_artifact(artifacts_dir=tmp_path, explicit_authorization=True)
+
+    assert artifact["selected_candidate_count"] == 0
+    assert artifact["skipped_candidate_count"] == 2
+    assert artifact["skipped_missing_payload_fields"] == ["limit_price", "side", "token_id"]
+    assert artifact["rows"] == []
+    assert len(artifact["skipped_rows"]) == 2
+    assert all(row["post_run_review_status"] == "blocked_before_paper_order_intent" for row in artifact["skipped_rows"])
     assert artifact["submitted_order_count"] == 0
-    assert artifact["blockers"] == ["paper_order_payload_missing_or_incomplete"]
-    assert artifact["rows"][0]["candidate_key"] == "v1|alpha|token-a|buy"
+
+
+def test_paper_canary_evidence_counts_skipped_rows_toward_authorized_batch_coverage() -> None:
+    module = _load_module()
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 2,
+        "caps": {"max_candidate_count": 2},
+    }
+    run_artifact = {
+        "explicit_user_paper_authorization_recorded": True,
+        "live_submit_attempts": 0,
+        "executions_submitted": 0,
+        "rows": [
+            {
+                "candidate_key": "alpha",
+                "segment": "alpha@1",
+                "decision_timestamp_utc": "2026-05-17T09:30:00Z",
+                "paper_order_intent": "simulate_paper_order",
+                "token_id": "token-a",
+                "side": "buy",
+                "limit_price": 0.42,
+                "notional_usd": 1.0,
+                "stop_condition_triggered": False,
+                "post_run_review_status": "paper_fill_simulated",
+            }
+        ],
+        "skipped_rows": [
+            {
+                "candidate_key": "beta",
+                "segment": "beta@1",
+                "decision_timestamp_utc": "2026-05-17T09:30:00Z",
+                "paper_order_intent": "blocked_missing_executable_order_fields",
+                "token_id": None,
+                "side": None,
+                "limit_price": None,
+                "notional_usd": 0.0,
+                "missing_order_fields": ["token_id", "side", "limit_price"],
+                "stop_condition_triggered": True,
+                "post_run_review_status": "blocked_before_paper_order_intent",
+            }
+        ],
+    }
+
+    evidence = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_artifact=run_artifact,
+    )
+
+    assert evidence["row_count"] == 2
+    assert "paper_canary_execution_row_count_below_authorized_plan" not in evidence["blockers"]
+    assert "paper_order_payload_missing_or_incomplete" in evidence["blockers"]
+    assert evidence["submitted_order_count"] == 0
+    assert evidence["bounded_paper_canary_evidence_ready"] is False
+
+
+def test_paper_canary_evidence_deduplicates_source_and_computed_blockers() -> None:
+    module = _load_module()
+    evidence = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 1,
+        },
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "live_submit_attempts": 0,
+            "executions_submitted": 0,
+            "blockers": ["paper_order_payload_missing_or_incomplete"],
+            "rows": [
+                {
+                    "candidate_key": "alpha",
+                    "segment": "alpha@1",
+                    "decision_timestamp_utc": "2026-05-17T09:30:00Z",
+                    "paper_order_intent": "blocked_missing_executable_order_fields",
+                    "token_id": None,
+                    "side": None,
+                    "limit_price": None,
+                    "notional_usd": 0.0,
+                    "stop_condition_triggered": True,
+                    "post_run_review_status": "blocked_before_paper_order_intent",
+                }
+            ],
+        },
+    )
+
+    assert evidence["blockers"].count("paper_order_payload_missing_or_incomplete") == 1
 
 
 def test_paper_canary_execution_evidence_ready_with_complete_payload_but_lcb_fails_closed() -> None:
