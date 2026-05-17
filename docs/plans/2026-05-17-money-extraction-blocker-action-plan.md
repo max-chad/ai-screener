@@ -459,6 +459,32 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The system no longer says “just collect more samples” after two fresh, fully marked/capacity-supported batches are cumulatively negative. The next work should improve candidate quality / upstream edge selection before additional paper sampling, while live/funding stay closed.
 
+### Task 16: Surface candidate-quality repair plan from persistent negative Paper PnL
+
+**Status:** implemented in PR #32 as the candidate-quality blocker formalization slice.
+
+**Objective:** Turn the remaining blocker from a generic `repair_candidate_quality_before_more_paper_sampling` label into an explicit, machine-readable repair package. A plan is not complete while the top-level snapshot still exposes an unburned blocker without a concrete next repair lane.
+
+**Implemented evidence:**
+
+- Added top-level `paper_candidate_quality_repair_plan` with advisory/fail-closed fields:
+  - `candidate_quality_repair_required=true`;
+  - `status=blocked_persistent_negative_paper_pnl_requires_candidate_quality_repair`;
+  - `required_next_action=repair_or_disable_negative_candidate_segments_before_more_paper_sampling`;
+  - all paper/live/funding/runtime authorization fields forced false.
+- The package consumes the cumulative matched `paper_pnl_lcb_history_review_package` and surfaces segment-level repair diagnostics:
+  - current real `paper_pnl_sample_count=10`;
+  - `mean_paper_pnl=-0.03977888`;
+  - `median_paper_pnl=-0.02313725`;
+  - `lower_confidence_bound=-0.06584117`;
+  - `negative_segment_count=7`;
+  - `positive_segment_count=0`;
+  - worst current segment: `semantic_title_rules_divergence_monitor@1` with `mean_paper_pnl=-0.07821367`.
+- `money_extraction_blocker_plan` now routes the primary paper-PnL track to the concrete candidate-quality action instead of leaving the generic action as the end of the plan.
+- Existing paper/live/funding/runtime flags stay false; this is still an advisory repair plan, not runtime selection or authorization.
+
+**Acceptance:** The remaining blocker is now inside the plan as a concrete repair lane: disable/recalibrate negative paper-PnL segments and revalidate strict-FV/positive-after-cost evidence before any more paper sampling. The next implementation work, if any, must target that explicit repair lane rather than inventing unrelated tasks or sampling blindly.
+
 ---
 
 ## Premortem

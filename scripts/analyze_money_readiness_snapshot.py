@@ -3787,6 +3787,132 @@ def _build_paper_pnl_lcb_history_review_package(
     return review
 
 
+def _build_paper_candidate_quality_repair_plan(
+    paper_pnl_lcb_review_package: Mapping[str, Any],
+) -> dict[str, Any]:
+    blockers = _string_list(paper_pnl_lcb_review_package.get("blockers", []))
+    persistent_negative = "paper_pnl_lcb_persistent_negative_across_fresh_samples" in blockers
+    segment_reviews = paper_pnl_lcb_review_package.get("segment_reviews", [])
+    if not isinstance(segment_reviews, list):
+        segment_reviews = []
+
+    segment_repair_rows: list[dict[str, Any]] = []
+    negative_segment_count = 0
+    non_positive_segment_count = 0
+    positive_segment_count = 0
+    for segment in segment_reviews:
+        if not isinstance(segment, Mapping):
+            continue
+        mean_pnl = _snapshot_finite_float(segment.get("mean_paper_pnl"))
+        if mean_pnl is None:
+            repair_bucket = "segment_pnl_unavailable"
+        elif mean_pnl < 0.0:
+            negative_segment_count += 1
+            non_positive_segment_count += 1
+            repair_bucket = "negative_paper_pnl_segment"
+        elif mean_pnl == 0.0:
+            non_positive_segment_count += 1
+            repair_bucket = "flat_paper_pnl_segment"
+        else:
+            positive_segment_count += 1
+            repair_bucket = "positive_paper_pnl_segment"
+        required_repair = (
+            "disable_or_recalibrate_segment_before_more_paper"
+            if repair_bucket in {"negative_paper_pnl_segment", "flat_paper_pnl_segment"}
+            else (
+                "collect_segment_pnl_evidence_before_more_paper"
+                if repair_bucket == "segment_pnl_unavailable"
+                else "none"
+            )
+        )
+        segment_repair_rows.append(
+            {
+                "segment": str(segment.get("segment") or "unknown"),
+                "row_count": _as_int(segment, "row_count"),
+                "unique_candidate_count": _as_int(segment, "unique_candidate_count"),
+                "unique_market_count": _as_int(segment, "unique_market_count"),
+                "mean_paper_pnl": mean_pnl,
+                "median_paper_pnl": _snapshot_finite_float(segment.get("median_paper_pnl")),
+                "lower_confidence_bound": _snapshot_finite_float(segment.get("lower_confidence_bound")),
+                "pnl_lcb_passed": segment.get("pnl_lcb_passed") is True,
+                "repair_bucket": repair_bucket,
+                "required_repair": required_repair,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "runtime_policy_eligible": False,
+            }
+        )
+    segment_repair_rows.sort(
+        key=lambda row: (
+            row["mean_paper_pnl"] is None,
+            row["mean_paper_pnl"] if row["mean_paper_pnl"] is not None else 0.0,
+            row["segment"],
+        )
+    )
+    worst_segment_row = segment_repair_rows[0] if segment_repair_rows else {}
+    repair_required = bool(persistent_negative and non_positive_segment_count > 0)
+    plan_blockers = list(blockers)
+    if persistent_negative and negative_segment_count > 0:
+        plan_blockers.append("negative_candidate_segments_detected")
+    if persistent_negative and segment_repair_rows and positive_segment_count == 0:
+        plan_blockers.append("all_paper_segments_non_positive")
+    plan_blockers = list(dict.fromkeys(plan_blockers))
+    status = (
+        "blocked_persistent_negative_paper_pnl_requires_candidate_quality_repair"
+        if repair_required
+        else (
+            "ready_for_next_paper_sampling"
+            if paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True
+            else "blocked_paper_pnl_without_segment_repair_plan"
+        )
+    )
+    required_next_action = (
+        "repair_or_disable_negative_candidate_segments_before_more_paper_sampling"
+        if repair_required
+        else (
+            "continue_to_tiny_live_prep_without_runtime_authorization"
+            if paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True
+            else "collect_segment_level_paper_pnl_before_candidate_quality_repair"
+        )
+    )
+    return {
+        "version": 1,
+        "schema_version": "paper_candidate_quality_repair_plan_v1",
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_to_load_funds": False,
+        "ready_for_live_submit": False,
+        "trading_ready": False,
+        "candidate_quality_repair_required": repair_required,
+        "status": status,
+        "required_next_action": required_next_action,
+        "paper_pnl_sample_count": _as_int(paper_pnl_lcb_review_package, "paper_pnl_sample_count"),
+        "mean_paper_pnl": _snapshot_finite_float(paper_pnl_lcb_review_package.get("mean_paper_pnl")),
+        "median_paper_pnl": _snapshot_finite_float(paper_pnl_lcb_review_package.get("median_paper_pnl")),
+        "lower_confidence_bound": _snapshot_finite_float(
+            paper_pnl_lcb_review_package.get("lower_confidence_bound")
+        ),
+        "negative_segment_count": negative_segment_count,
+        "non_positive_segment_count": non_positive_segment_count,
+        "positive_segment_count": positive_segment_count,
+        "worst_segment": worst_segment_row.get("segment"),
+        "worst_segment_mean_paper_pnl": worst_segment_row.get("mean_paper_pnl"),
+        "repair_actions": [
+            "disable_or_penalize_negative_segments_in_offline_candidate_selection",
+            "raise_or_recalibrate_candidate_quality_thresholds_before_next_paper_batch",
+            "require_revalidated_strict_fv_and_positive_after_cost_evidence_before_resampling",
+        ]
+        if repair_required
+        else [],
+        "blockers": plan_blockers,
+        "segment_repair_rows": segment_repair_rows[:20],
+    }
+
 
 def _valid_intended_order_size_usd(value: Any) -> float | None:
     size = _snapshot_finite_float(value)
@@ -4591,6 +4717,7 @@ def _build_money_extraction_blocker_plan(
     paper_pnl_lcb_review_package: Mapping[str, Any],
     fresh_paper_sample_expansion_diagnostics: Mapping[str, Any] | None = None,
     fresh_payload_candidate_expansion_plan: Mapping[str, Any] | None = None,
+    paper_candidate_quality_repair_plan: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -4607,6 +4734,12 @@ def _build_money_extraction_blocker_plan(
     )
     fresh_sample_action = str(fresh_sample_diagnostics.get("required_next_action") or "")
     fresh_payload_action = str(fresh_payload_expansion.get("required_next_action") or "")
+    candidate_quality_repair = (
+        paper_candidate_quality_repair_plan if isinstance(paper_candidate_quality_repair_plan, Mapping) else {}
+    )
+    candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
+    candidate_quality_status = str(candidate_quality_repair.get("status") or "")
+    candidate_quality_repair_required = candidate_quality_repair.get("candidate_quality_repair_required") is True
     fresh_sample_status = str(fresh_sample_diagnostics.get("status") or "")
     fresh_payload_status = str(fresh_payload_expansion.get("status") or "")
     if fresh_sample_status and not paper_pnl_passed:
@@ -4617,16 +4750,24 @@ def _build_money_extraction_blocker_plan(
         paper_pnl_blockers = list(
             dict.fromkeys(paper_pnl_blockers + _string_list(fresh_payload_expansion.get("blockers", [])))
         )
+    if candidate_quality_repair_required and not paper_pnl_passed:
+        paper_pnl_blockers = list(
+            dict.fromkeys(paper_pnl_blockers + _string_list(candidate_quality_repair.get("blockers", [])))
+        )
     paper_pnl_next_action = (
-        fresh_payload_action
-        if fresh_payload_status.startswith("blocked_") and fresh_payload_action and not paper_pnl_passed
+        candidate_quality_action
+        if candidate_quality_repair_required and candidate_quality_action and not paper_pnl_passed
         else (
-            fresh_sample_action
-            if fresh_sample_action and not paper_pnl_passed
+            fresh_payload_action
+            if fresh_payload_status.startswith("blocked_") and fresh_payload_action and not paper_pnl_passed
             else (
-                "collect_fresh_paper_samples_until_lcb_passes"
-                if not paper_pnl_passed
-                else "prepare_tiny_live_prep_manifest_inputs_without_authorization"
+                fresh_sample_action
+                if fresh_sample_action and not paper_pnl_passed
+                else (
+                    "collect_fresh_paper_samples_until_lcb_passes"
+                    if not paper_pnl_passed
+                    else "prepare_tiny_live_prep_manifest_inputs_without_authorization"
+                )
             )
         )
     )
@@ -4669,6 +4810,10 @@ def _build_money_extraction_blocker_plan(
                 ),
                 "fresh_sample_expansion_status": fresh_sample_status,
                 "fresh_payload_candidate_expansion_status": fresh_payload_status,
+                "candidate_quality_repair_status": candidate_quality_status,
+                "negative_segment_count": _as_int(candidate_quality_repair, "negative_segment_count"),
+                "non_positive_segment_count": _as_int(candidate_quality_repair, "non_positive_segment_count"),
+                "worst_segment": candidate_quality_repair.get("worst_segment"),
                 "missing_executable_payload_count": _as_int(
                     fresh_payload_expansion,
                     "missing_executable_payload_count",
@@ -5571,6 +5716,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         paper_canary_execution_artifact=paper_canary_execution_payload,
         fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
     )
+    paper_candidate_quality_repair_plan = _build_paper_candidate_quality_repair_plan(
+        effective_paper_pnl_lcb_review_package
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -5606,6 +5754,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
         fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
         fresh_payload_candidate_expansion_plan=fresh_payload_candidate_expansion_plan,
+        paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
@@ -5691,6 +5840,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "paper_canary_execution_evidence_package": paper_canary_execution_evidence_package,
         "fresh_paper_sample_expansion_diagnostics": fresh_paper_sample_expansion_diagnostics,
         "fresh_payload_candidate_expansion_plan": fresh_payload_candidate_expansion_plan,
+        "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
         "paper_pnl_lcb_history_review_package": paper_pnl_lcb_history_review_package,
         "effective_paper_pnl_lcb_review_package": effective_paper_pnl_lcb_review_package,
