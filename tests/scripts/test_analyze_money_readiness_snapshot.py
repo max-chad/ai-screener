@@ -3837,6 +3837,70 @@ def test_fresh_paper_sample_expansion_diagnostics_routes_failed_lcb_to_candidate
     assert diagnostics["trading_ready"] is False
 
 
+def test_fresh_paper_sample_expansion_diagnostics_routes_reused_sample_history_to_fresh_payload_expansion() -> None:
+    module = _load_module()
+    rows = [
+        {"candidate_key": f"candidate-{idx}", "market_id": f"m{idx}", "token_id": f"t{idx}", "side": "buy", "limit_price": 0.5}
+        for idx in range(5)
+    ]
+
+    diagnostics = module._build_fresh_paper_sample_expansion_diagnostics(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 5,
+            "positive_expectation_candidate_count": 5,
+            "minimum_positive_expectation_candidate_count": 5,
+        },
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "submitted_order_count": 5,
+            "rows": rows,
+            "blockers": [],
+        },
+        paper_canary_execution_evidence_package={
+            "bounded_paper_canary_evidence_ready": True,
+            "row_count": 5,
+            "authorized_plan_ready_count": 5,
+            "submitted_order_count": 5,
+            "blockers": [],
+        },
+        paper_pnl_lcb_review_package={
+            "review_ready": True,
+            "pnl_lcb_passed": False,
+            "paper_pnl_sample_count": 5,
+            "markout_ready_count": 5,
+            "capacity_ready_count": 5,
+            "mean_paper_pnl": 0.07924528,
+            "median_paper_pnl": 0.0,
+            "lower_confidence_bound": -0.07607547,
+            "blockers": ["paper_pnl_lcb_negative", "paper_pnl_outlier_dependency_detected"],
+        },
+        paper_canary_execution_history=[
+            {"rows": rows, "submitted_order_count": 5},
+            {"rows": rows, "submitted_order_count": 5},
+        ],
+    )
+
+    assert diagnostics["status"] == "blocked_reused_paper_sample_identities_need_candidate_expansion"
+    assert diagnostics["required_next_action"] == "expand_fresh_payload_candidate_pool_before_next_paper_batch"
+    assert diagnostics["historical_paper_sample_artifact_count"] == 2
+    assert diagnostics["historical_unique_payload_identity_count"] == 5
+    assert diagnostics["latest_batch_reused_identity_count"] == 5
+    assert diagnostics["latest_batch_fresh_identity_count"] == 0
+    assert diagnostics["blockers"] == [
+        "paper_pnl_lcb_negative",
+        "paper_pnl_outlier_dependency_detected",
+        "reused_paper_sample_identities_exhausted",
+    ]
+    assert diagnostics["paper_execution_authorized"] is False
+    assert diagnostics["live_execution_authorized"] is False
+    assert diagnostics["ready_to_load_funds"] is False
+    assert diagnostics["ready_for_live_submit"] is False
+    assert diagnostics["runtime_policy_eligible"] is False
+    assert diagnostics["runtime_policy_changed"] is False
+    assert diagnostics["trading_ready"] is False
+
+
 def test_fresh_paper_sample_expansion_diagnostics_routes_missing_markout_to_later_observe_cycle() -> None:
     module = _load_module()
 

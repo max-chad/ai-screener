@@ -3016,12 +3016,67 @@ def _build_paper_canary_execution_evidence_package(
     }
 
 
+def _paper_payload_identity(row: Mapping[str, Any]) -> str:
+    candidate_key = str(row.get("candidate_key") or "").strip()
+    if candidate_key:
+        return candidate_key
+    identity = "|".join(str(row.get(key) or "").strip() for key in ("market_id", "token_id", "side", "limit_price"))
+    return identity if identity.strip("|") else ""
+
+
+def _paper_artifact_payload_identities(payload: Mapping[str, Any]) -> set[str]:
+    identities: set[str] = set()
+    for collection_key in ("rows", "skipped_rows", "omitted_missing_payload_authorization_rows"):
+        rows = payload.get(collection_key, [])
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            identity = _paper_payload_identity(row)
+            if identity:
+                identities.add(identity)
+    return identities
+
+
+def _paper_history_identity_diagnostics(
+    *,
+    latest_artifact: Mapping[str, Any],
+    history: list[Mapping[str, Any]] | None,
+) -> dict[str, int]:
+    history_payloads = [payload for payload in (history or []) if isinstance(payload, Mapping)]
+    latest_identities = _paper_artifact_payload_identities(latest_artifact)
+    previous_payloads = history_payloads[:-1] if len(history_payloads) > 1 else []
+    previous_identities: set[str] = set()
+    for payload in previous_payloads:
+        previous_identities.update(_paper_artifact_payload_identities(payload))
+    reused = latest_identities & previous_identities
+    fresh = latest_identities - previous_identities
+    all_identities = set(previous_identities) | set(latest_identities)
+    return {
+        "historical_paper_sample_artifact_count": len(history_payloads),
+        "historical_unique_payload_identity_count": len(all_identities),
+        "latest_batch_payload_identity_count": len(latest_identities),
+        "latest_batch_reused_identity_count": len(reused),
+        "latest_batch_fresh_identity_count": len(fresh),
+    }
+
+
+def _read_paper_canary_execution_history(artifacts_dir: Path) -> list[Mapping[str, Any]]:
+    paths = sorted(
+        [path for path in artifacts_dir.glob("paper-only-canary-execution-*.json") if path.is_file()],
+        key=lambda path: (path.stat().st_mtime_ns, path.name),
+    )
+    return [_read_json(path) for path in paths]
+
+
 def _build_fresh_paper_sample_expansion_diagnostics(
     *,
     paper_only_canary_authorization_package: Mapping[str, Any],
     paper_canary_execution_artifact: Mapping[str, Any],
     paper_canary_execution_evidence_package: Mapping[str, Any],
     paper_pnl_lcb_review_package: Mapping[str, Any] | None = None,
+    paper_canary_execution_history: list[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     source_blockers = _string_list(paper_canary_execution_artifact.get("blockers", []))
     evidence_blockers = _string_list(paper_canary_execution_evidence_package.get("blockers", []))
@@ -3052,6 +3107,18 @@ def _build_fresh_paper_sample_expansion_diagnostics(
     pnl_review_ready = pnl_review.get("review_ready") is True
     pnl_lcb_passed = pnl_review.get("pnl_lcb_passed") is True
     pnl_review_failed = bool(evidence_ready and pnl_review_ready and not pnl_lcb_passed)
+    history_identity_diagnostics = _paper_history_identity_diagnostics(
+        latest_artifact=paper_canary_execution_artifact,
+        history=paper_canary_execution_history,
+    )
+    reused_sample_history_exhausted = bool(
+        pnl_review_failed
+        and history_identity_diagnostics["historical_paper_sample_artifact_count"] >= 2
+        and history_identity_diagnostics["latest_batch_payload_identity_count"] >= minimum_positive_count
+        and history_identity_diagnostics["latest_batch_reused_identity_count"]
+        >= history_identity_diagnostics["latest_batch_payload_identity_count"]
+        and history_identity_diagnostics["latest_batch_fresh_identity_count"] == 0
+    )
     current_candidate_pool_below_lcb_floor = bool(
         pnl_review_failed and not current_canary_ready and current_positive_count < minimum_positive_count
     )
@@ -3089,6 +3156,10 @@ def _build_fresh_paper_sample_expansion_diagnostics(
         blockers = list(
             dict.fromkeys(blockers + pnl_blockers + ["current_paper_canary_candidate_pool_below_lcb_minimum"])
         )
+    elif reused_sample_history_exhausted:
+        status = "blocked_reused_paper_sample_identities_need_candidate_expansion"
+        next_action = "expand_fresh_payload_candidate_pool_before_next_paper_batch"
+        blockers = list(dict.fromkeys(blockers + pnl_blockers + ["reused_paper_sample_identities_exhausted"]))
     elif pnl_review_failed:
         status = "blocked_paper_pnl_lcb_requires_fresh_samples"
         next_action = "collect_additional_fresh_paper_samples_until_lcb_passes"
@@ -3134,6 +3205,7 @@ def _build_fresh_paper_sample_expansion_diagnostics(
             "fresh_payload_candidate_reuse_guard_enabled"
         )
         is True,
+        **history_identity_diagnostics,
         "excluded_reused_candidate_count": _as_int(paper_canary_execution_artifact, "excluded_reused_candidate_count"),
         "selected_candidate_count": selected_count,
         "skipped_candidate_count": _as_int(paper_canary_execution_artifact, "skipped_candidate_count"),
@@ -4921,6 +4993,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     forecast_scorecard_repair_payload = _read_json(forecast_scorecard_repair_path)
     shadow_replay = _read_json(shadow_replay_path)
     paper_canary_execution_payload = _read_json(paper_canary_execution_path)
+    paper_canary_execution_history = _read_paper_canary_execution_history(artifacts_dir)
     cycle = _read_json(cycle_path)
     shadow_replay_summary = _as_dict(shadow_replay, "summary")
 
@@ -5148,6 +5221,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         paper_canary_execution_artifact=paper_canary_execution_payload,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
         paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        paper_canary_execution_history=paper_canary_execution_history,
     )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,

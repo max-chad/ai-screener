@@ -295,6 +295,29 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 **Acceptance:** The snapshot can distinguish “collect more fresh paper samples now” from “first create enough eligible fresh paper candidates to make a five-row LCB batch possible.”
 
+### Task 10: Detect reused paper-sample identity history before rerunning fresh-sample collection
+
+**Status:** implemented in PR #32 as a follow-up diagnostics honesty slice.
+
+**Objective:** Prevent the system from asking for “additional fresh paper samples” when the latest paper batch is just the same payload identities already sampled before. More rows from the same identities do not fix LCB/outlier risk and can create false confidence.
+
+**Implemented evidence:**
+
+- The snapshot now reads historical `paper-only-canary-execution-*.json` artifacts and surfaces paper payload identity history in `fresh_paper_sample_expansion_diagnostics`:
+  - `historical_paper_sample_artifact_count`;
+  - `historical_unique_payload_identity_count`;
+  - `latest_batch_payload_identity_count`;
+  - `latest_batch_reused_identity_count`;
+  - `latest_batch_fresh_identity_count`.
+- When the reviewed failed-LCB batch has no fresh identities versus prior paper artifacts, diagnostics now report:
+  - `status=blocked_reused_paper_sample_identities_need_candidate_expansion`;
+  - `required_next_action=expand_fresh_payload_candidate_pool_before_next_paper_batch`;
+  - blocker `reused_paper_sample_identities_exhausted`.
+- `money_extraction_blocker_plan` inherits that next action through the existing fresh-sample diagnostic wiring.
+- Existing paper/live/funding/runtime fields stay forced false.
+
+**Acceptance:** Repeated paper batches over the same market/token/side payloads route to fresh payload candidate expansion, not to another misleading LCB review or live/funding.
+
 ---
 
 ## Premortem
