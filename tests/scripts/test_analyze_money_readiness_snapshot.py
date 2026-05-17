@@ -3523,6 +3523,142 @@ def test_paper_canary_execution_evidence_package_fails_closed_without_executable
     assert missing_auth["blockers"][0] == "explicit_user_paper_authorization_record_missing"
 
 
+def test_fresh_paper_sample_expansion_diagnostics_names_reuse_and_authorization_blockers() -> None:
+    module = _load_module()
+
+    diagnostics = module._build_fresh_paper_sample_expansion_diagnostics(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": False,
+            "paper_canary_plan_ready_count": 5,
+            "positive_expectation_candidate_count": 5,
+            "caps": {"max_candidate_count": 5},
+        },
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "canary_package_ready": False,
+            "fresh_payload_candidate_reuse_guard_enabled": True,
+            "excluded_reused_candidate_count": 7,
+            "selected_candidate_count": 0,
+            "skipped_candidate_count": 0,
+            "omitted_missing_payload_authorization_count": 2,
+            "skipped_missing_payload_fields": ["token_id", "limit_price"],
+            "max_candidate_count": 5,
+            "submitted_order_count": 0,
+            "blockers": [
+                "paper_canary_authorization_package_not_ready",
+                "paper_canary_fresh_payload_candidates_missing",
+            ],
+        },
+        paper_canary_execution_evidence_package={
+            "bounded_paper_canary_evidence_ready": False,
+            "row_count": 0,
+            "authorized_plan_ready_count": 5,
+            "submitted_order_count": 0,
+            "blockers": [
+                "paper_canary_authorization_package_not_ready",
+                "paper_canary_execution_rows_missing",
+            ],
+        },
+    )
+
+    assert diagnostics["status"] == "blocked_fresh_payload_candidates_missing"
+    assert diagnostics["required_next_action"] == "expand_fresh_payload_candidate_pool_before_next_paper_batch"
+    assert diagnostics["fresh_payload_candidate_reuse_guard_enabled"] is True
+    assert diagnostics["excluded_reused_candidate_count"] == 7
+    assert diagnostics["selected_candidate_count"] == 0
+    assert diagnostics["submitted_order_count"] == 0
+    assert diagnostics["authorized_plan_ready_count"] == 5
+    assert diagnostics["blockers"] == [
+        "paper_canary_authorization_package_not_ready",
+        "paper_canary_fresh_payload_candidates_missing",
+        "paper_canary_execution_rows_missing",
+    ]
+    assert diagnostics["skipped_missing_payload_fields"] == ["limit_price", "token_id"]
+    assert diagnostics["paper_execution_authorized"] is False
+    assert diagnostics["live_execution_authorized"] is False
+    assert diagnostics["ready_to_load_funds"] is False
+    assert diagnostics["ready_for_live_submit"] is False
+    assert diagnostics["runtime_policy_eligible"] is False
+    assert diagnostics["runtime_policy_changed"] is False
+
+
+def test_fresh_paper_sample_expansion_diagnostics_branch_statuses_remain_fail_closed() -> None:
+    module = _load_module()
+    cases = [
+        (
+            "blocked_authorization_package_not_ready",
+            {"paper_canary_authorization_package_ready": False, "paper_canary_plan_ready_count": 5},
+            {"explicit_user_paper_authorization_recorded": True, "blockers": []},
+            {"bounded_paper_canary_evidence_ready": False, "row_count": 0, "blockers": []},
+            "refresh_paper_canary_authorization_package_before_next_batch",
+        ),
+        (
+            "blocked_explicit_paper_authorization_missing",
+            {"paper_canary_authorization_package_ready": True, "paper_canary_plan_ready_count": 5},
+            {"explicit_user_paper_authorization_recorded": False, "blockers": []},
+            {
+                "bounded_paper_canary_evidence_ready": False,
+                "row_count": 5,
+                "blockers": ["explicit_user_paper_authorization_record_missing"],
+            },
+            "record_explicit_paper_authorization_before_canary_execution",
+        ),
+        (
+            "blocked_payload_missing_or_incomplete",
+            {"paper_canary_authorization_package_ready": True, "paper_canary_plan_ready_count": 5},
+            {"explicit_user_paper_authorization_recorded": True, "blockers": ["paper_order_payload_missing_or_incomplete"]},
+            {
+                "bounded_paper_canary_evidence_ready": False,
+                "row_count": 5,
+                "blockers": ["paper_order_payload_missing_or_incomplete"],
+            },
+            "materialize_executable_paper_order_payloads_before_canary_rerun",
+        ),
+        (
+            "blocked_incomplete_authorized_batch",
+            {"paper_canary_authorization_package_ready": True, "paper_canary_plan_ready_count": 5},
+            {"explicit_user_paper_authorization_recorded": True, "blockers": []},
+            {
+                "bounded_paper_canary_evidence_ready": False,
+                "row_count": 2,
+                "authorized_plan_ready_count": 5,
+                "blockers": ["paper_canary_execution_row_count_below_authorized_plan"],
+            },
+            "rerun_paper_canary_with_full_authorized_candidate_batch",
+        ),
+        (
+            "ready_for_paper_pnl_lcb_review",
+            {"paper_canary_authorization_package_ready": True, "paper_canary_plan_ready_count": 5},
+            {"explicit_user_paper_authorization_recorded": True, "submitted_order_count": 5, "blockers": []},
+            {
+                "bounded_paper_canary_evidence_ready": True,
+                "row_count": 5,
+                "authorized_plan_ready_count": 5,
+                "submitted_order_count": 5,
+                "blockers": [],
+            },
+            "review_bounded_paper_canary_pnl_lcb_drawdown_capacity_divergence",
+        ),
+    ]
+
+    for status, canary_package, artifact, evidence, expected_action in cases:
+        diagnostics = module._build_fresh_paper_sample_expansion_diagnostics(
+            paper_only_canary_authorization_package=canary_package,
+            paper_canary_execution_artifact=artifact,
+            paper_canary_execution_evidence_package=evidence,
+        )
+
+        assert diagnostics["status"] == status
+        assert diagnostics["required_next_action"] == expected_action
+        assert diagnostics["paper_execution_authorized"] is False
+        assert diagnostics["live_execution_authorized"] is False
+        assert diagnostics["ready_to_load_funds"] is False
+        assert diagnostics["ready_for_live_submit"] is False
+        assert diagnostics["runtime_policy_eligible"] is False
+        assert diagnostics["runtime_policy_changed"] is False
+        assert diagnostics["trading_ready"] is False
+
+
 def test_paper_canary_execution_evidence_requires_full_authorized_five_row_plan() -> None:
     module = _load_module()
     canary_package = {

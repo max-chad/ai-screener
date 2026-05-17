@@ -128,6 +128,8 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 ### Task 2: Fresh paper-sample expansion diagnostics
 
+**Status:** implemented in the follow-up PR #33 slice as `fresh_paper_sample_expansion_diagnostics` in the money-readiness snapshot.
+
 **Files:**
 
 - Modify: `scripts/run_paper_only_canary.py`
@@ -135,6 +137,26 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 - Modify tests under `tests/scripts/`
 
 **Objective:** Make it obvious whether the next paper batch is blocked by reused payload identities, expired authorization, missing current canary package, or insufficient fresh same-family candidates.
+
+**Implemented evidence:**
+
+- The snapshot now reports fresh-sample expansion status separately from paper PnL/LCB status.
+- It preserves reuse-guard and batch materialization telemetry when present:
+  - `fresh_payload_candidate_reuse_guard_enabled`
+  - `excluded_reused_candidate_count`
+  - `selected_candidate_count`
+  - `skipped_candidate_count`
+  - `omitted_missing_payload_authorization_count`
+  - `skipped_missing_payload_fields`
+  - `authorized_plan_ready_count`
+  - `submitted_order_count`
+- It maps blockers to exact next actions:
+  - stale/missing paper authorization → refresh authorization package;
+  - missing explicit paper authorization → record explicit authorization;
+  - payload gaps → materialize executable payloads;
+  - reused/exhausted payloads → expand fresh payload candidate pool;
+  - incomplete authorized batch → rerun full authorized batch;
+  - clean paper batch → review paper PnL/LCB/drawdown/capacity/divergence.
 
 **Acceptance:** Fresh-sample blockers are named and no live/funding flags change.
 
