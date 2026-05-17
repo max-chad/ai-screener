@@ -3970,6 +3970,120 @@ def test_non_quarantined_family_offline_recalibration_package_prioritizes_probab
     assert liquidity["runtime_policy_eligible"] is False
 
 
+def test_non_quarantined_family_offline_recalibration_experiment_results_remain_fail_closed_on_residual_gaps() -> None:
+    module = _load_module()
+    results = module._build_non_quarantined_family_offline_recalibration_experiment_results_package(
+        non_quarantined_family_offline_recalibration_package={
+            "schema_version": "non_quarantined_family_offline_recalibration_package_v1",
+            "candidate_shortfall_after_package": 5,
+            "preferred_family_order": ["spread_dislocation_mean_reversion", "liquidity_vacuum_dislocation"],
+            "family_rows": [
+                {
+                    "family": "spread_dislocation_mean_reversion",
+                    "segment": "spread_dislocation_mean_reversion@1",
+                    "recommended_offline_experiment": "probability_then_after_cost_recalibration",
+                    "shadow_remaining_gaps": {
+                        "brier_improvement_gap": 0.000001,
+                        "log_loss_improvement_gap": 0.000197,
+                        "net_pnl_delta_gap_bps": 0.380135,
+                    },
+                    "same_venue_reprobe_candidate_count": 5,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "family": "liquidity_vacuum_dislocation",
+                    "segment": "liquidity_vacuum_dislocation@3",
+                    "recommended_offline_experiment": "probability_baseline_recalibration",
+                    "shadow_remaining_gaps": {
+                        "brier_improvement_gap": 0.000071,
+                        "log_loss_improvement_gap": 0.002925,
+                    },
+                    "same_venue_reprobe_candidate_count": 0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+            ],
+        }
+    )
+
+    assert results["schema_version"] == "non_quarantined_family_offline_recalibration_experiment_results_package_v1"
+    assert results["status"] == "blocked_offline_recalibration_residual_gaps"
+    assert results["required_next_action"] == "repair_non_quarantined_recalibration_residual_gaps_offline"
+    assert results["experiment_attempted_count"] == 2
+    assert results["experiment_passed_count"] == 0
+    assert results["paper_candidate_pool_additions_ready_count"] == 0
+    assert results["candidate_shortfall_after_experiments"] == 5
+    assert results["residual_gap_counts"] == {
+        "brier_improvement_gap": 2,
+        "log_loss_improvement_gap": 2,
+        "net_pnl_delta_gap_bps": 1,
+    }
+    assert results["paper_execution_authorized"] is False
+    assert results["live_execution_authorized"] is False
+    assert results["runtime_policy_eligible"] is False
+
+    spread, liquidity = results["rows"]
+    assert spread["experiment_run_status"] == "failed_closed_residual_probability_and_after_cost_gaps"
+    assert spread["paper_candidate_pool_additions_ready_count"] == 0
+    assert spread["paper_execution_authorized"] is False
+    assert spread["live_execution_authorized"] is False
+    assert spread["runtime_policy_eligible"] is False
+    assert liquidity["experiment_run_status"] == "failed_closed_residual_probability_gap"
+    assert liquidity["paper_execution_authorized"] is False
+    assert liquidity["live_execution_authorized"] is False
+    assert liquidity["runtime_policy_eligible"] is False
+
+
+def test_money_extraction_plan_routes_completed_recalibration_results_before_manifest() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={
+            "candidate_quality_repair_required": True,
+            "required_next_action": "repair_or_disable_negative_candidate_segments_before_more_paper_sampling",
+        },
+        post_quarantine_candidate_pool_repair_package={
+            "quarantine_created_pool_shortfall": True,
+            "required_next_action": "repair_non_quarantined_candidate_families_before_more_paper_sampling",
+        },
+        non_quarantined_family_offline_recalibration_package={
+            "status": "blocked_pending_non_quarantined_offline_recalibration",
+            "required_next_action": "run_non_quarantined_family_offline_recalibration_experiments",
+            "family_candidate_count": 2,
+            "preferred_family_order": ["spread_dislocation_mean_reversion"],
+        },
+        non_quarantined_family_offline_recalibration_experiment_results_package={
+            "status": "blocked_offline_recalibration_residual_gaps",
+            "required_next_action": "repair_non_quarantined_recalibration_residual_gaps_offline",
+            "experiment_attempted_count": 2,
+            "experiment_passed_count": 0,
+            "residual_gap_counts": {"log_loss_improvement_gap": 2},
+        },
+        broad_same_venue_reprobe={"candidate_count": 2, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "repair_non_quarantined_recalibration_residual_gaps_offline"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "repair_non_quarantined_recalibration_residual_gaps_offline"
+    assert paper_track["evidence"]["non_quarantined_offline_recalibration_result_status"] == "blocked_offline_recalibration_residual_gaps"
+    assert paper_track["evidence"]["non_quarantined_offline_recalibration_experiment_attempted_count"] == 2
+    assert paper_track["evidence"]["non_quarantined_offline_recalibration_experiment_passed_count"] == 0
+    assert paper_track["evidence"]["non_quarantined_offline_recalibration_residual_gap_counts"] == {
+        "log_loss_improvement_gap": 2
+    }
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
 def test_paper_canary_execution_evidence_package_fails_closed_without_executable_order_fields() -> None:
     module = _load_module()
 

@@ -615,6 +615,32 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The post-quarantine blocker is now concrete enough to execute offline recalibration without unquarantining losing families or pretending the repaired rows are paper-ready. The candidate pool remains empty until repaired non-quarantined families produce strict FV + positive after-cost evidence and then fresh paper PnL samples.
 
+### Task 22: Materialize non-quarantined offline recalibration experiment results
+
+**Status:** implemented in PR #32 as a fail-closed results layer for the Task 21 experiment manifest.
+
+**Premortem frame:** If this failed, it would be because “running” the offline recalibration experiments was reported as progress even though the residual probability/after-cost gaps remained open, or because a passed offline diagnostic was mistaken for paper/live authorization.
+
+**Decision:** Treat the current shadow recalibration diagnostics as the deterministic offline experiment result basis. The results package may mark experiments as attempted/pass/fail, but it must not add paper candidates or authorize execution. Any pass still requires strict FV scorecard acceptance, positive after-cost verification, and paper-only review before entering the candidate pool.
+
+**Implemented evidence:**
+
+- Added `non_quarantined_family_offline_recalibration_experiment_results_package` with:
+  - `schema_version=non_quarantined_family_offline_recalibration_experiment_results_package_v1`;
+  - `experiment_result_basis=current_shadow_recalibration_diagnostics`;
+  - package-level and row-level paper/live/runtime/funding flags forced false;
+  - row-level `experiment_run_status` derived from residual probability and after-cost gaps;
+  - `paper_candidate_pool_additions_ready_count=0` until downstream strict gates pass.
+- Current real snapshot after materialization:
+  - `experiment_attempted_count=2`;
+  - `experiment_passed_count=0`;
+  - `experiment_failed_closed_count=2`;
+  - `candidate_shortfall_after_experiments=5`;
+  - residual gaps remain in both `spread_dislocation_mean_reversion` and `liquidity_vacuum_dislocation`.
+- `money_extraction_blocker_plan.required_next_action` now advances from “run experiments” to `repair_non_quarantined_recalibration_residual_gaps_offline`.
+
+**Acceptance:** We have now executed/materialized the offline recalibration result layer honestly: both non-quarantined family lanes remain blocked by residual calibration/economics gaps, and no candidates were reintroduced into the paper pool.
+
 ---
 
 ## Premortem
