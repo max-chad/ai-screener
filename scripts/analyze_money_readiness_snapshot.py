@@ -2475,7 +2475,7 @@ def _build_manual_paper_review_authorization_boundary(
     raw_rows = paper_only_shortlist_review_package.get("rows", [])
     rows: list[dict[str, Any]] = []
     if isinstance(raw_rows, list):
-        for raw in raw_rows[:3]:
+        for raw in raw_rows[:5]:
             if not isinstance(raw, Mapping):
                 continue
             if raw.get("after_cost_validation_status") != "paper_only_shortlist_review_ready_fail_closed":
@@ -2547,7 +2547,11 @@ def _build_paper_only_canary_authorization_package(
     raw_rows = manual_paper_review_authorization_boundary.get("rows", [])
     rows: list[dict[str, Any]] = []
     strict_gate_ready = strict_fv_gate.get("ready") is True
-    minimum_positive_expectation_candidate_count = 2
+    # Align the paper-only canary batch with the downstream Paper PnL / LCB gate.
+    # A two-candidate package can be useful as advisory evidence, but it can never
+    # satisfy the current five-row LCB/concentration review. Fail closed here so
+    # operators expand the offline-positive candidate pool before rerunning paper.
+    minimum_positive_expectation_candidate_count = 5
     if isinstance(raw_rows, list) and strict_gate_ready:
         for raw in raw_rows:
             if not isinstance(raw, Mapping):
@@ -3625,7 +3629,7 @@ def _build_capital_prefunding_readiness_package(
             "AI_SCREENER_EXECUTOR_DRY_RUN": "true",
         },
         "pre_funding_checklist": [
-            "paper_canary_authorization_package_ready_with_2_plus_candidates",
+            "paper_canary_authorization_package_ready_with_5_plus_candidates",
             "bounded_paper_canary_completed_and_reviewed",
             "paper_pnl_lcb_drawdown_capacity_divergence_review_passed",
             "tiny_live_prep_manifest_has_kill_switch_dry_run_and_zero_live_flags",

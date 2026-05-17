@@ -3108,6 +3108,63 @@ def test_paper_only_canary_authorization_package_is_machine_readable_and_not_aut
                     "strict_fv_ready": True,
                 },
                 {
+                    "segment": "epsilon@1",
+                    "family": "epsilon",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": True,
+                    "offline_artifacts": [
+                        "accepted_scorecard_materialization_record",
+                        "strict_fv_ready_manifest_record",
+                    ],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                    "runtime_policy_changed": True,
+                    "strict_fv_ready": True,
+                },
+                {
+                    "segment": "zeta@1",
+                    "family": "zeta",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": True,
+                    "offline_artifacts": [
+                        "accepted_scorecard_materialization_record",
+                        "strict_fv_ready_manifest_record",
+                    ],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                    "runtime_policy_changed": True,
+                    "strict_fv_ready": True,
+                },
+                {
+                    "segment": "eta@1",
+                    "family": "eta",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": True,
+                    "offline_artifacts": [
+                        "accepted_scorecard_materialization_record",
+                        "strict_fv_ready_manifest_record",
+                    ],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                    "runtime_policy_changed": True,
+                    "strict_fv_ready": True,
+                },
+                {
                     "segment": "gamma@1",
                     "family": "gamma",
                     "horizon": 1,
@@ -3147,10 +3204,10 @@ def test_paper_only_canary_authorization_package_is_machine_readable_and_not_aut
     assert package["runtime_policy_eligible"] is False
     assert package["runtime_policy_changed"] is False
     assert package["strict_fv_ready"] is False
-    assert package["candidate_count"] == 2
-    assert package["paper_canary_plan_ready_count"] == 2
-    assert package["positive_expectation_candidate_count"] == 2
-    assert package["minimum_positive_expectation_candidate_count"] == 2
+    assert package["candidate_count"] == 5
+    assert package["paper_canary_plan_ready_count"] == 5
+    assert package["positive_expectation_candidate_count"] == 5
+    assert package["minimum_positive_expectation_candidate_count"] == 5
     assert package["positive_expectation_contract"] == {
         "guarantee_scope": "offline_evidence_positive_after_cost_expectation_not_profit_guarantee",
         "requires_after_cost_edge_verified": True,
@@ -3170,10 +3227,10 @@ def test_paper_only_canary_authorization_package_is_machine_readable_and_not_aut
         "authorization_is_not_implied_by_package_ready": True,
     }
     assert package["caps"] == {
-        "max_candidate_count": 2,
-        "max_orders_per_run": 2,
+        "max_candidate_count": 5,
+        "max_orders_per_run": 5,
         "max_notional_per_order_usd": 1.0,
-        "max_total_notional_usd": 2.0,
+        "max_total_notional_usd": 5.0,
         "allow_retries": False,
         "allow_live_orders": False,
     }
@@ -3216,7 +3273,22 @@ def test_paper_only_canary_authorization_package_is_machine_readable_and_not_aut
     assert package["rows"][1]["runtime_policy_eligible"] is False
     assert package["rows"][1]["runtime_policy_changed"] is False
     assert package["rows"][1]["positive_expectation_evidence_status"] == "supported_by_offline_after_cost_evidence_positive_expectation"
-    assert {row["segment"] for row in package["rows"]} == {"alpha@1", "beta@1"}
+    assert {row["segment"] for row in package["rows"]} == {"alpha@1", "beta@1", "epsilon@1", "zeta@1", "eta@1"}
+
+    shortlist_rows = []
+    for row in package["rows"]:
+        shortlist_row = dict(row)
+        shortlist_row["after_cost_validation_status"] = "paper_only_shortlist_review_ready_fail_closed"
+        shortlist_rows.append(shortlist_row)
+    manual_boundary = module._build_manual_paper_review_authorization_boundary({"rows": shortlist_rows})
+    assert manual_boundary["authorization_candidate_count"] == 5
+    assert manual_boundary["manual_review_boundary_ready_count"] == 5
+    chained_package = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary=manual_boundary,
+        strict_fv_gate={"ready": True},
+    )
+    assert chained_package["paper_canary_authorization_package_ready"] is True
+    assert chained_package["candidate_count"] == 5
 
     single_candidate_package = module._build_paper_only_canary_authorization_package(
         manual_paper_review_authorization_boundary={
@@ -3252,6 +3324,22 @@ def test_paper_only_canary_authorization_package_is_machine_readable_and_not_aut
     assert single_candidate_package["required_next_action"] == "expand_positive_expectation_candidate_pool_offline"
     assert [row["segment"] for row in single_candidate_package["rows"]] == ["alpha@1"]
 
+    four_candidate_rows = []
+    for row in package["rows"][:4]:
+        raw_row = dict(row)
+        raw_row["after_cost_validation_status"] = "manual_paper_review_authorization_boundary_fail_closed"
+        raw_row["manual_paper_review_status"] = "authorization_boundary_ready_not_authorized"
+        four_candidate_rows.append(raw_row)
+    four_candidate_package = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary={"rows": four_candidate_rows},
+        strict_fv_gate={"ready": True},
+    )
+    assert four_candidate_package["candidate_count"] == 4
+    assert four_candidate_package["minimum_positive_expectation_candidate_count"] == 5
+    assert four_candidate_package["paper_canary_authorization_package_ready"] is False
+    assert four_candidate_package["paper_canary_plan_ready_count"] == 0
+    assert four_candidate_package["required_next_action"] == "expand_positive_expectation_candidate_pool_offline"
+
     blocked_package = module._build_paper_only_canary_authorization_package(
         manual_paper_review_authorization_boundary={"rows": package["rows"]},
         strict_fv_gate={"ready": False},
@@ -3283,8 +3371,8 @@ def test_paper_only_canary_authorization_package_is_machine_readable_and_not_aut
     )
     assert burndown["next_blocker_id"] == "paper_execution_not_authorized"
     assert burndown["required_next_action"] == "await_explicit_user_paper_authorization_for_bounded_canary"
-    assert burndown["positive_current_evidence"]["paper_canary_plan_ready_count"] == 2
-    assert burndown["blockers"][3]["evidence"]["paper_canary_plan_ready_count"] == 2
+    assert burndown["positive_current_evidence"]["paper_canary_plan_ready_count"] == 5
+    assert burndown["blockers"][3]["evidence"]["paper_canary_plan_ready_count"] == 5
     assert burndown["paper_execution_authorized"] is False
     assert burndown["live_execution_authorized"] is False
     assert burndown["trading_ready"] is False
