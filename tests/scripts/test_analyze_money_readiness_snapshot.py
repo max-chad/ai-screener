@@ -15,6 +15,15 @@ def _load_module():
     return module
 
 
+def _load_paper_module():
+    script = Path(__file__).resolve().parents[2] / "scripts" / "run_paper_only_canary.py"
+    spec = importlib.util.spec_from_file_location("run_paper_only_canary", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_money_readiness_snapshot_surfaces_fee_provenance_blockers(tmp_path) -> None:
     (tmp_path / "cross-venue-outcome-arbitrage-cycle-1.json").write_text(
         json.dumps(
@@ -60,6 +69,19 @@ def test_money_readiness_snapshot_surfaces_freshness_and_fill_replay_blockers(tm
                 "quote_book_freshness_row_issue_counts": {"missing_executable_quote_timestamp": 2},
                 "execution_replay_total_count": 3,
                 "execution_replay_fill_qualified_count": 0,
+                "advisory_forecast_probability_available_count": 0,
+                "advisory_forecast_probability_unavailable_reason_counts": {
+                    "no_accepted_forecast_scorecard_segments": 3,
+                },
+                "shadow_calibrated_forecast_probability_candidate_count": 3,
+                "shadow_calibrated_forecast_probability_shadow_accepted_count": 1,
+                "shadow_calibrated_forecast_probability_source_counts": {"market_prior_only_bias": 3},
+                "shadow_calibrated_forecast_probability_segment_counts": {
+                    "spread_dislocation_mean_reversion@1": 2,
+                    "spread_dislocation_mean_reversion@2": 1,
+                },
+                "shadow_calibrated_forecast_probability_gap_reduction_total": 0.12345678,
+                "shadow_calibrated_forecast_probability_not_for_runtime_policy": False,
             }
         ),
         encoding="utf-8",
@@ -87,6 +109,21 @@ def test_money_readiness_snapshot_surfaces_freshness_and_fill_replay_blockers(tm
     assert summary["cycle_summary"]["quote_book_freshness_ready"] is False
     assert summary["cycle_summary"]["quote_book_freshness_row_issue_counts"] == {
         "missing_executable_quote_timestamp": 2
+    }
+    assert summary["cycle_summary"]["forecast_probability_available_count"] == 0
+    assert summary["cycle_summary"]["forecast_probability_unavailable_reason_counts"] == {
+        "no_accepted_forecast_scorecard_segments": 3
+    }
+    assert summary["cycle_summary"]["shadow_calibrated_forecast_probability"] == {
+        "candidate_count": 3,
+        "shadow_accepted_count": 1,
+        "source_counts": {"market_prior_only_bias": 3},
+        "segment_counts": {
+            "spread_dislocation_mean_reversion@1": 2,
+            "spread_dislocation_mean_reversion@2": 1,
+        },
+        "gap_reduction_total": 0.12345678,
+        "not_for_runtime_policy": True,
     }
     assert summary["shadow_execution_replay"]["quote_freshness_blocked_count"] == 3
     assert summary["shadow_execution_replay"]["quote_from_future_count"] == 1
@@ -1775,6 +1812,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "rows": [
                     {
                         "candidate_key": "fresh",
+                        "family": "alpha",
                         "fresh_quote_ready": True,
                         "spread_bps": 100.0,
                         "top_of_book_capacity_notional": 12.5,
@@ -1814,6 +1852,20 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                 "shadow_calibration_candidate_count": 2,
                 "shadow_calibration_candidate_label_counts": {"market_prior_only_bias": 2},
                 "shadow_calibration_gap_reduction_totals": {"log_loss_improvement_gap_reduction": 0.2},
+                "shadow_calibration_remaining_gap_totals": {"log_loss_improvement_gap": 0.05},
+                "shadow_calibration_primary_remaining_gap_counts": {"log_loss_improvement_gap": 1},
+                "after_cost_shadow_candidate_count": 2,
+                "after_cost_shadow_candidate_label_counts": {"market_prior_no_bias_no_trade": 2},
+                "after_cost_shadow_net_gap_reduction_bps_total": 4.0,
+                "after_cost_shadow_remaining_net_gap_bps_total": 0.0,
+                "repair_priority_rows": [
+                    {
+                        "segment": "alpha@1",
+                        "shadow_gap_reduction_score": 0.12,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                ],
                 "strict_fv_calibration_review": {
                     "advisory_only": True,
                     "not_for_runtime_policy": True,
@@ -1823,10 +1875,121 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
                     "strict_fv_ready_count": 0,
                     "shadow_calibration_candidate_count": 2,
                     "shadow_calibration_shadow_accepted_count": 1,
+                    "shadow_acceptance_frontier_count": 1,
+                    "shadow_acceptance_frontier_segments": ["alpha@1"],
+                    "shadow_acceptance_frontier_rows": [
+                        {
+                            "segment": "alpha@1",
+                            "family": "alpha",
+                            "horizon": 1,
+                            "rows": 42,
+                            "candidate_label": "market_prior_only_bias",
+                            "shadow_remaining_blockers": ["missing_accepted_scorecard", "missing_fv_provenance"],
+                            "paper_execution_authorized": True,
+                            "live_execution_authorized": True,
+                        }
+                    ],
+                    "shadow_near_acceptance_frontier_count": 1,
+                    "shadow_near_acceptance_frontier_rows": [
+                        {
+                            "segment": "alpha@2",
+                            "family": "alpha",
+                            "horizon": 2,
+                            "rows": 100,
+                            "candidate_label": "market_prior_only_bias",
+                            "shadow_remaining_gap_score": 0.0004,
+                            "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+                            "paper_execution_authorized": True,
+                            "live_execution_authorized": True,
+                        }
+                    ],
+                    "shadow_frontier_formalization_package": {
+                        "advisory_only": True,
+                        "not_for_runtime_policy": True,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                        "formalization_ready_count": 99,
+                        "fair_value_available_count": 0,
+                        "strict_fv_ready_count": 0,
+                        "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline",
+                        "rows": [
+                            {
+                                "segment": "alpha@1",
+                                "family": "alpha",
+                                "horizon": 1,
+                                "rows": 42,
+                                "candidate_label": "market_prior_only_bias",
+                                "formalization_status": "blocked_pending_offline_materialization",
+                                "required_provenance": ["accepted_scorecard_materialization", "fv_provenance_manifest"],
+                                "strict_fv_ready": True,
+                                "fair_value_available": True,
+                                "paper_execution_authorized": True,
+                                "live_execution_authorized": True,
+                            }
+                        ],
+                    },
+                    "shadow_offline_fv_provenance_package": {
+                        "advisory_only": False,
+                        "not_for_runtime_policy": False,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                        "offline_provenance_materialized_count": 99,
+                        "fair_value_available_count": 99,
+                        "strict_fv_ready_count": 99,
+                        "required_next_action": "submit_live_orders",
+                        "rows": [
+                            {
+                                "segment": "alpha@1",
+                                "family": "alpha",
+                                "horizon": 1,
+                                "rows": 42,
+                                "candidate_label": "market_prior_only_bias",
+                                "provenance_status": "offline_materialized_from_shadow_frontier",
+                                "provenance_scope": "shadow_frontier_offline_only",
+                                "advisory_only": False,
+                                "not_for_runtime_policy": False,
+                                "strict_fv_ready": True,
+                                "fair_value_available": True,
+                                "runtime_policy_eligible": True,
+                                "runtime_policy_changed": True,
+                                "paper_execution_authorized": True,
+                                "live_execution_authorized": True,
+                            }
+                        ],
+                    },
+                    "shadow_threshold_repair_package": {
+                        "advisory_only": True,
+                        "not_for_runtime_policy": True,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                        "threshold_repair_candidate_count": 99,
+                        "log_loss_threshold_repair_count": 99,
+                        "net_pnl_threshold_repair_count": 99,
+                        "required_next_action": "submit_paper_orders",
+                        "rows": [
+                            {
+                                "segment": "alpha@2",
+                                "family": "alpha",
+                                "horizon": 2,
+                                "rows": 100,
+                                "candidate_label": "market_prior_only_bias",
+                                "shadow_remaining_gap_score": 0.0004,
+                                "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+                                "threshold_repair_status": "blocked_pending_offline_threshold_repair",
+                                "required_repair": "log_loss_calibration_threshold_audit",
+                                "strict_fv_ready": True,
+                                "fair_value_available": True,
+                                "paper_execution_authorized": True,
+                                "live_execution_authorized": True,
+                            }
+                        ],
+                    },
+                    "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
+                    "shadow_remaining_primary_gap_counts": {"log_loss_improvement_gap": 1},
                     "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
                     "candidate_rows": [
                         {"segment": "alpha@1", "paper_execution_authorized": True, "live_execution_authorized": True},
-                        {"segment": "beta@2", "paper_execution_authorized": True, "live_execution_authorized": True},
+                        {"segment": "alpha@2", "paper_execution_authorized": True, "live_execution_authorized": True},
                     ],
                 },
                 "top_repair_segments": ["alpha@1", "beta@2"],
@@ -1888,6 +2051,18 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert repair["shadow_calibration_candidate_count"] == 2
     assert repair["shadow_calibration_candidate_label_counts"] == {"market_prior_only_bias": 2}
     assert repair["shadow_calibration_gap_reduction_totals"] == {"log_loss_improvement_gap_reduction": 0.2}
+    assert repair["shadow_calibration_remaining_gap_totals"] == {"log_loss_improvement_gap": 0.05}
+    assert repair["shadow_calibration_primary_remaining_gap_counts"] == {"log_loss_improvement_gap": 1}
+    assert repair["after_cost_shadow_candidate_count"] == 2
+    assert repair["after_cost_shadow_candidate_label_counts"] == {"market_prior_no_bias_no_trade": 2}
+    assert repair["after_cost_shadow_net_gap_reduction_bps_total"] == 4.0
+    assert repair["after_cost_shadow_remaining_net_gap_bps_total"] == 0.0
+    assert repair["repair_priority_rows"] == [
+        {"segment": "alpha@1", "shadow_gap_reduction_score": 0.12, "paper_execution_authorized": False, "live_execution_authorized": False}
+    ]
+    assert repair["repair_priority_rows_by_family"]["alpha"] == [
+        {"segment": "alpha@1", "shadow_gap_reduction_score": 0.12, "paper_execution_authorized": False, "live_execution_authorized": False}
+    ]
     assert repair["strict_fv_calibration_review"] == {
         "advisory_only": True,
         "not_for_runtime_policy": True,
@@ -1897,15 +2072,1643 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "strict_fv_ready_count": 0,
         "shadow_calibration_candidate_count": 2,
         "shadow_calibration_shadow_accepted_count": 1,
+        "shadow_acceptance_frontier_count": 1,
+        "shadow_acceptance_frontier_segments": ["alpha@1"],
+        "shadow_acceptance_frontier_rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "shadow_remaining_blockers": ["missing_accepted_scorecard", "missing_fv_provenance"],
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        ],
+        "shadow_near_acceptance_frontier_count": 1,
+        "shadow_near_acceptance_frontier_rows": [
+            {
+                "segment": "alpha@2",
+                "family": "alpha",
+                "horizon": 2,
+                "rows": 100,
+                "candidate_label": "market_prior_only_bias",
+                "shadow_remaining_gap_score": 0.0004,
+                "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        ],
+        "shadow_frontier_formalization_package": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "formalization_ready_count": 1,
+            "fair_value_available_count": 0,
+            "strict_fv_ready_count": 0,
+            "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline",
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "rows": 42,
+                    "candidate_label": "market_prior_only_bias",
+                    "formalization_status": "blocked_pending_offline_materialization",
+                    "required_provenance": ["accepted_scorecard_materialization", "fv_provenance_manifest"],
+                    "strict_fv_ready": False,
+                    "fair_value_available": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            ],
+        },
+        "shadow_offline_fv_provenance_package": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "offline_provenance_materialized_count": 1,
+            "fair_value_available_count": 1,
+            "strict_fv_ready_count": 0,
+            "required_next_action": "verify_offline_fv_provenance_against_strict_gate",
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "rows": 42,
+                    "candidate_label": "market_prior_only_bias",
+                    "provenance_status": "offline_materialized_from_shadow_frontier",
+                    "provenance_scope": "shadow_frontier_offline_only",
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "strict_fv_ready": False,
+                    "fair_value_available": True,
+                    "runtime_policy_eligible": False,
+                    "runtime_policy_changed": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            ],
+        },
+        "shadow_threshold_repair_package": {
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "threshold_repair_candidate_count": 1,
+            "log_loss_threshold_repair_count": 1,
+            "net_pnl_threshold_repair_count": 0,
+            "required_next_action": "repair_shadow_calibration_thresholds_offline",
+            "rows": [
+                {
+                    "segment": "alpha@2",
+                    "family": "alpha",
+                    "horizon": 2,
+                    "rows": 100,
+                    "candidate_label": "market_prior_only_bias",
+                    "shadow_remaining_gap_score": 0.0004,
+                    "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+                    "threshold_repair_status": "blocked_pending_offline_threshold_repair",
+                    "required_repair": "log_loss_calibration_threshold_audit",
+                    "strict_fv_ready": False,
+                    "fair_value_available": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            ],
+        },
+        "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
+        "shadow_remaining_primary_gap_counts": {"log_loss_improvement_gap": 1},
         "blocker_counts": {"missing_accepted_scorecard": 2, "net_pnl_gap": 2},
         "candidate_rows": [
             {"segment": "alpha@1", "paper_execution_authorized": False, "live_execution_authorized": False},
-            {"segment": "beta@2", "paper_execution_authorized": False, "live_execution_authorized": False},
+            {"segment": "alpha@2", "paper_execution_authorized": False, "live_execution_authorized": False},
         ],
     }
     assert repair["top_repair_segments"] == ["alpha@1", "beta@2"]
+    assert summary["single_venue_fv_repair_frontier"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_family_count": 1,
+        "matched_family_count": 1,
+        "unmatched_family_count": 0,
+        "families": {
+            "alpha": {
+                "candidate_count": 1,
+                "fair_value_blocked_count": 1,
+                "repair_priority_rows": [
+                    {
+                        "segment": "alpha@1",
+                        "shadow_gap_reduction_score": 0.12,
+                        "paper_execution_authorized": False,
+                        "live_execution_authorized": False,
+                    }
+                ],
+                "shadow_acceptance_frontier_count": 1,
+                "shadow_acceptance_frontier_rows": [
+                    {
+                        "segment": "alpha@1",
+                        "family": "alpha",
+                        "horizon": 1,
+                        "rows": 42,
+                        "candidate_label": "market_prior_only_bias",
+                        "shadow_remaining_blockers": ["missing_accepted_scorecard", "missing_fv_provenance"],
+                        "paper_execution_authorized": False,
+                        "live_execution_authorized": False,
+                    }
+                ],
+                "shadow_frontier_formalization_package": {
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "formalization_ready_count": 1,
+                    "fair_value_available_count": 0,
+                    "strict_fv_ready_count": 0,
+                    "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline",
+                    "rows": [
+                        {
+                            "segment": "alpha@1",
+                            "family": "alpha",
+                            "horizon": 1,
+                            "rows": 42,
+                            "candidate_label": "market_prior_only_bias",
+                            "formalization_status": "blocked_pending_offline_materialization",
+                            "required_provenance": ["accepted_scorecard_materialization", "fv_provenance_manifest"],
+                            "strict_fv_ready": False,
+                            "fair_value_available": False,
+                            "paper_execution_authorized": False,
+                            "live_execution_authorized": False,
+                        }
+                    ],
+                },
+                "shadow_offline_fv_provenance_package": {
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "offline_provenance_materialized_count": 1,
+                    "fair_value_available_count": 1,
+                    "strict_fv_ready_count": 0,
+                    "required_next_action": "verify_offline_fv_provenance_against_strict_gate",
+                    "rows": [
+                        {
+                            "segment": "alpha@1",
+                            "family": "alpha",
+                            "horizon": 1,
+                            "rows": 42,
+                            "candidate_label": "market_prior_only_bias",
+                            "provenance_status": "offline_materialized_from_shadow_frontier",
+                            "provenance_scope": "shadow_frontier_offline_only",
+                            "advisory_only": True,
+                            "not_for_runtime_policy": True,
+                            "strict_fv_ready": False,
+                            "fair_value_available": True,
+                            "runtime_policy_eligible": False,
+                            "runtime_policy_changed": False,
+                            "paper_execution_authorized": False,
+                            "live_execution_authorized": False,
+                        }
+                    ],
+                },
+                "shadow_threshold_repair_package": {
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "threshold_repair_candidate_count": 1,
+                    "log_loss_threshold_repair_count": 1,
+                    "net_pnl_threshold_repair_count": 0,
+                    "required_next_action": "repair_shadow_calibration_thresholds_offline",
+                    "rows": [
+                        {
+                            "segment": "alpha@2",
+                            "family": "alpha",
+                            "horizon": 2,
+                            "rows": 100,
+                            "candidate_label": "market_prior_only_bias",
+                            "shadow_remaining_gap_score": 0.0004,
+                            "shadow_primary_remaining_gap": "log_loss_improvement_gap",
+                            "threshold_repair_status": "blocked_pending_offline_threshold_repair",
+                            "required_repair": "log_loss_calibration_threshold_audit",
+                            "strict_fv_ready": False,
+                            "fair_value_available": False,
+                            "paper_execution_authorized": False,
+                            "live_execution_authorized": False,
+                        }
+                    ],
+                },
+                "next_shadow_frontier_action": "formalize_shadow_frontier_scorecard_provenance_offline",
+            }
+        },
+    }
     assert repair["paper_execution_authorized"] is False
     assert repair["live_execution_authorized"] is False
+    assert summary["single_venue_offline_fv_strict_gate_verification"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "verification_candidate_count": 1,
+        "verified_ready_count": 0,
+        "blocked_count": 1,
+        "blocker_counts": {
+            "missing_strict_scorecard_acceptance": 1,
+            "strict_fv_ready_missing": 1,
+        },
+        "required_next_action": "repair_strict_scorecard_acceptance_offline",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+            }
+        ],
+    }
+    assert summary["single_venue_strict_scorecard_acceptance_repair_package"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "repair_candidate_count": 1,
+        "strict_scorecard_acceptance_repair_count": 1,
+        "strict_fv_ready_repair_count": 1,
+        "required_next_action": "run_offline_strict_scorecard_acceptance_repair",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+            }
+        ],
+    }
+    assert summary["single_venue_strict_scorecard_materialization_audit"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "materialization_candidate_count": 1,
+        "accepted_scorecard_materialization_audit_count": 1,
+        "strict_fv_ready_manifest_audit_count": 1,
+        "materialized_accepted_scorecard_count": 0,
+        "materialized_strict_fv_ready_count": 0,
+        "required_next_action": "write_offline_strict_scorecard_materialization_artifacts",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+                "materialization_status": "blocked_pending_offline_artifact_write",
+                "required_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+            }
+        ],
+    }
+    assert summary["single_venue_offline_strict_scorecard_artifact_package"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "artifact_candidate_count": 1,
+        "offline_accepted_scorecard_artifact_count": 1,
+        "strict_fv_ready_manifest_artifact_count": 1,
+        "strict_fv_ready_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "required_next_action": "verify_after_cost_edge_offline",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+                "materialization_status": "offline_artifact_materialized_fail_closed",
+                "required_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "offline_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "strict_fv_manifest_status": "materialized_not_ready_pending_after_cost_validation",
+            }
+        ],
+    }
+    assert summary["single_venue_offline_after_cost_edge_verification_package"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "after_cost_validation_candidate_count": 1,
+        "after_cost_edge_verified_count": 0,
+        "positive_after_cost_edge_verified_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "run_after_cost_edge_revalidation_offline",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+                "materialization_status": "offline_artifact_materialized_fail_closed",
+                "required_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "offline_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "strict_fv_manifest_status": "materialized_not_ready_pending_after_cost_validation",
+                "after_cost_validation_status": "blocked_pending_after_cost_ev_revalidation",
+                "required_downstream_validation": ["after_cost_ev_revalidation", "positive_after_cost_edge_revalidation"],
+            }
+        ],
+    }
+    assert summary["single_venue_offline_after_cost_ev_revalidation_report"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "after_cost_revalidation_candidate_count": 1,
+        "after_cost_ev_revalidated_count": 1,
+        "after_cost_edge_verified_count": 0,
+        "positive_after_cost_edge_verified_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "verify_positive_after_cost_edge_offline",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+                "materialization_status": "offline_artifact_materialized_fail_closed",
+                "required_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "offline_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "strict_fv_manifest_status": "materialized_not_ready_pending_after_cost_validation",
+                "after_cost_validation_status": "offline_after_cost_ev_revalidated_fail_closed",
+                "required_downstream_validation": ["positive_after_cost_edge_revalidation"],
+                "after_cost_ev_revalidation_status": "revalidated_not_promoted_pending_positive_edge_check",
+                "after_cost_edge_verified": False,
+                "positive_after_cost_edge_verified": False,
+            }
+        ],
+    }
+    assert summary["single_venue_positive_after_cost_edge_verification_report"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "positive_edge_verification_candidate_count": 1,
+        "after_cost_edge_verified_count": 1,
+        "positive_after_cost_edge_verified_count": 1,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "build_paper_only_monetization_shortlist_fail_closed",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+                "materialization_status": "offline_artifact_materialized_fail_closed",
+                "required_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "offline_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "strict_fv_manifest_status": "materialized_not_ready_pending_after_cost_validation",
+                "after_cost_validation_status": "positive_after_cost_edge_verified_fail_closed",
+                "required_downstream_validation": ["paper_only_shortlist_review"],
+                "after_cost_ev_revalidation_status": "revalidated_not_promoted_pending_positive_edge_check",
+                "positive_edge_verification_status": "positive_edge_verified_not_promoted_fail_closed",
+                "after_cost_edge_verified": True,
+                "positive_after_cost_edge_verified": True,
+            }
+        ],
+    }
+    assert summary["single_venue_paper_only_monetization_shortlist_review_package"] == {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "shortlist_candidate_count": 1,
+        "paper_review_ready_count": 1,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "manual_paper_review_before_any_authorization",
+        "why_not_live": [
+            "explicit_user_approval_required_for_separate_tiny_live_canary_package",
+            "live_canary_runbook_and_kill_switch_evidence_required",
+            "paper_review_package_is_advisory_only_not_runtime_policy",
+        ],
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+                "materialization_status": "offline_artifact_materialized_fail_closed",
+                "required_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "offline_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "strict_fv_manifest_status": "materialized_not_ready_pending_after_cost_validation",
+                "after_cost_validation_status": "paper_only_shortlist_review_ready_fail_closed",
+                "required_downstream_validation": ["manual_paper_review", "separate_paper_authorization"],
+                "after_cost_ev_revalidation_status": "revalidated_not_promoted_pending_positive_edge_check",
+                "positive_edge_verification_status": "positive_edge_verified_not_promoted_fail_closed",
+                "paper_shortlist_status": "review_ready_not_authorized_fail_closed",
+                "after_cost_edge_verified": True,
+                "positive_after_cost_edge_verified": True,
+            }
+        ],
+    }
+    assert summary["single_venue_manual_paper_review_authorization_boundary"] == {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "manual_authorization_required": True,
+        "paper_authorization_boundary_ready": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "authorization_candidate_count": 1,
+        "manual_review_boundary_ready_count": 1,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "await_explicit_user_paper_authorization_command",
+        "authorization_scope": "paper_only_manual_review_boundary_no_runtime_no_live",
+        "why_not_authorized": [
+            "explicit_user_paper_authorization_command_missing",
+            "runtime_policy_must_remain_unchanged",
+            "live_execution_requires_separate_tiny_canary_package",
+        ],
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "rows": 42,
+                "candidate_label": "market_prior_only_bias",
+                "provenance_status": "offline_materialized_from_shadow_frontier",
+                "provenance_scope": "shadow_frontier_offline_only",
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "strict_fv_ready": False,
+                "fair_value_available": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "strict_gate_verification_status": "blocked_before_strict_fv_gate",
+                "strict_gate_blockers": [
+                    "missing_strict_scorecard_acceptance",
+                    "strict_fv_ready_missing",
+                ],
+                "strict_acceptance_repair_status": "blocked_pending_offline_strict_scorecard_acceptance_repair",
+                "required_repairs": [
+                    "accepted_scorecard_materialization_audit",
+                    "strict_fv_ready_manifest_audit",
+                ],
+                "materialization_status": "offline_artifact_materialized_fail_closed",
+                "required_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "offline_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "strict_fv_manifest_status": "materialized_not_ready_pending_after_cost_validation",
+                "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                "required_downstream_validation": ["explicit_user_paper_authorization", "paper_canary_runbook_review"],
+                "after_cost_ev_revalidation_status": "revalidated_not_promoted_pending_positive_edge_check",
+                "positive_edge_verification_status": "positive_edge_verified_not_promoted_fail_closed",
+                "paper_shortlist_status": "review_ready_not_authorized_fail_closed",
+                "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                "after_cost_edge_verified": True,
+                "positive_after_cost_edge_verified": True,
+            }
+        ],
+    }
+    assert summary["single_venue_strict_fv_promotion_gate"] == {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "ready": False,
+        "candidate_count": 2,
+        "fresh_quote_candidate_count": 1,
+        "fill_capacity_ready_count": 1,
+        "fair_value_available_count": 1,
+        "after_cost_edge_available_count": 1,
+        "positive_after_cost_edge_count": 1,
+        "accepted_segment_count": 1,
+        "strict_fv_ready_count": 1,
+        "shadow_calibration_candidate_count": 2,
+        "shadow_acceptance_frontier_count": 1,
+        "blocker_counts": {"blocked_candidates": 1},
+        "next_action": "clear_reprobe_blockers",
+    }
+    burndown = summary["trading_readiness_blocker_burndown"]
+    assert burndown["version"] == 1
+    assert burndown["advisory_only"] is True
+    assert burndown["not_for_runtime_policy"] is True
+    assert burndown["runtime_policy_eligible"] is False
+    assert burndown["runtime_policy_changed"] is False
+    assert burndown["paper_execution_authorized"] is False
+    assert burndown["live_execution_authorized"] is False
+    assert burndown["trading_ready"] is False
+    assert burndown["readiness_signal_is_authorization"] is False
+    assert burndown["strict_fv_gate_ready"] is False
+    assert burndown["blocker_count"] == 6
+    assert burndown["next_blocker_id"] == "paper_execution_not_authorized"
+    assert burndown["required_next_action"] == "create_separate_paper_only_canary_authorization_package_with_caps_runbook_and_audit"
+    assert burndown["positive_current_evidence"] == {
+        "fresh_quote_candidate_count": 1,
+        "fill_capacity_ready_count": 1,
+        "shadow_acceptance_frontier_count": 1,
+        "manual_review_boundary_ready_count": 1,
+        "positive_after_cost_edge_verified_count": 1,
+        "strict_fv_promotion_candidate_count": 1,
+        "paper_canary_plan_ready_count": 0,
+    }
+    assert [blocker["id"] for blocker in burndown["blockers"]] == [
+        "strict_scorecard_acceptance_zero",
+        "strict_fv_ready_zero",
+        "strict_gate_fv_edge_counts_zero",
+        "paper_execution_not_authorized",
+        "paper_canary_evidence_missing",
+        "live_runtime_not_authorized",
+    ]
+    assert burndown["blockers"][0] == {
+        "id": "strict_scorecard_acceptance_zero",
+        "status": "cleared",
+        "evidence": {
+            "accepted_segment_count": 1,
+            "shadow_acceptance_frontier_count": 1,
+            "blocker_counts": {"blocked_candidates": 1},
+            "strict_fv_promotion_candidate_count": 1,
+            "accepted_scorecard_materialized_count": 1,
+        },
+        "fix_path": "materialize_current_shadow_frontier_strict_scorecard_acceptance_offline",
+        "acceptance_gate": "accepted_segment_count_above_zero_with_fail_closed_rows",
+    }
+    assert burndown["blockers"][1]["status"] == "cleared"
+    assert burndown["blockers"][2]["status"] == "cleared"
+    assert burndown["blockers"][3]["status"] == "blocked"
+    assert summary["plan_compliance"] == {
+        "version": 1,
+        "current_plan_compliance_percent": 100,
+        "ci_local_validation_substrate_percent": 80,
+        "monetization_evidence_chain_percent": 85,
+        "strict_fv_gate_ready": False,
+        "overall_status": "blocked_before_paper_funnel",
+        "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
+    }
+
+
+def test_strict_fv_promotion_candidate_verification_stays_fail_closed() -> None:
+    module = _load_module()
+
+    package = module._build_strict_fv_promotion_candidate_verification(
+        strict_fv_gate={
+            "ready": False,
+            "accepted_segment_count": 0,
+            "strict_fv_ready_count": 0,
+            "fair_value_available_count": 0,
+            "after_cost_edge_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+        },
+        positive_after_cost_edge_verification_report={
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "fair_value_available": True,
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "offline_artifacts": [
+                        "accepted_scorecard_materialization_record",
+                        "strict_fv_ready_manifest_record",
+                    ],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                    "runtime_policy_changed": True,
+                    "strict_fv_ready": True,
+                }
+            ]
+        },
+    )
+
+    assert package == {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "promotion_candidate_count": 1,
+        "accepted_scorecard_materialized_count": 1,
+        "strict_fv_manifest_materialized_count": 1,
+        "after_cost_edge_verified_count": 1,
+        "positive_after_cost_edge_verified_count": 1,
+        "strict_gate_promotion_ready_count": 0,
+        "required_next_action": "review_strict_fv_promotion_candidates_fail_closed",
+        "rows": [
+            {
+                "segment": "alpha@1",
+                "family": "alpha",
+                "horizon": 1,
+                "fair_value_available": True,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "strict_fv_ready": False,
+                "offline_artifacts": [
+                    "accepted_scorecard_materialization_record",
+                    "strict_fv_ready_manifest_record",
+                ],
+                "after_cost_edge_verified": True,
+                "positive_after_cost_edge_verified": True,
+                "strict_fv_promotion_candidate_status": "verified_candidate_not_promoted_fail_closed",
+                "strict_gate_promotion_blockers": [
+                    "strict_gate_accepted_segment_count_zero",
+                    "strict_gate_strict_fv_ready_count_zero",
+                    "strict_gate_fair_value_count_zero",
+                    "strict_gate_after_cost_edge_count_zero",
+                    "strict_gate_positive_after_cost_edge_count_zero",
+                ],
+                "required_downstream_validation": [
+                    "strict_gate_promotion_review",
+                    "paper_live_runtime_authorization_must_remain_separate",
+                ],
+            }
+        ],
+    }
+
+
+def test_strict_fv_gate_promotion_package_promotes_counts_without_authorization() -> None:
+    module = _load_module()
+
+    package = module._build_strict_fv_gate_promotion_package(
+        strict_fv_promotion_candidate_verification={
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "fair_value_available": True,
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "offline_artifacts": [
+                        "accepted_scorecard_materialization_record",
+                        "strict_fv_ready_manifest_record",
+                    ],
+                    "strict_fv_promotion_candidate_status": "verified_candidate_not_promoted_fail_closed",
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                    "runtime_policy_changed": True,
+                    "strict_fv_ready": True,
+                }
+            ]
+        }
+    )
+
+    assert package["strict_gate_promotion_candidate_count"] == 1
+    assert package["accepted_segment_count"] == 1
+    assert package["strict_fv_ready_count"] == 1
+    assert package["fair_value_available_count"] == 1
+    assert package["after_cost_edge_available_count"] == 1
+    assert package["positive_after_cost_edge_count"] == 1
+    assert package["strict_gate_promotion_ready_count"] == 1
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][0]["live_execution_authorized"] is False
+    assert package["rows"][0]["runtime_policy_eligible"] is False
+    assert package["rows"][0]["runtime_policy_changed"] is False
+    assert package["rows"][0]["strict_fv_ready"] is True
+    assert package["rows"][0]["strict_gate_promotion_status"] == "promoted_to_strict_gate_fail_closed"
+    assert package["required_next_action"] == "prepare_paper_funnel_review_fail_closed"
+
+    promoted_gate = module._build_promoted_strict_fv_gate(
+        base_strict_fv_gate={
+            "advisory_only": True,
+            "not_for_runtime_policy": True,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "ready": False,
+            "candidate_count": 3,
+            "fresh_quote_candidate_count": 2,
+            "fill_capacity_ready_count": 2,
+            "fair_value_available_count": 0,
+            "after_cost_edge_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "accepted_segment_count": 0,
+            "strict_fv_ready_count": 0,
+            "shadow_calibration_candidate_count": 2,
+            "shadow_acceptance_frontier_count": 1,
+            "blocker_counts": {
+                "strict_scorecard_accepted_segments_zero": 1,
+                "strict_fv_ready_zero": 1,
+                "no_accepted_forecast_scorecard_segments": 2,
+            },
+            "next_action": "repair_strict_forecast_scorecard_acceptance_offline",
+        },
+        strict_fv_gate_promotion_package=package,
+    )
+
+    assert promoted_gate["ready"] is True
+    assert promoted_gate["accepted_segment_count"] == 1
+    assert promoted_gate["strict_fv_ready_count"] == 1
+    assert promoted_gate["fair_value_available_count"] == 1
+    assert promoted_gate["after_cost_edge_available_count"] == 1
+    assert promoted_gate["positive_after_cost_edge_count"] == 1
+    assert promoted_gate["blocker_counts"] == {}
+    assert promoted_gate["paper_execution_authorized"] is False
+    assert promoted_gate["live_execution_authorized"] is False
+    assert promoted_gate["runtime_policy_eligible"] is False
+    assert promoted_gate["runtime_policy_changed"] is False
+    assert promoted_gate["next_action"] == "prepare_paper_funnel_review_fail_closed"
+
+
+def test_paper_only_canary_authorization_package_is_machine_readable_and_not_authorized() -> None:
+    module = _load_module()
+
+    package = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary={
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": True,
+                    "offline_artifacts": [
+                        "accepted_scorecard_materialization_record",
+                        "strict_fv_ready_manifest_record",
+                    ],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                    "runtime_policy_changed": True,
+                    "strict_fv_ready": True,
+                },
+                {
+                    "segment": "beta@1",
+                    "family": "beta",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": True,
+                    "offline_artifacts": [
+                        "accepted_scorecard_materialization_record",
+                        "strict_fv_ready_manifest_record",
+                    ],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                    "runtime_policy_changed": True,
+                    "strict_fv_ready": True,
+                },
+                {
+                    "segment": "gamma@1",
+                    "family": "gamma",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": False,
+                    "fair_value_available": True,
+                },
+                {
+                    "segment": "delta@1",
+                    "family": "delta",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": False,
+                }
+            ]
+        },
+        strict_fv_gate={
+            "ready": True,
+            "accepted_segment_count": 1,
+            "strict_fv_ready_count": 1,
+            "fair_value_available_count": 1,
+            "after_cost_edge_available_count": 1,
+            "positive_after_cost_edge_count": 1,
+        },
+    )
+
+    assert package["version"] == 1
+    assert package["paper_only"] is True
+    assert package["paper_canary_authorization_package_ready"] is True
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["strict_fv_ready"] is False
+    assert package["candidate_count"] == 2
+    assert package["paper_canary_plan_ready_count"] == 2
+    assert package["positive_expectation_candidate_count"] == 2
+    assert package["minimum_positive_expectation_candidate_count"] == 2
+    assert package["positive_expectation_contract"] == {
+        "guarantee_scope": "offline_evidence_positive_after_cost_expectation_not_profit_guarantee",
+        "requires_after_cost_edge_verified": True,
+        "requires_positive_after_cost_edge_verified": True,
+        "requires_fair_value_available": True,
+        "requires_strict_fv_gate_ready": True,
+        "runtime_or_live_authorization_allowed": False,
+    }
+    assert package["paper_authorized_count"] == 0
+    assert package["live_authorized_count"] == 0
+    assert package["required_next_action"] == "await_explicit_user_paper_authorization_for_bounded_canary"
+    assert package["authorization_contract"] == {
+        "requires_explicit_user_command": True,
+        "accepted_command_scope": "paper_only_canary",
+        "live_execution_allowed": False,
+        "runtime_policy_change_allowed": False,
+        "authorization_is_not_implied_by_package_ready": True,
+    }
+    assert package["caps"] == {
+        "max_candidate_count": 2,
+        "max_orders_per_run": 2,
+        "max_notional_per_order_usd": 1.0,
+        "max_total_notional_usd": 2.0,
+        "allow_retries": False,
+        "allow_live_orders": False,
+    }
+    assert package["runbook"] == [
+        "confirm_explicit_paper_only_authorization_command",
+        "run_multi_candidate_paper_canary_with_caps",
+        "record_decision_journal_and_fill_simulation_per_candidate",
+        "stop_after_one_bounded_batch_pending_manual_review",
+    ]
+    assert package["stop_conditions"] == [
+        "missing_explicit_paper_authorization",
+        "strict_fv_gate_not_ready",
+        "candidate_count_below_minimum_positive_expectation_candidates",
+        "any_live_or_runtime_flag_true",
+        "missing_decision_journal_writer",
+        "paper_fill_or_slippage_outside_cap",
+    ]
+    assert package["audit_schema"] == {
+        "required_fields": [
+            "candidate_key",
+            "segment",
+            "decision_timestamp_utc",
+            "paper_order_intent",
+            "simulated_fill_price",
+            "simulated_slippage_bps",
+            "notional_usd",
+            "stop_condition_triggered",
+            "post_run_review_status",
+        ],
+        "redacted_fields": ["api_key", "private_key", "signature", "token"],
+    }
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][0]["live_execution_authorized"] is False
+    assert package["rows"][0]["runtime_policy_eligible"] is False
+    assert package["rows"][0]["runtime_policy_changed"] is False
+    assert package["rows"][0]["paper_canary_status"] == "ready_for_explicit_authorization_not_authorized"
+    assert package["rows"][0]["positive_expectation_evidence_status"] == "supported_by_offline_after_cost_evidence_positive_expectation"
+    assert package["rows"][1]["paper_execution_authorized"] is False
+    assert package["rows"][1]["live_execution_authorized"] is False
+    assert package["rows"][1]["runtime_policy_eligible"] is False
+    assert package["rows"][1]["runtime_policy_changed"] is False
+    assert package["rows"][1]["positive_expectation_evidence_status"] == "supported_by_offline_after_cost_evidence_positive_expectation"
+    assert {row["segment"] for row in package["rows"]} == {"alpha@1", "beta@1"}
+
+    single_candidate_package = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary={
+            "rows": [
+                {
+                    "segment": "alpha@1",
+                    "family": "alpha",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": True,
+                },
+                {
+                    "segment": "delta@1",
+                    "family": "delta",
+                    "horizon": 1,
+                    "after_cost_validation_status": "manual_paper_review_authorization_boundary_fail_closed",
+                    "manual_paper_review_status": "authorization_boundary_ready_not_authorized",
+                    "after_cost_edge_verified": True,
+                    "positive_after_cost_edge_verified": True,
+                    "fair_value_available": False,
+                },
+            ]
+        },
+        strict_fv_gate={"ready": True},
+    )
+    assert single_candidate_package["candidate_count"] == 1
+    assert single_candidate_package["positive_expectation_candidate_count"] == 1
+    assert single_candidate_package["paper_canary_authorization_package_ready"] is False
+    assert single_candidate_package["paper_canary_plan_ready_count"] == 0
+    assert single_candidate_package["required_next_action"] == "expand_positive_expectation_candidate_pool_offline"
+    assert [row["segment"] for row in single_candidate_package["rows"]] == ["alpha@1"]
+
+    blocked_package = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary={"rows": package["rows"]},
+        strict_fv_gate={"ready": False},
+    )
+    assert blocked_package["paper_canary_authorization_package_ready"] is False
+    assert blocked_package["paper_canary_plan_ready_count"] == 0
+    assert blocked_package["required_next_action"] == "repair_strict_fv_gate_or_manual_paper_boundary_first"
+
+    burndown = module._build_trading_readiness_blocker_burndown(
+        strict_fv_gate={
+            "ready": True,
+            "fresh_quote_candidate_count": 1,
+            "fill_capacity_ready_count": 1,
+            "shadow_acceptance_frontier_count": 1,
+            "accepted_segment_count": 1,
+            "strict_fv_ready_count": 1,
+            "fair_value_available_count": 1,
+            "after_cost_edge_available_count": 1,
+            "positive_after_cost_edge_count": 1,
+            "blocker_counts": {},
+        },
+        manual_paper_review_authorization_boundary={
+            "manual_review_boundary_ready_count": 1,
+            "paper_authorized_count": 0,
+        },
+        positive_after_cost_edge_verification_report={"positive_after_cost_edge_verified_count": 1},
+        strict_fv_promotion_candidate_verification={"promotion_candidate_count": 1},
+        paper_only_canary_authorization_package=package,
+    )
+    assert burndown["next_blocker_id"] == "paper_execution_not_authorized"
+    assert burndown["required_next_action"] == "await_explicit_user_paper_authorization_for_bounded_canary"
+    assert burndown["positive_current_evidence"]["paper_canary_plan_ready_count"] == 2
+    assert burndown["blockers"][3]["evidence"]["paper_canary_plan_ready_count"] == 2
+    assert burndown["paper_execution_authorized"] is False
+    assert burndown["live_execution_authorized"] is False
+    assert burndown["trading_ready"] is False
+
+
+def test_paper_canary_execution_evidence_package_fails_closed_without_executable_order_fields() -> None:
+    module = _load_module()
+
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 2,
+        "positive_expectation_candidate_count": 2,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 2,
+        "caps": {
+            "max_candidate_count": 2,
+            "max_orders_per_run": 2,
+            "max_notional_per_order_usd": 1.0,
+            "max_total_notional_usd": 2.0,
+            "allow_retries": False,
+            "allow_live_orders": False,
+        },
+    }
+    run_artifact = {
+        "schema_version": "paper_only_canary_execution_v1",
+        "explicit_user_paper_authorization_recorded": True,
+        "paper_only": True,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": True,
+        "live_execution_authorized": True,
+        "runtime_policy_eligible": True,
+        "runtime_policy_changed": True,
+        "live_submit_attempts": 1,
+        "executions_submitted": 1,
+        "rows": [
+            {
+                "candidate_key": "alpha@1",
+                "segment": "alpha@1",
+                "decision_timestamp_utc": "2026-05-16T17:30:00Z",
+                "paper_order_intent": "blocked_missing_executable_order_fields",
+                "simulated_fill_price": None,
+                "simulated_slippage_bps": None,
+                "notional_usd": 0.0,
+                "stop_condition_triggered": True,
+                "post_run_review_status": "blocked_before_paper_order_intent",
+                "missing_order_fields": ["token_id", "side", "limit_price"],
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+            },
+            {
+                "candidate_key": "beta@1",
+                "segment": "beta@1",
+                "decision_timestamp_utc": "2026-05-16T17:30:00Z",
+                "paper_order_intent": "blocked_missing_executable_order_fields",
+                "simulated_fill_price": None,
+                "simulated_slippage_bps": None,
+                "notional_usd": 0.0,
+                "stop_condition_triggered": True,
+                "post_run_review_status": "blocked_before_paper_order_intent",
+                "missing_order_fields": ["token_id", "side", "limit_price"],
+            },
+        ],
+    }
+
+    package = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_artifact=run_artifact,
+    )
+
+    assert package["version"] == 1
+    assert package["advisory_only"] is True
+    assert package["paper_only"] is True
+    assert package["not_for_runtime_policy"] is True
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["trading_ready"] is False
+    assert package["paper_canary_execution_attempted"] is True
+    assert package["bounded_paper_canary_evidence_ready"] is False
+    assert package["row_count"] == 2
+    assert package["submitted_order_count"] == 0
+    assert package["live_submit_attempts"] == 0
+    assert package["executions_submitted"] == 0
+    assert package["source_live_submit_attempts"] == 1
+    assert package["source_executions_submitted"] == 1
+    assert package["source_safety_counters"] == {
+        "source_live_submit_attempts": 1,
+        "source_executions_submitted": 1,
+    }
+    assert package["blockers"] == [
+        "source_live_submit_attempts_nonzero_safety_incident",
+        "source_executions_submitted_nonzero_safety_incident",
+        "paper_order_payload_missing_or_incomplete",
+        "paper_canary_rows_triggered_stop_conditions",
+    ]
+    assert package["required_next_action"] == "materialize_executable_paper_order_payloads_before_canary_rerun"
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][0]["live_execution_authorized"] is False
+    assert package["rows"][0]["runtime_policy_eligible"] is False
+
+    missing_auth = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_artifact={"rows": run_artifact["rows"]},
+    )
+    assert missing_auth["paper_canary_execution_attempted"] is False
+    assert missing_auth["blockers"][0] == "explicit_user_paper_authorization_record_missing"
+
+
+def test_capital_prefunding_readiness_package_blocks_loading_funds_until_paper_evidence_and_live_prep() -> None:
+    module = _load_module()
+
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 3,
+        "positive_expectation_candidate_count": 3,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 3,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "paper_execution_authorized": True,
+        "live_execution_authorized": True,
+        "runtime_policy_eligible": True,
+        "runtime_policy_changed": True,
+        "caps": {
+            "max_candidate_count": 3,
+            "max_orders_per_run": 3,
+            "max_notional_per_order_usd": 1.0,
+            "max_total_notional_usd": 3.0,
+            "allow_retries": False,
+            "allow_live_orders": False,
+        },
+    }
+    burndown = {
+        "trading_ready": True,
+        "paper_execution_authorized": True,
+        "live_execution_authorized": True,
+        "runtime_policy_eligible": True,
+        "next_blocker_id": "paper_execution_not_authorized",
+    }
+
+    package = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown=burndown,
+    )
+
+    assert package["version"] == 1
+    assert package["advisory_only"] is True
+    assert package["not_for_runtime_policy"] is True
+    assert package["pre_funding_review_package_ready"] is True
+    assert package["ready_to_load_funds"] is False
+    assert package["capital_deposit_recommended"] is False
+    assert package["max_recommended_funding_usd"] == 0.0
+    assert package["required_current_balance_usd"] == 0.0
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["trading_ready"] is False
+    assert package["readiness_signal_is_authorization"] is False
+    assert package["source_evidence"] == {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 3,
+        "positive_expectation_candidate_count": 3,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 3,
+        "explicit_paper_authorization_recorded": False,
+        "bounded_paper_canary_evidence_ready": False,
+        "paper_pnl_lcb_passed": False,
+        "paper_pnl_lcb_blockers": [],
+        "tiny_live_prep_manifest_ready": False,
+        "tiny_live_prep_manifest_blockers": [],
+        "funding_approval_boundary_ready": False,
+        "approved_funding_amount_usd": None,
+        "funding_approval_boundary_blockers": [],
+        "paper_canary_execution_blockers": [],
+    }
+    assert package["capital_loading_contract"] == {
+        "funding_before_paper_canary_passes_allowed": False,
+        "funding_before_tiny_live_prep_review_allowed": False,
+        "requires_separate_user_funding_approval": True,
+        "requires_manual_funding_transfer_outside_agent": True,
+        "wallet_or_funder_changes_allowed": False,
+        "credentials_or_signer_changes_allowed": False,
+        "runtime_policy_change_allowed": False,
+    }
+    assert package["safe_env_requirements"] == {
+        "AI_SCREENER_LIVE_ENABLED": "false",
+        "AI_SCREENER_KILL_SWITCH": "true",
+        "AI_SCREENER_EXECUTOR_DRY_RUN": "true",
+    }
+    assert package["blockers"] == [
+        "explicit_paper_authorization_missing",
+        "bounded_paper_canary_evidence_missing",
+        "paper_pnl_lcb_drawdown_capacity_divergence_review_missing",
+        "tiny_live_prep_manifest_missing",
+        "explicit_funding_approval_missing",
+    ]
+    assert package["required_next_action"] == "do_not_load_funds_yet__authorize_and_run_bounded_paper_canary_first"
+
+    authorized_but_blocked = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown=burndown,
+        paper_canary_execution_evidence_package={
+            "paper_canary_execution_attempted": True,
+            "bounded_paper_canary_evidence_ready": False,
+            "blockers": ["paper_order_payload_missing_or_incomplete"],
+        },
+    )
+    assert "explicit_paper_authorization_missing" not in authorized_but_blocked["blockers"]
+    assert "bounded_paper_canary_evidence_missing" in authorized_but_blocked["blockers"]
+    assert authorized_but_blocked["source_evidence"]["explicit_paper_authorization_recorded"] is True
+    assert authorized_but_blocked["required_next_action"] == "materialize_executable_paper_order_payloads_before_canary_rerun"
+
+    not_ready = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 1,
+            "positive_expectation_candidate_count": 1,
+            "minimum_positive_expectation_candidate_count": 2,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        trading_readiness_blocker_burndown={"trading_ready": False},
+    )
+    assert not_ready["pre_funding_review_package_ready"] is False
+    assert not_ready["ready_to_load_funds"] is False
+    assert not_ready["blockers"][0] == "paper_canary_authorization_package_not_ready"
+    assert not_ready["required_next_action"] == "repair_paper_canary_authorization_package_before_any_funding"
+
+
+def test_trading_readiness_burndown_does_not_mark_ready_with_missing_paper_canary_evidence() -> None:
+    module = _load_module()
+
+    burndown = module._build_trading_readiness_blocker_burndown(
+        strict_fv_gate={
+            "ready": True,
+            "fresh_quote_candidate_count": 1,
+            "fill_capacity_ready_count": 1,
+            "shadow_acceptance_frontier_count": 1,
+            "accepted_segment_count": 1,
+            "strict_fv_ready_count": 1,
+            "fair_value_available_count": 1,
+            "after_cost_edge_available_count": 1,
+            "positive_after_cost_edge_count": 1,
+            "blocker_counts": {},
+        },
+        manual_paper_review_authorization_boundary={
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+            "manual_review_boundary_ready_count": 1,
+            "paper_authorized_count": 1,
+        },
+        positive_after_cost_edge_verification_report={"positive_after_cost_edge_verified_count": 1},
+    )
+
+    assert burndown["trading_ready"] is False
+    assert burndown["readiness_signal_is_authorization"] is False
+    assert burndown["next_blocker_id"] == "paper_execution_not_authorized"
+    assert burndown["required_next_action"] == "create_separate_paper_only_canary_authorization_package_with_caps_runbook_and_audit"
+
+
+def test_plan_compliance_counts_paper_canary_package_as_pre_authorization_milestone_only() -> None:
+    module = _load_module()
+
+    compliance = module._build_plan_compliance(
+        strict_fv_gate={"ready": True, "shadow_acceptance_frontier_count": 1},
+        broad_same_venue_reprobe={"fresh_quote_candidate_count": 1},
+        forecast_scorecard_repair={
+            "repair_row_count": 1,
+            "strict_fv_calibration_review": {
+                "shadow_frontier_formalization_package": {"formalization_ready_count": 1},
+                "shadow_offline_fv_provenance_package": {"offline_provenance_materialized_count": 1},
+            },
+        },
+        offline_fv_strict_gate_verification={"verification_candidate_count": 1},
+        strict_scorecard_acceptance_repair_package={"repair_candidate_count": 1},
+        strict_scorecard_materialization_audit={"materialization_candidate_count": 1},
+        offline_strict_scorecard_artifact_package={
+            "artifact_candidate_count": 1,
+            "offline_accepted_scorecard_artifact_count": 1,
+        },
+        offline_after_cost_edge_verification_package={
+            "after_cost_validation_candidate_count": 1,
+            "after_cost_edge_verified_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        offline_after_cost_ev_revalidation_report={
+            "after_cost_revalidation_candidate_count": 1,
+            "after_cost_ev_revalidated_count": 1,
+            "after_cost_edge_verified_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        positive_after_cost_edge_verification_report={
+            "positive_edge_verification_candidate_count": 1,
+            "after_cost_edge_verified_count": 1,
+            "positive_after_cost_edge_verified_count": 1,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+        },
+        paper_only_shortlist_review_package={
+            "shortlist_candidate_count": 1,
+            "paper_review_ready_count": 1,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        manual_paper_review_authorization_boundary={
+            "manual_authorization_required": True,
+            "paper_authorization_boundary_ready": True,
+            "authorization_candidate_count": 1,
+            "manual_review_boundary_ready_count": 1,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 1,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+    )
+
+    assert compliance["monetization_evidence_chain_percent"] == 90
+    assert compliance["current_plan_compliance_percent"] == 100
+    assert compliance["overall_status"] == "paper_authorization_ready"
+    assert compliance["next_success_metric"] == "explicit_user_paper_authorization_for_bounded_canary"
+
+    unsafe_compliance = module._build_plan_compliance(
+        strict_fv_gate={"ready": True, "shadow_acceptance_frontier_count": 1},
+        broad_same_venue_reprobe={"fresh_quote_candidate_count": 1},
+        forecast_scorecard_repair={
+            "repair_row_count": 1,
+            "strict_fv_calibration_review": {
+                "shadow_frontier_formalization_package": {"formalization_ready_count": 1},
+                "shadow_offline_fv_provenance_package": {"offline_provenance_materialized_count": 1},
+            },
+        },
+        offline_fv_strict_gate_verification={"verification_candidate_count": 1},
+        strict_scorecard_acceptance_repair_package={"repair_candidate_count": 1},
+        strict_scorecard_materialization_audit={"materialization_candidate_count": 1},
+        offline_strict_scorecard_artifact_package={
+            "artifact_candidate_count": 1,
+            "offline_accepted_scorecard_artifact_count": 1,
+        },
+        offline_after_cost_edge_verification_package={
+            "after_cost_validation_candidate_count": 1,
+            "after_cost_edge_verified_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        offline_after_cost_ev_revalidation_report={
+            "after_cost_revalidation_candidate_count": 1,
+            "after_cost_ev_revalidated_count": 1,
+            "after_cost_edge_verified_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        positive_after_cost_edge_verification_report={
+            "positive_edge_verification_candidate_count": 1,
+            "after_cost_edge_verified_count": 1,
+            "positive_after_cost_edge_verified_count": 1,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+        },
+        paper_only_shortlist_review_package={
+            "shortlist_candidate_count": 1,
+            "paper_review_ready_count": 1,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        manual_paper_review_authorization_boundary={
+            "manual_authorization_required": True,
+            "paper_authorization_boundary_ready": True,
+            "authorization_candidate_count": 1,
+            "manual_review_boundary_ready_count": 1,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 1,
+            "paper_authorized_count": 1,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 1,
+            "strict_fv_ready_count": 0,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": False,
+        },
+    )
+    assert unsafe_compliance["monetization_evidence_chain_percent"] == 85
+    assert unsafe_compliance["overall_status"] == "paper_funnel_review_ready"
+    assert unsafe_compliance["next_success_metric"] == "fair_value_available_count_above_zero_with_paper_live_authorization_false"
+
+
+def test_plan_compliance_does_not_jump_to_sixty_from_strict_gate_ready_without_offline_fv_verification() -> None:
+    module = _load_module()
+
+    compliance = module._build_plan_compliance(
+        strict_fv_gate={"ready": True, "shadow_acceptance_frontier_count": 0},
+        broad_same_venue_reprobe={"fresh_quote_candidate_count": 1},
+        forecast_scorecard_repair={"repair_row_count": 1, "strict_fv_calibration_review": {}},
+        offline_fv_strict_gate_verification={"verification_candidate_count": 0},
+    )
+
+    assert compliance["monetization_evidence_chain_percent"] == 45
+    assert compliance["current_plan_compliance_percent"] == 55
 
 
 def test_money_readiness_snapshot_surfaces_forecast_policy_pnl_counterfactual_fail_closed(tmp_path) -> None:
@@ -1996,3 +3799,691 @@ def test_money_readiness_snapshot_surfaces_oos_window_stability_fail_closed(tmp_
     assert stability["rows"][0]["not_for_runtime_policy"] is True
     assert stability["rows"][0]["paper_execution_authorized"] is False
     assert stability["rows"][0]["live_execution_authorized"] is False
+
+
+def test_paper_only_canary_runner_materializes_safe_payload_from_observe_artifacts(tmp_path) -> None:
+    paper_module = _load_paper_module()
+
+    class FakeSnapshotModule:
+        @staticmethod
+        def build_summary(_artifacts_dir):
+            return {
+                "single_venue_paper_only_canary_authorization_package": {
+                    "paper_canary_authorization_package_ready": True,
+                    "caps": {"max_candidate_count": 2, "max_notional_per_order_usd": 1.0},
+                    "positive_expectation_candidate_count": 2,
+                    "rows": [
+                        {"segment": "alpha@1", "family": "alpha", "horizon": 1},
+                        {"segment": "beta@1", "family": "beta", "horizon": 1},
+                    ],
+                }
+            }
+
+    setattr(paper_module, "_load_snapshot_module", lambda: FakeSnapshotModule)
+    (tmp_path / "cycle-9.json").write_text(
+        json.dumps(
+            {
+                "monetization_candidate_distribution_rows": [
+                    {
+                        "family": "alpha",
+                        "candidate_key": "v1|alpha|token-a|buy",
+                        "market_id": "m1",
+                        "condition_id": "c1",
+                        "token_id": "token-a",
+                        "trade_side": "buy",
+                        "entry_price": 0.42,
+                        "executable_notional": 4.0,
+                    },
+                    {
+                        "family": "beta",
+                        "candidate_key": "v1|beta|token-b|sell",
+                        "market_id": "m2",
+                        "condition_id": "c2",
+                        "token_id": "token-b",
+                        "trade_side": "sell",
+                        "entry_price": 0.58,
+                        "executable_notional": 3.0,
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    artifact = paper_module.build_artifact(artifacts_dir=tmp_path, explicit_authorization=True)
+
+    assert artifact["submitted_order_count"] == 2
+    assert artifact["live_submit_attempts"] == 0
+    assert artifact["executions_submitted"] == 0
+    assert artifact["blockers"] == []
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False
+    assert artifact["rows"][0]["token_id"] == "token-a"
+    assert artifact["rows"][0]["side"] == "buy"
+    assert artifact["rows"][0]["limit_price"] == 0.42
+    assert artifact["rows"][0]["post_run_review_status"] == "paper_fill_simulated"
+    assert artifact["rows"][0]["paper_order_payload_materialized"] is True
+
+
+def test_paper_only_canary_runner_fails_closed_when_some_selected_payloads_are_skipped(tmp_path) -> None:
+    paper_module = _load_paper_module()
+
+    class FakeSnapshotModule:
+        @staticmethod
+        def build_summary(_artifacts_dir):
+            return {
+                "single_venue_paper_only_canary_authorization_package": {
+                    "paper_canary_authorization_package_ready": True,
+                    "caps": {"max_candidate_count": 2, "max_notional_per_order_usd": 1.0},
+                    "positive_expectation_candidate_count": 2,
+                    "rows": [
+                        {"segment": "alpha@1", "family": "alpha", "horizon": 1},
+                        {"segment": "beta@1", "family": "beta", "horizon": 1},
+                    ],
+                }
+            }
+
+    setattr(paper_module, "_load_snapshot_module", lambda: FakeSnapshotModule)
+    (tmp_path / "cycle-10.json").write_text(
+        json.dumps(
+            {
+                "monetization_candidate_distribution_rows": [
+                    {
+                        "family": "alpha",
+                        "candidate_key": "v1|alpha|token-a|buy",
+                        "market_id": "m1",
+                        "condition_id": "c1",
+                        "token_id": "token-a",
+                        "trade_side": "buy",
+                        "entry_price": 0.42,
+                        "executable_notional": 4.0,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    artifact = paper_module.build_artifact(artifacts_dir=tmp_path, explicit_authorization=True)
+
+    assert artifact["selected_candidate_count"] == 1
+    assert artifact["skipped_candidate_count"] == 1
+    assert artifact["skipped_missing_payload_fields"] == ["limit_price", "side", "token_id"]
+    assert artifact["submitted_order_count"] == 0
+    assert artifact["blockers"] == ["paper_order_payload_missing_or_incomplete"]
+    assert artifact["rows"][0]["candidate_key"] == "v1|alpha|token-a|buy"
+
+
+def test_paper_canary_execution_evidence_ready_with_complete_payload_but_lcb_fails_closed() -> None:
+    module = _load_module()
+    canary_package = {"paper_canary_authorization_package_ready": True}
+    run_artifact = {
+        "explicit_user_paper_authorization_recorded": True,
+        "live_submit_attempts": 0,
+        "executions_submitted": 0,
+        "rows": [
+            {
+                "candidate_key": "v1|alpha|token-a|buy",
+                "segment": "alpha@1",
+                "decision_timestamp_utc": "2026-05-16T17:30:00Z",
+                "paper_order_intent": "simulate_paper_order",
+                "token_id": "token-a",
+                "side": "buy",
+                "limit_price": 0.42,
+                "simulated_fill_price": 0.42,
+                "simulated_slippage_bps": 0.0,
+                "notional_usd": 1.0,
+                "stop_condition_triggered": False,
+                "post_run_review_status": "paper_fill_simulated",
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+                "runtime_policy_eligible": True,
+                "runtime_policy_changed": True,
+            }
+        ],
+    }
+
+    evidence = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_artifact=run_artifact,
+    )
+    lcb = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert evidence["bounded_paper_canary_evidence_ready"] is True
+    assert evidence["submitted_order_count"] == 1
+    assert evidence["live_submit_attempts"] == 0
+    assert evidence["executions_submitted"] == 0
+    assert evidence["rows"][0]["paper_execution_authorized"] is False
+    assert evidence["rows"][0]["live_execution_authorized"] is False
+    assert evidence["rows"][0]["runtime_policy_eligible"] is False
+    assert lcb["review_ready"] is False
+    assert lcb["pnl_lcb_passed"] is False
+    assert "paper_markout_window_missing" in lcb["blockers"]
+    assert "paper_pnl_rows_missing" in lcb["blockers"]
+    assert lcb["trading_ready"] is False
+
+
+
+def _paper_lcb_ready_evidence(module, pnls: list[float], *, capacity_p10: float = 10.0, notional: float = 1.0) -> dict[str, object]:
+    rows = []
+    for idx, pnl in enumerate(pnls):
+        rows.append(
+            {
+                "candidate_key": f"v1|alpha|token-{idx}|buy",
+                "segment": "alpha@1",
+                "decision_timestamp_utc": "2026-05-16T17:30:00Z",
+                "paper_order_intent": "simulate_paper_order",
+                "token_id": f"token-{idx}",
+                "side": "buy",
+                "limit_price": 0.5,
+                "simulated_fill_price": 0.5,
+                "simulated_slippage_bps": 0.0,
+                "notional_usd": notional,
+                "paper_pnl_usd": pnl,
+                "markout_price": 0.5 + pnl / 2.0,
+                "markout_window_seconds": 300,
+                "capacity_notional_p10": capacity_p10,
+                "max_safe_order_size": capacity_p10,
+                "capacity_divergence_bps": 0.0,
+                "stop_condition_triggered": False,
+                "post_run_review_status": "paper_fill_simulated",
+            }
+        )
+    return module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package={"paper_canary_authorization_package_ready": True},
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "live_submit_attempts": 0,
+            "executions_submitted": 0,
+            "rows": rows,
+        },
+    )
+
+
+def test_paper_pnl_lcb_review_blocks_one_lucky_outlier() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [-0.10, -0.05, -0.02, 0.01, 0.50])
+
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert package["review_ready"] is True
+    assert package["row_count"] == 5
+    assert package["mean_paper_pnl"] > 0
+    assert package["median_paper_pnl"] < 0
+    assert package["lower_confidence_bound"] < 0
+    assert package["pnl_lcb_passed"] is False
+    assert "paper_pnl_median_negative" in package["blockers"]
+    assert "paper_pnl_lcb_negative" in package["blockers"]
+    assert "paper_pnl_outlier_dependency_detected" in package["blockers"]
+    assert package["trading_ready"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+def test_paper_pnl_lcb_review_can_pass_only_with_complete_conservative_evidence() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])
+
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert package["review_ready"] is True
+    assert package["pnl_lcb_passed"] is True
+    assert package["mean_paper_pnl"] > 0
+    assert package["median_paper_pnl"] >= 0
+    assert package["lower_confidence_bound"] >= 0
+    assert package["max_drawdown_proxy"] <= package["max_drawdown_allowed_usd"]
+    assert package["capacity_divergence_review_passed"] is True
+    assert package["blockers"] == []
+    assert package["trading_ready"] is False
+    assert package["required_next_action"] == "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
+
+
+
+
+
+def test_paper_pnl_lcb_rejects_asserted_pnl_without_valid_markout_derivation() -> None:
+    module = _load_module()
+    rows = []
+    for idx in range(5):
+        rows.append(
+            {
+                "candidate_key": f"v1|alpha|token-asserted-{idx}|buy",
+                "segment": "alpha@1",
+                "decision_timestamp_utc": "2026-05-16T17:30:00Z",
+                "paper_order_intent": "simulate_paper_order",
+                "token_id": f"token-asserted-{idx}",
+                "side": "buy",
+                "limit_price": 0.5,
+                "simulated_fill_price": 0.5,
+                "simulated_slippage_bps": 0.0,
+                "notional_usd": 1.0,
+                "paper_pnl_usd": 10.0,
+                "markout_window_seconds": 300,
+                "capacity_notional_p10": 10.0,
+                "max_safe_order_size": 10.0,
+                "capacity_divergence_bps": 0.0,
+                "stop_condition_triggered": False,
+                "post_run_review_status": "paper_fill_simulated",
+            }
+        )
+    evidence = module._build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package={"paper_canary_authorization_package_ready": True},
+        paper_canary_execution_artifact={
+            "explicit_user_paper_authorization_recorded": True,
+            "live_submit_attempts": 0,
+            "executions_submitted": 0,
+            "rows": rows,
+        },
+    )
+
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert package["pnl_lcb_passed"] is False
+    assert package["row_count"] == 0
+    assert "paper_markout_window_missing" in package["blockers"]
+    assert "paper_pnl_rows_missing" in package["blockers"]
+
+
+def test_paper_pnl_lcb_rejects_nonpositive_markout_window() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])
+    for row in evidence["rows"]:
+        row["markout_window_seconds"] = 0
+
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert package["pnl_lcb_passed"] is False
+    assert package["markout_ready_count"] == 0
+    assert "paper_markout_window_missing" in package["blockers"]
+
+
+
+
+
+def test_tiny_live_prep_manifest_fails_closed_without_operator_marker_and_invalid_size() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    package = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 5,
+            "positive_expectation_candidate_count": 5,
+            "minimum_positive_expectation_candidate_count": 2,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=False,
+        intended_order_size_usd=float("nan"),
+    )
+
+    assert package["operator_review_manifest_ready"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["intended_order_size_usd"] is None
+    assert package["blockers"] == [
+        "explicit_operator_review_approval_marker_missing",
+        "intended_order_size_invalid",
+    ]
+    assert package["candidates"][0]["paper_execution_authorized"] is False
+    assert package["candidates"][0]["live_execution_authorized"] is False
+    assert package["stop_conditions"] == [
+        "unexpected_submit_count_nonzero",
+        "live_vs_shadow_divergence_detected",
+        "quote_or_book_evidence_stale",
+        "capacity_p10_below_intended_size",
+        "kill_switch_or_runtime_guard_trip",
+    ]
+
+
+def test_tiny_live_prep_manifest_operator_ready_but_never_live_submit_ready() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=3.0)
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    package = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 5,
+            "positive_expectation_candidate_count": 5,
+            "minimum_positive_expectation_candidate_count": 2,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=True,
+        intended_order_size_usd=1.0,
+    )
+
+    assert package["operator_review_manifest_ready"] is True
+    assert package["ready_for_live_submit"] is False
+    assert package["readiness_signal_is_authorization"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["blockers"] == []
+    assert package["approval_contract"] == {
+        "operator_review_marker_is_not_live_submit_approval": True,
+        "requires_separate_user_funding_approval": True,
+        "requires_separate_live_submit_approval": True,
+        "credentials_or_signer_changes_allowed": False,
+        "runtime_policy_change_allowed": False,
+    }
+    assert len(package["candidates"]) == 1
+    assert package["candidates"][0]["intended_order_size_usd"] == 1.0
+
+
+def test_capital_prefunding_rollup_uses_tiny_live_prep_without_authorizing_funding() -> None:
+    module = _load_module()
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 5,
+        "positive_expectation_candidate_count": 5,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 5,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+    }
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=3.0)
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+    manifest = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=True,
+        intended_order_size_usd=1.0,
+    )
+
+    package = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown={"trading_ready": True, "next_blocker_id": "tiny_live_prep_manifest_missing"},
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        tiny_live_prep_manifest_package=manifest,
+    )
+
+    assert "tiny_live_prep_manifest_missing" not in package["blockers"]
+    assert package["source_evidence"]["tiny_live_prep_manifest_ready"] is True
+    assert package["blockers"] == ["explicit_funding_approval_missing"]
+    assert package["required_next_action"] == "await_separate_explicit_funding_approval_without_runtime_authorization"
+    assert package["ready_to_load_funds"] is False
+    assert package["capital_deposit_recommended"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+
+
+
+def _ready_tiny_live_stack(module):
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 5,
+        "positive_expectation_candidate_count": 5,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 5,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+    }
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=3.0)
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+    manifest = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=True,
+        intended_order_size_usd=1.0,
+    )
+    capital = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown={"trading_ready": True, "next_blocker_id": "explicit_funding_approval_missing"},
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        tiny_live_prep_manifest_package=manifest,
+    )
+    return canary_package, evidence, pnl, manifest, capital
+
+
+def test_funding_approval_boundary_fails_closed_without_explicit_user_approval_and_invalid_amount() -> None:
+    module = _load_module()
+    _, _, _, manifest, capital = _ready_tiny_live_stack(module)
+
+    package = module._build_funding_approval_boundary_package(
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_user_funding_approval_recorded=False,
+        approved_funding_amount_usd=float("inf"),
+        max_approval_amount_usd=5.0,
+    )
+
+    assert package["funding_approval_boundary_ready"] is False
+    assert package["ready_to_load_funds"] is False
+    assert package["funding_action_authorized"] is False
+    assert package["funding_action_executed"] is False
+    assert package["capital_deposit_recommended"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["approved_funding_amount_usd"] is None
+    assert package["blockers"] == [
+        "explicit_user_funding_approval_missing",
+        "approved_funding_amount_invalid",
+    ]
+
+
+def test_funding_approval_boundary_ready_is_not_live_or_transfer_execution() -> None:
+    module = _load_module()
+    _, _, _, manifest, capital = _ready_tiny_live_stack(module)
+
+    package = module._build_funding_approval_boundary_package(
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_user_funding_approval_recorded=True,
+        approved_funding_amount_usd=2.0,
+        max_approval_amount_usd=5.0,
+    )
+
+    assert package["funding_approval_boundary_ready"] is True
+    assert package["blockers"] == []
+    assert package["ready_to_load_funds"] is False
+    assert package["funding_action_authorized"] is False
+    assert package["funding_action_executed"] is False
+    assert package["readiness_signal_is_authorization"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["approval_contract"] == {
+        "approval_record_is_not_transfer_execution": True,
+        "requires_manual_funding_transfer_outside_agent": True,
+        "requires_separate_live_submit_approval": True,
+        "wallet_or_funder_changes_allowed": False,
+        "credentials_or_signer_changes_allowed": False,
+        "runtime_policy_change_allowed": False,
+    }
+
+
+def test_capital_prefunding_rollup_records_funding_boundary_without_authorizing_live() -> None:
+    module = _load_module()
+    canary_package, evidence, pnl, manifest, capital = _ready_tiny_live_stack(module)
+    funding = module._build_funding_approval_boundary_package(
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_user_funding_approval_recorded=True,
+        approved_funding_amount_usd=2.0,
+        max_approval_amount_usd=5.0,
+    )
+
+    package = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown={"trading_ready": True, "next_blocker_id": "explicit_funding_approval_missing"},
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        tiny_live_prep_manifest_package=manifest,
+        funding_approval_boundary_package=funding,
+    )
+
+    assert "explicit_funding_approval_missing" not in package["blockers"]
+    assert package["blockers"] == ["manual_funding_transfer_outside_agent_required"]
+    assert package["source_evidence"]["funding_approval_boundary_ready"] is True
+    assert package["source_evidence"]["approved_funding_amount_usd"] == 2.0
+    assert package["ready_to_load_funds"] is False
+    assert package["capital_deposit_recommended"] is False
+    assert package["funding_action_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["required_next_action"] == "manual_funding_transfer_outside_agent_then_separate_live_submit_approval"
+
+
+
+
+def _ready_funding_boundary_stack(module):
+    canary_package, evidence, pnl, manifest, capital = _ready_tiny_live_stack(module)
+    funding = module._build_funding_approval_boundary_package(
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_user_funding_approval_recorded=True,
+        approved_funding_amount_usd=2.0,
+        max_approval_amount_usd=5.0,
+    )
+    return canary_package, evidence, pnl, manifest, capital, funding
+
+
+def test_live_submit_approval_boundary_fails_closed_without_distinct_live_approval_and_funding_evidence() -> None:
+    module = _load_module()
+    _, _, _, manifest, capital, funding = _ready_funding_boundary_stack(module)
+
+    package = module._build_live_submit_approval_boundary_package(
+        funding_approval_boundary_package=funding,
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_live_submit_approval_recorded=False,
+        manual_funding_transfer_confirmed=False,
+        observed_funded_balance_usd=float("nan"),
+        max_live_order_notional_usd=1.0,
+    )
+
+    assert package["live_submit_approval_boundary_ready"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["submit_action_authorized"] is False
+    assert package["submit_action_executed"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["observed_funded_balance_usd"] is None
+    assert package["blockers"] == [
+        "explicit_live_submit_approval_missing",
+        "manual_funding_transfer_confirmation_missing",
+        "observed_funded_balance_invalid",
+    ]
+
+
+def test_live_submit_approval_boundary_ready_is_not_submit_or_runtime_authorization() -> None:
+    module = _load_module()
+    _, _, _, manifest, capital, funding = _ready_funding_boundary_stack(module)
+
+    package = module._build_live_submit_approval_boundary_package(
+        funding_approval_boundary_package=funding,
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_live_submit_approval_recorded=True,
+        manual_funding_transfer_confirmed=True,
+        observed_funded_balance_usd=2.5,
+        max_live_order_notional_usd=1.0,
+    )
+
+    assert package["live_submit_approval_boundary_ready"] is True
+    assert package["blockers"] == []
+    assert package["readiness_signal_is_authorization"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["submit_action_authorized"] is False
+    assert package["submit_action_executed"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["runtime_policy_changed"] is False
+    assert package["approval_contract"] == {
+        "approval_record_is_not_submit_execution": True,
+        "requires_separate_runtime_policy_pr": True,
+        "requires_separate_operator_deploy_window": True,
+        "submit_cancel_replace_allowed": False,
+        "credentials_or_signer_changes_allowed": False,
+        "runtime_policy_change_allowed": False,
+    }
+
+
+def test_live_submit_approval_boundary_blocks_hostile_upstream_authorization_flags() -> None:
+    module = _load_module()
+    _, _, _, manifest, capital, funding = _ready_funding_boundary_stack(module)
+    hostile_funding = dict(funding)
+    hostile_funding["live_execution_authorized"] = True
+
+    package = module._build_live_submit_approval_boundary_package(
+        funding_approval_boundary_package=hostile_funding,
+        capital_prefunding_readiness_package=capital,
+        tiny_live_prep_manifest_package=manifest,
+        explicit_live_submit_approval_recorded=True,
+        manual_funding_transfer_confirmed=True,
+        observed_funded_balance_usd=2.5,
+        max_live_order_notional_usd=1.0,
+    )
+
+    assert package["live_submit_approval_boundary_ready"] is False
+    assert "source_authorization_flags_nonzero" in package["blockers"]
+    assert package["live_execution_authorized"] is False
+    assert package["ready_for_live_submit"] is False
+
+
+def test_build_summary_exposes_live_submit_approval_boundary_package(tmp_path) -> None:
+    module = _load_module()
+    summary = module.build_summary(tmp_path)
+
+    assert "live_submit_approval_boundary_package" in summary
+    package = summary["live_submit_approval_boundary_package"]
+    assert package["live_submit_approval_boundary_ready"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["submit_action_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+def test_capital_prefunding_rollup_uses_paper_pnl_lcb_without_authorizing_funding() -> None:
+    module = _load_module()
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 5,
+        "positive_expectation_candidate_count": 5,
+        "minimum_positive_expectation_candidate_count": 2,
+        "candidate_count": 5,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+    }
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    package = module._build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=canary_package,
+        trading_readiness_blocker_burndown={"trading_ready": True, "next_blocker_id": "paper_pnl_lcb_review_missing"},
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+    )
+
+    assert "paper_pnl_lcb_drawdown_capacity_divergence_review_missing" not in package["blockers"]
+    assert package["source_evidence"]["paper_pnl_lcb_passed"] is True
+    assert package["ready_to_load_funds"] is False
+    assert package["capital_deposit_recommended"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["blockers"] == ["tiny_live_prep_manifest_missing", "explicit_funding_approval_missing"]
+    assert package["required_next_action"] == "prepare_tiny_live_manifest_before_separate_funding_approval"

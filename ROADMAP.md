@@ -4,7 +4,7 @@
 
 PR #26 merged the single-venue economics/governance funnel, Alpha Map diagnostics, broad same-venue reprobe diagnostics, forecast-scorecard repair artifact, and advisory shadow-calibration candidate summaries.
 
-The canonical next plan is `docs/plans/2026-05-15-monetization-proof-chain-and-post-proof-roadmap.md`.
+The canonical post-PR #28 action plan is `docs/plans/2026-05-16-monetization-action-plan-and-local-ci.md`. It supersedes the earlier proof-chain roadmap as the immediate execution plan because it adds the GitHub Actions budget constraint and local/self-hosted validation track.
 
 The current system is observe/paper-only. It can collect candidates and produce diagnostics, but it has not yet proven tradable edge because the monetization proof chain still stops at structural blockers:
 

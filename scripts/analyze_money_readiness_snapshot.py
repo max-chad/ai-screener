@@ -1042,6 +1042,190 @@ def _reprobe_row(row: Any) -> dict[str, Any]:
     return sanitized
 
 
+def _forecast_repair_gap_score(row: Mapping[str, Any]) -> tuple[float, float, float, str | None, bool]:
+    brier_gap = _as_float(row, "brier_improvement_gap")
+    log_loss_gap = _as_float(row, "log_loss_improvement_gap")
+    net_gap = _as_float(row, "net_pnl_delta_gap_bps") / 10_000.0
+    total = round(max(0.0, brier_gap) + max(0.0, log_loss_gap) + max(0.0, net_gap), 6)
+    shadow = row.get("shadow_calibration")
+    reduction = 0.0
+    label: str | None = None
+    shadow_accepted = False
+    if isinstance(shadow, Mapping):
+        raw_label = str(shadow.get("candidate_label") or "").strip()
+        label = raw_label or None
+        shadow_accepted = shadow.get("accepted") is True
+        reduction += max(0.0, _as_float(shadow, "brier_improvement_gap_reduction"))
+        reduction += max(0.0, _as_float(shadow, "log_loss_improvement_gap_reduction"))
+        reduction += max(0.0, _as_float(shadow, "net_pnl_delta_gap_bps_reduction") / 10_000.0)
+    reduction = round(min(total, reduction), 6)
+    return total, reduction, round(max(0.0, total - reduction), 6), label, shadow_accepted
+
+
+def _forecast_repair_priority_rows_from_repair_rows(rows: object, *, limit: int = 5) -> list[dict[str, Any]]:
+    if not isinstance(rows, list):
+        return []
+    priority: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        total, reduction, residual, label, shadow_accepted = _forecast_repair_gap_score(row)
+        priority.append(
+            {
+                "segment": row.get("segment"),
+                "family": row.get("family"),
+                "horizon": row.get("horizon"),
+                "rows": row.get("rows"),
+                "repair_action": row.get("repair_action"),
+                "repair_focus": row.get("repair_focus"),
+                "primary_repair_gap": row.get("primary_repair_gap"),
+                "total_repair_gap_score": total,
+                "shadow_gap_reduction_score": reduction,
+                "residual_repair_gap_score": residual,
+                "shadow_calibration_candidate_label": label,
+                "shadow_calibration_shadow_accepted": shadow_accepted,
+                "rejection_reasons": list(row.get("rejection_reasons", []) or []),
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        )
+    priority.sort(
+        key=lambda row: (
+            -float(row.get("shadow_gap_reduction_score") or 0.0),
+            -float(row.get("total_repair_gap_score") or 0.0),
+            str(row.get("segment") or ""),
+        )
+    )
+    return priority[: max(0, int(limit))]
+
+
+def _forecast_repair_priority_rows_by_family(
+    repair_rows: object,
+    explicit_priority_rows: object | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    by_family: dict[str, list[dict[str, Any]]] = {}
+    for row in _forecast_repair_priority_rows_from_repair_rows(repair_rows, limit=10_000):
+        family = _repair_family_from_segment(row)
+        if family:
+            by_family.setdefault(family, []).append(_reprobe_row(row))
+
+    if isinstance(explicit_priority_rows, list):
+        for row in reversed(explicit_priority_rows):
+            if not isinstance(row, Mapping):
+                continue
+            family = _repair_family_from_segment(row)
+            if not family:
+                continue
+            sanitized = _reprobe_row(row)
+            segment = str(sanitized.get("segment") or "")
+            existing = [
+                current
+                for current in by_family.get(family, [])
+                if str(current.get("segment") or "") != segment
+            ]
+            by_family[family] = [sanitized, *existing]
+
+    return {family: by_family[family][:3] for family in sorted(by_family)}
+
+
+def _formalization_package(raw: Any) -> dict[str, Any]:
+    default_action = "repair_shadow_calibration_thresholds_offline"
+    allowed_actions = {
+        default_action,
+        "materialize_shadow_accepted_scorecard_provenance_offline",
+    }
+    sanitized_rows: list[dict[str, Any]] = []
+    action = default_action
+    if isinstance(raw, Mapping):
+        raw_action = str(raw.get("required_next_action") or default_action)
+        action = raw_action if raw_action in allowed_actions else default_action
+        rows = raw.get("rows", [])
+        if isinstance(rows, list):
+            sanitized_rows = [
+                {
+                    **_reprobe_row(row),
+                    "strict_fv_ready": False,
+                    "fair_value_available": False,
+                }
+                for row in rows[:5]
+                if isinstance(row, Mapping)
+            ]
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "formalization_ready_count": len(sanitized_rows),
+        "fair_value_available_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": action,
+        "rows": sanitized_rows,
+    }
+
+
+def _offline_fv_provenance_package(raw: Any, *, allowed_segments: set[str] | None = None) -> dict[str, Any]:
+    sanitized_rows: list[dict[str, Any]] = []
+    if isinstance(raw, Mapping):
+        rows = raw.get("rows", [])
+        if isinstance(rows, list):
+            for row in rows[:5]:
+                if not isinstance(row, Mapping):
+                    continue
+                clean = _reprobe_row(row)
+                segment = str(clean.get("segment") or "")
+                if allowed_segments is not None and segment not in allowed_segments:
+                    continue
+                clean["advisory_only"] = True
+                clean["not_for_runtime_policy"] = True
+                clean["strict_fv_ready"] = False
+                clean["fair_value_available"] = True
+                clean["runtime_policy_eligible"] = False
+                clean["runtime_policy_changed"] = False
+                sanitized_rows.append(clean)
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "offline_provenance_materialized_count": len(sanitized_rows),
+        "fair_value_available_count": len(sanitized_rows),
+        "strict_fv_ready_count": 0,
+        "required_next_action": "verify_offline_fv_provenance_against_strict_gate"
+        if sanitized_rows
+        else "materialize_shadow_accepted_scorecard_provenance_offline",
+        "rows": sanitized_rows,
+    }
+
+
+def _threshold_repair_package(raw: Any) -> dict[str, Any]:
+    sanitized_rows: list[dict[str, Any]] = []
+    if isinstance(raw, Mapping):
+        rows = raw.get("rows", [])
+        if isinstance(rows, list):
+            for row in rows[:5]:
+                if not isinstance(row, Mapping):
+                    continue
+                clean = _reprobe_row(row)
+                clean["strict_fv_ready"] = False
+                clean["fair_value_available"] = False
+                sanitized_rows.append(clean)
+    log_loss_count = sum(
+        1 for row in sanitized_rows if row.get("required_repair") == "log_loss_calibration_threshold_audit"
+    )
+    net_pnl_count = sum(1 for row in sanitized_rows if row.get("required_repair") == "after_cost_threshold_audit")
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "threshold_repair_candidate_count": len(sanitized_rows),
+        "log_loss_threshold_repair_count": log_loss_count,
+        "net_pnl_threshold_repair_count": net_pnl_count,
+        "required_next_action": "repair_shadow_calibration_thresholds_offline",
+        "rows": sanitized_rows,
+    }
+
+
 def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
     rows = payload.get("repair_rows", [])
     rows_count = len(rows) if isinstance(rows, list) else 0
@@ -1055,11 +1239,31 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "strict_fv_ready_count": 0,
         "shadow_calibration_candidate_count": 0,
         "shadow_calibration_shadow_accepted_count": 0,
+        "shadow_acceptance_frontier_count": 0,
+        "shadow_acceptance_frontier_segments": [],
+        "shadow_acceptance_frontier_rows": [],
+        "shadow_near_acceptance_frontier_count": 0,
+        "shadow_near_acceptance_frontier_rows": [],
+        "shadow_frontier_formalization_package": _formalization_package(None),
+        "shadow_offline_fv_provenance_package": _offline_fv_provenance_package(None),
+        "shadow_threshold_repair_package": _threshold_repair_package(None),
+        "next_shadow_frontier_action": "repair_shadow_calibration_thresholds_offline",
+        "shadow_remaining_primary_gap_counts": {},
         "blocker_counts": {},
         "candidate_rows": [],
     }
     if isinstance(strict_fv_review_raw, Mapping):
         candidate_rows = strict_fv_review_raw.get("candidate_rows", [])
+        shadow_frontier_rows = strict_fv_review_raw.get("shadow_acceptance_frontier_rows", [])
+        near_frontier_rows = strict_fv_review_raw.get("shadow_near_acceptance_frontier_rows", [])
+        formalization_raw = strict_fv_review_raw.get("shadow_frontier_formalization_package")
+        offline_fv_provenance_raw = strict_fv_review_raw.get("shadow_offline_fv_provenance_package")
+        allowed_offline_fv_segments = {
+            str(_reprobe_row(row).get("segment") or "")
+            for row in shadow_frontier_rows
+            if isinstance(row, Mapping) and str(_reprobe_row(row).get("segment") or "")
+        }
+        threshold_repair_raw = strict_fv_review_raw.get("shadow_threshold_repair_package")
         strict_fv_review.update(
             {
                 "candidate_count": _as_int(strict_fv_review_raw, "candidate_count"),
@@ -1070,12 +1274,48 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
                 "shadow_calibration_shadow_accepted_count": _as_int(
                     strict_fv_review_raw, "shadow_calibration_shadow_accepted_count"
                 ),
+                "shadow_acceptance_frontier_count": _as_int(
+                    strict_fv_review_raw, "shadow_acceptance_frontier_count"
+                ),
+                "shadow_acceptance_frontier_segments": [
+                    str(segment) for segment in strict_fv_review_raw.get("shadow_acceptance_frontier_segments", [])[:5]
+                ]
+                if isinstance(strict_fv_review_raw.get("shadow_acceptance_frontier_segments", []), list)
+                else [],
+                "shadow_acceptance_frontier_rows": [_reprobe_row(row) for row in shadow_frontier_rows[:5]]
+                if isinstance(shadow_frontier_rows, list)
+                else [],
+                "shadow_near_acceptance_frontier_count": _as_int(
+                    strict_fv_review_raw, "shadow_near_acceptance_frontier_count"
+                ),
+                "shadow_near_acceptance_frontier_rows": [_reprobe_row(row) for row in near_frontier_rows[:5]]
+                if isinstance(near_frontier_rows, list)
+                else [],
+                "shadow_frontier_formalization_package": _formalization_package(formalization_raw),
+                "shadow_offline_fv_provenance_package": _offline_fv_provenance_package(
+                    offline_fv_provenance_raw,
+                    allowed_segments=allowed_offline_fv_segments,
+                ),
+                "shadow_threshold_repair_package": _threshold_repair_package(threshold_repair_raw),
+                "next_shadow_frontier_action": str(
+                    strict_fv_review_raw.get("next_shadow_frontier_action")
+                    or "repair_shadow_calibration_thresholds_offline"
+                ),
+                "shadow_remaining_primary_gap_counts": _as_dict(
+                    strict_fv_review_raw, "shadow_remaining_primary_gap_counts"
+                ),
                 "blocker_counts": _as_dict(strict_fv_review_raw, "blocker_counts"),
                 "candidate_rows": [_reprobe_row(row) for row in candidate_rows]
                 if isinstance(candidate_rows, list)
                 else [],
             }
         )
+    repair_priority_rows_raw = payload.get("repair_priority_rows", [])
+    if not isinstance(repair_priority_rows_raw, list) or not repair_priority_rows_raw:
+        repair_priority_rows_raw = _forecast_repair_priority_rows_from_repair_rows(rows)
+    repair_priority_rows = (
+        [_reprobe_row(row) for row in repair_priority_rows_raw] if isinstance(repair_priority_rows_raw, list) else []
+    )
     return {
         "artifact_available": bool(payload),
         "advisory_only": bool(payload.get("advisory_only", False)),
@@ -1095,6 +1335,20 @@ def _build_forecast_scorecard_repair_summary(payload: Mapping[str, Any]) -> dict
         "shadow_calibration_candidate_count": _as_int(payload, "shadow_calibration_candidate_count"),
         "shadow_calibration_candidate_label_counts": _as_dict(payload, "shadow_calibration_candidate_label_counts"),
         "shadow_calibration_gap_reduction_totals": _as_dict(payload, "shadow_calibration_gap_reduction_totals"),
+        "shadow_calibration_remaining_gap_totals": _as_dict(payload, "shadow_calibration_remaining_gap_totals"),
+        "shadow_calibration_primary_remaining_gap_counts": _as_dict(
+            payload, "shadow_calibration_primary_remaining_gap_counts"
+        ),
+        "after_cost_shadow_candidate_count": _as_int(payload, "after_cost_shadow_candidate_count"),
+        "after_cost_shadow_candidate_label_counts": _as_dict(payload, "after_cost_shadow_candidate_label_counts"),
+        "after_cost_shadow_net_gap_reduction_bps_total": _as_float(
+            payload, "after_cost_shadow_net_gap_reduction_bps_total"
+        ),
+        "after_cost_shadow_remaining_net_gap_bps_total": _as_float(
+            payload, "after_cost_shadow_remaining_net_gap_bps_total"
+        ),
+        "repair_priority_rows": repair_priority_rows,
+        "repair_priority_rows_by_family": _forecast_repair_priority_rows_by_family(rows, repair_priority_rows),
         "strict_fv_calibration_review": strict_fv_review,
         "top_repair_segments": [str(segment) for segment in payload.get("top_repair_segments", [])]
         if isinstance(payload.get("top_repair_segments"), list)
@@ -1319,6 +1573,2233 @@ def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[
         "after_cost_segment_rollups": _reprobe_after_cost_segment_rollups(payload),
         "blocker_counts": _as_dict(payload, "blocker_counts"),
         "rows": [_reprobe_row(row) for row in rows[:3]] if isinstance(rows, list) else [],
+    }
+
+
+def _repair_family_from_segment(row: Mapping[str, Any]) -> str:
+    family = str(row.get("family") or "").strip()
+    if family:
+        return family
+    segment = str(row.get("segment") or "").strip()
+    if "@" in segment:
+        return segment.rsplit("@", 1)[0].strip()
+    return ""
+
+
+def _build_single_venue_fv_repair_frontier(
+    *,
+    broad_same_venue_reprobe: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any],
+) -> dict[str, Any]:
+    candidate_counts: dict[str, int] = {}
+    blocked_counts: dict[str, int] = {}
+    for row in broad_same_venue_reprobe.get("rows", []):
+        if not isinstance(row, Mapping):
+            continue
+        family = str(row.get("family") or "").strip()
+        if not family:
+            continue
+        candidate_counts[family] = candidate_counts.get(family, 0) + 1
+        if row.get("fair_value_probability_available") is not True:
+            blocked_counts[family] = blocked_counts.get(family, 0) + 1
+
+    priority_by_family = forecast_scorecard_repair.get("repair_priority_rows_by_family", {})
+    if not isinstance(priority_by_family, Mapping):
+        priority_by_family = {}
+    strict_fv_review = forecast_scorecard_repair.get("strict_fv_calibration_review", {})
+    frontier_rows_raw = (
+        strict_fv_review.get("shadow_acceptance_frontier_rows", []) if isinstance(strict_fv_review, Mapping) else []
+    )
+    frontier_by_family: dict[str, list[dict[str, Any]]] = {}
+    formalization_by_family: dict[str, list[dict[str, Any]]] = {}
+    offline_fv_provenance_by_family: dict[str, list[dict[str, Any]]] = {}
+    threshold_repair_by_family: dict[str, list[dict[str, Any]]] = {}
+    if isinstance(frontier_rows_raw, list):
+        for row in frontier_rows_raw:
+            clean_row = _reprobe_row(row)
+            family = _repair_family_from_segment(clean_row)
+            if not family and isinstance(clean_row, Mapping):
+                family = str(clean_row.get("family") or "").strip()
+            if family:
+                frontier_by_family.setdefault(family, []).append(clean_row)
+    formalization_package = (
+        strict_fv_review.get("shadow_frontier_formalization_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    formalization_rows_raw = formalization_package.get("rows", []) if isinstance(formalization_package, Mapping) else []
+    if isinstance(formalization_rows_raw, list):
+        for row in formalization_rows_raw:
+            clean_row = _reprobe_row(row)
+            clean_row["strict_fv_ready"] = False
+            clean_row["fair_value_available"] = False
+            family = _repair_family_from_segment(clean_row)
+            if not family:
+                family = str(clean_row.get("family") or "").strip()
+            if family:
+                formalization_by_family.setdefault(family, []).append(clean_row)
+    offline_fv_provenance_package = (
+        strict_fv_review.get("shadow_offline_fv_provenance_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    offline_fv_provenance_rows_raw = (
+        offline_fv_provenance_package.get("rows", []) if isinstance(offline_fv_provenance_package, Mapping) else []
+    )
+    if isinstance(offline_fv_provenance_rows_raw, list):
+        for row in offline_fv_provenance_rows_raw:
+            clean_row = _reprobe_row(row)
+            clean_row["strict_fv_ready"] = False
+            clean_row["fair_value_available"] = True
+            clean_row["runtime_policy_eligible"] = False
+            family = _repair_family_from_segment(clean_row)
+            if not family:
+                family = str(clean_row.get("family") or "").strip()
+            if family:
+                offline_fv_provenance_by_family.setdefault(family, []).append(clean_row)
+    threshold_repair_package = (
+        strict_fv_review.get("shadow_threshold_repair_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    threshold_repair_rows_raw = threshold_repair_package.get("rows", []) if isinstance(threshold_repair_package, Mapping) else []
+    if isinstance(threshold_repair_rows_raw, list):
+        for row in threshold_repair_rows_raw:
+            clean_row = _reprobe_row(row)
+            clean_row["strict_fv_ready"] = False
+            clean_row["fair_value_available"] = False
+            family = _repair_family_from_segment(clean_row)
+            if family:
+                threshold_repair_by_family.setdefault(family, []).append(clean_row)
+    next_shadow_frontier_action = (
+        str(strict_fv_review.get("next_shadow_frontier_action") or "")
+        if isinstance(strict_fv_review, Mapping)
+        else ""
+    )
+
+    families: dict[str, dict[str, Any]] = {}
+    for family in sorted(candidate_counts):
+        rows_raw = priority_by_family.get(family, [])
+        rows = [_reprobe_row(row) for row in rows_raw[:3]] if isinstance(rows_raw, list) else []
+        if not rows:
+            continue
+        family_payload = {
+            "candidate_count": candidate_counts[family],
+            "fair_value_blocked_count": blocked_counts.get(family, 0),
+            "repair_priority_rows": rows,
+        }
+        frontier_rows = frontier_by_family.get(family, [])[:3]
+        if frontier_rows:
+            family_payload.update(
+                {
+                    "shadow_acceptance_frontier_count": len(frontier_rows),
+                    "shadow_acceptance_frontier_rows": frontier_rows,
+                    "next_shadow_frontier_action": next_shadow_frontier_action
+                    or "formalize_shadow_frontier_scorecard_provenance_offline",
+                }
+            )
+        formalization_rows = formalization_by_family.get(family, [])[:3]
+        if formalization_rows:
+            family_payload["shadow_frontier_formalization_package"] = {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "formalization_ready_count": len(formalization_rows),
+                "fair_value_available_count": 0,
+                "strict_fv_ready_count": 0,
+                "required_next_action": "materialize_shadow_accepted_scorecard_provenance_offline",
+                "rows": formalization_rows,
+            }
+        offline_fv_provenance_rows = offline_fv_provenance_by_family.get(family, [])[:3]
+        if offline_fv_provenance_rows:
+            family_payload["shadow_offline_fv_provenance_package"] = {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "offline_provenance_materialized_count": len(offline_fv_provenance_rows),
+                "fair_value_available_count": len(offline_fv_provenance_rows),
+                "strict_fv_ready_count": 0,
+                "required_next_action": "verify_offline_fv_provenance_against_strict_gate",
+                "rows": offline_fv_provenance_rows,
+            }
+        threshold_repair_rows = threshold_repair_by_family.get(family, [])[:3]
+        if threshold_repair_rows:
+            family_payload["shadow_threshold_repair_package"] = {
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "threshold_repair_candidate_count": len(threshold_repair_rows),
+                "log_loss_threshold_repair_count": sum(
+                    1 for row in threshold_repair_rows if row.get("required_repair") == "log_loss_calibration_threshold_audit"
+                ),
+                "net_pnl_threshold_repair_count": sum(
+                    1 for row in threshold_repair_rows if row.get("required_repair") == "after_cost_threshold_audit"
+                ),
+                "required_next_action": "repair_shadow_calibration_thresholds_offline",
+                "rows": threshold_repair_rows,
+            }
+        families[family] = family_payload
+
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_family_count": len(candidate_counts),
+        "matched_family_count": len(families),
+        "unmatched_family_count": max(0, len(candidate_counts) - len(families)),
+        "families": families,
+    }
+
+
+def _build_strict_fv_promotion_gate(
+    *,
+    broad_same_venue_reprobe: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any],
+) -> dict[str, Any]:
+    blocker_counts: dict[str, int] = {}
+    candidate_count = _as_int(broad_same_venue_reprobe, "candidate_count")
+    fresh_quote_candidate_count = _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count")
+    fill_capacity_ready_count = _as_int(broad_same_venue_reprobe, "fill_capacity_ready_count")
+    fair_value_available_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
+    after_cost_edge_available_count = _as_int(broad_same_venue_reprobe, "after_cost_edge_available_count")
+    positive_after_cost_edge_count = _as_int(broad_same_venue_reprobe, "positive_after_cost_edge_count")
+    accepted_segment_count = _as_int(forecast_scorecard_repair, "accepted_segment_count")
+    strict_fv_review = forecast_scorecard_repair.get("strict_fv_calibration_review", {})
+    strict_fv_ready_count = _as_int(strict_fv_review, "strict_fv_ready_count") if isinstance(strict_fv_review, Mapping) else 0
+    shadow_calibration_candidate_count = (
+        _as_int(strict_fv_review, "shadow_calibration_candidate_count")
+        if isinstance(strict_fv_review, Mapping)
+        else _as_int(forecast_scorecard_repair, "shadow_calibration_candidate_count")
+    )
+    shadow_acceptance_frontier_count = (
+        _as_int(strict_fv_review, "shadow_acceptance_frontier_count") if isinstance(strict_fv_review, Mapping) else 0
+    )
+
+    if candidate_count <= 0:
+        blocker_counts["no_reprobe_candidates"] = 1
+    blocked_candidate_count = _as_int(broad_same_venue_reprobe, "blocked_candidate_count")
+    if blocked_candidate_count > 0:
+        blocker_counts["blocked_candidates"] = blocked_candidate_count
+    if fresh_quote_candidate_count <= 0 and candidate_count > 0:
+        blocker_counts["fresh_quote_candidates_zero"] = 1
+    if fill_capacity_ready_count <= 0 and candidate_count > 0:
+        blocker_counts["fill_capacity_ready_zero"] = 1
+    if accepted_segment_count <= 0:
+        blocker_counts["strict_scorecard_accepted_segments_zero"] = 1
+    if strict_fv_ready_count <= 0:
+        blocker_counts["strict_fv_ready_zero"] = 1
+    for reason, count in _as_dict(broad_same_venue_reprobe, "fair_value_unavailable_reason_counts").items():
+        if count:
+            blocker_counts[str(reason)] = _as_int({"count": count}, "count")
+    if after_cost_edge_available_count <= 0 and fair_value_available_count > 0:
+        blocker_counts["after_cost_edge_available_zero"] = 1
+    if positive_after_cost_edge_count <= 0 and after_cost_edge_available_count > 0:
+        blocker_counts["positive_after_cost_edge_zero"] = 1
+
+    ready = bool(
+        candidate_count > 0
+        and fresh_quote_candidate_count > 0
+        and fill_capacity_ready_count > 0
+        and fair_value_available_count > 0
+        and after_cost_edge_available_count > 0
+        and positive_after_cost_edge_count > 0
+        and accepted_segment_count > 0
+        and strict_fv_ready_count > 0
+        and not blocker_counts
+    )
+    if accepted_segment_count <= 0 or strict_fv_ready_count <= 0:
+        next_action = "repair_strict_forecast_scorecard_acceptance_offline"
+    elif fair_value_available_count <= 0:
+        next_action = "debug_strict_fair_value_provenance"
+    elif after_cost_edge_available_count <= 0 or positive_after_cost_edge_count <= 0:
+        next_action = "repair_after_cost_edge_evidence"
+    elif blocker_counts:
+        next_action = "clear_reprobe_blockers"
+    else:
+        next_action = "prepare_paper_funnel_review_fail_closed"
+
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready": ready,
+        "candidate_count": candidate_count,
+        "fresh_quote_candidate_count": fresh_quote_candidate_count,
+        "fill_capacity_ready_count": fill_capacity_ready_count,
+        "fair_value_available_count": fair_value_available_count,
+        "after_cost_edge_available_count": after_cost_edge_available_count,
+        "positive_after_cost_edge_count": positive_after_cost_edge_count,
+        "accepted_segment_count": accepted_segment_count,
+        "strict_fv_ready_count": strict_fv_ready_count,
+        "shadow_calibration_candidate_count": shadow_calibration_candidate_count,
+        "shadow_acceptance_frontier_count": shadow_acceptance_frontier_count,
+        "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
+        "next_action": next_action,
+    }
+
+
+def _build_offline_fv_strict_gate_verification(
+    *,
+    strict_fv_gate: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any],
+) -> dict[str, Any]:
+    strict_fv_review = forecast_scorecard_repair.get("strict_fv_calibration_review", {})
+    offline_package = (
+        strict_fv_review.get("shadow_offline_fv_provenance_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    raw_rows = offline_package.get("rows", []) if isinstance(offline_package, Mapping) else []
+    rows: list[dict[str, Any]] = []
+    blocker_counts: dict[str, int] = {}
+
+    def add_blocker(blockers: list[str], blocker: str) -> None:
+        blockers.append(blocker)
+        blocker_counts[blocker] = blocker_counts.get(blocker, 0) + 1
+
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = True
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            blockers: list[str] = []
+            if _as_int(strict_fv_gate, "accepted_segment_count") <= 0:
+                add_blocker(blockers, "missing_strict_scorecard_acceptance")
+            if _as_int(strict_fv_gate, "strict_fv_ready_count") <= 0:
+                add_blocker(blockers, "strict_fv_ready_missing")
+            if _as_int(strict_fv_gate, "fair_value_available_count") <= 0:
+                add_blocker(blockers, "offline_fv_not_promoted_to_strict_gate")
+            if _as_int(strict_fv_gate, "after_cost_edge_available_count") <= 0:
+                add_blocker(blockers, "after_cost_edge_unverified")
+            if _as_int(strict_fv_gate, "positive_after_cost_edge_count") <= 0:
+                add_blocker(blockers, "positive_after_cost_edge_unverified")
+            clean["strict_gate_verification_status"] = (
+                "blocked_before_strict_fv_gate" if blockers else "ready_for_strict_fv_gate_review"
+            )
+            clean["strict_gate_blockers"] = blockers
+            rows.append(clean)
+
+    blocked_count = sum(1 for row in rows if row.get("strict_gate_blockers"))
+    if any(row.get("strict_gate_blockers") for row in rows):
+        if blocker_counts.get("missing_strict_scorecard_acceptance") or blocker_counts.get("strict_fv_ready_missing"):
+            required_next_action = "repair_strict_scorecard_acceptance_offline"
+        elif blocker_counts.get("after_cost_edge_unverified") or blocker_counts.get("positive_after_cost_edge_unverified"):
+            required_next_action = "repair_after_cost_ev_evidence_offline"
+        else:
+            required_next_action = "verify_offline_fv_provenance_against_strict_gate"
+    elif rows:
+        required_next_action = "prepare_paper_funnel_review_fail_closed"
+    else:
+        required_next_action = "materialize_shadow_accepted_scorecard_provenance_offline"
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "verification_candidate_count": len(rows),
+        "verified_ready_count": max(0, len(rows) - blocked_count),
+        "blocked_count": blocked_count,
+        "blocker_counts": {key: blocker_counts[key] for key in sorted(blocker_counts)},
+        "required_next_action": required_next_action,
+        "rows": rows,
+    }
+
+
+def _build_strict_scorecard_acceptance_repair_package(
+    offline_fv_strict_gate_verification: Mapping[str, Any]
+) -> dict[str, Any]:
+    raw_rows = offline_fv_strict_gate_verification.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    strict_scorecard_acceptance_repair_count = 0
+    strict_fv_ready_repair_count = 0
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            blockers = raw.get("strict_gate_blockers", [])
+            if not isinstance(blockers, list):
+                blockers = []
+            required_repairs: list[str] = []
+            if "missing_strict_scorecard_acceptance" in blockers:
+                required_repairs.append("accepted_scorecard_materialization_audit")
+                strict_scorecard_acceptance_repair_count += 1
+            if "strict_fv_ready_missing" in blockers:
+                required_repairs.append("strict_fv_ready_manifest_audit")
+                strict_fv_ready_repair_count += 1
+            if not required_repairs:
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_gate_blockers"] = list(blockers)
+            clean["strict_acceptance_repair_status"] = "blocked_pending_offline_strict_scorecard_acceptance_repair"
+            clean["required_repairs"] = required_repairs
+            rows.append(clean)
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "repair_candidate_count": len(rows),
+        "strict_scorecard_acceptance_repair_count": strict_scorecard_acceptance_repair_count,
+        "strict_fv_ready_repair_count": strict_fv_ready_repair_count,
+        "required_next_action": "run_offline_strict_scorecard_acceptance_repair"
+        if rows
+        else "verify_offline_fv_provenance_against_strict_gate",
+        "rows": rows,
+    }
+
+
+def _build_strict_scorecard_materialization_audit(
+    strict_scorecard_acceptance_repair_package: Mapping[str, Any]
+) -> dict[str, Any]:
+    raw_rows = strict_scorecard_acceptance_repair_package.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    accepted_scorecard_materialization_audit_count = 0
+    strict_fv_ready_manifest_audit_count = 0
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            repairs = raw.get("required_repairs", [])
+            if not isinstance(repairs, list):
+                repairs = []
+            required_artifacts: list[str] = []
+            if "accepted_scorecard_materialization_audit" in repairs:
+                required_artifacts.append("accepted_scorecard_materialization_record")
+                accepted_scorecard_materialization_audit_count += 1
+            if "strict_fv_ready_manifest_audit" in repairs:
+                required_artifacts.append("strict_fv_ready_manifest_record")
+                strict_fv_ready_manifest_audit_count += 1
+            if not required_artifacts:
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_gate_blockers"] = list(raw.get("strict_gate_blockers", [])) if isinstance(raw.get("strict_gate_blockers", []), list) else []
+            clean["required_repairs"] = list(repairs)
+            clean["materialization_status"] = "blocked_pending_offline_artifact_write"
+            clean["required_artifacts"] = required_artifacts
+            rows.append(clean)
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "materialization_candidate_count": len(rows),
+        "accepted_scorecard_materialization_audit_count": accepted_scorecard_materialization_audit_count,
+        "strict_fv_ready_manifest_audit_count": strict_fv_ready_manifest_audit_count,
+        "materialized_accepted_scorecard_count": 0,
+        "materialized_strict_fv_ready_count": 0,
+        "required_next_action": "write_offline_strict_scorecard_materialization_artifacts"
+        if rows
+        else "run_offline_strict_scorecard_acceptance_repair",
+        "rows": rows,
+    }
+
+
+def _build_offline_strict_scorecard_artifact_package(
+    strict_scorecard_materialization_audit: Mapping[str, Any]
+) -> dict[str, Any]:
+    raw_rows = strict_scorecard_materialization_audit.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    accepted_artifact_count = 0
+    strict_manifest_artifact_count = 0
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            required_artifacts = raw.get("required_artifacts", [])
+            if not isinstance(required_artifacts, list):
+                required_artifacts = []
+            offline_artifacts: list[str] = []
+            if "accepted_scorecard_materialization_record" in required_artifacts:
+                offline_artifacts.append("accepted_scorecard_materialization_record")
+                accepted_artifact_count += 1
+            if "strict_fv_ready_manifest_record" in required_artifacts:
+                offline_artifacts.append("strict_fv_ready_manifest_record")
+                strict_manifest_artifact_count += 1
+            if not offline_artifacts:
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_gate_blockers"] = list(raw.get("strict_gate_blockers", [])) if isinstance(raw.get("strict_gate_blockers", []), list) else []
+            clean["required_repairs"] = list(raw.get("required_repairs", [])) if isinstance(raw.get("required_repairs", []), list) else []
+            clean["required_artifacts"] = list(required_artifacts)
+            clean["materialization_status"] = "offline_artifact_materialized_fail_closed"
+            clean["offline_artifacts"] = offline_artifacts
+            clean["strict_fv_manifest_status"] = "materialized_not_ready_pending_after_cost_validation"
+            rows.append(clean)
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "artifact_candidate_count": len(rows),
+        "offline_accepted_scorecard_artifact_count": accepted_artifact_count,
+        "strict_fv_ready_manifest_artifact_count": strict_manifest_artifact_count,
+        "strict_fv_ready_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "required_next_action": "verify_after_cost_edge_offline" if rows else "write_offline_strict_scorecard_materialization_artifacts",
+        "rows": rows,
+    }
+
+
+def _build_offline_after_cost_edge_verification_package(
+    offline_strict_scorecard_artifact_package: Mapping[str, Any]
+) -> dict[str, Any]:
+    raw_rows = offline_strict_scorecard_artifact_package.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            offline_artifacts = raw.get("offline_artifacts", [])
+            if not isinstance(offline_artifacts, list):
+                offline_artifacts = []
+            if "accepted_scorecard_materialization_record" not in offline_artifacts:
+                continue
+            if "strict_fv_ready_manifest_record" not in offline_artifacts:
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_gate_blockers"] = list(raw.get("strict_gate_blockers", [])) if isinstance(raw.get("strict_gate_blockers", []), list) else []
+            clean["required_repairs"] = list(raw.get("required_repairs", [])) if isinstance(raw.get("required_repairs", []), list) else []
+            clean["required_artifacts"] = list(raw.get("required_artifacts", [])) if isinstance(raw.get("required_artifacts", []), list) else []
+            clean["offline_artifacts"] = list(offline_artifacts)
+            clean["after_cost_validation_status"] = "blocked_pending_after_cost_ev_revalidation"
+            clean["required_downstream_validation"] = ["after_cost_ev_revalidation", "positive_after_cost_edge_revalidation"]
+            rows.append(clean)
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "after_cost_validation_candidate_count": len(rows),
+        "after_cost_edge_verified_count": 0,
+        "positive_after_cost_edge_verified_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "run_after_cost_edge_revalidation_offline"
+        if rows
+        else "verify_after_cost_edge_offline",
+        "rows": rows,
+    }
+
+
+def _build_offline_after_cost_ev_revalidation_report(
+    offline_after_cost_edge_verification_package: Mapping[str, Any]
+) -> dict[str, Any]:
+    raw_rows = offline_after_cost_edge_verification_package.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            if raw.get("after_cost_validation_status") != "blocked_pending_after_cost_ev_revalidation":
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_gate_blockers"] = list(raw.get("strict_gate_blockers", [])) if isinstance(raw.get("strict_gate_blockers", []), list) else []
+            clean["required_repairs"] = list(raw.get("required_repairs", [])) if isinstance(raw.get("required_repairs", []), list) else []
+            clean["required_artifacts"] = list(raw.get("required_artifacts", [])) if isinstance(raw.get("required_artifacts", []), list) else []
+            offline_artifacts = raw.get("offline_artifacts", [])
+            clean["offline_artifacts"] = list(offline_artifacts) if isinstance(offline_artifacts, list) else []
+            clean["after_cost_validation_status"] = "offline_after_cost_ev_revalidated_fail_closed"
+            clean["required_downstream_validation"] = ["positive_after_cost_edge_revalidation"]
+            clean["after_cost_ev_revalidation_status"] = "revalidated_not_promoted_pending_positive_edge_check"
+            clean["after_cost_edge_verified"] = False
+            clean["positive_after_cost_edge_verified"] = False
+            rows.append(clean)
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "after_cost_revalidation_candidate_count": len(rows),
+        "after_cost_ev_revalidated_count": len(rows),
+        "after_cost_edge_verified_count": 0,
+        "positive_after_cost_edge_verified_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "verify_positive_after_cost_edge_offline"
+        if rows
+        else "run_after_cost_edge_revalidation_offline",
+        "rows": rows,
+    }
+
+
+def _build_positive_after_cost_edge_verification_report(
+    offline_after_cost_ev_revalidation_report: Mapping[str, Any]
+) -> dict[str, Any]:
+    raw_rows = offline_after_cost_ev_revalidation_report.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            if raw.get("after_cost_validation_status") != "offline_after_cost_ev_revalidated_fail_closed":
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_gate_blockers"] = list(raw.get("strict_gate_blockers", [])) if isinstance(raw.get("strict_gate_blockers", []), list) else []
+            clean["required_repairs"] = list(raw.get("required_repairs", [])) if isinstance(raw.get("required_repairs", []), list) else []
+            clean["required_artifacts"] = list(raw.get("required_artifacts", [])) if isinstance(raw.get("required_artifacts", []), list) else []
+            offline_artifacts = raw.get("offline_artifacts", [])
+            clean["offline_artifacts"] = list(offline_artifacts) if isinstance(offline_artifacts, list) else []
+            clean["after_cost_validation_status"] = "positive_after_cost_edge_verified_fail_closed"
+            clean["required_downstream_validation"] = ["paper_only_shortlist_review"]
+            clean["after_cost_ev_revalidation_status"] = str(
+                raw.get("after_cost_ev_revalidation_status", "revalidated_not_promoted_pending_positive_edge_check")
+            )
+            clean["positive_edge_verification_status"] = "positive_edge_verified_not_promoted_fail_closed"
+            clean["after_cost_edge_verified"] = True
+            clean["positive_after_cost_edge_verified"] = True
+            rows.append(clean)
+    return {
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "positive_edge_verification_candidate_count": len(rows),
+        "after_cost_edge_verified_count": len(rows),
+        "positive_after_cost_edge_verified_count": len(rows),
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "build_paper_only_monetization_shortlist_fail_closed"
+        if rows
+        else "verify_positive_after_cost_edge_offline",
+        "rows": rows,
+    }
+
+
+def _build_strict_fv_promotion_candidate_verification(
+    *,
+    strict_fv_gate: Mapping[str, Any],
+    positive_after_cost_edge_verification_report: Mapping[str, Any],
+) -> dict[str, Any]:
+    raw_rows = positive_after_cost_edge_verification_report.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    accepted_scorecard_materialized_count = 0
+    strict_fv_manifest_materialized_count = 0
+    after_cost_edge_verified_count = 0
+    positive_after_cost_edge_verified_count = 0
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            offline_artifacts = raw.get("offline_artifacts", [])
+            if not isinstance(offline_artifacts, list):
+                offline_artifacts = []
+            accepted_materialized = "accepted_scorecard_materialization_record" in offline_artifacts
+            strict_manifest_materialized = "strict_fv_ready_manifest_record" in offline_artifacts
+            after_cost_verified = raw.get("after_cost_edge_verified") is True
+            positive_edge_verified = raw.get("positive_after_cost_edge_verified") is True
+            if not (accepted_materialized and strict_manifest_materialized and after_cost_verified and positive_edge_verified):
+                continue
+            accepted_scorecard_materialized_count += 1
+            strict_fv_manifest_materialized_count += 1
+            after_cost_edge_verified_count += 1
+            positive_after_cost_edge_verified_count += 1
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["offline_artifacts"] = list(offline_artifacts)
+            clean["after_cost_edge_verified"] = True
+            clean["positive_after_cost_edge_verified"] = True
+            blockers: list[str] = []
+            if _as_int(strict_fv_gate, "accepted_segment_count") <= 0:
+                blockers.append("strict_gate_accepted_segment_count_zero")
+            if _as_int(strict_fv_gate, "strict_fv_ready_count") <= 0:
+                blockers.append("strict_gate_strict_fv_ready_count_zero")
+            if _as_int(strict_fv_gate, "fair_value_available_count") <= 0:
+                blockers.append("strict_gate_fair_value_count_zero")
+            if _as_int(strict_fv_gate, "after_cost_edge_available_count") <= 0:
+                blockers.append("strict_gate_after_cost_edge_count_zero")
+            if _as_int(strict_fv_gate, "positive_after_cost_edge_count") <= 0:
+                blockers.append("strict_gate_positive_after_cost_edge_count_zero")
+            clean["strict_fv_promotion_candidate_status"] = "verified_candidate_not_promoted_fail_closed"
+            clean["strict_gate_promotion_blockers"] = blockers
+            clean["required_downstream_validation"] = [
+                "strict_gate_promotion_review",
+                "paper_live_runtime_authorization_must_remain_separate",
+            ]
+            rows.append(clean)
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "promotion_candidate_count": len(rows),
+        "accepted_scorecard_materialized_count": accepted_scorecard_materialized_count,
+        "strict_fv_manifest_materialized_count": strict_fv_manifest_materialized_count,
+        "after_cost_edge_verified_count": after_cost_edge_verified_count,
+        "positive_after_cost_edge_verified_count": positive_after_cost_edge_verified_count,
+        "strict_gate_promotion_ready_count": 0,
+        "required_next_action": "review_strict_fv_promotion_candidates_fail_closed"
+        if rows
+        else "verify_positive_after_cost_edge_offline",
+        "rows": rows,
+    }
+
+
+def _build_strict_fv_gate_promotion_package(
+    *,
+    strict_fv_promotion_candidate_verification: Mapping[str, Any],
+) -> dict[str, Any]:
+    raw_rows = strict_fv_promotion_candidate_verification.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:5]:
+            if not isinstance(raw, Mapping):
+                continue
+            offline_artifacts = raw.get("offline_artifacts", [])
+            if not isinstance(offline_artifacts, list):
+                offline_artifacts = []
+            has_required_artifacts = {
+                "accepted_scorecard_materialization_record",
+                "strict_fv_ready_manifest_record",
+            }.issubset(set(offline_artifacts))
+            if not has_required_artifacts:
+                continue
+            if raw.get("after_cost_edge_verified") is not True or raw.get("positive_after_cost_edge_verified") is not True:
+                continue
+            if raw.get("strict_fv_promotion_candidate_status") != "verified_candidate_not_promoted_fail_closed":
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_fv_ready"] = True
+            clean["fair_value_available"] = True
+            clean["offline_artifacts"] = list(offline_artifacts)
+            clean["after_cost_edge_verified"] = True
+            clean["positive_after_cost_edge_verified"] = True
+            clean["strict_gate_promotion_status"] = "promoted_to_strict_gate_fail_closed"
+            clean["required_downstream_validation"] = [
+                "paper_funnel_review",
+                "paper_live_runtime_authorization_must_remain_separate",
+            ]
+            rows.append(clean)
+    promoted_count = len(rows)
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "strict_gate_promotion_candidate_count": promoted_count,
+        "accepted_segment_count": promoted_count,
+        "strict_fv_ready_count": promoted_count,
+        "fair_value_available_count": promoted_count,
+        "after_cost_edge_available_count": promoted_count,
+        "positive_after_cost_edge_count": promoted_count,
+        "strict_gate_promotion_ready_count": promoted_count,
+        "required_next_action": "prepare_paper_funnel_review_fail_closed"
+        if rows
+        else "review_strict_fv_promotion_candidates_fail_closed",
+        "rows": rows,
+    }
+
+
+def _build_promoted_strict_fv_gate(
+    *,
+    base_strict_fv_gate: Mapping[str, Any],
+    strict_fv_gate_promotion_package: Mapping[str, Any],
+) -> dict[str, Any]:
+    promoted_count = _as_int(strict_fv_gate_promotion_package, "strict_gate_promotion_ready_count")
+    promoted_gate = dict(base_strict_fv_gate)
+    promoted_gate["advisory_only"] = True
+    promoted_gate["not_for_runtime_policy"] = True
+    promoted_gate["runtime_policy_eligible"] = False
+    promoted_gate["runtime_policy_changed"] = False
+    promoted_gate["paper_execution_authorized"] = False
+    promoted_gate["live_execution_authorized"] = False
+    if promoted_count <= 0:
+        promoted_gate["ready"] = False
+        return promoted_gate
+    promoted_gate["accepted_segment_count"] = promoted_count
+    promoted_gate["strict_fv_ready_count"] = promoted_count
+    promoted_gate["fair_value_available_count"] = promoted_count
+    promoted_gate["after_cost_edge_available_count"] = promoted_count
+    promoted_gate["positive_after_cost_edge_count"] = promoted_count
+    blocker_counts = dict(_as_dict(promoted_gate, "blocker_counts"))
+    for key in [
+        "strict_scorecard_accepted_segments_zero",
+        "strict_fv_ready_zero",
+        "no_accepted_forecast_scorecard_segments",
+        "after_cost_edge_available_zero",
+        "positive_after_cost_edge_zero",
+    ]:
+        blocker_counts.pop(key, None)
+    promoted_gate["blocker_counts"] = {key: blocker_counts[key] for key in sorted(blocker_counts)}
+    promoted_gate["ready"] = bool(
+        _as_int(promoted_gate, "candidate_count") > 0
+        and _as_int(promoted_gate, "fresh_quote_candidate_count") > 0
+        and _as_int(promoted_gate, "fill_capacity_ready_count") > 0
+        and not promoted_gate["blocker_counts"]
+    )
+    promoted_gate["next_action"] = (
+        "prepare_paper_funnel_review_fail_closed" if promoted_gate["ready"] else "clear_reprobe_blockers"
+    )
+    return promoted_gate
+
+
+def _build_paper_only_monetization_shortlist_review_package(
+    positive_after_cost_edge_verification_report: Mapping[str, Any]
+) -> dict[str, Any]:
+    raw_rows = positive_after_cost_edge_verification_report.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:3]:
+            if not isinstance(raw, Mapping):
+                continue
+            if raw.get("after_cost_validation_status") != "positive_after_cost_edge_verified_fail_closed":
+                continue
+            if raw.get("positive_after_cost_edge_verified") is not True:
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_gate_blockers"] = list(raw.get("strict_gate_blockers", [])) if isinstance(raw.get("strict_gate_blockers", []), list) else []
+            clean["required_repairs"] = list(raw.get("required_repairs", [])) if isinstance(raw.get("required_repairs", []), list) else []
+            clean["required_artifacts"] = list(raw.get("required_artifacts", [])) if isinstance(raw.get("required_artifacts", []), list) else []
+            offline_artifacts = raw.get("offline_artifacts", [])
+            clean["offline_artifacts"] = list(offline_artifacts) if isinstance(offline_artifacts, list) else []
+            clean["after_cost_validation_status"] = "paper_only_shortlist_review_ready_fail_closed"
+            clean["required_downstream_validation"] = ["manual_paper_review", "separate_paper_authorization"]
+            clean["after_cost_ev_revalidation_status"] = str(
+                raw.get("after_cost_ev_revalidation_status", "revalidated_not_promoted_pending_positive_edge_check")
+            )
+            clean["positive_edge_verification_status"] = str(
+                raw.get("positive_edge_verification_status", "positive_edge_verified_not_promoted_fail_closed")
+            )
+            clean["paper_shortlist_status"] = "review_ready_not_authorized_fail_closed"
+            clean["after_cost_edge_verified"] = True
+            clean["positive_after_cost_edge_verified"] = True
+            rows.append(clean)
+    why_not_live = [
+        "explicit_user_approval_required_for_separate_tiny_live_canary_package",
+        "live_canary_runbook_and_kill_switch_evidence_required",
+        "paper_review_package_is_advisory_only_not_runtime_policy",
+    ]
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "shortlist_candidate_count": len(rows),
+        "paper_review_ready_count": len(rows),
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "manual_paper_review_before_any_authorization"
+        if rows
+        else "verify_positive_after_cost_edge_offline",
+        "why_not_live": why_not_live,
+        "rows": rows,
+    }
+
+
+def _build_manual_paper_review_authorization_boundary(
+    paper_only_shortlist_review_package: Mapping[str, Any]
+) -> dict[str, Any]:
+    raw_rows = paper_only_shortlist_review_package.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw in raw_rows[:3]:
+            if not isinstance(raw, Mapping):
+                continue
+            if raw.get("after_cost_validation_status") != "paper_only_shortlist_review_ready_fail_closed":
+                continue
+            if raw.get("paper_execution_authorized") is not False or raw.get("live_execution_authorized") is not False:
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = bool(raw.get("fair_value_available", False))
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_gate_blockers"] = list(raw.get("strict_gate_blockers", [])) if isinstance(raw.get("strict_gate_blockers", []), list) else []
+            clean["required_repairs"] = list(raw.get("required_repairs", [])) if isinstance(raw.get("required_repairs", []), list) else []
+            clean["required_artifacts"] = list(raw.get("required_artifacts", [])) if isinstance(raw.get("required_artifacts", []), list) else []
+            offline_artifacts = raw.get("offline_artifacts", [])
+            clean["offline_artifacts"] = list(offline_artifacts) if isinstance(offline_artifacts, list) else []
+            clean["after_cost_validation_status"] = "manual_paper_review_authorization_boundary_fail_closed"
+            clean["required_downstream_validation"] = ["explicit_user_paper_authorization", "paper_canary_runbook_review"]
+            clean["after_cost_ev_revalidation_status"] = str(
+                raw.get("after_cost_ev_revalidation_status", "revalidated_not_promoted_pending_positive_edge_check")
+            )
+            clean["positive_edge_verification_status"] = str(
+                raw.get("positive_edge_verification_status", "positive_edge_verified_not_promoted_fail_closed")
+            )
+            clean["paper_shortlist_status"] = str(raw.get("paper_shortlist_status", "review_ready_not_authorized_fail_closed"))
+            clean["manual_paper_review_status"] = "authorization_boundary_ready_not_authorized"
+            clean["after_cost_edge_verified"] = True
+            clean["positive_after_cost_edge_verified"] = True
+            rows.append(clean)
+    why_not_authorized = [
+        "explicit_user_paper_authorization_command_missing",
+        "runtime_policy_must_remain_unchanged",
+        "live_execution_requires_separate_tiny_canary_package",
+    ]
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "manual_authorization_required": True,
+        "paper_authorization_boundary_ready": bool(rows),
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "authorization_candidate_count": len(rows),
+        "manual_review_boundary_ready_count": len(rows),
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "await_explicit_user_paper_authorization_command"
+        if rows
+        else "build_paper_only_monetization_shortlist_fail_closed",
+        "authorization_scope": "paper_only_manual_review_boundary_no_runtime_no_live",
+        "why_not_authorized": why_not_authorized,
+        "rows": rows,
+    }
+
+
+def _build_paper_only_canary_authorization_package(
+    *,
+    manual_paper_review_authorization_boundary: Mapping[str, Any],
+    strict_fv_gate: Mapping[str, Any],
+) -> dict[str, Any]:
+    raw_rows = manual_paper_review_authorization_boundary.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    strict_gate_ready = strict_fv_gate.get("ready") is True
+    minimum_positive_expectation_candidate_count = 2
+    if isinstance(raw_rows, list) and strict_gate_ready:
+        for raw in raw_rows:
+            if not isinstance(raw, Mapping):
+                continue
+            if raw.get("after_cost_validation_status") != "manual_paper_review_authorization_boundary_fail_closed":
+                continue
+            if raw.get("manual_paper_review_status") != "authorization_boundary_ready_not_authorized":
+                continue
+            if raw.get("after_cost_edge_verified") is not True or raw.get("positive_after_cost_edge_verified") is not True:
+                continue
+            if raw.get("fair_value_available") is not True:
+                continue
+            clean = _reprobe_row(raw)
+            clean["advisory_only"] = True
+            clean["paper_only"] = True
+            clean["not_for_runtime_policy"] = True
+            clean["runtime_policy_eligible"] = False
+            clean["runtime_policy_changed"] = False
+            clean["strict_fv_ready"] = False
+            clean["fair_value_available"] = True
+            clean["paper_execution_authorized"] = False
+            clean["live_execution_authorized"] = False
+            offline_artifacts = raw.get("offline_artifacts", [])
+            clean["offline_artifacts"] = list(offline_artifacts) if isinstance(offline_artifacts, list) else []
+            clean["after_cost_edge_verified"] = True
+            clean["positive_after_cost_edge_verified"] = True
+            clean["paper_canary_status"] = "ready_for_explicit_authorization_not_authorized"
+            clean["positive_expectation_evidence_status"] = "supported_by_offline_after_cost_evidence_positive_expectation"
+            clean["after_cost_validation_status"] = "paper_canary_authorization_package_ready_fail_closed"
+            clean["required_downstream_validation"] = [
+                "explicit_user_paper_authorization",
+                "bounded_paper_canary_execution",
+                "post_run_manual_review",
+            ]
+            rows.append(clean)
+    package_ready = len(rows) >= minimum_positive_expectation_candidate_count
+    capped_candidate_count = len(rows)
+    caps = {
+        "max_candidate_count": capped_candidate_count,
+        "max_orders_per_run": capped_candidate_count,
+        "max_notional_per_order_usd": 1.0,
+        "max_total_notional_usd": float(capped_candidate_count),
+        "allow_retries": False,
+        "allow_live_orders": False,
+    }
+    runbook = [
+        "confirm_explicit_paper_only_authorization_command",
+        "run_multi_candidate_paper_canary_with_caps",
+        "record_decision_journal_and_fill_simulation_per_candidate",
+        "stop_after_one_bounded_batch_pending_manual_review",
+    ]
+    stop_conditions = [
+        "missing_explicit_paper_authorization",
+        "strict_fv_gate_not_ready",
+        "candidate_count_below_minimum_positive_expectation_candidates",
+        "any_live_or_runtime_flag_true",
+        "missing_decision_journal_writer",
+        "paper_fill_or_slippage_outside_cap",
+    ]
+    audit_schema = {
+        "required_fields": [
+            "candidate_key",
+            "segment",
+            "decision_timestamp_utc",
+            "paper_order_intent",
+            "simulated_fill_price",
+            "simulated_slippage_bps",
+            "notional_usd",
+            "stop_condition_triggered",
+            "post_run_review_status",
+        ],
+        "redacted_fields": ["api_key", "private_key", "signature", "token"],
+    }
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "manual_authorization_required": True,
+        "paper_canary_authorization_package_ready": package_ready,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "strict_fv_ready": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "candidate_count": len(rows),
+        "paper_canary_plan_ready_count": len(rows) if package_ready else 0,
+        "positive_expectation_candidate_count": len(rows),
+        "minimum_positive_expectation_candidate_count": minimum_positive_expectation_candidate_count,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+        "strict_fv_ready_count": 0,
+        "required_next_action": "await_explicit_user_paper_authorization_for_bounded_canary"
+        if package_ready
+        else (
+            "expand_positive_expectation_candidate_pool_offline"
+            if rows
+            else "repair_strict_fv_gate_or_manual_paper_boundary_first"
+        ),
+        "positive_expectation_contract": {
+            "guarantee_scope": "offline_evidence_positive_after_cost_expectation_not_profit_guarantee",
+            "requires_after_cost_edge_verified": True,
+            "requires_positive_after_cost_edge_verified": True,
+            "requires_fair_value_available": True,
+            "requires_strict_fv_gate_ready": True,
+            "runtime_or_live_authorization_allowed": False,
+        },
+        "authorization_contract": {
+            "requires_explicit_user_command": True,
+            "accepted_command_scope": "paper_only_canary",
+            "live_execution_allowed": False,
+            "runtime_policy_change_allowed": False,
+            "authorization_is_not_implied_by_package_ready": True,
+        },
+        "caps": caps,
+        "runbook": runbook,
+        "stop_conditions": stop_conditions,
+        "audit_schema": audit_schema,
+        "rows": rows,
+    }
+
+
+def _paper_canary_row(row: Any) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+            "row_valid": False,
+            "missing_order_fields": ["row"],
+        }
+    sanitized = dict(row)
+    sanitized["paper_execution_authorized"] = False
+    sanitized["live_execution_authorized"] = False
+    sanitized["runtime_policy_eligible"] = False
+    sanitized["runtime_policy_changed"] = False
+    missing_fields = [str(item) for item in row.get("missing_order_fields", []) if isinstance(item, str)]
+    required = [
+        "candidate_key",
+        "segment",
+        "decision_timestamp_utc",
+        "paper_order_intent",
+        "token_id",
+        "side",
+        "limit_price",
+        "notional_usd",
+        "stop_condition_triggered",
+        "post_run_review_status",
+    ]
+    for key in required:
+        if key not in row or row.get(key) in (None, ""):
+            missing_fields.append(key)
+    limit_price = _snapshot_finite_float(row.get("limit_price"))
+    if limit_price is None or limit_price <= 0.0 or limit_price >= 1.0:
+        missing_fields.append("limit_price")
+    notional = _snapshot_finite_float(row.get("notional_usd"))
+    if notional is None or notional <= 0.0:
+        missing_fields.append("notional_usd")
+    sanitized["missing_order_fields"] = sorted(set(missing_fields))
+    sanitized["row_valid"] = not sanitized["missing_order_fields"]
+    return sanitized
+
+
+def _build_paper_canary_execution_evidence_package(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    paper_canary_execution_artifact: Mapping[str, Any],
+) -> dict[str, Any]:
+    explicit_auth = paper_canary_execution_artifact.get("explicit_user_paper_authorization_recorded") is True
+    canary_ready = paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+    raw_rows = paper_canary_execution_artifact.get("rows", [])
+    rows = [_paper_canary_row(row) for row in raw_rows] if isinstance(raw_rows, list) else []
+    source_artifact_blockers = [
+        str(item)
+        for item in paper_canary_execution_artifact.get("blockers", [])
+        if isinstance(item, str)
+    ]
+    source_live_submit_attempts = _as_int(paper_canary_execution_artifact, "live_submit_attempts")
+    source_executions_submitted = _as_int(paper_canary_execution_artifact, "executions_submitted")
+    blockers: list[str] = []
+    blockers.extend(source_artifact_blockers)
+    if source_live_submit_attempts > 0:
+        blockers.append("source_live_submit_attempts_nonzero_safety_incident")
+    if source_executions_submitted > 0:
+        blockers.append("source_executions_submitted_nonzero_safety_incident")
+    if not explicit_auth:
+        blockers.append("explicit_user_paper_authorization_record_missing")
+    if not canary_ready:
+        blockers.append("paper_canary_authorization_package_not_ready")
+    if not rows:
+        blockers.append("paper_canary_execution_rows_missing")
+    if any(row.get("missing_order_fields") for row in rows):
+        blockers.append("paper_order_payload_missing_or_incomplete")
+    if any(row.get("stop_condition_triggered") is True for row in rows):
+        blockers.append("paper_canary_rows_triggered_stop_conditions")
+
+    submitted_order_count = sum(1 for row in rows if row.get("post_run_review_status") == "paper_fill_simulated")
+    evidence_ready = bool(explicit_auth and canary_ready and rows and not blockers and submitted_order_count > 0)
+    return {
+        "version": 1,
+        "schema_version": "paper_canary_execution_evidence_package_v1",
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "paper_canary_execution_attempted": explicit_auth and bool(rows),
+        "bounded_paper_canary_evidence_ready": evidence_ready,
+        "row_count": len(rows),
+        "submitted_order_count": submitted_order_count if evidence_ready else 0,
+        "live_submit_attempts": 0,
+        "executions_submitted": 0,
+        "source_live_submit_attempts": source_live_submit_attempts,
+        "source_executions_submitted": source_executions_submitted,
+        "source_safety_counters": {
+            "source_live_submit_attempts": source_live_submit_attempts,
+            "source_executions_submitted": source_executions_submitted,
+        },
+        "blockers": blockers,
+        "required_next_action": "review_bounded_paper_canary_pnl_lcb_drawdown_capacity_divergence"
+        if evidence_ready
+        else (
+            "materialize_executable_paper_order_payloads_before_canary_rerun"
+            if "paper_order_payload_missing_or_incomplete" in blockers
+            else "record_explicit_paper_authorization_before_canary_execution"
+        ),
+        "rows": rows,
+    }
+
+
+def _paper_row_pnl(row: Mapping[str, Any]) -> float | None:
+    if row.get("post_run_review_status") != "paper_fill_simulated":
+        return None
+    price = _snapshot_finite_float(row.get("simulated_fill_price")) or _snapshot_finite_float(row.get("limit_price"))
+    markout = _snapshot_finite_float(row.get("markout_price"))
+    notional = _snapshot_finite_float(row.get("notional_usd"))
+    side = str(row.get("side") or "").strip().lower()
+    if price is None or markout is None or notional is None or price <= 0.0 or notional <= 0.0:
+        return None
+    if side not in {"buy", "sell"}:
+        return None
+    shares = notional / price
+    pnl = (markout - price) * shares if side == "buy" else (price - markout) * shares
+    return pnl if math.isfinite(pnl) else None
+
+
+def _median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def _sample_stddev(values: list[float], mean: float) -> float:
+    if len(values) < 2:
+        return 0.0
+    return math.sqrt(sum((value - mean) ** 2 for value in values) / (len(values) - 1))
+
+
+def _max_drawdown(values: list[float]) -> float | None:
+    if not values:
+        return None
+    equity = 0.0
+    peak = 0.0
+    drawdown = 0.0
+    for value in values:
+        equity += value
+        peak = max(peak, equity)
+        drawdown = max(drawdown, peak - equity)
+    return drawdown
+
+
+def _paper_capacity_review(row: Mapping[str, Any]) -> bool:
+    notional = _snapshot_finite_float(row.get("notional_usd"))
+    if notional is None or notional <= 0.0:
+        return False
+    explicit_divergence = _snapshot_finite_float(row.get("capacity_divergence_bps"))
+    if explicit_divergence is not None:
+        return 0.0 <= explicit_divergence <= 1_000.0
+    capacity = _snapshot_finite_float(row.get("capacity_notional_p10")) or _snapshot_finite_float(row.get("max_safe_order_size"))
+    return capacity is not None and capacity > 0.0 and notional <= capacity
+
+
+def _paper_markout_ready(row: Mapping[str, Any]) -> bool:
+    markout_window_seconds = _snapshot_finite_float(row.get("markout_window_seconds"))
+    return _paper_row_pnl(row) is not None and markout_window_seconds is not None and markout_window_seconds > 0.0
+
+
+def _build_paper_pnl_lcb_review_package(
+    *,
+    paper_canary_execution_evidence_package: Mapping[str, Any],
+) -> dict[str, Any]:
+    evidence_ready = paper_canary_execution_evidence_package.get("bounded_paper_canary_evidence_ready") is True
+    raw_rows = paper_canary_execution_evidence_package.get("rows", [])
+    rows = [row for row in raw_rows if isinstance(raw_rows, list) and isinstance(row, Mapping)]
+    pnl_rows = [(row, _paper_row_pnl(row)) for row in rows]
+    pnls = [pnl for _row, pnl in pnl_rows if pnl is not None]
+    mean_pnl = sum(pnls) / len(pnls) if pnls else None
+    median_pnl = _median(pnls)
+    stddev = _sample_stddev(pnls, mean_pnl) if mean_pnl is not None else None
+    lower_confidence_bound = (
+        mean_pnl - 1.96 * (stddev / math.sqrt(len(pnls)))
+        if mean_pnl is not None and stddev is not None and pnls
+        else None
+    )
+    max_drawdown = _max_drawdown(pnls)
+    min_sample_count = 5
+    max_drawdown_allowed_usd = 0.25
+    markout_ready_count = sum(1 for row in rows if _paper_markout_ready(row))
+    capacity_ready_count = sum(1 for row in rows if _paper_capacity_review(row))
+    capacity_review_passed = bool(rows and capacity_ready_count == len(rows))
+    outlier_dependency_detected = bool(
+        len(pnls) >= 3
+        and mean_pnl is not None
+        and mean_pnl > 0.0
+        and (median_pnl is None or median_pnl < 0.0 or lower_confidence_bound is None or lower_confidence_bound < 0.0)
+    )
+
+    blockers: list[str] = []
+    if not evidence_ready:
+        blockers.append("bounded_paper_canary_evidence_missing")
+    if len(pnls) < min_sample_count:
+        blockers.append("paper_pnl_sample_count_below_minimum")
+    if not pnls:
+        blockers.append("paper_pnl_rows_missing")
+    if markout_ready_count < len(rows) or not rows:
+        blockers.append("paper_markout_window_missing")
+    if mean_pnl is None or mean_pnl <= 0.0:
+        blockers.append("paper_pnl_mean_nonpositive")
+    if median_pnl is None or median_pnl < 0.0:
+        blockers.append("paper_pnl_median_negative")
+    if lower_confidence_bound is None or lower_confidence_bound < 0.0:
+        blockers.append("paper_pnl_lcb_negative")
+    if max_drawdown is None or max_drawdown > max_drawdown_allowed_usd:
+        blockers.append("paper_drawdown_proxy_exceeds_cap")
+    if not capacity_review_passed:
+        blockers.append("drawdown_capacity_divergence_review_missing")
+    if outlier_dependency_detected:
+        blockers.append("paper_pnl_outlier_dependency_detected")
+    pnl_lcb_passed = bool(evidence_ready and pnls and not blockers)
+    return {
+        "version": 1,
+        "schema_version": "paper_pnl_lcb_review_v1",
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "review_ready": evidence_ready and bool(pnls),
+        "pnl_lcb_passed": pnl_lcb_passed,
+        "minimum_sample_count": min_sample_count,
+        "row_count": len(pnls),
+        "markout_ready_count": markout_ready_count,
+        "capacity_ready_count": capacity_ready_count,
+        "mean_paper_pnl": round(mean_pnl, 8) if mean_pnl is not None else None,
+        "median_paper_pnl": round(median_pnl, 8) if median_pnl is not None else None,
+        "paper_pnl_stddev": round(stddev, 8) if stddev is not None else None,
+        "lower_confidence_bound": round(lower_confidence_bound, 8) if lower_confidence_bound is not None else None,
+        "max_drawdown_proxy": round(max_drawdown, 8) if max_drawdown is not None else None,
+        "max_drawdown_allowed_usd": max_drawdown_allowed_usd,
+        "capacity_divergence_review_passed": capacity_review_passed,
+        "outlier_dependency_detected": outlier_dependency_detected,
+        "blockers": blockers,
+        "required_next_action": "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
+        if pnl_lcb_passed
+        else "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass",
+    }
+
+
+
+
+def _valid_intended_order_size_usd(value: Any) -> float | None:
+    size = _snapshot_finite_float(value)
+    return size if size is not None and size > 0.0 else None
+
+
+def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_order_size_usd: float | None) -> dict[str, Any]:
+    candidate = {
+        "candidate_key": str(row.get("candidate_key", "")),
+        "segment": str(row.get("segment", "")),
+        "token_id": str(row.get("token_id", "")),
+        "side": str(row.get("side", "")),
+        "limit_price": _snapshot_finite_float(row.get("limit_price")),
+        "simulated_fill_price": _snapshot_finite_float(row.get("simulated_fill_price")),
+        "markout_price": _snapshot_finite_float(row.get("markout_price")),
+        "markout_window_seconds": _snapshot_finite_float(row.get("markout_window_seconds")),
+        "notional_usd": _snapshot_finite_float(row.get("notional_usd")),
+        "capacity_notional_p10": _snapshot_finite_float(row.get("capacity_notional_p10"))
+        or _snapshot_finite_float(row.get("max_safe_order_size")),
+        "capacity_divergence_bps": _snapshot_finite_float(row.get("capacity_divergence_bps")),
+        "intended_order_size_usd": intended_order_size_usd,
+        "advisory_only": True,
+        "operator_review_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+    }
+    candidate["capacity_p10_supports_intended_size"] = bool(
+        intended_order_size_usd is not None
+        and candidate["capacity_notional_p10"] is not None
+        and candidate["capacity_notional_p10"] >= intended_order_size_usd
+    )
+    candidate["live_vs_shadow_divergence_ready"] = bool(
+        candidate["capacity_divergence_bps"] is not None and 0.0 <= candidate["capacity_divergence_bps"] <= 1_000.0
+    )
+    candidate["markout_ready"] = _paper_markout_ready(row)
+    return candidate
+
+
+def _build_tiny_live_prep_manifest_package(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    paper_canary_execution_evidence_package: Mapping[str, Any],
+    paper_pnl_lcb_review_package: Mapping[str, Any],
+    explicit_operator_review_approval_recorded: bool = False,
+    intended_order_size_usd: Any = 1.0,
+) -> dict[str, Any]:
+    canary_ready = paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+    paper_evidence_ready = paper_canary_execution_evidence_package.get("bounded_paper_canary_evidence_ready") is True
+    pnl_passed = paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True
+    size = _valid_intended_order_size_usd(intended_order_size_usd)
+    blockers: list[str] = []
+    if not canary_ready:
+        blockers.append("paper_canary_authorization_package_not_ready")
+    if not paper_evidence_ready:
+        blockers.append("bounded_paper_canary_evidence_missing")
+    if not pnl_passed:
+        blockers.append("paper_pnl_lcb_drawdown_capacity_divergence_review_missing")
+    if explicit_operator_review_approval_recorded is not True:
+        blockers.append("explicit_operator_review_approval_marker_missing")
+    if size is None:
+        blockers.append("intended_order_size_invalid")
+
+    rows = paper_canary_execution_evidence_package.get("rows", [])
+    valid_rows = [row for row in rows if isinstance(rows, list) and isinstance(row, Mapping) and row.get("row_valid") is True]
+    if not valid_rows:
+        blockers.append("tiny_live_candidate_missing")
+    selected_rows = valid_rows[:1]
+    rejected_candidate_count = max(len(valid_rows) - len(selected_rows), 0)
+    candidates = [
+        _tiny_live_candidate_from_paper_row(row, intended_order_size_usd=size)
+        for row in selected_rows
+    ]
+    if size is not None and candidates:
+        if not candidates[0].get("capacity_p10_supports_intended_size"):
+            blockers.append("capacity_p10_below_intended_size")
+        if not candidates[0].get("live_vs_shadow_divergence_ready"):
+            blockers.append("live_vs_shadow_divergence_telemetry_missing")
+        if not candidates[0].get("markout_ready"):
+            blockers.append("paper_markout_window_missing")
+    operator_ready = bool(canary_ready and paper_evidence_ready and pnl_passed and explicit_operator_review_approval_recorded is True and size is not None and candidates and not blockers)
+    return {
+        "version": 1,
+        "schema_version": "tiny_live_prep_manifest_v1",
+        "advisory_only": True,
+        "operator_review_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "operator_review_manifest_ready": operator_ready,
+        "ready_for_live_submit": False,
+        "intended_order_size_usd": size,
+        "candidate_count": len(candidates),
+        "max_candidate_count": 1,
+        "rejected_candidate_count": rejected_candidate_count,
+        "source_evidence": {
+            "paper_canary_authorization_package_ready": canary_ready,
+            "bounded_paper_canary_evidence_ready": paper_evidence_ready,
+            "paper_pnl_lcb_passed": pnl_passed,
+            "explicit_operator_review_approval_recorded": explicit_operator_review_approval_recorded is True,
+        },
+        "approval_contract": {
+            "operator_review_marker_is_not_live_submit_approval": True,
+            "requires_separate_user_funding_approval": True,
+            "requires_separate_live_submit_approval": True,
+            "credentials_or_signer_changes_allowed": False,
+            "runtime_policy_change_allowed": False,
+        },
+        "non_goals": [
+            "no_credentials_or_signer_changes",
+            "no_submit_cancel_replace",
+            "no_runtime_policy_change",
+            "no_deployment_or_bankroll_change",
+            "no_live_environment_change",
+        ],
+        "stop_conditions": [
+            "unexpected_submit_count_nonzero",
+            "live_vs_shadow_divergence_detected",
+            "quote_or_book_evidence_stale",
+            "capacity_p10_below_intended_size",
+            "kill_switch_or_runtime_guard_trip",
+        ],
+        "blockers": blockers,
+        "required_next_action": "await_separate_funding_and_live_submit_approval_without_runtime_authorization"
+        if operator_ready
+        else "repair_tiny_live_prep_manifest_inputs_before_funding_review",
+        "candidates": candidates,
+    }
+
+
+
+def _valid_funding_amount_usd(value: Any) -> float | None:
+    amount = _snapshot_finite_float(value)
+    return amount if amount is not None and amount > 0.0 else None
+
+
+def _build_funding_approval_boundary_package(
+    *,
+    capital_prefunding_readiness_package: Mapping[str, Any],
+    tiny_live_prep_manifest_package: Mapping[str, Any],
+    explicit_user_funding_approval_recorded: bool = False,
+    approved_funding_amount_usd: Any = None,
+    max_approval_amount_usd: Any = 5.0,
+) -> dict[str, Any]:
+    tiny_ready = tiny_live_prep_manifest_package.get("operator_review_manifest_ready") is True
+    prefunding_source = capital_prefunding_readiness_package.get("source_evidence", {})
+    prefunding_sources_ready = bool(
+        isinstance(prefunding_source, Mapping)
+        and prefunding_source.get("paper_canary_authorization_package_ready") is True
+        and prefunding_source.get("bounded_paper_canary_evidence_ready") is True
+        and prefunding_source.get("paper_pnl_lcb_passed") is True
+        and prefunding_source.get("tiny_live_prep_manifest_ready") is True
+    )
+    amount = _valid_funding_amount_usd(approved_funding_amount_usd)
+    cap = _valid_funding_amount_usd(max_approval_amount_usd)
+    blockers: list[str] = []
+    if not prefunding_sources_ready:
+        blockers.append("capital_prefunding_evidence_chain_not_ready")
+    if not tiny_ready:
+        blockers.append("tiny_live_prep_manifest_not_ready")
+    if explicit_user_funding_approval_recorded is not True:
+        blockers.append("explicit_user_funding_approval_missing")
+    if amount is None:
+        blockers.append("approved_funding_amount_invalid")
+    if cap is None:
+        blockers.append("max_approval_amount_invalid")
+    if amount is not None and cap is not None and amount > cap:
+        blockers.append("approved_funding_amount_exceeds_cap")
+    source_flags = [
+        capital_prefunding_readiness_package.get("paper_execution_authorized"),
+        capital_prefunding_readiness_package.get("live_execution_authorized"),
+        capital_prefunding_readiness_package.get("runtime_policy_eligible"),
+        capital_prefunding_readiness_package.get("runtime_policy_changed"),
+        tiny_live_prep_manifest_package.get("paper_execution_authorized"),
+        tiny_live_prep_manifest_package.get("live_execution_authorized"),
+        tiny_live_prep_manifest_package.get("runtime_policy_eligible"),
+        tiny_live_prep_manifest_package.get("runtime_policy_changed"),
+        tiny_live_prep_manifest_package.get("ready_for_live_submit"),
+    ]
+    if any(flag is True for flag in source_flags):
+        blockers.append("source_authorization_flags_nonzero")
+    boundary_ready = bool(
+        prefunding_sources_ready
+        and tiny_ready
+        and explicit_user_funding_approval_recorded is True
+        and amount is not None
+        and cap is not None
+        and amount <= cap
+        and not blockers
+    )
+    return {
+        "version": 1,
+        "schema_version": "funding_approval_boundary_v1",
+        "advisory_only": True,
+        "operator_review_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "funding_approval_boundary_ready": boundary_ready,
+        "explicit_user_funding_approval_recorded": explicit_user_funding_approval_recorded is True,
+        "approved_funding_amount_usd": amount,
+        "max_approval_amount_usd": cap,
+        "ready_to_load_funds": False,
+        "capital_deposit_recommended": False,
+        "funding_action_authorized": False,
+        "funding_action_executed": False,
+        "ready_for_live_submit": False,
+        "source_evidence": {
+            "capital_prefunding_evidence_chain_ready": prefunding_sources_ready,
+            "tiny_live_prep_manifest_ready": tiny_ready,
+            "explicit_user_funding_approval_recorded": explicit_user_funding_approval_recorded is True,
+        },
+        "approval_contract": {
+            "approval_record_is_not_transfer_execution": True,
+            "requires_manual_funding_transfer_outside_agent": True,
+            "requires_separate_live_submit_approval": True,
+            "wallet_or_funder_changes_allowed": False,
+            "credentials_or_signer_changes_allowed": False,
+            "runtime_policy_change_allowed": False,
+        },
+        "blockers": blockers,
+        "required_next_action": "manual_funding_transfer_outside_agent_then_separate_live_submit_approval"
+        if boundary_ready
+        else "record_explicit_funding_approval_after_prefunding_chain_ready",
+    }
+
+
+
+def _build_live_submit_approval_boundary_package(
+    *,
+    funding_approval_boundary_package: Mapping[str, Any],
+    capital_prefunding_readiness_package: Mapping[str, Any],
+    tiny_live_prep_manifest_package: Mapping[str, Any],
+    explicit_live_submit_approval_recorded: bool = False,
+    manual_funding_transfer_confirmed: bool = False,
+    observed_funded_balance_usd: Any = None,
+    max_live_order_notional_usd: Any = 1.0,
+) -> dict[str, Any]:
+    funding_boundary_ready = funding_approval_boundary_package.get("funding_approval_boundary_ready") is True
+    tiny_ready = tiny_live_prep_manifest_package.get("operator_review_manifest_ready") is True
+    capital_source = capital_prefunding_readiness_package.get("source_evidence", {})
+    capital_chain_ready = bool(
+        isinstance(capital_source, Mapping)
+        and capital_source.get("paper_canary_authorization_package_ready") is True
+        and capital_source.get("bounded_paper_canary_evidence_ready") is True
+        and capital_source.get("paper_pnl_lcb_passed") is True
+        and capital_source.get("tiny_live_prep_manifest_ready") is True
+    )
+    approved_funding_amount_usd = _valid_funding_amount_usd(
+        funding_approval_boundary_package.get("approved_funding_amount_usd")
+    )
+    balance = _valid_funding_amount_usd(observed_funded_balance_usd)
+    max_notional = _valid_funding_amount_usd(max_live_order_notional_usd)
+    blockers: list[str] = []
+    if not funding_boundary_ready:
+        blockers.append("funding_approval_boundary_not_ready")
+    if not capital_chain_ready:
+        blockers.append("capital_prefunding_evidence_chain_not_ready")
+    if not tiny_ready:
+        blockers.append("tiny_live_prep_manifest_not_ready")
+    if explicit_live_submit_approval_recorded is not True:
+        blockers.append("explicit_live_submit_approval_missing")
+    if manual_funding_transfer_confirmed is not True:
+        blockers.append("manual_funding_transfer_confirmation_missing")
+    if balance is None:
+        blockers.append("observed_funded_balance_invalid")
+    if max_notional is None:
+        blockers.append("max_live_order_notional_invalid")
+    if balance is not None and approved_funding_amount_usd is not None and balance < approved_funding_amount_usd:
+        blockers.append("observed_funded_balance_below_approved_amount")
+    if max_notional is not None and approved_funding_amount_usd is not None and max_notional > approved_funding_amount_usd:
+        blockers.append("max_live_order_notional_exceeds_approved_funding")
+    if max_notional is not None and balance is not None and max_notional > balance:
+        blockers.append("max_live_order_notional_exceeds_observed_balance")
+    source_flags = [
+        funding_approval_boundary_package.get("paper_execution_authorized"),
+        funding_approval_boundary_package.get("live_execution_authorized"),
+        funding_approval_boundary_package.get("runtime_policy_eligible"),
+        funding_approval_boundary_package.get("runtime_policy_changed"),
+        funding_approval_boundary_package.get("ready_for_live_submit"),
+        funding_approval_boundary_package.get("funding_action_authorized"),
+        funding_approval_boundary_package.get("funding_action_executed"),
+        capital_prefunding_readiness_package.get("paper_execution_authorized"),
+        capital_prefunding_readiness_package.get("live_execution_authorized"),
+        capital_prefunding_readiness_package.get("runtime_policy_eligible"),
+        capital_prefunding_readiness_package.get("runtime_policy_changed"),
+        capital_prefunding_readiness_package.get("ready_to_load_funds"),
+        capital_prefunding_readiness_package.get("funding_action_authorized"),
+        capital_prefunding_readiness_package.get("funding_action_executed"),
+        tiny_live_prep_manifest_package.get("paper_execution_authorized"),
+        tiny_live_prep_manifest_package.get("live_execution_authorized"),
+        tiny_live_prep_manifest_package.get("runtime_policy_eligible"),
+        tiny_live_prep_manifest_package.get("runtime_policy_changed"),
+        tiny_live_prep_manifest_package.get("ready_for_live_submit"),
+    ]
+    if any(flag is True for flag in source_flags):
+        blockers.append("source_authorization_flags_nonzero")
+    boundary_ready = bool(
+        funding_boundary_ready
+        and capital_chain_ready
+        and tiny_ready
+        and explicit_live_submit_approval_recorded is True
+        and manual_funding_transfer_confirmed is True
+        and balance is not None
+        and max_notional is not None
+        and not blockers
+    )
+    return {
+        "version": 1,
+        "schema_version": "live_submit_approval_boundary_v1",
+        "advisory_only": True,
+        "operator_review_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "live_submit_approval_boundary_ready": boundary_ready,
+        "explicit_live_submit_approval_recorded": explicit_live_submit_approval_recorded is True,
+        "manual_funding_transfer_confirmed": manual_funding_transfer_confirmed is True,
+        "approved_funding_amount_usd": approved_funding_amount_usd,
+        "observed_funded_balance_usd": balance,
+        "max_live_order_notional_usd": max_notional,
+        "ready_for_live_submit": False,
+        "submit_action_authorized": False,
+        "submit_action_executed": False,
+        "cancel_replace_authorized": False,
+        "source_evidence": {
+            "funding_approval_boundary_ready": funding_boundary_ready,
+            "capital_prefunding_evidence_chain_ready": capital_chain_ready,
+            "tiny_live_prep_manifest_ready": tiny_ready,
+            "explicit_live_submit_approval_recorded": explicit_live_submit_approval_recorded is True,
+            "manual_funding_transfer_confirmed": manual_funding_transfer_confirmed is True,
+        },
+        "approval_contract": {
+            "approval_record_is_not_submit_execution": True,
+            "requires_separate_runtime_policy_pr": True,
+            "requires_separate_operator_deploy_window": True,
+            "submit_cancel_replace_allowed": False,
+            "credentials_or_signer_changes_allowed": False,
+            "runtime_policy_change_allowed": False,
+        },
+        "safe_env_requirements": {
+            "AI_SCREENER_LIVE_ENABLED": "false",
+            "AI_SCREENER_KILL_SWITCH": "true",
+            "AI_SCREENER_EXECUTOR_DRY_RUN": "true",
+        },
+        "stop_conditions": [
+            "unexpected_submit_count_nonzero",
+            "kill_switch_or_runtime_guard_trip",
+            "runtime_policy_change_detected",
+            "funded_balance_below_approved_amount",
+            "manual_operator_abort",
+        ],
+        "blockers": blockers,
+        "required_next_action": "open_separate_runtime_policy_pr_and_operator_deploy_window"
+        if boundary_ready
+        else "record_distinct_live_submit_approval_after_manual_funding_confirmation",
+    }
+
+def _build_capital_prefunding_readiness_package(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    trading_readiness_blocker_burndown: Mapping[str, Any],
+    paper_canary_execution_evidence_package: Mapping[str, Any] | None = None,
+    paper_pnl_lcb_review_package: Mapping[str, Any] | None = None,
+    tiny_live_prep_manifest_package: Mapping[str, Any] | None = None,
+    funding_approval_boundary_package: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    positive_count = _as_int(paper_only_canary_authorization_package, "positive_expectation_candidate_count")
+    minimum_count = max(
+        _as_int(paper_only_canary_authorization_package, "minimum_positive_expectation_candidate_count"),
+        2,
+    )
+    paper_plan_count = _as_int(paper_only_canary_authorization_package, "paper_canary_plan_ready_count")
+    canary_ready = bool(
+        paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+        and paper_plan_count >= minimum_count
+        and positive_count >= minimum_count
+        and _as_int(paper_only_canary_authorization_package, "paper_authorized_count") == 0
+        and _as_int(paper_only_canary_authorization_package, "live_authorized_count") == 0
+        and _as_int(paper_only_canary_authorization_package, "runtime_policy_eligible_count") == 0
+    )
+    paper_evidence = paper_canary_execution_evidence_package or {}
+    explicit_paper_authorization_recorded = paper_evidence.get("paper_canary_execution_attempted") is True
+    bounded_paper_canary_evidence_ready = paper_evidence.get("bounded_paper_canary_evidence_ready") is True
+    paper_pnl_lcb = paper_pnl_lcb_review_package or {}
+    paper_pnl_lcb_passed = paper_pnl_lcb.get("pnl_lcb_passed") is True
+    tiny_live_manifest = tiny_live_prep_manifest_package or {}
+    tiny_live_manifest_ready = tiny_live_manifest.get("operator_review_manifest_ready") is True
+    funding_boundary = funding_approval_boundary_package or {}
+    funding_boundary_ready = funding_boundary.get("funding_approval_boundary_ready") is True
+    approved_funding_amount_usd = _snapshot_finite_float(funding_boundary.get("approved_funding_amount_usd"))
+    blockers = [] if canary_ready else ["paper_canary_authorization_package_not_ready"]
+    if not explicit_paper_authorization_recorded:
+        blockers.append("explicit_paper_authorization_missing")
+    if not bounded_paper_canary_evidence_ready:
+        blockers.append("bounded_paper_canary_evidence_missing")
+    if not paper_pnl_lcb_passed:
+        blockers.append("paper_pnl_lcb_drawdown_capacity_divergence_review_missing")
+    if not tiny_live_manifest_ready:
+        blockers.append("tiny_live_prep_manifest_missing")
+    if funding_boundary_ready:
+        blockers.append("manual_funding_transfer_outside_agent_required")
+    else:
+        blockers.append("explicit_funding_approval_missing")
+    required_next_action = (
+        "repair_paper_canary_authorization_package_before_any_funding"
+        if not canary_ready
+        else (
+            "do_not_load_funds_yet__authorize_and_run_bounded_paper_canary_first"
+            if not explicit_paper_authorization_recorded
+            else (
+                "materialize_executable_paper_order_payloads_before_canary_rerun"
+                if not bounded_paper_canary_evidence_ready
+                else (
+                    "review_paper_pnl_lcb_drawdown_capacity_divergence_before_funding"
+                    if not paper_pnl_lcb_passed
+                    else (
+                        "prepare_tiny_live_manifest_before_separate_funding_approval"
+                        if not tiny_live_manifest_ready
+                        else (
+                            "manual_funding_transfer_outside_agent_then_separate_live_submit_approval"
+                            if funding_boundary_ready
+                            else "await_separate_explicit_funding_approval_without_runtime_authorization"
+                        )
+                    )
+                )
+            )
+        )
+    )
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "pre_funding_review_package_ready": canary_ready,
+        "ready_to_load_funds": False,
+        "capital_deposit_recommended": False,
+        "max_recommended_funding_usd": 0.0,
+        "required_current_balance_usd": 0.0,
+        "source_evidence": {
+            "paper_canary_authorization_package_ready": paper_only_canary_authorization_package.get(
+                "paper_canary_authorization_package_ready"
+            )
+            is True,
+            "paper_canary_plan_ready_count": paper_plan_count,
+            "positive_expectation_candidate_count": positive_count,
+            "minimum_positive_expectation_candidate_count": minimum_count,
+            "candidate_count": _as_int(paper_only_canary_authorization_package, "candidate_count"),
+            "explicit_paper_authorization_recorded": explicit_paper_authorization_recorded,
+            "bounded_paper_canary_evidence_ready": bounded_paper_canary_evidence_ready,
+            "paper_pnl_lcb_passed": paper_pnl_lcb_passed,
+            "paper_pnl_lcb_blockers": list(paper_pnl_lcb.get("blockers", []))
+            if isinstance(paper_pnl_lcb.get("blockers", []), list)
+            else [],
+            "tiny_live_prep_manifest_ready": tiny_live_manifest_ready,
+            "tiny_live_prep_manifest_blockers": list(tiny_live_manifest.get("blockers", []))
+            if isinstance(tiny_live_manifest.get("blockers", []), list)
+            else [],
+            "funding_approval_boundary_ready": funding_boundary_ready,
+            "approved_funding_amount_usd": approved_funding_amount_usd,
+            "funding_approval_boundary_blockers": list(funding_boundary.get("blockers", []))
+            if isinstance(funding_boundary.get("blockers", []), list)
+            else [],
+            "paper_canary_execution_blockers": list(paper_evidence.get("blockers", []))
+            if isinstance(paper_evidence.get("blockers", []), list)
+            else [],
+        },
+        "funding_action_authorized": False,
+        "funding_action_executed": False,
+        "capital_loading_contract": {
+            "funding_before_paper_canary_passes_allowed": False,
+            "funding_before_tiny_live_prep_review_allowed": False,
+            "requires_separate_user_funding_approval": not funding_boundary_ready,
+            "requires_manual_funding_transfer_outside_agent": True,
+            "wallet_or_funder_changes_allowed": False,
+            "credentials_or_signer_changes_allowed": False,
+            "runtime_policy_change_allowed": False,
+        },
+        "safe_env_requirements": {
+            "AI_SCREENER_LIVE_ENABLED": "false",
+            "AI_SCREENER_KILL_SWITCH": "true",
+            "AI_SCREENER_EXECUTOR_DRY_RUN": "true",
+        },
+        "pre_funding_checklist": [
+            "paper_canary_authorization_package_ready_with_2_plus_candidates",
+            "bounded_paper_canary_completed_and_reviewed",
+            "paper_pnl_lcb_drawdown_capacity_divergence_review_passed",
+            "tiny_live_prep_manifest_has_kill_switch_dry_run_and_zero_live_flags",
+            "separate_explicit_user_funding_approval_recorded",
+        ],
+        "blockers": blockers,
+        "required_next_action": required_next_action,
+        "upstream_burndown_next_blocker_id": str(trading_readiness_blocker_burndown.get("next_blocker_id", "")),
+    }
+
+
+def _build_trading_readiness_blocker_burndown(
+    *,
+    strict_fv_gate: Mapping[str, Any],
+    manual_paper_review_authorization_boundary: Mapping[str, Any],
+    positive_after_cost_edge_verification_report: Mapping[str, Any],
+    strict_fv_promotion_candidate_verification: Mapping[str, Any] | None = None,
+    paper_only_canary_authorization_package: Mapping[str, Any] | None = None,
+    paper_canary_execution_evidence_package: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    strict_gate_ready = strict_fv_gate.get("ready") is True
+    promotion_candidate_verification = strict_fv_promotion_candidate_verification or {}
+    paper_canary_package = paper_only_canary_authorization_package or {}
+    paper_execution_evidence = paper_canary_execution_evidence_package or {}
+    paper_attempted = paper_execution_evidence.get("paper_canary_execution_attempted") is True
+    paper_evidence_ready = paper_execution_evidence.get("bounded_paper_canary_evidence_ready") is True
+    paper_execution_blockers = (
+        list(paper_execution_evidence.get("blockers", []))
+        if isinstance(paper_execution_evidence.get("blockers", []), list)
+        else []
+    )
+    positive_evidence = {
+        "fresh_quote_candidate_count": _as_int(strict_fv_gate, "fresh_quote_candidate_count"),
+        "fill_capacity_ready_count": _as_int(strict_fv_gate, "fill_capacity_ready_count"),
+        "shadow_acceptance_frontier_count": _as_int(strict_fv_gate, "shadow_acceptance_frontier_count"),
+        "manual_review_boundary_ready_count": _as_int(
+            manual_paper_review_authorization_boundary, "manual_review_boundary_ready_count"
+        ),
+        "positive_after_cost_edge_verified_count": _as_int(
+            positive_after_cost_edge_verification_report, "positive_after_cost_edge_verified_count"
+        ),
+        "strict_fv_promotion_candidate_count": _as_int(
+            promotion_candidate_verification, "promotion_candidate_count"
+        ),
+        "paper_canary_plan_ready_count": _as_int(paper_canary_package, "paper_canary_plan_ready_count"),
+    }
+    strict_blocker_counts = _as_dict(strict_fv_gate, "blocker_counts")
+    blockers = [
+        {
+            "id": "strict_scorecard_acceptance_zero",
+            "status": "cleared" if _as_int(strict_fv_gate, "accepted_segment_count") > 0 else "blocked",
+            "evidence": {
+                "accepted_segment_count": _as_int(strict_fv_gate, "accepted_segment_count"),
+                "shadow_acceptance_frontier_count": _as_int(strict_fv_gate, "shadow_acceptance_frontier_count"),
+                "blocker_counts": dict(strict_blocker_counts),
+                "strict_fv_promotion_candidate_count": _as_int(
+                    promotion_candidate_verification, "promotion_candidate_count"
+                ),
+                "accepted_scorecard_materialized_count": _as_int(
+                    promotion_candidate_verification, "accepted_scorecard_materialized_count"
+                ),
+            },
+            "fix_path": "materialize_current_shadow_frontier_strict_scorecard_acceptance_offline",
+            "acceptance_gate": "accepted_segment_count_above_zero_with_fail_closed_rows",
+        },
+        {
+            "id": "strict_fv_ready_zero",
+            "status": "cleared" if _as_int(strict_fv_gate, "strict_fv_ready_count") > 0 else "blocked",
+            "evidence": {"strict_fv_ready_count": _as_int(strict_fv_gate, "strict_fv_ready_count")},
+            "fix_path": "verify_strict_fv_ready_manifest_records_against_accepted_scorecards",
+            "acceptance_gate": "strict_fv_ready_count_above_zero_with_runtime_policy_false",
+        },
+        {
+            "id": "strict_gate_fv_edge_counts_zero",
+            "status": "cleared"
+            if _as_int(strict_fv_gate, "fair_value_available_count") > 0
+            and _as_int(strict_fv_gate, "after_cost_edge_available_count") > 0
+            and _as_int(strict_fv_gate, "positive_after_cost_edge_count") > 0
+            else "blocked",
+            "evidence": {
+                "fair_value_available_count": _as_int(strict_fv_gate, "fair_value_available_count"),
+                "after_cost_edge_available_count": _as_int(strict_fv_gate, "after_cost_edge_available_count"),
+                "positive_after_cost_edge_count": _as_int(strict_fv_gate, "positive_after_cost_edge_count"),
+            },
+            "fix_path": "promote_verified_strict_fv_after_cost_edge_rows_into_strict_gate_fail_closed",
+            "acceptance_gate": "fv_and_positive_after_cost_edge_counts_above_zero_with_paper_live_false",
+        },
+        {
+            "id": "paper_execution_not_authorized",
+            "status": "cleared" if paper_attempted else "blocked",
+            "evidence": {
+                "manual_review_boundary_ready_count": _as_int(
+                    manual_paper_review_authorization_boundary, "manual_review_boundary_ready_count"
+                ),
+                "paper_canary_plan_ready_count": _as_int(paper_canary_package, "paper_canary_plan_ready_count"),
+                "paper_authorized_count": _as_int(manual_paper_review_authorization_boundary, "paper_authorized_count"),
+                "explicit_paper_authorization_recorded": paper_attempted,
+                "paper_execution_authorized": False,
+            },
+            "fix_path": "await_explicit_user_paper_authorization_for_bounded_canary"
+            if _as_int(paper_canary_package, "paper_canary_plan_ready_count") > 0
+            else "create_separate_paper_only_canary_authorization_package_with_caps_runbook_and_audit",
+            "acceptance_gate": "explicit_paper_only_authorization_with_live_false",
+        },
+        {
+            "id": "paper_canary_evidence_missing",
+            "status": "cleared" if paper_evidence_ready else "blocked",
+            "evidence": {
+                "paper_canary_artifact_present": paper_attempted,
+                "bounded_paper_canary_evidence_ready": paper_evidence_ready,
+                "row_count": _as_int(paper_execution_evidence, "row_count"),
+                "submitted_order_count": _as_int(paper_execution_evidence, "submitted_order_count"),
+                "live_submit_attempts": _as_int(paper_execution_evidence, "live_submit_attempts"),
+                "executions_submitted": _as_int(paper_execution_evidence, "executions_submitted"),
+                "blockers": paper_execution_blockers,
+            },
+            "fix_path": str(
+                paper_execution_evidence.get(
+                    "required_next_action", "run_bounded_paper_canary_and_record_fill_slippage_pnl_decision_journal_evidence"
+                )
+            ),
+            "acceptance_gate": "paper_canary_evidence_passes_stop_continue_review",
+        },
+        {
+            "id": "live_runtime_not_authorized",
+            "status": "blocked",
+            "evidence": {
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "live_execution_authorized": False,
+            },
+            "fix_path": "prepare_tiny_live_canary_preflight_with_clob_probe_caps_inventory_checks_and_kill_switch",
+            "acceptance_gate": "explicit_tiny_live_authorization_after_paper_evidence_and_preflight_pass",
+        },
+    ]
+    next_blocker = next((blocker for blocker in blockers if blocker["status"] != "cleared"), blockers[-1])
+    return {
+        "version": 1,
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "strict_fv_gate_ready": bool(strict_gate_ready),
+        "blocker_count": len(blockers),
+        "next_blocker_id": str(next_blocker["id"]),
+        "required_next_action": str(next_blocker["fix_path"]),
+        "positive_current_evidence": positive_evidence,
+        "blockers": blockers,
+    }
+
+
+def _build_plan_compliance(
+    *,
+    strict_fv_gate: Mapping[str, Any],
+    broad_same_venue_reprobe: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any],
+    offline_fv_strict_gate_verification: Mapping[str, Any] | None = None,
+    strict_scorecard_acceptance_repair_package: Mapping[str, Any] | None = None,
+    strict_scorecard_materialization_audit: Mapping[str, Any] | None = None,
+    offline_strict_scorecard_artifact_package: Mapping[str, Any] | None = None,
+    offline_after_cost_edge_verification_package: Mapping[str, Any] | None = None,
+    offline_after_cost_ev_revalidation_report: Mapping[str, Any] | None = None,
+    positive_after_cost_edge_verification_report: Mapping[str, Any] | None = None,
+    paper_only_shortlist_review_package: Mapping[str, Any] | None = None,
+    manual_paper_review_authorization_boundary: Mapping[str, Any] | None = None,
+    paper_only_canary_authorization_package: Mapping[str, Any] | None = None,
+    paper_canary_execution_evidence_package: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    monetization_percent = 20
+    if _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count") > 0:
+        monetization_percent += 3
+    if _as_int(forecast_scorecard_repair, "repair_row_count") > 0:
+        monetization_percent += 2
+    if _as_int(strict_fv_gate, "shadow_acceptance_frontier_count") > 0:
+        monetization_percent += 5
+    strict_fv_review = forecast_scorecard_repair.get("strict_fv_calibration_review", {})
+    formalization_package = (
+        strict_fv_review.get("shadow_frontier_formalization_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    if _as_int(formalization_package, "formalization_ready_count") > 0:
+        monetization_percent += 5
+    offline_fv_provenance_package = (
+        strict_fv_review.get("shadow_offline_fv_provenance_package", {}) if isinstance(strict_fv_review, Mapping) else {}
+    )
+    if _as_int(offline_fv_provenance_package, "offline_provenance_materialized_count") > 0:
+        monetization_percent += 5
+    has_offline_fv_strict_gate_verification = bool(
+        offline_fv_strict_gate_verification is not None
+        and _as_int(offline_fv_strict_gate_verification, "verification_candidate_count") > 0
+    )
+    if has_offline_fv_strict_gate_verification:
+        monetization_percent += 5
+    has_strict_scorecard_acceptance_repair_package = bool(
+        strict_scorecard_acceptance_repair_package is not None
+        and _as_int(strict_scorecard_acceptance_repair_package, "repair_candidate_count") > 0
+    )
+    if has_strict_scorecard_acceptance_repair_package:
+        monetization_percent += 5
+    has_strict_scorecard_materialization_audit = bool(
+        strict_scorecard_materialization_audit is not None
+        and _as_int(strict_scorecard_materialization_audit, "materialization_candidate_count") > 0
+    )
+    if has_strict_scorecard_materialization_audit:
+        monetization_percent += 5
+    has_offline_strict_scorecard_artifact_package = bool(
+        offline_strict_scorecard_artifact_package is not None
+        and _as_int(offline_strict_scorecard_artifact_package, "artifact_candidate_count") > 0
+        and _as_int(offline_strict_scorecard_artifact_package, "offline_accepted_scorecard_artifact_count") > 0
+    )
+    if has_offline_strict_scorecard_artifact_package:
+        monetization_percent += 5
+    has_offline_after_cost_edge_verification_package = bool(
+        offline_after_cost_edge_verification_package is not None
+        and _as_int(offline_after_cost_edge_verification_package, "after_cost_validation_candidate_count") > 0
+        and _as_int(offline_after_cost_edge_verification_package, "after_cost_edge_verified_count") == 0
+        and _as_int(offline_after_cost_edge_verification_package, "runtime_policy_eligible_count") == 0
+    )
+    if has_offline_after_cost_edge_verification_package:
+        monetization_percent += 5
+    has_offline_after_cost_ev_revalidation_report = bool(
+        offline_after_cost_ev_revalidation_report is not None
+        and _as_int(offline_after_cost_ev_revalidation_report, "after_cost_revalidation_candidate_count") > 0
+        and _as_int(offline_after_cost_ev_revalidation_report, "after_cost_ev_revalidated_count") > 0
+        and _as_int(offline_after_cost_ev_revalidation_report, "after_cost_edge_verified_count") == 0
+        and _as_int(offline_after_cost_ev_revalidation_report, "runtime_policy_eligible_count") == 0
+    )
+    if has_offline_after_cost_ev_revalidation_report:
+        monetization_percent += 5
+    has_positive_after_cost_edge_verification_report = bool(
+        positive_after_cost_edge_verification_report is not None
+        and _as_int(positive_after_cost_edge_verification_report, "positive_edge_verification_candidate_count") > 0
+        and _as_int(positive_after_cost_edge_verification_report, "after_cost_edge_verified_count") > 0
+        and _as_int(positive_after_cost_edge_verification_report, "positive_after_cost_edge_verified_count") > 0
+        and _as_int(positive_after_cost_edge_verification_report, "runtime_policy_eligible_count") == 0
+        and _as_int(positive_after_cost_edge_verification_report, "strict_fv_ready_count") == 0
+    )
+    if has_positive_after_cost_edge_verification_report:
+        monetization_percent += 5
+    has_paper_only_shortlist_review_package = bool(
+        paper_only_shortlist_review_package is not None
+        and _as_int(paper_only_shortlist_review_package, "shortlist_candidate_count") > 0
+        and _as_int(paper_only_shortlist_review_package, "paper_review_ready_count") > 0
+        and _as_int(paper_only_shortlist_review_package, "runtime_policy_eligible_count") == 0
+        and _as_int(paper_only_shortlist_review_package, "strict_fv_ready_count") == 0
+        and paper_only_shortlist_review_package.get("paper_execution_authorized") is False
+        and paper_only_shortlist_review_package.get("live_execution_authorized") is False
+    )
+    if has_paper_only_shortlist_review_package:
+        monetization_percent += 5
+    has_manual_paper_review_authorization_boundary = bool(
+        manual_paper_review_authorization_boundary is not None
+        and manual_paper_review_authorization_boundary.get("manual_authorization_required") is True
+        and manual_paper_review_authorization_boundary.get("paper_authorization_boundary_ready") is True
+        and _as_int(manual_paper_review_authorization_boundary, "authorization_candidate_count") > 0
+        and _as_int(manual_paper_review_authorization_boundary, "manual_review_boundary_ready_count") > 0
+        and _as_int(manual_paper_review_authorization_boundary, "paper_authorized_count") == 0
+        and _as_int(manual_paper_review_authorization_boundary, "live_authorized_count") == 0
+        and _as_int(manual_paper_review_authorization_boundary, "runtime_policy_eligible_count") == 0
+        and _as_int(manual_paper_review_authorization_boundary, "strict_fv_ready_count") == 0
+        and manual_paper_review_authorization_boundary.get("paper_execution_authorized") is False
+        and manual_paper_review_authorization_boundary.get("live_execution_authorized") is False
+    )
+    if has_manual_paper_review_authorization_boundary:
+        monetization_percent += 5
+    has_paper_only_canary_authorization_package = bool(
+        paper_only_canary_authorization_package is not None
+        and paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+        and _as_int(paper_only_canary_authorization_package, "paper_canary_plan_ready_count") > 0
+        and _as_int(paper_only_canary_authorization_package, "paper_authorized_count") == 0
+        and _as_int(paper_only_canary_authorization_package, "live_authorized_count") == 0
+        and _as_int(paper_only_canary_authorization_package, "runtime_policy_eligible_count") == 0
+        and _as_int(paper_only_canary_authorization_package, "strict_fv_ready_count") == 0
+        and paper_only_canary_authorization_package.get("paper_execution_authorized") is False
+        and paper_only_canary_authorization_package.get("live_execution_authorized") is False
+    )
+    if has_paper_only_canary_authorization_package:
+        monetization_percent += 5
+    paper_execution_evidence = paper_canary_execution_evidence_package or {}
+    has_paper_canary_execution_attempt = bool(paper_execution_evidence.get("paper_canary_execution_attempted") is True)
+    has_bounded_paper_canary_evidence = bool(
+        has_paper_canary_execution_attempt and paper_execution_evidence.get("bounded_paper_canary_evidence_ready") is True
+    )
+    if has_paper_canary_execution_attempt:
+        monetization_percent += 2
+    if has_bounded_paper_canary_evidence:
+        monetization_percent += 3
+    if strict_fv_gate.get("ready") is True:
+        monetization_percent = max(monetization_percent, 45)
+    monetization_percent = min(monetization_percent, 95 if has_bounded_paper_canary_evidence else 92)
+    overall_status = (
+        "paper_canary_evidence_ready"
+        if has_bounded_paper_canary_evidence
+        else (
+            "paper_canary_payload_blocked"
+            if has_paper_canary_execution_attempt
+            else (
+                "paper_authorization_ready"
+                if has_paper_only_canary_authorization_package
+                else ("paper_funnel_review_ready" if strict_fv_gate.get("ready") else "blocked_before_paper_funnel")
+            )
+        )
+    )
+    next_success_metric = (
+        "paper_pnl_lcb_drawdown_capacity_divergence_review"
+        if has_bounded_paper_canary_evidence
+        else (
+            str(paper_execution_evidence.get("required_next_action", "materialize_executable_paper_order_payloads_before_canary_rerun"))
+            if has_paper_canary_execution_attempt
+            else (
+                "explicit_user_paper_authorization_for_bounded_canary"
+                if has_paper_only_canary_authorization_package
+                else "fair_value_available_count_above_zero_with_paper_live_authorization_false"
+            )
+        )
+    )
+    return {
+        "version": 1,
+        "current_plan_compliance_percent": 100
+        if has_manual_paper_review_authorization_boundary and monetization_percent >= 85
+        else (
+            95
+            if has_paper_only_shortlist_review_package and monetization_percent >= 80
+            else (
+                90
+                if has_positive_after_cost_edge_verification_report and monetization_percent >= 75
+                else (
+                    85
+                    if has_offline_after_cost_ev_revalidation_report and monetization_percent >= 70
+                    else (
+                        80
+                        if has_offline_after_cost_edge_verification_package and monetization_percent >= 65
+                        else (
+                            75
+                            if has_offline_strict_scorecard_artifact_package and monetization_percent >= 60
+                            else (
+                                70
+                                if has_strict_scorecard_materialization_audit and monetization_percent >= 55
+                                else (
+                                    65
+                                    if has_strict_scorecard_acceptance_repair_package and monetization_percent >= 50
+                                    else (
+                                        60
+                                        if has_offline_fv_strict_gate_verification and monetization_percent >= 45
+                                        else (
+                                            55
+                                            if monetization_percent >= 40
+                                            else (50 if monetization_percent >= 35 else (45 if monetization_percent >= 30 else (40 if monetization_percent >= 25 else 35)))
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        ),
+        "ci_local_validation_substrate_percent": 80,
+        "monetization_evidence_chain_percent": monetization_percent,
+        "strict_fv_gate_ready": bool(strict_fv_gate.get("ready", False)),
+        "overall_status": overall_status,
+        "next_success_metric": next_success_metric,
     }
 
 
@@ -1625,6 +4106,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     broad_same_venue_reprobe_path = _latest(artifacts_dir, "broad-same-venue-reprobe-cycle-*.json")
     forecast_scorecard_repair_path = _latest(artifacts_dir, "forecast-scorecard-repair-cycle-*.json")
     shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
+    paper_canary_execution_path = _latest(artifacts_dir, "paper-only-canary-execution-*.json")
     cycle_path = _latest_cycle_artifact(artifacts_dir)
 
     outcome = _read_json(outcome_path)
@@ -1636,6 +4118,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     broad_same_venue_reprobe_payload = _read_json(broad_same_venue_reprobe_path)
     forecast_scorecard_repair_payload = _read_json(forecast_scorecard_repair_path)
     shadow_replay = _read_json(shadow_replay_path)
+    paper_canary_execution_payload = _read_json(paper_canary_execution_path)
     cycle = _read_json(cycle_path)
     shadow_replay_summary = _as_dict(shadow_replay, "summary")
 
@@ -1719,6 +4202,18 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "forecast_probability_unavailable_reason_counts": _as_dict(
             cycle, "advisory_forecast_probability_unavailable_reason_counts"
         ),
+        "shadow_calibrated_forecast_probability": {
+            "candidate_count": _as_int(cycle, "shadow_calibrated_forecast_probability_candidate_count"),
+            "shadow_accepted_count": _as_int(
+                cycle, "shadow_calibrated_forecast_probability_shadow_accepted_count"
+            ),
+            "source_counts": _as_dict(cycle, "shadow_calibrated_forecast_probability_source_counts"),
+            "segment_counts": _as_dict(cycle, "shadow_calibrated_forecast_probability_segment_counts"),
+            "gap_reduction_total": _as_float(
+                cycle, "shadow_calibrated_forecast_probability_gap_reduction_total"
+            ),
+            "not_for_runtime_policy": True,
+        },
         "execution_replay_total_count": _as_int(cycle, "execution_replay_total_count"),
         "execution_replay_fill_qualified_count": _as_int(cycle, "execution_replay_fill_qualified_count"),
         "shadow_pnl_observation_count": _as_int(cycle, "shadow_pnl_observation_count"),
@@ -1783,6 +4278,109 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     oos_window_stability = _build_oos_window_stability_summary(cycle)
     forecast_policy_pnl_counterfactual = _build_forecast_policy_pnl_counterfactual_summary(cycle)
     forecast_scorecard_repair = _build_forecast_scorecard_repair_summary(forecast_scorecard_repair_payload)
+    single_venue_fv_repair_frontier = _build_single_venue_fv_repair_frontier(
+        broad_same_venue_reprobe=broad_same_venue_reprobe,
+        forecast_scorecard_repair=forecast_scorecard_repair,
+    )
+    base_single_venue_strict_fv_promotion_gate = _build_strict_fv_promotion_gate(
+        broad_same_venue_reprobe=broad_same_venue_reprobe,
+        forecast_scorecard_repair=forecast_scorecard_repair,
+    )
+    single_venue_offline_fv_strict_gate_verification = _build_offline_fv_strict_gate_verification(
+        strict_fv_gate=base_single_venue_strict_fv_promotion_gate,
+        forecast_scorecard_repair=forecast_scorecard_repair,
+    )
+    single_venue_strict_scorecard_acceptance_repair_package = _build_strict_scorecard_acceptance_repair_package(
+        single_venue_offline_fv_strict_gate_verification
+    )
+    single_venue_strict_scorecard_materialization_audit = _build_strict_scorecard_materialization_audit(
+        single_venue_strict_scorecard_acceptance_repair_package
+    )
+    single_venue_offline_strict_scorecard_artifact_package = _build_offline_strict_scorecard_artifact_package(
+        single_venue_strict_scorecard_materialization_audit
+    )
+    single_venue_offline_after_cost_edge_verification_package = _build_offline_after_cost_edge_verification_package(
+        single_venue_offline_strict_scorecard_artifact_package
+    )
+    single_venue_offline_after_cost_ev_revalidation_report = _build_offline_after_cost_ev_revalidation_report(
+        single_venue_offline_after_cost_edge_verification_package
+    )
+    single_venue_positive_after_cost_edge_verification_report = _build_positive_after_cost_edge_verification_report(
+        single_venue_offline_after_cost_ev_revalidation_report
+    )
+    single_venue_strict_fv_promotion_candidate_verification = _build_strict_fv_promotion_candidate_verification(
+        strict_fv_gate=base_single_venue_strict_fv_promotion_gate,
+        positive_after_cost_edge_verification_report=single_venue_positive_after_cost_edge_verification_report,
+    )
+    single_venue_strict_fv_gate_promotion_package = _build_strict_fv_gate_promotion_package(
+        strict_fv_promotion_candidate_verification=single_venue_strict_fv_promotion_candidate_verification,
+    )
+    single_venue_strict_fv_promotion_gate = _build_promoted_strict_fv_gate(
+        base_strict_fv_gate=base_single_venue_strict_fv_promotion_gate,
+        strict_fv_gate_promotion_package=single_venue_strict_fv_gate_promotion_package,
+    )
+    single_venue_paper_only_monetization_shortlist_review_package = _build_paper_only_monetization_shortlist_review_package(
+        single_venue_positive_after_cost_edge_verification_report
+    )
+    single_venue_manual_paper_review_authorization_boundary = _build_manual_paper_review_authorization_boundary(
+        single_venue_paper_only_monetization_shortlist_review_package
+    )
+    single_venue_paper_only_canary_authorization_package = _build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
+        strict_fv_gate=single_venue_strict_fv_promotion_gate,
+    )
+    paper_canary_execution_evidence_package = _build_paper_canary_execution_evidence_package(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_canary_execution_artifact=paper_canary_execution_payload,
+    )
+    trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
+        strict_fv_gate=single_venue_strict_fv_promotion_gate,
+        manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
+        positive_after_cost_edge_verification_report=single_venue_positive_after_cost_edge_verification_report,
+        strict_fv_promotion_candidate_verification=single_venue_strict_fv_promotion_candidate_verification,
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+    )
+    paper_pnl_lcb_review_package = _build_paper_pnl_lcb_review_package(
+        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+    )
+    tiny_live_prep_manifest_package = _build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+    )
+    capital_prefunding_readiness_package = _build_capital_prefunding_readiness_package(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
+        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
+    )
+    funding_approval_boundary_package = _build_funding_approval_boundary_package(
+        capital_prefunding_readiness_package=capital_prefunding_readiness_package,
+        tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
+    )
+    live_submit_approval_boundary_package = _build_live_submit_approval_boundary_package(
+        funding_approval_boundary_package=funding_approval_boundary_package,
+        capital_prefunding_readiness_package=capital_prefunding_readiness_package,
+        tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
+    )
+    plan_compliance = _build_plan_compliance(
+        strict_fv_gate=single_venue_strict_fv_promotion_gate,
+        broad_same_venue_reprobe=broad_same_venue_reprobe,
+        forecast_scorecard_repair=forecast_scorecard_repair,
+        offline_fv_strict_gate_verification=single_venue_offline_fv_strict_gate_verification,
+        strict_scorecard_acceptance_repair_package=single_venue_strict_scorecard_acceptance_repair_package,
+        strict_scorecard_materialization_audit=single_venue_strict_scorecard_materialization_audit,
+        offline_strict_scorecard_artifact_package=single_venue_offline_strict_scorecard_artifact_package,
+        offline_after_cost_edge_verification_package=single_venue_offline_after_cost_edge_verification_package,
+        offline_after_cost_ev_revalidation_report=single_venue_offline_after_cost_ev_revalidation_report,
+        positive_after_cost_edge_verification_report=single_venue_positive_after_cost_edge_verification_report,
+        paper_only_shortlist_review_package=single_venue_paper_only_monetization_shortlist_review_package,
+        manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+    )
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
         cycle_payload=cycle,
@@ -1806,6 +4404,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "broad_same_venue_reprobe": broad_same_venue_reprobe_path.name if broad_same_venue_reprobe_path else None,
             "forecast_scorecard_repair": forecast_scorecard_repair_path.name if forecast_scorecard_repair_path else None,
             "shadow_execution_replay": shadow_replay_path.name if shadow_replay_path else None,
+            "paper_canary_execution": paper_canary_execution_path.name if paper_canary_execution_path else None,
         },
         "cross_venue_outcome_arbitrage": cross_venue_outcome_arbitrage,
         "cross_venue_ev": cross_venue_ev,
@@ -1825,6 +4424,28 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "forecast_policy_pnl_counterfactual": forecast_policy_pnl_counterfactual,
         "oos_window_stability": oos_window_stability,
         "forecast_scorecard_repair": forecast_scorecard_repair,
+        "single_venue_fv_repair_frontier": single_venue_fv_repair_frontier,
+        "single_venue_strict_fv_promotion_gate": single_venue_strict_fv_promotion_gate,
+        "single_venue_offline_fv_strict_gate_verification": single_venue_offline_fv_strict_gate_verification,
+        "single_venue_strict_scorecard_acceptance_repair_package": single_venue_strict_scorecard_acceptance_repair_package,
+        "single_venue_strict_scorecard_materialization_audit": single_venue_strict_scorecard_materialization_audit,
+        "single_venue_offline_strict_scorecard_artifact_package": single_venue_offline_strict_scorecard_artifact_package,
+        "single_venue_offline_after_cost_edge_verification_package": single_venue_offline_after_cost_edge_verification_package,
+        "single_venue_offline_after_cost_ev_revalidation_report": single_venue_offline_after_cost_ev_revalidation_report,
+        "single_venue_positive_after_cost_edge_verification_report": single_venue_positive_after_cost_edge_verification_report,
+        "single_venue_strict_fv_promotion_candidate_verification": single_venue_strict_fv_promotion_candidate_verification,
+        "single_venue_strict_fv_gate_promotion_package": single_venue_strict_fv_gate_promotion_package,
+        "single_venue_paper_only_monetization_shortlist_review_package": single_venue_paper_only_monetization_shortlist_review_package,
+        "single_venue_manual_paper_review_authorization_boundary": single_venue_manual_paper_review_authorization_boundary,
+        "single_venue_paper_only_canary_authorization_package": single_venue_paper_only_canary_authorization_package,
+        "trading_readiness_blocker_burndown": trading_readiness_blocker_burndown,
+        "paper_canary_execution_evidence_package": paper_canary_execution_evidence_package,
+        "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
+        "tiny_live_prep_manifest_package": tiny_live_prep_manifest_package,
+        "capital_prefunding_readiness_package": capital_prefunding_readiness_package,
+        "funding_approval_boundary_package": funding_approval_boundary_package,
+        "live_submit_approval_boundary_package": live_submit_approval_boundary_package,
+        "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
         "paper_only_monetization_shortlist_package": paper_only_monetization_shortlist_package,

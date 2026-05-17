@@ -8117,6 +8117,8 @@ def test_run_single_cycle_writes_hyperliquid_observe_summary_and_artifact_when_e
         ],
         hyperliquid_outcomes_seen=1,
         hyperliquid_outcomes_parse_failed=0,
+        hyperliquid_outcomes_parse_success=1,
+        hyperliquid_all_mids_reference_key_count=3,
         hyperliquid_books_valid=1,
         hyperliquid_books_one_sided=0,
         hyperliquid_books_schema_miss=0,
@@ -8153,6 +8155,8 @@ def test_run_single_cycle_writes_hyperliquid_observe_summary_and_artifact_when_e
     assert summary["hyperliquid_observe_rows"] == 1
     assert summary["hyperliquid_observe_executable_evidence_rows"] == 1
     assert summary["hyperliquid_outcomes_seen"] == 1
+    assert summary["hyperliquid_outcomes_parse_success"] == 1
+    assert summary["hyperliquid_all_mids_reference_key_count"] == 3
     assert summary["hyperliquid_books_valid"] == 1
     assert summary["hyperliquid_books_one_sided"] == 0
     assert summary["hyperliquid_books_crossed"] == 0
@@ -8167,6 +8171,13 @@ def test_run_single_cycle_writes_hyperliquid_observe_summary_and_artifact_when_e
     assert artifact_payload["advisory_only"] is True
     assert artifact_payload["not_for_runtime_policy"] is True
     assert artifact_payload["all_mids_executable_evidence"] is False
+    assert artifact_payload["all_mids_reference_only"] is True
+    assert artifact_payload["all_mids_reference_key_count"] == 3
+    assert artifact_payload["outcome_meta_total"] == 1
+    assert artifact_payload["outcome_meta_parseable_count"] == 1
+    assert artifact_payload["outcome_meta_unparseable_count"] == 0
+    assert artifact_payload["observe_scope"] == "outcomeMeta_parseable_binary_only"
+    assert artifact_payload["low_row_count_explanation"] == "rows_count_parseable_binary_outcomes_times_sides_not_venue_market_size"
     assert artifact_payload["book_block_reason_counts"] == {}
     assert artifact_payload["hyperliquid_books_crossed"] == 0
     assert artifact_payload["hyperliquid_books_stale"] == 0

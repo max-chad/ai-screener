@@ -35,6 +35,10 @@ class HyperliquidOutcomeIngestReport:
     schema_miss_counts: dict[str, int] = field(default_factory=dict)
     hyperliquid_degraded: bool = False
     hyperliquid_degradation_reasons: tuple[str, ...] = ()
+    hyperliquid_outcomes_parse_success: int = 0
+    hyperliquid_outcome_parse_failure_reason_counts: dict[str, int] = field(default_factory=dict)
+    hyperliquid_outcome_parse_failure_samples: tuple[str, ...] = ()
+    hyperliquid_all_mids_reference_key_count: int = 0
 
 
 @dataclass(slots=True)
@@ -52,6 +56,7 @@ class HyperliquidOutcomeIngestor:
     settlement_source: str = "hyperliquid_outcome_meta"
     now_ms: int | None = None
     max_book_age_ms: int = 120_000
+    reference_diagnostics_enabled: bool = False
 
     def ingest(self) -> HyperliquidOutcomeIngestReport:
         endpoint_errors: Counter[str] = Counter()
@@ -60,6 +65,10 @@ class HyperliquidOutcomeIngestor:
         rows: list[HyperliquidOutcomeRow] = []
         outcomes_seen = 0
         parse_failed = 0
+        parse_success = 0
+        parse_failure_reasons: Counter[str] = Counter()
+        parse_failure_samples: list[str] = []
+        all_mids_reference_key_count = 0
         books_valid = 0
         books_one_sided = 0
         books_schema_miss = 0
@@ -71,6 +80,10 @@ class HyperliquidOutcomeIngestor:
 
         meta_result = self.client.outcome_meta()
         _merge_result_telemetry(meta_result, endpoint_errors, schema_misses, degradation_reasons)
+        if self.reference_diagnostics_enabled:
+            mids_result = self.client.all_mids()
+            _merge_result_telemetry(mids_result, endpoint_errors, schema_misses, degradation_reasons)
+            all_mids_reference_key_count = _all_mids_reference_key_count(mids_result.payload)
         if meta_result.degraded:
             return HyperliquidOutcomeIngestReport(
                 rows=[],
@@ -83,6 +96,7 @@ class HyperliquidOutcomeIngestor:
                 schema_miss_counts=_positive_counts(schema_misses),
                 hyperliquid_degraded=True,
                 hyperliquid_degradation_reasons=_reason_tuple(degradation_reasons),
+                hyperliquid_all_mids_reference_key_count=all_mids_reference_key_count,
             )
 
         outcomes = _extract_outcomes(meta_result.payload)
@@ -100,6 +114,7 @@ class HyperliquidOutcomeIngestor:
                 schema_miss_counts=_positive_counts(schema_misses),
                 hyperliquid_degraded=True,
                 hyperliquid_degradation_reasons=_reason_tuple(degradation_reasons),
+                hyperliquid_all_mids_reference_key_count=all_mids_reference_key_count,
             )
 
         outcomes_seen = len(outcomes)
@@ -108,15 +123,22 @@ class HyperliquidOutcomeIngestor:
             description = _extract_description(outcome)
             if outcome_id is None or not description:
                 parse_failed += 1
+                parse_failure_reasons["missing_outcome_id_or_description"] += 1
+                if len(parse_failure_samples) < 5:
+                    parse_failure_samples.append(description or "<missing_description>")
                 degradation_reasons["outcome_description_parse_failed"] += 1
                 continue
             try:
                 spec = parse_hyperliquid_outcome_description(description)
             except ValueError:
                 parse_failed += 1
+                parse_failure_reasons[_parse_failure_label(description)] += 1
+                if len(parse_failure_samples) < 5:
+                    parse_failure_samples.append(description)
                 degradation_reasons["outcome_description_parse_failed"] += 1
                 continue
 
+            parse_success += 1
             normalized_event_id = _normalized_event_id(spec.underlying, description)
             for side in self.sides:
                 key = OutcomeContractKey.for_hyperliquid_outcome(
@@ -240,7 +262,28 @@ class HyperliquidOutcomeIngestor:
             schema_miss_counts=_positive_counts(schema_misses),
             hyperliquid_degraded=degraded,
             hyperliquid_degradation_reasons=_reason_tuple(degradation_reasons),
+            hyperliquid_outcomes_parse_success=parse_success,
+            hyperliquid_outcome_parse_failure_reason_counts=_positive_counts(parse_failure_reasons),
+            hyperliquid_outcome_parse_failure_samples=tuple(parse_failure_samples),
+            hyperliquid_all_mids_reference_key_count=all_mids_reference_key_count,
         )
+
+
+def _all_mids_reference_key_count(payload: Json) -> int:
+    if isinstance(payload, Mapping):
+        mids = payload.get("mids")
+        if isinstance(mids, Mapping):
+            return len(mids)
+        return len(payload)
+    return 0
+
+
+def _parse_failure_label(description: str) -> str:
+    if not description:
+        return "empty_description"
+    if "|" not in description or ":" not in description:
+        return "non_machine_readable_description"
+    return "invalid_machine_readable_description"
 
 
 def _extract_outcomes(payload: Json) -> list[Mapping[str, Any]] | None:

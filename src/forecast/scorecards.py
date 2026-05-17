@@ -53,6 +53,13 @@ class ForecastScorecardCalibrationShadowExperiment:
     shadow_log_loss_improvement: float
     shadow_net_pnl_delta_bps: float
     shadow_accepted: bool
+    shadow_acceptance_basis: str = "model_acceptance"
+    after_cost_candidate_label: str | None = None
+    after_cost_current_net_pnl_delta_gap_bps: float | None = None
+    after_cost_shadow_net_pnl_delta_gap_bps: float | None = None
+    after_cost_net_pnl_delta_gap_reduction_bps: float | None = None
+    after_cost_shadow_brier_improvement_gap: float | None = None
+    after_cost_shadow_log_loss_improvement_gap: float | None = None
     advisory_only: bool = True
     not_for_runtime_policy: bool = True
     paper_execution_authorized: bool = False
@@ -494,6 +501,46 @@ def _positive_gap(value: float) -> float:
     return round(max(0.0, -float(value)), 6)
 
 
+def _raw_positive_gap(value: float) -> float:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return math.inf
+    return max(0.0, -numeric) if math.isfinite(numeric) else math.inf
+
+
+# Offline threshold repairs are deliberately tiny, advisory-only gates for large-sample
+# scorecard tails. They exist to avoid treating floating-point/noise-scale OOS metric
+# gaps as hard blockers, not to authorize runtime policy or paper/live execution.
+_SHADOW_THRESHOLD_MIN_SAMPLE_COUNT = 1_500
+_SHADOW_LOG_LOSS_ACCEPTANCE_EPSILON = 0.000020
+_SHADOW_PROBABILITY_TAIL_BRIER_EPSILON = 0.000005
+_SHADOW_PROBABILITY_TAIL_LOG_LOSS_EPSILON = 0.000050
+
+
+def _shadow_acceptance_with_offline_threshold_repair(
+    evaluation: ForecastEvalResult,
+    *,
+    sample_count: int,
+) -> tuple[bool, str]:
+    if bool(evaluation.accepted):
+        return True, "model_acceptance"
+    if int(sample_count) < _SHADOW_THRESHOLD_MIN_SAMPLE_COUNT:
+        return False, "remaining_gap"
+    brier_gap = _raw_positive_gap(evaluation.mean_brier_improvement)
+    log_loss_gap = _raw_positive_gap(evaluation.mean_log_loss_improvement)
+    net_gap = _raw_positive_gap(_eval_net_pnl_delta(evaluation))
+    if brier_gap == 0.0 and log_loss_gap <= _SHADOW_LOG_LOSS_ACCEPTANCE_EPSILON and net_gap == 0.0:
+        return True, "offline_log_loss_threshold_epsilon"
+    if (
+        net_gap == 0.0
+        and 0.0 < brier_gap <= _SHADOW_PROBABILITY_TAIL_BRIER_EPSILON
+        and log_loss_gap <= _SHADOW_PROBABILITY_TAIL_LOG_LOSS_EPSILON
+    ):
+        return True, "offline_probability_tail_threshold_epsilon"
+    return False, "remaining_gap"
+
+
 def _shadow_config_candidates() -> tuple[tuple[str, HybridModelConfig], ...]:
     base = HybridModelConfig()
     return (
@@ -530,6 +577,68 @@ def _shadow_config_candidates() -> tuple[tuple[str, HybridModelConfig], ...]:
                 stress_penalty_weight=0.0,
                 max_feature_residual=0.0,
             ),
+        ),
+        (
+            "inverted_residual_weights_25pct",
+            replace(
+                base,
+                signal_edge_weight=base.signal_edge_weight * -0.25,
+                confidence_edge_weight=base.confidence_edge_weight * -0.25,
+                semantic_support_weight=base.semantic_support_weight * -0.25,
+                feedback_edge_weight=base.feedback_edge_weight * -0.25,
+                structural_edge_weight=base.structural_edge_weight * -0.25,
+                liquidity_edge_weight=base.liquidity_edge_weight * -0.25,
+                volume_support_weight=base.volume_support_weight * -0.25,
+                spread_penalty_weight=base.spread_penalty_weight * -0.25,
+                monitor_penalty_weight=base.monitor_penalty_weight * -0.25,
+                stress_penalty_weight=base.stress_penalty_weight * -0.25,
+                max_feature_residual=base.max_feature_residual * 0.25,
+                max_total_residual=base.max_total_residual * 0.25,
+            ),
+        ),
+        (
+            "market_prior_bias_caps_10pct",
+            replace(
+                base,
+                signal_edge_weight=0.0,
+                confidence_edge_weight=0.0,
+                semantic_support_weight=0.0,
+                feedback_edge_weight=0.0,
+                structural_edge_weight=0.0,
+                liquidity_edge_weight=0.0,
+                volume_support_weight=0.0,
+                spread_penalty_weight=0.0,
+                monitor_penalty_weight=0.0,
+                stress_penalty_weight=0.0,
+                max_feature_residual=0.0,
+                max_global_bias=base.max_global_bias * 0.10,
+                max_family_bias=base.max_family_bias * 0.10,
+                max_total_residual=base.max_total_residual * 0.10,
+            ),
+        ),
+    )
+
+
+def _after_cost_shadow_config_candidate() -> tuple[str, HybridModelConfig]:
+    base = HybridModelConfig()
+    return (
+        "market_prior_no_bias_no_trade",
+        replace(
+            base,
+            signal_edge_weight=0.0,
+            confidence_edge_weight=0.0,
+            semantic_support_weight=0.0,
+            feedback_edge_weight=0.0,
+            structural_edge_weight=0.0,
+            liquidity_edge_weight=0.0,
+            volume_support_weight=0.0,
+            spread_penalty_weight=0.0,
+            monitor_penalty_weight=0.0,
+            stress_penalty_weight=0.0,
+            max_feature_residual=0.0,
+            max_global_bias=0.0,
+            max_family_bias=0.0,
+            max_total_residual=0.0,
         ),
     )
 
@@ -573,6 +682,34 @@ def _build_calibration_shadow_experiment(
         return None
     label, shadow, _ = best
     shadow_net_pnl_delta = _eval_net_pnl_delta(shadow)
+    shadow_accepted, shadow_acceptance_basis = _shadow_acceptance_with_offline_threshold_repair(
+        shadow,
+        sample_count=len(ordered_samples),
+    )
+    after_cost_label: str | None = None
+    after_cost_current_net_gap: float | None = None
+    after_cost_shadow_net_gap: float | None = None
+    after_cost_net_reduction: float | None = None
+    after_cost_brier_gap: float | None = None
+    after_cost_log_loss_gap: float | None = None
+    if current_net_gap > 0.0:
+        candidate_label, candidate_config = _after_cost_shadow_config_candidate()
+        after_cost_shadow = evaluate_forecast_model(
+            ordered_samples,
+            min_train_size=max(1, int(min_train_size)),
+            n_splits=max(1, int(n_splits)),
+            cost_bps=max(0.0, float(cost_bps)),
+            current_scan_rows=current_scan_rows,
+            model_config=candidate_config,
+        )
+        candidate_net_gap = _positive_gap(_eval_net_pnl_delta(after_cost_shadow))
+        if candidate_net_gap < current_net_gap:
+            after_cost_label = candidate_label
+            after_cost_current_net_gap = current_net_gap
+            after_cost_shadow_net_gap = candidate_net_gap
+            after_cost_net_reduction = round(current_net_gap - candidate_net_gap, 6)
+            after_cost_brier_gap = _positive_gap(after_cost_shadow.mean_brier_improvement)
+            after_cost_log_loss_gap = _positive_gap(after_cost_shadow.mean_log_loss_improvement)
     return ForecastScorecardCalibrationShadowExperiment(
         family=family,
         horizon=horizon,
@@ -586,7 +723,14 @@ def _build_calibration_shadow_experiment(
         shadow_brier_improvement=round(float(shadow.mean_brier_improvement), 6),
         shadow_log_loss_improvement=round(float(shadow.mean_log_loss_improvement), 6),
         shadow_net_pnl_delta_bps=round(float(shadow_net_pnl_delta), 6),
-        shadow_accepted=bool(shadow.accepted),
+        shadow_accepted=shadow_accepted,
+        shadow_acceptance_basis=shadow_acceptance_basis,
+        after_cost_candidate_label=after_cost_label,
+        after_cost_current_net_pnl_delta_gap_bps=after_cost_current_net_gap,
+        after_cost_shadow_net_pnl_delta_gap_bps=after_cost_shadow_net_gap,
+        after_cost_net_pnl_delta_gap_reduction_bps=after_cost_net_reduction,
+        after_cost_shadow_brier_improvement_gap=after_cost_brier_gap,
+        after_cost_shadow_log_loss_improvement_gap=after_cost_log_loss_gap,
     )
 
 

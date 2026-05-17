@@ -4,12 +4,57 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: 'Run the legacy hosted-style Python matrix on the self-hosted runner'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
 
 jobs:
-  audit-gates:
-    name: audit-gates-python-${{ matrix.python-version }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+  local-audit-gates:
+    name: local-audit-gates-python-system
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.full_matrix != 'true' }}
+    runs-on: [self-hosted, Linux, X64, ai-screener-ci]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install package and dev tools in isolated venv
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e '.[dev]'
+      - name: Local CI manifest, audit gates, and money-readiness snapshot
+        env:
+          PYTHON: .venv/bin/python
+          AI_SCREENER_LIVE_ENABLED: 'false'
+          AI_SCREENER_EXECUTOR_DRY_RUN: 'true'
+          AI_SCREENER_KILL_SWITCH: 'true'
+        run: |
+          # scripts/local_ci.sh runs ./scripts/audit_gates.sh and records a manifest.
+          ./scripts/local_ci.sh
+      - name: Upload local CI manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-ci-manifest-${{ github.run_id }}
+          path: artifacts/local-ci/
+
+  local-audit-gates-full-matrix:
+    name: local-audit-gates-python-${{ matrix.python-version }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_matrix == 'true' }}
+    runs-on: [self-hosted, Linux, X64, ai-screener-ci]
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -22,5 +67,18 @@ jobs:
           cache: 'pip'
       - name: Install package and dev tools
         run: python -m pip install -e '.[dev]'
-      - name: Compile, lint, test, build, and secret scan
-        run: ./scripts/audit_gates.sh
+      - name: Local CI manifest, audit gates, and money-readiness snapshot
+        env:
+          PYTHON: python
+          AI_SCREENER_LIVE_ENABLED: 'false'
+          AI_SCREENER_EXECUTOR_DRY_RUN: 'true'
+          AI_SCREENER_KILL_SWITCH: 'true'
+        run: |
+          # scripts/local_ci.sh runs ./scripts/audit_gates.sh and records a manifest.
+          ./scripts/local_ci.sh
+      - name: Upload local CI manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-ci-manifest-${{ github.run_id }}-${{ matrix.python-version }}
+          path: artifacts/local-ci/

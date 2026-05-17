@@ -4269,6 +4269,10 @@ def _hyperliquid_observe_disabled_summary() -> dict[str, Any]:
         "hyperliquid_observe_executable_evidence_rows": 0,
         "hyperliquid_outcomes_seen": 0,
         "hyperliquid_outcomes_parse_failed": 0,
+        "hyperliquid_outcomes_parse_success": 0,
+        "hyperliquid_outcome_parse_failure_reason_counts": {},
+        "hyperliquid_outcome_parse_failure_samples": [],
+        "hyperliquid_all_mids_reference_key_count": 0,
         "hyperliquid_books_valid": 0,
         "hyperliquid_books_one_sided": 0,
         "hyperliquid_books_crossed": 0,
@@ -4884,7 +4888,9 @@ def _ingest_hyperliquid_observe(config: CycleRunnerConfig) -> HyperliquidOutcome
     if not config.hyperliquid_observe_enabled:
         return None
     try:
-        return HyperliquidOutcomeIngestor(client=HyperliquidClient()).ingest()
+        ingestor = HyperliquidOutcomeIngestor(client=HyperliquidClient())
+        ingestor.reference_diagnostics_enabled = True
+        return ingestor.ingest()
     except Exception as exc:  # pragma: no cover - defensive fail-closed runtime guard
         return HyperliquidOutcomeIngestReport(
             rows=[],
@@ -4893,6 +4899,7 @@ def _ingest_hyperliquid_observe(config: CycleRunnerConfig) -> HyperliquidOutcome
             hyperliquid_books_valid=0,
             hyperliquid_books_one_sided=0,
             hyperliquid_books_schema_miss=0,
+            hyperliquid_all_mids_reference_key_count=0,
             endpoint_error_counts={"hyperliquid_observe_exception": 1},
             schema_miss_counts={},
             hyperliquid_degraded=True,
@@ -4922,6 +4929,15 @@ def _build_hyperliquid_observe_summary(
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "all_mids_executable_evidence": False,
+        "all_mids_reference_only": True,
+        "all_mids_reference_key_count": report.hyperliquid_all_mids_reference_key_count,
+        "outcome_meta_total": report.hyperliquid_outcomes_seen,
+        "outcome_meta_parseable_count": report.hyperliquid_outcomes_parse_success,
+        "outcome_meta_unparseable_count": report.hyperliquid_outcomes_parse_failed,
+        "outcome_meta_parse_failure_reason_counts": dict(report.hyperliquid_outcome_parse_failure_reason_counts),
+        "outcome_meta_parse_failure_samples": list(report.hyperliquid_outcome_parse_failure_samples),
+        "observe_scope": "outcomeMeta_parseable_binary_only",
+        "low_row_count_explanation": "rows_count_parseable_binary_outcomes_times_sides_not_venue_market_size",
         "rows": rows,
         "endpoint_error_counts": dict(report.endpoint_error_counts),
         "schema_miss_counts": dict(report.schema_miss_counts),
@@ -4944,6 +4960,10 @@ def _build_hyperliquid_observe_summary(
         "hyperliquid_observe_executable_evidence_rows": sum(1 for row in report.rows if row.executable_evidence),
         "hyperliquid_outcomes_seen": report.hyperliquid_outcomes_seen,
         "hyperliquid_outcomes_parse_failed": report.hyperliquid_outcomes_parse_failed,
+        "hyperliquid_outcomes_parse_success": report.hyperliquid_outcomes_parse_success,
+        "hyperliquid_outcome_parse_failure_reason_counts": dict(report.hyperliquid_outcome_parse_failure_reason_counts),
+        "hyperliquid_outcome_parse_failure_samples": list(report.hyperliquid_outcome_parse_failure_samples),
+        "hyperliquid_all_mids_reference_key_count": report.hyperliquid_all_mids_reference_key_count,
         "hyperliquid_books_valid": report.hyperliquid_books_valid,
         "hyperliquid_books_one_sided": report.hyperliquid_books_one_sided,
         "hyperliquid_books_crossed": report.hyperliquid_books_crossed,

@@ -119,4 +119,4 @@ The next success milestone is not profit. It is the first nonzero, auditable pat
 
 `strict FV/probability provenance -> after-cost EV -> OOS stability -> fill/capacity realism -> paper-only shortlist`.
 
-The wider canonical plan is `docs/plans/2026-05-15-monetization-proof-chain-and-post-proof-roadmap.md`.
+The wider proof-chain roadmap remains `docs/plans/2026-05-15-monetization-proof-chain-and-post-proof-roadmap.md`; the immediate post-PR #28 action plan, including local/self-hosted CI replacement while GitHub Actions minutes are constrained, is `docs/plans/2026-05-16-monetization-action-plan-and-local-ci.md`.
