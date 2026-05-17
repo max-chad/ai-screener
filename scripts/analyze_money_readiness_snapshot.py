@@ -4007,6 +4007,11 @@ def _build_plan_compliance(
         ),
         "ci_local_validation_substrate_percent": 80,
         "monetization_evidence_chain_percent": monetization_percent,
+        "monetization_readiness_percent": monetization_percent,
+        "metric_semantics": {
+            "current_plan_compliance_percent": "implementation-plan adherence; not capital/live-trading readiness",
+            "monetization_readiness_percent": "monetization evidence-chain progress toward tiny-live readiness",
+        },
         "strict_fv_gate_ready": bool(strict_fv_gate.get("ready", False)),
         "overall_status": overall_status,
         "next_success_metric": next_success_metric,

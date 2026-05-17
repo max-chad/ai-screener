@@ -42,8 +42,8 @@ Plan changes from premortem:
   - `single_venue_paper_only_canary_authorization_package`
 - Paper-only canary execution evidence package exists:
   - `paper_canary_execution_evidence_package`
-  - latest audited snapshot has `row_count=2`, `authorized_plan_ready_count=5`, `submitted_order_count=0`, `live_submit_attempts=0`, `executions_submitted=0`.
-  - the two-row historical execution artifact is now treated as insufficient for the current five-row paper canary plan and blocks with `paper_canary_execution_row_count_below_authorized_plan`.
+  - latest audited snapshot has `row_count=5`, `authorized_plan_ready_count=5`, `submitted_order_count=0`, `live_submit_attempts=0`, `executions_submitted=0`.
+  - the two-row historical execution artifact is now treated as insufficient for the current five-row paper canary plan and blocks with `paper_canary_execution_row_count_below_authorized_plan`; a fresh five-row attempt clears that batch-size blocker but remains blocked on incomplete executable order payloads.
 - Paper-only canary authorization is aligned with downstream Paper PnL / LCB evidence:
   - shortlist review carries up to five offline-positive rows;
   - manual paper review boundary carries up to five shortlist rows forward;
@@ -69,6 +69,8 @@ Plan changes from premortem:
   - reference-only all-mids summary (`all_mids_reference_only`, `all_mids_reference_key_count`)
 
 ### Implemented package, but current artifacts do not pass
+
+`paper_canary_execution_evidence_package` exists and now covers the five-row authorized batch, but latest audited snapshot does **not** mark bounded paper evidence ready because executable order payloads are incomplete (`paper_order_payload_missing_or_incomplete`).
 
 `paper_pnl_lcb_review_package` exists, but latest audited snapshot does **not** pass:
 

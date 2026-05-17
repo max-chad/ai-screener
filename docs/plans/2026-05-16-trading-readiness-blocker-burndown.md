@@ -15,8 +15,8 @@
 
 - PR: `#31` / `https://github.com/max-chad/ai-screener/pull/31`
 - HEAD at plan creation: `33e8c55`
-- Current plan compliance: `100%`
-- Monetization evidence chain: `92%`
+- Current plan compliance: `100%` (implementation-plan adherence, not capital/live-trading readiness)
+- Monetization readiness / evidence chain: `92%`
 - Overall status: `paper_canary_payload_blocked`
 - Strict FV gate: `ready=true`
 - Strict gate blocker counts: `{}`
@@ -164,8 +164,10 @@
 - `scripts/run_paper_only_canary.py` records a paper-only canary attempt only under the safe env contract: `AI_SCREENER_LIVE_ENABLED=false`, `AI_SCREENER_KILL_SWITCH=true`, `AI_SCREENER_EXECUTOR_DRY_RUN=true`.
 - `paper_canary_execution_evidence_package` consumes the latest `paper-only-canary-execution-*.json`, sanitizes malformed paper/live/runtime flags to false, and forces `live_submit_attempts=0` and `executions_submitted=0` in the summary.
 - Historical two-row paper execution artifacts are now insufficient for the current five-row authorized paper-canary plan: `row_count=2`, `authorized_plan_ready_count=5`, `submitted_order_count=0`, blocker `paper_canary_execution_row_count_below_authorized_plan`.
+- A fresh five-row paper-only canary attempt now clears the batch-size gap (`row_count=5`, `authorized_plan_ready_count=5`) but remains safely payload-blocked: `submitted_order_count=0`, blocker `paper_order_payload_missing_or_incomplete`.
+- `plan_compliance` now carries explicit metric semantics and a `monetization_readiness_percent` alias so reports do not confuse plan adherence with live/capital readiness.
 
-**Current boundary:** explicit paper authorization is no longer the current blocker. The next safe action is `rerun_paper_canary_with_full_authorized_candidate_batch`; funding and live remain blocked.
+**Current boundary:** explicit paper authorization and batch size are no longer the current blockers. The next safe action is `materialize_executable_paper_order_payloads_before_canary_rerun`; funding and live remain blocked.
 
 ### Slice 6: Capital pre-funding guardrail package
 

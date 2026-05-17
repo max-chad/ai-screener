@@ -2882,6 +2882,11 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "current_plan_compliance_percent": 100,
         "ci_local_validation_substrate_percent": 80,
         "monetization_evidence_chain_percent": 85,
+        "monetization_readiness_percent": 85,
+        "metric_semantics": {
+            "current_plan_compliance_percent": "implementation-plan adherence; not capital/live-trading readiness",
+            "monetization_readiness_percent": "monetization evidence-chain progress toward tiny-live readiness",
+        },
         "strict_fv_gate_ready": False,
         "overall_status": "blocked_before_paper_funnel",
         "next_success_metric": "fair_value_available_count_above_zero_with_paper_live_authorization_false",
@@ -3791,7 +3796,12 @@ def test_plan_compliance_counts_paper_canary_package_as_pre_authorization_milest
     )
 
     assert compliance["monetization_evidence_chain_percent"] == 90
+    assert compliance["monetization_readiness_percent"] == 90
     assert compliance["current_plan_compliance_percent"] == 100
+    assert compliance["metric_semantics"] == {
+        "current_plan_compliance_percent": "implementation-plan adherence; not capital/live-trading readiness",
+        "monetization_readiness_percent": "monetization evidence-chain progress toward tiny-live readiness",
+    }
     assert compliance["overall_status"] == "paper_authorization_ready"
     assert compliance["next_success_metric"] == "explicit_user_paper_authorization_for_bounded_canary"
 
