@@ -5494,6 +5494,44 @@ def test_tiny_live_prep_manifest_blocks_stale_quote_even_with_complete_telemetry
     assert package["candidates"][0]["live_vs_shadow_divergence_ready"] is False
 
 
+def test_tiny_live_prep_manifest_preserves_zero_capacity_and_summarizes_missing_telemetry_fields() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=10.0)
+    first = evidence["rows"][0]
+    first["capacity_notional_p10"] = 0.0
+    first["max_safe_order_size"] = 10.0
+    first.pop("quote_age_seconds", None)
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    package = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package={
+            "paper_canary_authorization_package_ready": True,
+            "paper_canary_plan_ready_count": 5,
+            "positive_expectation_candidate_count": 5,
+            "minimum_positive_expectation_candidate_count": 2,
+            "paper_authorized_count": 0,
+            "live_authorized_count": 0,
+            "runtime_policy_eligible_count": 0,
+        },
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=True,
+        intended_order_size_usd=1.0,
+    )
+
+    assert package["operator_review_manifest_ready"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["candidates"][0]["capacity_notional_p10"] == 0.0
+    assert package["candidates"][0]["capacity_p10_supports_intended_size"] is False
+    assert "capacity_p10_below_intended_size" in package["blockers"]
+    assert "live_vs_shadow_divergence_telemetry_missing" in package["blockers"]
+    assert package["live_vs_shadow_missing_field_counts"] == {"quote_age_seconds": 1}
+    assert package["live_vs_shadow_ready_candidate_keys"] == []
+    assert package["telemetry_required_next_action"] == "repair_missing_live_vs_shadow_telemetry_fields_before_operator_review"
+
+
 def test_paper_pnl_lcb_allows_exact_sample_concentration_cap() -> None:
     module = _load_module()
     evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])

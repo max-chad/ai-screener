@@ -184,7 +184,30 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 
 ### Task 4: Live-vs-shadow telemetry completeness package
 
+**Status:** implemented in PR #32 as fail-closed telemetry completeness hardening for `tiny_live_prep_manifest_package`.
+
 **Objective:** Once paper PnL passes, make tiny-live prep fail only on concrete missing telemetry fields, not generic readiness.
+
+**Implemented evidence:**
+
+- Requires the full paper-mode live-vs-shadow schema before `operator_review_manifest_ready=true`:
+  - expected/shadow/paper fill prices;
+  - explicit pre-live `live_observed_fill_price` key (`null` allowed);
+  - spread at decision/submit;
+  - quote age with `max_quote_age_seconds=300`;
+  - slippage/adverse-selection deltas;
+  - rejection/cancel-replace status;
+  - post-trade markout;
+  - telemetry mode;
+  - finite bounded `capacity_divergence_bps`.
+- Adds package-level field diagnostics:
+  - `live_vs_shadow_missing_field_counts`
+  - `live_vs_shadow_stale_field_counts`
+  - `live_vs_shadow_ready_candidate_keys`
+  - `telemetry_required_next_action`
+- Preserves explicit zero capacity (`capacity_notional_p10=0.0`) instead of falling through to `max_safe_order_size`; zero capacity blocks operator review.
+- Current audited artifact state: `operator_review_manifest_ready=false`, `live_vs_shadow_divergence_ready_count=0`, missing telemetry fields are `capacity_divergence_bps=1` and `quote_age_seconds=1`.
+- All paper/live/funding/runtime flags stay false.
 
 **Acceptance:** `operator_review_manifest_ready` can become true only with full telemetry and still `ready_for_live_submit=false`.
 

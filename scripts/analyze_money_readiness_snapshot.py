@@ -3439,8 +3439,7 @@ def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_orde
         "markout_price": _snapshot_finite_float(row.get("markout_price")),
         "markout_window_seconds": _snapshot_finite_float(row.get("markout_window_seconds")),
         "notional_usd": _snapshot_finite_float(row.get("notional_usd")),
-        "capacity_notional_p10": _snapshot_finite_float(row.get("capacity_notional_p10"))
-        or _snapshot_finite_float(row.get("max_safe_order_size")),
+        "capacity_notional_p10": _reprobe_first_finite(row, "capacity_notional_p10", "max_safe_order_size"),
         "capacity_divergence_bps": _snapshot_finite_float(row.get("capacity_divergence_bps")),
         "expected_limit_price": _snapshot_finite_float(row.get("expected_limit_price")),
         "shadow_expected_fill_price": _snapshot_finite_float(row.get("shadow_expected_fill_price")),
@@ -3514,6 +3513,24 @@ def _build_tiny_live_prep_manifest_package(
     ]
     live_vs_shadow_divergence_ready_count = sum(1 for candidate in candidates if candidate.get("live_vs_shadow_divergence_ready") is True)
     stale_live_vs_shadow_count = sum(1 for candidate in candidates if candidate.get("stale_live_vs_shadow_fields"))
+    live_vs_shadow_missing_field_counts: dict[str, int] = {}
+    live_vs_shadow_stale_field_counts: dict[str, int] = {}
+    live_vs_shadow_ready_candidate_keys: list[str] = []
+    for candidate in candidates:
+        if candidate.get("live_vs_shadow_divergence_ready") is True:
+            live_vs_shadow_ready_candidate_keys.append(str(candidate.get("candidate_key") or ""))
+        for field in _string_list(candidate.get("missing_live_vs_shadow_fields", [])):
+            live_vs_shadow_missing_field_counts[field] = live_vs_shadow_missing_field_counts.get(field, 0) + 1
+        for field in _string_list(candidate.get("stale_live_vs_shadow_fields", [])):
+            live_vs_shadow_stale_field_counts[field] = live_vs_shadow_stale_field_counts.get(field, 0) + 1
+    if live_vs_shadow_missing_field_counts:
+        telemetry_required_next_action = "repair_missing_live_vs_shadow_telemetry_fields_before_operator_review"
+    elif live_vs_shadow_stale_field_counts:
+        telemetry_required_next_action = "refresh_stale_live_vs_shadow_quote_or_book_evidence_before_operator_review"
+    elif candidates and live_vs_shadow_divergence_ready_count == len(candidates):
+        telemetry_required_next_action = "live_vs_shadow_telemetry_complete_continue_manifest_review"
+    else:
+        telemetry_required_next_action = "collect_live_vs_shadow_telemetry_before_operator_review"
     max_quote_age_seconds = 300.0
     if size is not None and candidates:
         if not candidates[0].get("capacity_p10_supports_intended_size"):
@@ -3544,6 +3561,10 @@ def _build_tiny_live_prep_manifest_package(
         "candidate_count": len(candidates),
         "max_candidate_count": 1,
         "live_vs_shadow_divergence_ready_count": live_vs_shadow_divergence_ready_count,
+        "live_vs_shadow_missing_field_counts": dict(sorted(live_vs_shadow_missing_field_counts.items())),
+        "live_vs_shadow_stale_field_counts": dict(sorted(live_vs_shadow_stale_field_counts.items())),
+        "live_vs_shadow_ready_candidate_keys": live_vs_shadow_ready_candidate_keys,
+        "telemetry_required_next_action": telemetry_required_next_action,
         "stale_live_vs_shadow_count": stale_live_vs_shadow_count,
         "max_quote_age_seconds": max_quote_age_seconds,
         "rejected_candidate_count": rejected_candidate_count,
