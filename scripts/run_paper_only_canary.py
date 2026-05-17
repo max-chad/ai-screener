@@ -82,6 +82,32 @@ def _latest_cycle_payload(artifacts_dir: Path) -> Mapping[str, Any]:
     return _read_json(max(candidates, key=lambda path: (path.stat().st_mtime_ns, path.name)))
 
 
+def _payload_identity(row: Mapping[str, Any]) -> str:
+    candidate_key = str(row.get("candidate_key") or "").strip()
+    if candidate_key:
+        return candidate_key
+    return "|".join(str(row.get(key) or "").strip() for key in ("market_id", "token_id", "side", "limit_price"))
+
+
+def _previous_paper_payload_identities(artifacts_dir: Path) -> set[str]:
+    identities: set[str] = set()
+    for path in artifacts_dir.glob("paper-only-canary-execution-*.json"):
+        if not path.is_file():
+            continue
+        payload = _read_json(path)
+        for collection_key in ("rows", "skipped_rows", "omitted_missing_payload_authorization_rows"):
+            rows = payload.get(collection_key, [])
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    continue
+                identity = _payload_identity(row)
+                if identity.strip("|"):
+                    identities.add(identity)
+    return identities
+
+
 def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, Any]]]:
     by_family: dict[str, list[dict[str, Any]]] = {}
     latest_cycle = _latest_cycle_payload(artifacts_dir)
@@ -286,6 +312,8 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
     env = _safe_env_contract()
     env_blockers = _env_blockers(env)
     payload_candidates = _paper_payload_candidates(artifacts_dir)
+    previous_payload_identities = _previous_paper_payload_identities(artifacts_dir)
+    excluded_reused_candidate_count = 0
     source_mapping_rows = [row for row in selected_rows if isinstance(row, Mapping)]
     payload_backed_rows = [
         row for row in source_mapping_rows if payload_candidates.get(str(row.get("family") or "").strip(), [])
@@ -307,10 +335,10 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
         for candidate in candidates:
             if len(materialized_rows) >= max_candidates:
                 break
-            candidate_key = str(candidate.get("candidate_key") or "")
-            dedupe_key = candidate_key or "|".join(
-                str(candidate.get(key) or "") for key in ("market_id", "token_id", "side", "limit_price")
-            )
+            dedupe_key = _payload_identity(candidate)
+            if dedupe_key and dedupe_key in previous_payload_identities:
+                excluded_reused_candidate_count += 1
+                continue
             if dedupe_key and dedupe_key in used_candidate_keys:
                 continue
             if dedupe_key:
@@ -352,6 +380,8 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
     rows = [row for row in all_rows if not row.get("missing_order_fields")]
     skipped_rows = [row for row in all_rows if row.get("missing_order_fields")]
     row_blockers = sorted({field for row in all_rows for field in row.get("missing_order_fields", [])})
+    fresh_candidate_blockers = ["paper_canary_fresh_payload_candidates_missing"] if previous_payload_identities and payload_backed_rows and not rows else []
+    authorization_blockers = [] if canary.get("paper_canary_authorization_package_ready") is True else ["paper_canary_authorization_package_not_ready"]
     return {
         "schema_version": "paper_only_canary_execution_v1",
         "created_at_utc": timestamp,
@@ -370,15 +400,19 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
         "source_positive_expectation_candidate_count": int(canary.get("positive_expectation_candidate_count", 0) or 0),
         "selected_candidate_count": len(rows),
         "skipped_candidate_count": len(skipped_rows),
+        "fresh_payload_candidate_reuse_guard_enabled": True,
+        "excluded_reused_candidate_count": excluded_reused_candidate_count,
         "omitted_missing_payload_authorization_count": len(omitted_rows),
         "skipped_missing_payload_fields": sorted({field for row in skipped_rows for field in row.get("missing_order_fields", [])}),
         "max_candidate_count": max_candidates,
         "max_notional_per_order_usd": max_notional,
         "live_submit_attempts": 0,
         "executions_submitted": 0,
-        "submitted_order_count": 0 if row_blockers or env_blockers else len(rows),
+        "submitted_order_count": 0 if row_blockers or env_blockers or fresh_candidate_blockers or authorization_blockers else len(rows),
         "blockers": env_blockers
+        + authorization_blockers
         + (["paper_order_payload_missing_or_incomplete"] if row_blockers else [])
+        + fresh_candidate_blockers
         + ([] if explicit_authorization else ["explicit_user_paper_authorization_record_missing"]),
         "rows": rows,
         "skipped_rows": skipped_rows,

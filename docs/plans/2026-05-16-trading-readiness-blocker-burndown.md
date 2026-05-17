@@ -179,8 +179,10 @@
 - `plan_compliance` now carries explicit metric semantics and a `monetization_readiness_percent` alias so reports do not confuse plan adherence with live/capital readiness.
 - The analyzer derives paper markout evidence only from a later cycle (`cycle_id > decision_timestamp_utc`) matched by market/token/side and rejects same/prior-cycle prices, preserving fail-closed markout semantics.
 - First derived markout package is review-ready (`paper_pnl_sample_count=5`, `markout_ready_count=5`) but not passing: LCB is negative and the positive mean is outlier-dependent, so tiny-live/funding remain blocked.
+- The paper canary runner now has a fresh-payload reuse guard: it excludes candidate identities already sampled in prior `paper-only-canary-execution-*.json` artifacts before materializing the next paper batch, and blocks fail-closed with `paper_canary_fresh_payload_candidates_missing` if no fresh executable payload remains.
+- The paper canary runner also fails closed when the current canary authorization package is not ready (`paper_canary_authorization_package_not_ready`), so a stale/expired authorization window cannot produce a misleading nonzero paper submitted-order count.
 
-**Current boundary:** executable paper canary evidence and first markout-derived PnL sample are present, but PnL/LCB quality is not sufficient. The next safe action is still `collect_markout_and_drawdown_capacity_evidence_before_lcb_pass`; funding and live remain blocked.
+**Current boundary:** executable paper canary evidence and first markout-derived PnL sample are present, but PnL/LCB quality is not sufficient. Additional paper samples must be fresh candidate identities and require a currently ready paper-canary authorization package; funding and live remain blocked.
 
 ### Slice 6: Capital pre-funding guardrail package
 
