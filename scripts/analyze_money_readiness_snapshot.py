@@ -3018,7 +3018,47 @@ def _valid_intended_order_size_usd(value: Any) -> float | None:
     return size if size is not None and size > 0.0 else None
 
 
+
+def _live_vs_shadow_divergence_telemetry(row: Mapping[str, Any]) -> dict[str, Any]:
+    finite_fields = [
+        "expected_limit_price",
+        "shadow_expected_fill_price",
+        "paper_simulated_fill_price",
+        "spread_at_decision_bps",
+        "spread_at_submit_bps",
+        "quote_age_seconds",
+        "slippage_delta_bps",
+        "adverse_selection_delta_bps",
+        "post_trade_markout_price",
+    ]
+    missing: list[str] = []
+    for field in finite_fields:
+        if _snapshot_finite_float(row.get(field)) is None:
+            missing.append(field)
+    if "live_observed_fill_price" not in row:
+        missing.append("live_observed_fill_price")
+    elif row.get("live_observed_fill_price") is not None and _snapshot_finite_float(row.get("live_observed_fill_price")) is None:
+        missing.append("live_observed_fill_price")
+    rejection_reason = row.get("rejection_reason")
+    if rejection_reason is not None and not isinstance(rejection_reason, str):
+        missing.append("rejection_reason")
+    cancel_replace_status = row.get("cancel_replace_status")
+    if not isinstance(cancel_replace_status, str) or not cancel_replace_status.strip():
+        missing.append("cancel_replace_status")
+    mode = row.get("live_vs_shadow_mode")
+    if not isinstance(mode, str) or not mode.strip():
+        missing.append("live_vs_shadow_mode")
+    capacity_divergence_bps = _snapshot_finite_float(row.get("capacity_divergence_bps"))
+    if capacity_divergence_bps is None or not (0.0 <= capacity_divergence_bps <= 1_000.0):
+        missing.append("capacity_divergence_bps")
+    return {
+        "ready": not missing,
+        "missing_fields": sorted(set(missing)),
+        "mode": mode if isinstance(mode, str) and mode.strip() else None,
+    }
+
 def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_order_size_usd: float | None) -> dict[str, Any]:
+    telemetry = _live_vs_shadow_divergence_telemetry(row)
     candidate = {
         "candidate_key": str(row.get("candidate_key", "")),
         "segment": str(row.get("segment", "")),
@@ -3032,6 +3072,20 @@ def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_orde
         "capacity_notional_p10": _snapshot_finite_float(row.get("capacity_notional_p10"))
         or _snapshot_finite_float(row.get("max_safe_order_size")),
         "capacity_divergence_bps": _snapshot_finite_float(row.get("capacity_divergence_bps")),
+        "expected_limit_price": _snapshot_finite_float(row.get("expected_limit_price")),
+        "shadow_expected_fill_price": _snapshot_finite_float(row.get("shadow_expected_fill_price")),
+        "paper_simulated_fill_price": _snapshot_finite_float(row.get("paper_simulated_fill_price")),
+        "live_observed_fill_price": _snapshot_finite_float(row.get("live_observed_fill_price")),
+        "spread_at_decision_bps": _snapshot_finite_float(row.get("spread_at_decision_bps")),
+        "spread_at_submit_bps": _snapshot_finite_float(row.get("spread_at_submit_bps")),
+        "quote_age_seconds": _snapshot_finite_float(row.get("quote_age_seconds")),
+        "slippage_delta_bps": _snapshot_finite_float(row.get("slippage_delta_bps")),
+        "adverse_selection_delta_bps": _snapshot_finite_float(row.get("adverse_selection_delta_bps")),
+        "rejection_reason": row.get("rejection_reason") if isinstance(row.get("rejection_reason"), str) else None,
+        "cancel_replace_status": row.get("cancel_replace_status") if isinstance(row.get("cancel_replace_status"), str) else None,
+        "post_trade_markout_price": _snapshot_finite_float(row.get("post_trade_markout_price")),
+        "live_vs_shadow_mode": telemetry["mode"],
+        "missing_live_vs_shadow_fields": telemetry["missing_fields"],
         "intended_order_size_usd": intended_order_size_usd,
         "advisory_only": True,
         "operator_review_only": True,
@@ -3047,9 +3101,7 @@ def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_orde
         and candidate["capacity_notional_p10"] is not None
         and candidate["capacity_notional_p10"] >= intended_order_size_usd
     )
-    candidate["live_vs_shadow_divergence_ready"] = bool(
-        candidate["capacity_divergence_bps"] is not None and 0.0 <= candidate["capacity_divergence_bps"] <= 1_000.0
-    )
+    candidate["live_vs_shadow_divergence_ready"] = telemetry["ready"]
     candidate["markout_ready"] = _paper_markout_ready(row)
     return candidate
 
@@ -3088,6 +3140,7 @@ def _build_tiny_live_prep_manifest_package(
         _tiny_live_candidate_from_paper_row(row, intended_order_size_usd=size)
         for row in selected_rows
     ]
+    live_vs_shadow_divergence_ready_count = sum(1 for candidate in candidates if candidate.get("live_vs_shadow_divergence_ready") is True)
     if size is not None and candidates:
         if not candidates[0].get("capacity_p10_supports_intended_size"):
             blockers.append("capacity_p10_below_intended_size")
@@ -3114,6 +3167,7 @@ def _build_tiny_live_prep_manifest_package(
         "intended_order_size_usd": size,
         "candidate_count": len(candidates),
         "max_candidate_count": 1,
+        "live_vs_shadow_divergence_ready_count": live_vs_shadow_divergence_ready_count,
         "rejected_candidate_count": rejected_candidate_count,
         "source_evidence": {
             "paper_canary_authorization_package_ready": canary_ready,

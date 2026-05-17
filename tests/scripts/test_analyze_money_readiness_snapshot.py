@@ -3840,6 +3840,10 @@ def test_paper_only_canary_runner_materializes_safe_payload_from_observe_artifac
                         "markout_price": 0.46,
                         "markout_window_seconds": 300,
                         "adverse_selection_bps": 12.5,
+                        "spread_at_decision_bps": 21.0,
+                        "spread_at_submit_bps": 22.0,
+                        "slippage_delta_bps": 1.0,
+                        "adverse_selection_delta_bps": 2.0,
                     },
                     {
                         "family": "beta",
@@ -3878,6 +3882,17 @@ def test_paper_only_canary_runner_materializes_safe_payload_from_observe_artifac
     assert artifact["rows"][0]["markout_window_seconds"] == 300.0
     assert artifact["rows"][0]["adverse_selection_bps"] == 12.5
     assert artifact["rows"][0]["paper_fill_simulation_version"] == "book_snapshot_v1"
+    assert artifact["rows"][0]["expected_limit_price"] == 0.42
+    assert artifact["rows"][0]["shadow_expected_fill_price"] == 0.42
+    assert artifact["rows"][0]["paper_simulated_fill_price"] == 0.42
+    assert artifact["rows"][0]["live_observed_fill_price"] is None
+    assert artifact["rows"][0]["spread_at_decision_bps"] == 21.0
+    assert artifact["rows"][0]["spread_at_submit_bps"] == 22.0
+    assert artifact["rows"][0]["slippage_delta_bps"] == 1.0
+    assert artifact["rows"][0]["adverse_selection_delta_bps"] == 2.0
+    assert artifact["rows"][0]["cancel_replace_status"] == "not_applicable_paper_only"
+    assert artifact["rows"][0]["post_trade_markout_price"] == 0.46
+    assert artifact["rows"][0]["live_vs_shadow_mode"] == "paper_only_pre_live"
 
 
 def test_paper_only_canary_runner_fails_closed_when_some_selected_payloads_are_skipped(tmp_path) -> None:
@@ -4000,6 +4015,19 @@ def _paper_lcb_ready_evidence(module, pnls: list[float], *, capacity_p10: float 
                 "capacity_notional_p10": capacity_p10,
                 "max_safe_order_size": capacity_p10,
                 "capacity_divergence_bps": 0.0,
+                "expected_limit_price": 0.5,
+                "shadow_expected_fill_price": 0.5,
+                "paper_simulated_fill_price": 0.5,
+                "live_observed_fill_price": None,
+                "spread_at_decision_bps": 20.0,
+                "spread_at_submit_bps": 20.0,
+                "quote_age_seconds": 5.0,
+                "slippage_delta_bps": 0.0,
+                "adverse_selection_delta_bps": 0.0,
+                "rejection_reason": None,
+                "cancel_replace_status": "not_applicable_paper_only",
+                "post_trade_markout_price": 0.5 + pnl / 2.0,
+                "live_vs_shadow_mode": "paper_only_pre_live",
                 "stop_condition_triggered": False,
                 "post_run_review_status": "paper_fill_simulated",
             }
@@ -4192,6 +4220,40 @@ def test_tiny_live_prep_manifest_fails_closed_without_operator_marker_and_invali
         "kill_switch_or_runtime_guard_trip",
     ]
 
+
+
+
+def test_tiny_live_prep_manifest_requires_full_live_vs_shadow_divergence_schema() -> None:
+    module = _load_module()
+    canary_package = {
+        "paper_canary_authorization_package_ready": True,
+        "paper_canary_plan_ready_count": 5,
+        "positive_expectation_candidate_count": 5,
+        "minimum_positive_expectation_candidate_count": 2,
+        "paper_authorized_count": 0,
+        "live_authorized_count": 0,
+        "runtime_policy_eligible_count": 0,
+    }
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07], capacity_p10=3.0)
+    for row in evidence["rows"]:
+        row.pop("shadow_expected_fill_price", None)
+        row["capacity_divergence_bps"] = 0.0
+    pnl = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    package = module._build_tiny_live_prep_manifest_package(
+        paper_only_canary_authorization_package=canary_package,
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=pnl,
+        explicit_operator_review_approval_recorded=True,
+        intended_order_size_usd=1.0,
+    )
+
+    assert package["operator_review_manifest_ready"] is False
+    assert package["ready_for_live_submit"] is False
+    assert "live_vs_shadow_divergence_telemetry_missing" in package["blockers"]
+    assert package["live_vs_shadow_divergence_ready_count"] == 0
+    assert package["candidates"][0]["live_vs_shadow_divergence_ready"] is False
+    assert "shadow_expected_fill_price" in package["candidates"][0]["missing_live_vs_shadow_fields"]
 
 def test_tiny_live_prep_manifest_operator_ready_but_never_live_submit_ready() -> None:
     module = _load_module()

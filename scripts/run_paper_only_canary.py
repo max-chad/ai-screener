@@ -118,14 +118,26 @@ def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, A
                 "token_id": token_id,
                 "side": side,
                 "limit_price": round(price, 6),
+                "expected_limit_price": round(price, 6),
+                "shadow_expected_fill_price": _finite_float(raw.get("shadow_expected_fill_price")) or round(price, 6),
+                "paper_simulated_fill_price": _finite_float(raw.get("paper_simulated_fill_price")) or round(price, 6),
+                "live_observed_fill_price": _finite_float(raw.get("live_observed_fill_price")),
                 "max_safe_order_size": round(capacity, 6) if capacity is not None and capacity > 0 else None,
                 "capacity_notional_p10": round(capacity_p10, 6) if capacity_p10 is not None and capacity_p10 > 0 else None,
                 "executable_order_book_snapshot_id": str(raw.get("executable_order_book_snapshot_id") or raw.get("book_snapshot_id") or ""),
                 "book_timestamp_utc": str(raw.get("book_timestamp_utc") or raw.get("book_timestamp") or ""),
                 "quote_age_seconds": _finite_float(raw.get("quote_age_seconds")),
+                "spread_at_decision_bps": _finite_float(raw.get("spread_at_decision_bps")) or _finite_float(raw.get("spread_bps")),
+                "spread_at_submit_bps": _finite_float(raw.get("spread_at_submit_bps")) or _finite_float(raw.get("spread_bps")),
                 "markout_price": _finite_float(raw.get("markout_price")),
                 "markout_window_seconds": _finite_float(raw.get("markout_window_seconds")),
                 "adverse_selection_bps": _finite_float(raw.get("adverse_selection_bps")),
+                "slippage_delta_bps": _finite_float(raw.get("slippage_delta_bps")) or 0.0,
+                "adverse_selection_delta_bps": _finite_float(raw.get("adverse_selection_delta_bps")) or _finite_float(raw.get("adverse_selection_bps")) or 0.0,
+                "rejection_reason": raw.get("rejection_reason") if isinstance(raw.get("rejection_reason"), str) else None,
+                "cancel_replace_status": str(raw.get("cancel_replace_status") or "not_applicable_paper_only"),
+                "post_trade_markout_price": _finite_float(raw.get("post_trade_markout_price")) or _finite_float(raw.get("markout_price")),
+                "live_vs_shadow_mode": str(raw.get("live_vs_shadow_mode") or "paper_only_pre_live"),
                 "payload_provenance": "latest_observe_artifact_candidate_by_family",
             }
         )
@@ -152,6 +164,18 @@ def _materialize_paper_payload(row: Mapping[str, Any], *, payload_candidates: Ma
         "markout_price",
         "markout_window_seconds",
         "adverse_selection_bps",
+        "expected_limit_price",
+        "shadow_expected_fill_price",
+        "paper_simulated_fill_price",
+        "live_observed_fill_price",
+        "spread_at_decision_bps",
+        "spread_at_submit_bps",
+        "slippage_delta_bps",
+        "adverse_selection_delta_bps",
+        "rejection_reason",
+        "cancel_replace_status",
+        "post_trade_markout_price",
+        "live_vs_shadow_mode",
         "payload_provenance",
     ):
         if key in candidate and materialized.get(key) in (None, ""):
@@ -172,6 +196,15 @@ def _paper_row(row: Mapping[str, Any], *, timestamp: str, max_notional: float) -
     markout_window_seconds = _finite_float(row.get("markout_window_seconds"))
     quote_age_seconds = _finite_float(row.get("quote_age_seconds"))
     adverse_selection_bps = _finite_float(row.get("adverse_selection_bps"))
+    expected_limit_price = _finite_float(row.get("expected_limit_price")) or limit_price
+    shadow_expected_fill_price = _finite_float(row.get("shadow_expected_fill_price")) or limit_price
+    paper_simulated_fill_price = _finite_float(row.get("paper_simulated_fill_price")) or limit_price
+    live_observed_fill_price = _finite_float(row.get("live_observed_fill_price"))
+    spread_at_decision_bps = _finite_float(row.get("spread_at_decision_bps"))
+    spread_at_submit_bps = _finite_float(row.get("spread_at_submit_bps"))
+    slippage_delta_bps = _finite_float(row.get("slippage_delta_bps"))
+    adverse_selection_delta_bps = _finite_float(row.get("adverse_selection_delta_bps"))
+    post_trade_markout_price = _finite_float(row.get("post_trade_markout_price")) or markout_price
     return {
         "candidate_key": str(row.get("candidate_key") or segment),
         "segment": segment,
@@ -202,6 +235,18 @@ def _paper_row(row: Mapping[str, Any], *, timestamp: str, max_notional: float) -
         "markout_window_seconds": None if missing else markout_window_seconds,
         "adverse_selection_bps": None if missing else adverse_selection_bps,
         "paper_fill_simulation_version": None if missing else "book_snapshot_v1",
+        "expected_limit_price": None if missing else expected_limit_price,
+        "shadow_expected_fill_price": None if missing else shadow_expected_fill_price,
+        "paper_simulated_fill_price": None if missing else paper_simulated_fill_price,
+        "live_observed_fill_price": None if missing else live_observed_fill_price,
+        "spread_at_decision_bps": None if missing else spread_at_decision_bps,
+        "spread_at_submit_bps": None if missing else spread_at_submit_bps,
+        "slippage_delta_bps": None if missing else slippage_delta_bps,
+        "adverse_selection_delta_bps": None if missing else adverse_selection_delta_bps,
+        "rejection_reason": row.get("rejection_reason") if not missing and isinstance(row.get("rejection_reason"), str) else None,
+        "cancel_replace_status": None if missing else str(row.get("cancel_replace_status") or "not_applicable_paper_only"),
+        "post_trade_markout_price": None if missing else post_trade_markout_price,
+        "live_vs_shadow_mode": None if missing else str(row.get("live_vs_shadow_mode") or "paper_only_pre_live"),
         "notional_usd": 0.0 if missing else min(max_notional, float(row.get("notional_usd") or max_notional)),
         "stop_condition_triggered": bool(missing),
         "post_run_review_status": "blocked_before_paper_order_intent" if missing else "paper_fill_simulated",
