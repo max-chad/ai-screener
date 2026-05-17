@@ -4178,6 +4178,31 @@ def test_paper_pnl_lcb_blocks_one_candidate_or_market_dominating_positive_lcb() 
     assert package["segment_reviews"][0]["segment"] == "alpha@1"
     assert package["segment_reviews"][0]["pnl_lcb_passed"] is False
 
+
+
+def test_paper_pnl_lcb_blocks_high_candidate_or_market_concentration_before_tiny_live() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])
+    for idx, row in enumerate(evidence["rows"]):
+        if idx < 4:
+            row["candidate_key"] = "dominant-candidate"
+            row["market_id"] = "dominant-market"
+        else:
+            row["candidate_key"] = "minor-candidate"
+            row["market_id"] = "minor-market"
+
+    package = module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence)
+
+    assert package["review_ready"] is True
+    assert package["pnl_lcb_passed"] is False
+    assert package["top_candidate_sample_share"] == 0.8
+    assert package["top_market_sample_share"] == 0.8
+    assert package["max_allowed_sample_concentration_share"] == 0.6
+    assert package["candidate_concentration_detected"] is True
+    assert package["market_concentration_detected"] is True
+    assert "paper_pnl_candidate_concentration_too_high" in package["blockers"]
+    assert "paper_pnl_market_concentration_too_high" in package["blockers"]
+
 def test_tiny_live_prep_manifest_fails_closed_without_operator_marker_and_invalid_size() -> None:
     module = _load_module()
     evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])

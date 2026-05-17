@@ -2864,6 +2864,19 @@ def _paper_pnl_stats(pnls: list[float]) -> dict[str, float | None]:
     }
 
 
+
+def _top_identity_share(rows: list[tuple[Mapping[str, Any], float]], *fields: str) -> float | None:
+    if not rows:
+        return None
+    counts: dict[str, int] = {}
+    for row, _pnl in rows:
+        key = _paper_identity_key(row, *fields)
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    if not counts:
+        return None
+    return max(counts.values()) / len(rows)
+
 def _paper_markout_ready(row: Mapping[str, Any]) -> bool:
     markout_window_seconds = _snapshot_finite_float(row.get("markout_window_seconds"))
     return _paper_row_pnl(row) is not None and markout_window_seconds is not None and markout_window_seconds > 0.0
@@ -2899,8 +2912,21 @@ def _build_paper_pnl_lcb_review_package(
     }
     unique_candidate_count = len({key for key in candidate_keys if key})
     unique_market_count = len({key for key in market_keys if key})
+    max_allowed_sample_concentration_share = 0.60
+    top_candidate_sample_share = _top_identity_share(valid_pnl_rows, "candidate_key", "token_id")
+    top_market_sample_share = _top_identity_share(valid_pnl_rows, "market_id", "condition_id", "token_id")
     candidate_domination_detected = bool(len(pnls) >= min_sample_count and unique_candidate_count < 2)
     market_domination_detected = bool(len(pnls) >= min_sample_count and unique_market_count < 2)
+    candidate_concentration_detected = bool(
+        len(pnls) >= min_sample_count
+        and top_candidate_sample_share is not None
+        and top_candidate_sample_share > max_allowed_sample_concentration_share
+    )
+    market_concentration_detected = bool(
+        len(pnls) >= min_sample_count
+        and top_market_sample_share is not None
+        and top_market_sample_share > max_allowed_sample_concentration_share
+    )
     outlier_dependency_detected = bool(
         len(pnls) >= 3
         and mean_pnl is not None
@@ -2968,8 +2994,12 @@ def _build_paper_pnl_lcb_review_package(
         blockers.append("drawdown_capacity_divergence_review_missing")
     if candidate_domination_detected:
         blockers.append("paper_pnl_one_candidate_domination")
+    elif candidate_concentration_detected:
+        blockers.append("paper_pnl_candidate_concentration_too_high")
     if market_domination_detected:
         blockers.append("paper_pnl_one_market_domination")
+    elif market_concentration_detected:
+        blockers.append("paper_pnl_market_concentration_too_high")
     if outlier_dependency_detected:
         blockers.append("paper_pnl_outlier_dependency_detected")
     pnl_lcb_passed = bool(evidence_ready and pnls and not blockers)
@@ -2993,6 +3023,11 @@ def _build_paper_pnl_lcb_review_package(
         "capacity_p10_supports_intended_size": capacity_p10_supports_intended_size,
         "unique_candidate_count": unique_candidate_count,
         "unique_market_count": unique_market_count,
+        "max_allowed_sample_concentration_share": max_allowed_sample_concentration_share,
+        "top_candidate_sample_share": round(top_candidate_sample_share, 8) if top_candidate_sample_share is not None else None,
+        "top_market_sample_share": round(top_market_sample_share, 8) if top_market_sample_share is not None else None,
+        "candidate_concentration_detected": candidate_concentration_detected,
+        "market_concentration_detected": market_concentration_detected,
         "mean_paper_pnl": round(mean_pnl, 8) if mean_pnl is not None else None,
         "median_paper_pnl": round(median_pnl, 8) if median_pnl is not None else None,
         "paper_pnl_stddev": round(stddev, 8) if stddev is not None else None,
