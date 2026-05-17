@@ -561,6 +561,36 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The system no longer backfills the next paper canary with a sibling horizon from a paper-negative family. More paper sampling is blocked until enough non-quarantined or recalibrated positive-expectation candidates exist.
 
+### Task 20: Route post-quarantine candidate-pool repair toward non-quarantined families
+
+**Status:** implemented in PR #32 as the first post-quarantine pool-expansion routing slice.
+
+**Premortem frame:** If this repair failed, it would be because we treated the empty candidate pool as a reason to unquarantine losing families, or we kept the next action at a vague “repair quality” label that did not tell the next agent which source rows to work on. The hidden assumption was that the previous strict-FV frontier remains usable after Paper PnL family quarantine; in the current data it does not, because the accepted frontier is dominated by quarantined families.
+
+**Decision:** Prefer expansion through non-quarantined families over recalibrating/reusing the losing Paper PnL families. Current non-quarantined repair candidates are advisory/offline only; they still need calibration/FV/after-cost repair before becoming paper-canary candidates.
+
+**Implemented evidence:**
+
+- Added `post_quarantine_candidate_pool_repair_package` with:
+  - `schema_version=post_quarantine_candidate_pool_repair_package_v1`;
+  - `quarantine_created_pool_shortfall=true`;
+  - `current_candidate_count=0`;
+  - `candidate_shortfall=5`;
+  - `negative_family_reuse_allowed=false`;
+  - `recommended_strategy=expand_via_non_quarantined_families_not_losing_family_reuse`;
+  - `required_next_action=repair_non_quarantined_candidate_families_before_more_paper_sampling`.
+- The package separates:
+  - non-quarantined repair candidates from `forecast_scorecard_repair`;
+  - quarantined repair rows that must not refill the pool;
+  - same-venue reprobe repair rows that can create future candidates after notional/FV repair.
+- Current real snapshot exposes two non-quarantined forecast-scorecard repair families:
+  - `liquidity_vacuum_dislocation@1` → `recalibrate_probability_then_after_cost_baseline_offline`;
+  - `spread_dislocation_mean_reversion@1` → `recalibrate_probability_baseline_offline`.
+- `money_extraction_blocker_plan.required_next_action` now uses the post-quarantine repair action when quarantine itself created the LCB candidate shortfall.
+- All package-level and row-level paper/live/runtime/funding flags remain false.
+
+**Acceptance:** The next safe implementation lane is no longer “sample again” or “reuse sibling horizons”; it is to repair non-quarantined families until the positive-expectation candidate pool reaches the five-row LCB floor.
+
 ---
 
 ## Premortem

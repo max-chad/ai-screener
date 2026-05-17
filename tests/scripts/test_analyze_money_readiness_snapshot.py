@@ -3742,6 +3742,142 @@ def test_negative_family_quarantine_blocks_same_family_replacements_after_persis
     assert package["required_next_action"] == "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine"
 
 
+def test_post_quarantine_candidate_pool_repair_prefers_non_quarantined_expansion_over_losing_family_reuse() -> None:
+    module = _load_module()
+    package = module._build_post_quarantine_candidate_pool_repair_package(
+        paper_only_canary_authorization_package={
+            "candidate_count": 0,
+            "minimum_positive_expectation_candidate_count": 5,
+            "quarantined_candidate_count": 5,
+            "quarantined_negative_segment_candidate_count": 4,
+            "quarantined_negative_family_candidate_count": 1,
+            "quarantined_negative_families": ["orderbook_imbalance_reversion"],
+            "required_next_action": "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine",
+        },
+        paper_candidate_quality_repair_plan={
+            "candidate_quality_repair_required": True,
+            "negative_segment_quarantine_keys": ["orderbook_imbalance_reversion@1", "mixed_family@1"],
+            "negative_family_quarantine_keys": ["orderbook_imbalance_reversion"],
+        },
+        forecast_scorecard_repair={
+            "repair_priority_rows_by_family": {
+                "orderbook_imbalance_reversion": [
+                    {
+                        "segment": "orderbook_imbalance_reversion@2",
+                        "family": "orderbook_imbalance_reversion",
+                        "repair_action": "recalibrate_probability_baseline_offline",
+                        "rows": 7571,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                ],
+                "spread_dislocation_mean_reversion": [
+                    {
+                        "segment": "spread_dislocation_mean_reversion@1",
+                        "family": "spread_dislocation_mean_reversion",
+                        "repair_action": "recalibrate_probability_baseline_offline",
+                        "rows": 3790,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                ],
+                "liquidity_vacuum_dislocation": [
+                    {
+                        "segment": "liquidity_vacuum_dislocation@1",
+                        "family": "liquidity_vacuum_dislocation",
+                        "repair_action": "recalibrate_probability_then_after_cost_baseline_offline",
+                        "rows": 72,
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                ],
+            }
+        },
+        same_venue_reprobe_repair_queue={
+            "candidate_count": 2,
+            "required_next_action": "repair_reprobe_requested_notional_before_ev_review",
+            "repair_rows": [
+                {
+                    "family": "spread_dislocation_mean_reversion",
+                    "candidate_key": "spread-1",
+                    "repair_buckets": ["missing_requested_notional", "missing_strict_fv_linkage"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+                {
+                    "segment": "mixed_family@1",
+                    "family": "mixed_family",
+                    "candidate_key": "mixed-1",
+                    "repair_buckets": ["missing_strict_fv_linkage"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+            ],
+        },
+    )
+
+    assert package["schema_version"] == "post_quarantine_candidate_pool_repair_package_v1"
+    assert package["current_candidate_count"] == 0
+    assert package["candidate_shortfall"] == 5
+    assert package["negative_family_reuse_allowed"] is False
+    assert package["recommended_strategy"] == "expand_via_non_quarantined_families_not_losing_family_reuse"
+    assert package["required_next_action"] == "repair_non_quarantined_candidate_families_before_more_paper_sampling"
+    assert package["non_quarantined_repair_candidate_count"] == 2
+    assert package["quarantined_repair_candidate_count"] == 1
+    assert [row["family"] for row in package["non_quarantined_repair_rows"]] == [
+        "spread_dislocation_mean_reversion",
+        "liquidity_vacuum_dislocation",
+    ]
+    assert all(row["paper_execution_authorized"] is False for row in package["non_quarantined_repair_rows"])
+    assert all(row["live_execution_authorized"] is False for row in package["non_quarantined_repair_rows"])
+    assert package["same_venue_reprobe_repair_candidate_count"] == 1
+    assert [row["candidate_key"] for row in package["same_venue_reprobe_repair_rows"]] == ["spread-1"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_changed"] is False
+
+
+def test_money_extraction_plan_routes_post_quarantine_pool_repair_action() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={
+            "review_ready": True,
+            "pnl_lcb_passed": False,
+            "paper_pnl_sample_count": 10,
+            "blockers": ["paper_pnl_lcb_negative"],
+        },
+        paper_candidate_quality_repair_plan={
+            "candidate_quality_repair_required": True,
+            "status": "candidate_quality_repair_required",
+            "required_next_action": "repair_or_disable_negative_candidate_segments_before_more_paper_sampling",
+            "blockers": ["negative_candidate_segments_detected"],
+        },
+        post_quarantine_candidate_pool_repair_package={
+            "required_next_action": "repair_non_quarantined_candidate_families_before_more_paper_sampling",
+            "quarantine_created_pool_shortfall": True,
+            "recommended_strategy": "expand_via_non_quarantined_families_not_losing_family_reuse",
+            "current_candidate_count": 0,
+            "minimum_positive_expectation_candidate_count": 5,
+            "non_quarantined_repair_candidate_count": 2,
+        },
+        broad_same_venue_reprobe={"candidate_count": 2, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["primary_track_id"] == "paper_pnl_lcb"
+    assert plan["required_next_action"] == "repair_non_quarantined_candidate_families_before_more_paper_sampling"
+    paper_track = plan["tracks"][0]
+    assert paper_track["evidence"]["post_quarantine_candidate_pool_strategy"] == "expand_via_non_quarantined_families_not_losing_family_reuse"
+    assert paper_track["evidence"]["post_quarantine_non_quarantined_repair_candidate_count"] == 2
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
 def test_paper_canary_execution_evidence_package_fails_closed_without_executable_order_fields() -> None:
     module = _load_module()
 

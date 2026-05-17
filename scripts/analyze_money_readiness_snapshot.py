@@ -2840,9 +2840,9 @@ def _build_paper_only_canary_authorization_package(
             "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine"
             if quarantine_created_pool_shortfall
             else (
-            "expand_positive_expectation_candidate_pool_offline"
-            if rows
-            else "repair_strict_fv_gate_or_manual_paper_boundary_first"
+                "expand_positive_expectation_candidate_pool_offline"
+                if rows
+                else "repair_strict_fv_gate_or_manual_paper_boundary_first"
             )
         ),
         "positive_expectation_contract": {
@@ -2890,6 +2890,162 @@ def _build_paper_only_canary_authorization_package(
         "blockers": blockers,
         "quarantined_rows": quarantined_rows,
         "rows": rows,
+    }
+
+
+def _post_quarantine_repair_row(raw: Mapping[str, Any], *, source: str) -> dict[str, Any]:
+    clean = _reprobe_row(raw)
+    family = _repair_family_from_segment(clean)
+    if family:
+        clean["family"] = family
+    clean["advisory_only"] = True
+    clean["not_for_runtime_policy"] = True
+    clean["runtime_policy_eligible"] = False
+    clean["runtime_policy_changed"] = False
+    clean["paper_execution_authorized"] = False
+    clean["live_execution_authorized"] = False
+    clean["repair_source"] = source
+    return clean
+
+
+def _build_post_quarantine_candidate_pool_repair_package(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    paper_candidate_quality_repair_plan: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any],
+    same_venue_reprobe_repair_queue: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    current_count = _as_int(paper_only_canary_authorization_package, "candidate_count")
+    minimum_count = _as_int(
+        paper_only_canary_authorization_package,
+        "minimum_positive_expectation_candidate_count",
+    )
+    if minimum_count <= 0:
+        minimum_count = 5
+    candidate_shortfall = max(0, minimum_count - current_count)
+    blocked_by_quarantine = (
+        str(paper_only_canary_authorization_package.get("required_next_action") or "")
+        == "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine"
+    )
+
+    negative_families = {
+        family
+        for family in (
+            _strict_text(item)
+            for item in paper_candidate_quality_repair_plan.get("negative_family_quarantine_keys", [])
+            if isinstance(paper_candidate_quality_repair_plan.get("negative_family_quarantine_keys", []), list)
+        )
+        if family
+    }
+    package_families = paper_only_canary_authorization_package.get("quarantined_negative_families", [])
+    if isinstance(package_families, list):
+        negative_families.update(family for family in (_strict_text(item) for item in package_families) if family)
+
+    negative_segments = {
+        segment
+        for segment in (
+            _strict_text(item)
+            for item in paper_candidate_quality_repair_plan.get("negative_segment_quarantine_keys", [])
+            if isinstance(paper_candidate_quality_repair_plan.get("negative_segment_quarantine_keys", []), list)
+        )
+        if segment
+    }
+
+    priority_by_family = forecast_scorecard_repair.get("repair_priority_rows_by_family", {})
+    if not isinstance(priority_by_family, Mapping):
+        priority_by_family = {}
+
+    non_quarantined_rows: list[dict[str, Any]] = []
+    quarantined_rows: list[dict[str, Any]] = []
+    for family_key, raw_rows in priority_by_family.items():
+        family = _strict_text(family_key)
+        if not family or not isinstance(raw_rows, list):
+            continue
+        for raw in raw_rows[:1]:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _post_quarantine_repair_row(raw, source="forecast_scorecard_repair")
+            row_family = _strict_text(clean.get("family")) or family
+            clean["family"] = row_family
+            segment = _strict_text(clean.get("segment"))
+            if row_family in negative_families or (segment and segment in negative_segments):
+                clean["post_quarantine_pool_repair_status"] = "blocked_negative_paper_pnl_quarantine"
+                quarantined_rows.append(clean)
+            else:
+                clean["post_quarantine_pool_repair_status"] = "non_quarantined_candidate_family_repair_ready"
+                non_quarantined_rows.append(clean)
+
+    reprobe_rows: list[dict[str, Any]] = []
+    raw_reprobe_rows = same_venue_reprobe_repair_queue.get("repair_rows", [])
+    if isinstance(raw_reprobe_rows, list):
+        for raw in raw_reprobe_rows:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _post_quarantine_repair_row(raw, source="same_venue_reprobe_repair_queue")
+            family = _strict_text(clean.get("family"))
+            segment = _strict_text(clean.get("segment"))
+            if (family and family in negative_families) or (segment and segment in negative_segments):
+                continue
+            clean["post_quarantine_pool_repair_status"] = "non_quarantined_reprobe_repair_candidate"
+            reprobe_rows.append(clean)
+
+    if candidate_shortfall <= 0 and not blocked_by_quarantine:
+        required_next_action = "candidate_pool_lcb_floor_available_after_quarantine"
+        strategy = "continue_paper_lcb_gate_without_negative_family_reuse"
+    elif non_quarantined_rows:
+        required_next_action = "repair_non_quarantined_candidate_families_before_more_paper_sampling"
+        strategy = "expand_via_non_quarantined_families_not_losing_family_reuse"
+    elif reprobe_rows:
+        required_next_action = str(
+            same_venue_reprobe_repair_queue.get("required_next_action")
+            or "repair_same_venue_reprobe_before_candidate_pool_expansion"
+        )
+        strategy = "repair_same_venue_reprobe_to_create_new_non_quarantined_candidates"
+    else:
+        required_next_action = "run_new_family_discovery_or_recalibrate_negative_families_offline"
+        strategy = "discover_new_families_before_reusing_negative_paper_pnl_families"
+
+    bounded_limit = max(0, int(limit))
+    return {
+        "version": 1,
+        "schema_version": "post_quarantine_candidate_pool_repair_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "negative_family_reuse_allowed": False,
+        "quarantine_created_pool_shortfall": bool(blocked_by_quarantine and candidate_shortfall > 0),
+        "current_candidate_count": current_count,
+        "minimum_positive_expectation_candidate_count": minimum_count,
+        "candidate_shortfall": candidate_shortfall,
+        "quarantined_candidate_count": _as_int(
+            paper_only_canary_authorization_package,
+            "quarantined_candidate_count",
+        ),
+        "quarantined_negative_segment_candidate_count": _as_int(
+            paper_only_canary_authorization_package,
+            "quarantined_negative_segment_candidate_count",
+        ),
+        "quarantined_negative_family_candidate_count": _as_int(
+            paper_only_canary_authorization_package,
+            "quarantined_negative_family_candidate_count",
+        ),
+        "negative_family_quarantine_keys": sorted(negative_families),
+        "negative_segment_quarantine_keys": sorted(negative_segments),
+        "non_quarantined_repair_candidate_count": len(non_quarantined_rows),
+        "quarantined_repair_candidate_count": len(quarantined_rows),
+        "same_venue_reprobe_repair_candidate_count": len(reprobe_rows),
+        "recommended_strategy": strategy,
+        "required_next_action": required_next_action,
+        "non_quarantined_repair_rows": non_quarantined_rows[:bounded_limit],
+        "quarantined_repair_rows": quarantined_rows[:bounded_limit],
+        "same_venue_reprobe_repair_rows": reprobe_rows[:bounded_limit],
     }
 
 
@@ -4816,6 +4972,7 @@ def _build_money_extraction_blocker_plan(
     fresh_paper_sample_expansion_diagnostics: Mapping[str, Any] | None = None,
     fresh_payload_candidate_expansion_plan: Mapping[str, Any] | None = None,
     paper_candidate_quality_repair_plan: Mapping[str, Any] | None = None,
+    post_quarantine_candidate_pool_repair_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -4835,6 +4992,13 @@ def _build_money_extraction_blocker_plan(
     candidate_quality_repair = (
         paper_candidate_quality_repair_plan if isinstance(paper_candidate_quality_repair_plan, Mapping) else {}
     )
+    post_quarantine_pool_repair = (
+        post_quarantine_candidate_pool_repair_package
+        if isinstance(post_quarantine_candidate_pool_repair_package, Mapping)
+        else {}
+    )
+    post_quarantine_pool_action = str(post_quarantine_pool_repair.get("required_next_action") or "")
+    post_quarantine_pool_active = post_quarantine_pool_repair.get("quarantine_created_pool_shortfall") is True
     candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
     candidate_quality_status = str(candidate_quality_repair.get("status") or "")
     candidate_quality_repair_required = candidate_quality_repair.get("candidate_quality_repair_required") is True
@@ -4853,18 +5017,22 @@ def _build_money_extraction_blocker_plan(
             dict.fromkeys(paper_pnl_blockers + _string_list(candidate_quality_repair.get("blockers", [])))
         )
     paper_pnl_next_action = (
-        candidate_quality_action
-        if candidate_quality_repair_required and candidate_quality_action and not paper_pnl_passed
+        post_quarantine_pool_action
+        if candidate_quality_repair_required and post_quarantine_pool_active and post_quarantine_pool_action and not paper_pnl_passed
         else (
-            fresh_payload_action
-            if fresh_payload_status.startswith("blocked_") and fresh_payload_action and not paper_pnl_passed
+            candidate_quality_action
+            if candidate_quality_repair_required and candidate_quality_action and not paper_pnl_passed
             else (
-                fresh_sample_action
-                if fresh_sample_action and not paper_pnl_passed
+                fresh_payload_action
+                if fresh_payload_status.startswith("blocked_") and fresh_payload_action and not paper_pnl_passed
                 else (
-                    "collect_fresh_paper_samples_until_lcb_passes"
-                    if not paper_pnl_passed
-                    else "prepare_tiny_live_prep_manifest_inputs_without_authorization"
+                    fresh_sample_action
+                    if fresh_sample_action and not paper_pnl_passed
+                    else (
+                        "collect_fresh_paper_samples_until_lcb_passes"
+                        if not paper_pnl_passed
+                        else "prepare_tiny_live_prep_manifest_inputs_without_authorization"
+                    )
                 )
             )
         )
@@ -4927,6 +5095,19 @@ def _build_money_extraction_blocker_plan(
                 "minimum_positive_expectation_candidate_count": _as_int(
                     fresh_sample_diagnostics,
                     "minimum_positive_expectation_candidate_count",
+                ),
+                "post_quarantine_candidate_pool_strategy": post_quarantine_pool_repair.get("recommended_strategy"),
+                "post_quarantine_current_candidate_count": _as_int(
+                    post_quarantine_pool_repair,
+                    "current_candidate_count",
+                ),
+                "post_quarantine_minimum_positive_expectation_candidate_count": _as_int(
+                    post_quarantine_pool_repair,
+                    "minimum_positive_expectation_candidate_count",
+                ),
+                "post_quarantine_non_quarantined_repair_candidate_count": _as_int(
+                    post_quarantine_pool_repair,
+                    "non_quarantined_repair_candidate_count",
                 ),
             },
             "blockers": paper_pnl_blockers,
@@ -5867,6 +6048,12 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         paper_canary_execution_artifact=paper_canary_execution_payload,
         fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
     )
+    post_quarantine_candidate_pool_repair_package = _build_post_quarantine_candidate_pool_repair_package(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
+        forecast_scorecard_repair=forecast_scorecard_repair,
+        same_venue_reprobe_repair_queue=same_venue_reprobe_repair_queue,
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -5903,6 +6090,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
         fresh_payload_candidate_expansion_plan=fresh_payload_candidate_expansion_plan,
         paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
+        post_quarantine_candidate_pool_repair_package=post_quarantine_candidate_pool_repair_package,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
@@ -5989,6 +6177,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "paper_canary_execution_evidence_package": paper_canary_execution_evidence_package,
         "fresh_paper_sample_expansion_diagnostics": fresh_paper_sample_expansion_diagnostics,
         "fresh_payload_candidate_expansion_plan": fresh_payload_candidate_expansion_plan,
+        "post_quarantine_candidate_pool_repair_package": post_quarantine_candidate_pool_repair_package,
         "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
         "paper_pnl_lcb_history_review_package": paper_pnl_lcb_history_review_package,
