@@ -12,29 +12,33 @@
 
 ## Current evidence baseline
 
-Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
+Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus targeted paper markout reprobe `paper-markout-reprobe-1779039709.json`:
 
-- Observe process is paper-only: `execution_mode=paper`, `live_allowed=0`, `live_submit_attempts_in_cycle=0`, `executions_submitted=0`.
-- Strict single-venue FV gate is open for offline/paper review:
+- Observe/runtime remains closed for live activity: `live_submit_attempts_in_cycle=0`, `executions_submitted=0`.
+- Strict single-venue FV gate remains the upstream paper-review basis:
   - `accepted_segment_count=5`
   - `strict_fv_ready_count=5`
   - `fair_value_available_count=5`
   - `after_cost_edge_available_count=5`
   - `positive_after_cost_edge_count=5`
-- Bounded paper canary evidence exists:
+- Latest bounded paper canary evidence exists:
   - `row_count=5`
-  - `authorized_plan_ready_count=5`
   - `submitted_order_count=5`
+  - `latest_batch_fresh_identity_count=5`
+  - `latest_batch_reused_identity_count=0`
   - `live_submit_attempts=0`
   - `executions_submitted=0`
-- Current blocker is paper PnL quality:
+- Targeted public-CLOB markout/capacity reprobe made the batch review-ready:
   - `paper_pnl_sample_count=5`
   - `markout_ready_count=5`
   - `capacity_ready_count=5`
-  - `mean_paper_pnl=0.07924528`
-  - `median_paper_pnl=0.0`
-  - `lower_confidence_bound=-0.07607547`
-  - blockers: `paper_pnl_lcb_negative`, `paper_pnl_outlier_dependency_detected`
+- Current blocker is now actual negative paper PnL/LCB, not missing markout/capacity evidence:
+  - `mean_paper_pnl=-0.02776486`
+  - `median_paper_pnl=-0.01960784`
+  - `lower_confidence_bound=-0.05139816`
+  - blockers: `paper_pnl_mean_nonpositive`, `paper_pnl_median_negative`, `paper_pnl_lcb_negative`
+  - primary blocker: `paper_pnl_lcb_negative`
+  - required next action: `collect_additional_fresh_paper_samples_until_lcb_passes`
 - Tiny live and funding remain correctly closed:
   - `ready_for_live_submit=false`
   - `ready_to_load_funds=false`
@@ -392,6 +396,34 @@ Latest audited state from `data/observe/artifacts` / cycle `1779021549`:
 - Existing paper/live/funding/runtime flags stay false; this is still advisory paper evidence, not trading/funding readiness.
 
 **Acceptance:** The current primary blocker moved from payload materialization/reused identities to missing post-paper markout plus capacity evidence. The next step is to collect a strictly later observe cycle that can enrich these five paper rows before recomputing Paper PnL/LCB/drawdown/capacity/concentration.
+
+### Task 14: Collect targeted post-paper markout/capacity and name the negative-LCB blocker
+
+**Status:** implemented in PR #32 as the current paper markout/LCB evidence slice.
+
+**Objective:** Convert Task 13's pending markout/capacity state into a review-ready Paper PnL/LCB package using strictly later public CLOB book evidence, then route the failed batch to fresh-sample collection rather than repeating markout collection or touching live/funding.
+
+**Implemented evidence:**
+
+- Added `scripts/run_paper_markout_reprobe.py`, a read-only public CLOB book collector for latest paper-only canary rows:
+  - dedupes by `token_id`;
+  - uses only `https://clob.polymarket.com/book?token_id=...` with an explicit User-Agent;
+  - emits advisory-only `paper-markout-reprobe-*.json` artifacts;
+  - forces `paper_execution_authorized=false`, `live_execution_authorized=false`, `runtime_policy_eligible=false`, `ready_to_load_funds=false`, `ready_for_live_submit=false`, and `trading_ready=false`.
+- `build_summary` now prefers the latest `paper-markout-reprobe-*.json` artifact as the markout/capacity source when present, while preserving strictly-later matching through the existing paper-evidence enrichment path.
+- The latest real reprobe produced five review-ready rows:
+  - `markout_ready_count=5`;
+  - `capacity_ready_count=5`;
+  - `paper_pnl_sample_count=5`.
+- The resulting Paper PnL/LCB review is not passing:
+  - `mean_paper_pnl=-0.02776486`;
+  - `median_paper_pnl=-0.01960784`;
+  - `lower_confidence_bound=-0.05139816`;
+  - blockers `paper_pnl_mean_nonpositive`, `paper_pnl_median_negative`, `paper_pnl_lcb_negative`.
+- `trading_readiness_blocker_burndown` and `money_extraction_blocker_plan` now surface `primary_blocker_id=paper_pnl_lcb_negative` when the review is ready but negative, and route to `collect_additional_fresh_paper_samples_until_lcb_passes`.
+- Existing paper/live/funding/runtime flags stay false; this slice proves “current sample loses money conservatively,” not readiness.
+
+**Acceptance:** The current primary blocker moved from missing post-paper evidence to negative Paper PnL/LCB. The next step is additional fresh paper samples / fresh candidate supply, not funding, live submit, or another markout-only pass.
 
 ---
 

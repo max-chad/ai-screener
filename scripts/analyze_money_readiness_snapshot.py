@@ -3613,6 +3613,23 @@ def _build_paper_pnl_lcb_review_package(
     if outlier_dependency_detected:
         blockers.append("paper_pnl_outlier_dependency_detected")
     pnl_lcb_passed = bool(evidence_ready and pnls and not blockers)
+    review_ready = bool(evidence_ready and pnls)
+    markout_and_capacity_review_ready = bool(
+        review_ready
+        and len(pnls) >= min_sample_count
+        and rows
+        and markout_ready_count == len(rows)
+        and capacity_review_passed
+    )
+    required_next_action = (
+        "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
+        if pnl_lcb_passed
+        else (
+            "collect_additional_fresh_paper_samples_until_lcb_passes"
+            if markout_and_capacity_review_ready
+            else "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass"
+        )
+    )
     return {
         "version": 1,
         "schema_version": "paper_pnl_lcb_review_v1",
@@ -3624,7 +3641,7 @@ def _build_paper_pnl_lcb_review_package(
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
         "trading_ready": False,
-        "review_ready": evidence_ready and bool(pnls),
+        "review_ready": review_ready,
         "pnl_lcb_passed": pnl_lcb_passed,
         "minimum_sample_count": min_sample_count,
         "row_count": len(pnls),
@@ -3651,9 +3668,7 @@ def _build_paper_pnl_lcb_review_package(
         "market_domination_detected": market_domination_detected,
         "segment_reviews": segment_reviews,
         "blockers": blockers,
-        "required_next_action": "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
-        if pnl_lcb_passed
-        else "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass",
+        "required_next_action": required_next_action,
     }
 
 
@@ -4287,10 +4302,16 @@ def _build_trading_readiness_blocker_burndown(
     paper_attempted = paper_execution_evidence.get("paper_canary_execution_attempted") is True
     paper_evidence_ready = paper_execution_evidence.get("bounded_paper_canary_evidence_ready") is True
     paper_pnl_lcb_passed = paper_pnl_review.get("pnl_lcb_passed") is True
+    paper_pnl_review_ready = paper_pnl_review.get("review_ready") is True
     paper_pnl_blockers = (
         list(paper_pnl_review.get("blockers", []))
         if isinstance(paper_pnl_review.get("blockers", []), list)
         else []
+    )
+    paper_pnl_blocker_id = (
+        "paper_pnl_lcb_negative"
+        if paper_pnl_review_ready and "paper_pnl_lcb_negative" in paper_pnl_blockers
+        else "paper_pnl_lcb_review_missing"
     )
     paper_execution_blockers = (
         list(paper_execution_evidence.get("blockers", []))
@@ -4390,11 +4411,11 @@ def _build_trading_readiness_blocker_burndown(
             "acceptance_gate": "paper_canary_evidence_passes_stop_continue_review",
         },
         {
-            "id": "paper_pnl_lcb_review_missing",
+            "id": paper_pnl_blocker_id,
             "status": "cleared" if paper_pnl_lcb_passed else "blocked",
             "evidence": {
                 "pnl_lcb_passed": paper_pnl_lcb_passed,
-                "review_ready": paper_pnl_review.get("review_ready") is True,
+                "review_ready": paper_pnl_review_ready,
                 "row_count": _as_int(paper_pnl_review, "row_count"),
                 "paper_pnl_sample_count": _as_int(paper_pnl_review, "paper_pnl_sample_count"),
                 "markout_ready_count": _as_int(paper_pnl_review, "markout_ready_count"),
@@ -5171,6 +5192,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     forecast_scorecard_repair_path = _latest(artifacts_dir, "forecast-scorecard-repair-cycle-*.json")
     shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
     paper_canary_execution_path = _latest(artifacts_dir, "paper-only-canary-execution-*.json")
+    paper_markout_reprobe_path = _latest(artifacts_dir, "paper-markout-reprobe-*.json")
     cycle_path = _latest_cycle_artifact(artifacts_dir)
 
     outcome = _read_json(outcome_path)
@@ -5183,6 +5205,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     forecast_scorecard_repair_payload = _read_json(forecast_scorecard_repair_path)
     shadow_replay = _read_json(shadow_replay_path)
     paper_canary_execution_payload = _read_json(paper_canary_execution_path)
+    paper_markout_reprobe_payload = _read_json(paper_markout_reprobe_path)
     paper_canary_execution_history = _read_paper_canary_execution_history(artifacts_dir)
     cycle = _read_json(cycle_path)
     shadow_replay_summary = _as_dict(shadow_replay, "summary")
@@ -5398,10 +5421,11 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
     )
+    markout_payload = paper_markout_reprobe_payload if paper_markout_reprobe_payload.get("schema_version") == "paper_markout_reprobe_v1" else cycle
     paper_canary_execution_evidence_package = _build_paper_canary_execution_evidence_package(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_artifact=paper_canary_execution_payload,
-        markout_cycle_payload=cycle,
+        markout_cycle_payload=markout_payload,
     )
     paper_pnl_lcb_review_package = _build_paper_pnl_lcb_review_package(
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
@@ -5499,6 +5523,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "forecast_scorecard_repair": forecast_scorecard_repair_path.name if forecast_scorecard_repair_path else None,
             "shadow_execution_replay": shadow_replay_path.name if shadow_replay_path else None,
             "paper_canary_execution": paper_canary_execution_path.name if paper_canary_execution_path else None,
+            "paper_markout_reprobe": paper_markout_reprobe_path.name if paper_markout_reprobe_path else None,
         },
         "cross_venue_outcome_arbitrage": cross_venue_outcome_arbitrage,
         "cross_venue_ev": cross_venue_ev,
