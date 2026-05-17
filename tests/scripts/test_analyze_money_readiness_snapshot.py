@@ -3066,6 +3066,40 @@ def test_strict_fv_gate_promotion_package_promotes_counts_without_authorization(
 def test_paper_only_canary_authorization_package_is_machine_readable_and_not_authorized() -> None:
     module = _load_module()
 
+    positive_rows = []
+    for segment in ["alpha@1", "beta@1", "epsilon@1", "zeta@1", "eta@1"]:
+        family, horizon = segment.split("@", 1)
+        positive_rows.append(
+            {
+                "segment": segment,
+                "family": family,
+                "horizon": int(horizon),
+                "after_cost_validation_status": "positive_after_cost_edge_verified_fail_closed",
+                "after_cost_edge_verified": True,
+                "positive_after_cost_edge_verified": True,
+                "fair_value_available": True,
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+                "runtime_policy_eligible": True,
+                "runtime_policy_changed": True,
+            }
+        )
+    shortlist_package = module._build_paper_only_monetization_shortlist_review_package(
+        {"rows": positive_rows}
+    )
+    assert shortlist_package["shortlist_candidate_count"] == 5
+    assert shortlist_package["paper_review_ready_count"] == 5
+    manual_from_shortlist = module._build_manual_paper_review_authorization_boundary(shortlist_package)
+    assert manual_from_shortlist["manual_review_boundary_ready_count"] == 5
+    chained_from_shortlist = module._build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary=manual_from_shortlist,
+        strict_fv_gate={"ready": True},
+    )
+    assert chained_from_shortlist["paper_canary_authorization_package_ready"] is True
+    assert chained_from_shortlist["candidate_count"] == 5
+    assert all(row["paper_execution_authorized"] is False for row in chained_from_shortlist["rows"])
+    assert all(row["live_execution_authorized"] is False for row in chained_from_shortlist["rows"])
+
     package = module._build_paper_only_canary_authorization_package(
         manual_paper_review_authorization_boundary={
             "rows": [

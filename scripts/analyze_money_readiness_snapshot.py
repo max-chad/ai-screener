@@ -2411,7 +2411,7 @@ def _build_paper_only_monetization_shortlist_review_package(
     raw_rows = positive_after_cost_edge_verification_report.get("rows", [])
     rows: list[dict[str, Any]] = []
     if isinstance(raw_rows, list):
-        for raw in raw_rows[:3]:
+        for raw in raw_rows[:5]:
             if not isinstance(raw, Mapping):
                 continue
             if raw.get("after_cost_validation_status") != "positive_after_cost_edge_verified_fail_closed":

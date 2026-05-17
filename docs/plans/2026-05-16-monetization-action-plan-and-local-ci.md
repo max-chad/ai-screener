@@ -264,7 +264,7 @@ Acceptance:
 
 ### Phase 7 — Paper-only shortlist and later canary
 
-**Objective:** Produce max 1-3 human-review candidates, still no live execution.
+**Objective:** Produce a bounded human-review candidate batch, still no live execution. In the current Paper PnL / LCB track this batch must carry up to five rows so it can satisfy the downstream sample floor.
 
 Acceptance for paper-only shortlist:
 
@@ -451,7 +451,7 @@ Follow-up slice after PR #31 adds the first paper-PnL proof hardening without ch
   - book-walk simulated fill metadata and fill-quality label.
 - `scripts/analyze_money_readiness_snapshot.py` now treats `capacity_divergence_bps` as necessary but not sufficient: capacity p10 / max safe size must support intended paper notional.
 - Paper PnL / LCB review now surfaces unique candidate/market counts and per-segment review rows, blocks aggregate positive LCB if one candidate or one market dominates the sample, and now also blocks high sample concentration before tiny-live prep (`top_candidate_sample_share` / `top_market_sample_share` > 60%). The exact 60% boundary is regression-tested as allowed so the threshold stays explicit.
-- Paper-only canary authorization now carries up to five manual-review shortlist rows and requires at least five offline-positive candidates, matching the downstream Paper PnL / LCB minimum-row gate so a too-small paper batch does not masquerade as trading-readiness evidence.
+- Paper-only shortlist/review now carries up to five rows through shortlist -> manual boundary -> canary authorization, and canary authorization requires at least five offline-positive candidates, matching the downstream Paper PnL / LCB minimum-row gate so a too-small paper batch does not masquerade as trading-readiness evidence.
 - Tiny-live prep now requires a full paper-mode live-vs-shadow divergence telemetry schema instead of treating `capacity_divergence_bps` alone as enough:
   - expected limit/fill;
   - paper simulated fill;
