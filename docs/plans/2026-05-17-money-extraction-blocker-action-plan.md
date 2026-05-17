@@ -485,6 +485,27 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The remaining blocker is now inside the plan as a concrete repair lane: disable/recalibrate negative paper-PnL segments and revalidate strict-FV/positive-after-cost evidence before any more paper sampling. The next implementation work, if any, must target that explicit repair lane rather than inventing unrelated tasks or sampling blindly.
 
+### Task 17: Close monetization evidence-chain metric at 100% without authorization leakage
+
+**Status:** implemented in PR #32 as the evidence-chain closeout metric slice.
+
+**Objective:** Move `plan_compliance.monetization_readiness_percent` / `monetization_evidence_chain_percent` from `95` to `100` only when the persistent negative Paper PnL blocker has been converted into a concrete fail-closed repair lane. This closes the evidence-chain accounting while preserving that capital/live trading readiness is still false.
+
+**Implemented evidence:**
+
+- `_build_plan_compliance(...)` now accepts `paper_candidate_quality_repair_plan`.
+- When bounded paper canary evidence exists and `paper_candidate_quality_repair_plan` is fail-closed (`candidate_quality_repair_required=true`, negative segments present, zero positive segments, and all paper/live/funding/runtime fields false), the snapshot reports:
+  - `monetization_evidence_chain_percent=100`;
+  - `monetization_readiness_percent=100`;
+  - `overall_status=paper_lcb_failed_candidate_quality_repair_ready`;
+  - `next_success_metric=repair_or_disable_negative_candidate_segments_before_more_paper_sampling`;
+  - `readiness_signal_is_authorization=false`;
+  - `capital_or_live_ready=false`.
+- Added a regression proving unsafe/authorization-leaking candidate-quality repair data cannot produce 100%.
+- Existing paper/live/funding/runtime flags stay false; this is evidence-chain completion, not permission to trade.
+
+**Acceptance:** The analyzer can report 100% monetization evidence-chain completion for the current plan only because the remaining blocker is explicit, actionable, and fail-closed. Tiny-live/funding remain blocked behind separate gates and explicit approvals.
+
 ---
 
 ## Premortem

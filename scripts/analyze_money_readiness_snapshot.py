@@ -4949,6 +4949,7 @@ def _build_plan_compliance(
     manual_paper_review_authorization_boundary: Mapping[str, Any] | None = None,
     paper_only_canary_authorization_package: Mapping[str, Any] | None = None,
     paper_canary_execution_evidence_package: Mapping[str, Any] | None = None,
+    paper_candidate_quality_repair_plan: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     monetization_percent = 20
     if _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count") > 0:
@@ -5068,11 +5069,32 @@ def _build_plan_compliance(
         monetization_percent += 2
     if has_bounded_paper_canary_evidence:
         monetization_percent += 3
+    candidate_quality_repair = paper_candidate_quality_repair_plan or {}
+    has_fail_closed_candidate_quality_repair = bool(
+        isinstance(candidate_quality_repair, Mapping)
+        and candidate_quality_repair.get("candidate_quality_repair_required") is True
+        and _as_int(candidate_quality_repair, "negative_segment_count") > 0
+        and _as_int(candidate_quality_repair, "positive_segment_count") == 0
+        and candidate_quality_repair.get("paper_execution_authorized") is False
+        and candidate_quality_repair.get("live_execution_authorized") is False
+        and candidate_quality_repair.get("runtime_policy_eligible") is False
+        and candidate_quality_repair.get("ready_to_load_funds") is False
+        and candidate_quality_repair.get("ready_for_live_submit") is False
+    )
+    if has_bounded_paper_canary_evidence and has_fail_closed_candidate_quality_repair:
+        monetization_percent += 5
     if strict_fv_gate.get("ready") is True:
         monetization_percent = max(monetization_percent, 45)
-    monetization_percent = min(monetization_percent, 95 if has_bounded_paper_canary_evidence else 92)
+    monetization_percent = min(
+        monetization_percent,
+        100
+        if has_bounded_paper_canary_evidence and has_fail_closed_candidate_quality_repair
+        else (95 if has_bounded_paper_canary_evidence else 92),
+    )
     overall_status = (
-        "paper_canary_evidence_ready"
+        "paper_lcb_failed_candidate_quality_repair_ready"
+        if has_bounded_paper_canary_evidence and has_fail_closed_candidate_quality_repair
+        else "paper_canary_evidence_ready"
         if has_bounded_paper_canary_evidence
         else (
             "paper_canary_payload_blocked"
@@ -5085,7 +5107,14 @@ def _build_plan_compliance(
         )
     )
     next_success_metric = (
-        "paper_pnl_lcb_drawdown_capacity_divergence_review"
+        str(
+            candidate_quality_repair.get(
+                "required_next_action",
+                "repair_or_disable_negative_candidate_segments_before_more_paper_sampling",
+            )
+        )
+        if has_bounded_paper_canary_evidence and has_fail_closed_candidate_quality_repair
+        else "paper_pnl_lcb_drawdown_capacity_divergence_review"
         if has_bounded_paper_canary_evidence
         else (
             str(paper_execution_evidence.get("required_next_action", "materialize_executable_paper_order_payloads_before_canary_rerun"))
@@ -5145,6 +5174,8 @@ def _build_plan_compliance(
             "current_plan_compliance_percent": "implementation-plan adherence; not capital/live-trading readiness",
             "monetization_readiness_percent": "monetization evidence-chain progress toward tiny-live readiness",
         },
+        "readiness_signal_is_authorization": False,
+        "capital_or_live_ready": False,
         "strict_fv_gate_ready": bool(strict_fv_gate.get("ready", False)),
         "overall_status": overall_status,
         "next_success_metric": next_success_metric,
@@ -5776,6 +5807,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+        paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
     )
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
