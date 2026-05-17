@@ -32,13 +32,13 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
   - `paper_pnl_sample_count=5`
   - `markout_ready_count=5`
   - `capacity_ready_count=5`
-- Current blocker is now actual negative paper PnL/LCB, not missing markout/capacity evidence:
-  - `mean_paper_pnl=-0.02776486`
-  - `median_paper_pnl=-0.01960784`
-  - `lower_confidence_bound=-0.05139816`
-  - blockers: `paper_pnl_mean_nonpositive`, `paper_pnl_median_negative`, `paper_pnl_lcb_negative`
-  - primary blocker: `paper_pnl_lcb_negative`
-  - required next action: `collect_additional_fresh_paper_samples_until_lcb_passes`
+- Current blocker is now persistent negative Paper PnL/LCB across fresh samples, not missing markout/capacity evidence:
+  - latest batch: `mean_paper_pnl=-0.05179291`, `median_paper_pnl=-0.02666667`, `lower_confidence_bound=-0.09891846`
+  - cumulative matched paper history: `paper_pnl_sample_count=10`, `eligible_paper_artifact_count=2`
+  - cumulative mean/median/LCB: `mean_paper_pnl=-0.03977888`, `median_paper_pnl=-0.02313725`, `lower_confidence_bound=-0.06584117`
+  - cumulative blockers: `paper_pnl_mean_nonpositive`, `paper_pnl_median_negative`, `paper_pnl_lcb_negative`, `paper_drawdown_proxy_exceeds_cap`, `paper_pnl_lcb_persistent_negative_across_fresh_samples`
+  - primary blocker: `paper_pnl_lcb_persistent_negative_across_fresh_samples`
+  - required next action: `repair_candidate_quality_before_more_paper_sampling`
 - Tiny live and funding remain correctly closed:
   - `ready_for_live_submit=false`
   - `ready_to_load_funds=false`
@@ -424,6 +424,40 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 - Existing paper/live/funding/runtime flags stay false; this slice proves “current sample loses money conservatively,” not readiness.
 
 **Acceptance:** The current primary blocker moved from missing post-paper evidence to negative Paper PnL/LCB. The next step is additional fresh paper samples / fresh candidate supply, not funding, live submit, or another markout-only pass.
+
+### Task 15: Roll up matched paper history and stop blind fresh-sample looping
+
+**Status:** implemented in PR #32 as the current cumulative Paper PnL/LCB honesty slice.
+
+**Objective:** After a second fresh paper batch also fails, stop treating the latest five-row batch as the whole truth. Roll up all paper-only canary artifacts that have matching `paper-markout-reprobe-*.json` evidence, dedupe payload identities, and route persistent negative paper PnL to candidate-quality repair instead of repeatedly sampling more similar candidates.
+
+**Implemented evidence:**
+
+- Added `paper_pnl_lcb_history_review_package`:
+  - reads historical `paper-only-canary-execution-*.json` artifacts;
+  - matches only `paper-markout-reprobe-*.json` artifacts whose `source_artifact` points to that paper canary;
+  - reuses the same strict later markout/capacity enrichment and Paper PnL/LCB gates;
+  - dedupes repeated payload identities;
+  - keeps all paper/live/funding/runtime flags false.
+- Ran another bounded paper-only canary and targeted reprobe:
+  - paper artifact `paper-only-canary-execution-20260517T175533Z.json`;
+  - markout artifact `paper-markout-reprobe-1779040557.json`;
+  - latest batch remains review-ready but negative: `mean_paper_pnl=-0.05179291`, `median_paper_pnl=-0.02666667`, `lower_confidence_bound=-0.09891846`, `max_drawdown_proxy=0.25896453`.
+- Cumulative matched paper history now reports:
+  - `paper_pnl_sample_count=10`;
+  - `eligible_paper_artifact_count=2`;
+  - `markout_ready_count=10`;
+  - `capacity_ready_count=10`;
+  - `mean_paper_pnl=-0.03977888`;
+  - `median_paper_pnl=-0.02313725`;
+  - `lower_confidence_bound=-0.06584117`;
+  - `max_drawdown_proxy=0.39778882`.
+- New persistent blocker:
+  - `paper_pnl_lcb_persistent_negative_across_fresh_samples`.
+- `fresh_paper_sample_expansion_diagnostics` and `money_extraction_blocker_plan` now route to:
+  - `repair_candidate_quality_before_more_paper_sampling`.
+
+**Acceptance:** The system no longer says “just collect more samples” after two fresh, fully marked/capacity-supported batches are cumulatively negative. The next work should improve candidate quality / upstream edge selection before additional paper sampling, while live/funding stay closed.
 
 ---
 

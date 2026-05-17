@@ -3109,7 +3109,25 @@ def _read_paper_canary_execution_history(artifacts_dir: Path) -> list[Mapping[st
         [path for path in artifacts_dir.glob("paper-only-canary-execution-*.json") if path.is_file()],
         key=lambda path: (path.stat().st_mtime_ns, path.name),
     )
-    return [_read_json(path) for path in paths]
+    payloads: list[Mapping[str, Any]] = []
+    for path in paths:
+        payload = dict(_read_json(path))
+        payload["_artifact_name"] = path.name
+        payloads.append(payload)
+    return payloads
+
+
+def _read_paper_markout_reprobe_history(artifacts_dir: Path) -> list[Mapping[str, Any]]:
+    paths = sorted(
+        [path for path in artifacts_dir.glob("paper-markout-reprobe-*.json") if path.is_file()],
+        key=lambda path: (path.stat().st_mtime_ns, path.name),
+    )
+    payloads: list[Mapping[str, Any]] = []
+    for path in paths:
+        payload = dict(_read_json(path))
+        payload["_artifact_name"] = path.name
+        payloads.append(payload)
+    return payloads
 
 
 def _build_fresh_paper_sample_expansion_diagnostics(
@@ -3205,6 +3223,10 @@ def _build_fresh_paper_sample_expansion_diagnostics(
             if capacity_collection_missing
             else "collect_later_observe_cycle_markouts_before_lcb_review"
         )
+        blockers = list(dict.fromkeys(blockers + pnl_blockers))
+    elif "paper_pnl_lcb_persistent_negative_across_fresh_samples" in pnl_blockers:
+        status = "blocked_persistent_negative_paper_pnl_lcb_requires_candidate_quality_repair"
+        next_action = "repair_candidate_quality_before_more_paper_sampling"
         blockers = list(dict.fromkeys(blockers + pnl_blockers))
     elif current_candidate_pool_below_lcb_floor:
         status = "blocked_current_paper_canary_pool_below_lcb_minimum"
@@ -3671,6 +3693,98 @@ def _build_paper_pnl_lcb_review_package(
         "required_next_action": required_next_action,
     }
 
+
+def _build_paper_pnl_lcb_history_review_package(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    paper_canary_execution_history: list[Mapping[str, Any]],
+    paper_markout_reprobe_history: list[Mapping[str, Any]],
+) -> dict[str, Any]:
+    reprobes_by_source = {
+        str(payload.get("source_artifact") or ""): payload
+        for payload in paper_markout_reprobe_history
+        if isinstance(payload, Mapping) and payload.get("schema_version") == "paper_markout_reprobe_v1"
+    }
+    combined_rows: list[Mapping[str, Any]] = []
+    seen_identities: set[str] = set()
+    duplicate_identity_count = 0
+    eligible_artifact_count = 0
+    missing_reprobe_count = 0
+    source_artifact_names: list[str] = []
+    for paper_artifact in paper_canary_execution_history:
+        if not isinstance(paper_artifact, Mapping):
+            continue
+        artifact_name = str(paper_artifact.get("_artifact_name") or "")
+        if not artifact_name:
+            continue
+        reprobe_payload = reprobes_by_source.get(artifact_name)
+        if reprobe_payload is None:
+            missing_reprobe_count += 1
+            continue
+        evidence = _build_paper_canary_execution_evidence_package(
+            paper_only_canary_authorization_package=paper_only_canary_authorization_package,
+            paper_canary_execution_artifact=paper_artifact,
+            markout_cycle_payload=reprobe_payload,
+        )
+        if evidence.get("bounded_paper_canary_evidence_ready") is not True:
+            continue
+        eligible_artifact_count += 1
+        source_artifact_names.append(artifact_name)
+        rows = evidence.get("rows", [])
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            identity = _paper_payload_identity(row)
+            if identity and identity in seen_identities:
+                duplicate_identity_count += 1
+                continue
+            if identity:
+                seen_identities.add(identity)
+            combined_rows.append(row)
+
+    review = dict(
+        _build_paper_pnl_lcb_review_package(
+            paper_canary_execution_evidence_package={
+                "bounded_paper_canary_evidence_ready": bool(combined_rows),
+                "rows": combined_rows,
+            }
+        )
+    )
+    blockers = _string_list(review.get("blockers", []))
+    mean_paper_pnl = _snapshot_finite_float(review.get("mean_paper_pnl"))
+    persistent_negative = bool(
+        _as_int(review, "paper_pnl_sample_count") >= 10
+        and review.get("pnl_lcb_passed") is not True
+        and mean_paper_pnl is not None
+        and mean_paper_pnl <= 0.0
+        and "paper_pnl_lcb_negative" in blockers
+    )
+    if persistent_negative:
+        blockers = list(dict.fromkeys(blockers + ["paper_pnl_lcb_persistent_negative_across_fresh_samples"]))
+        review["required_next_action"] = "repair_candidate_quality_before_more_paper_sampling"
+    review.update(
+        {
+            "schema_version": "paper_pnl_lcb_history_review_v1",
+            "source_paper_artifact_count": len(paper_canary_execution_history),
+            "source_markout_reprobe_artifact_count": len(paper_markout_reprobe_history),
+            "eligible_paper_artifact_count": eligible_artifact_count,
+            "paper_artifacts_missing_reprobe_count": missing_reprobe_count,
+            "deduped_duplicate_payload_identity_count": duplicate_identity_count,
+            "source_artifacts": source_artifact_names,
+            "persistent_negative_fresh_sample_evidence": persistent_negative,
+            "blockers": blockers,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+            "runtime_policy_changed": False,
+            "ready_to_load_funds": False,
+            "ready_for_live_submit": False,
+            "trading_ready": False,
+        }
+    )
+    return review
 
 
 
@@ -4309,9 +4423,13 @@ def _build_trading_readiness_blocker_burndown(
         else []
     )
     paper_pnl_blocker_id = (
-        "paper_pnl_lcb_negative"
-        if paper_pnl_review_ready and "paper_pnl_lcb_negative" in paper_pnl_blockers
-        else "paper_pnl_lcb_review_missing"
+        "paper_pnl_lcb_persistent_negative_across_fresh_samples"
+        if paper_pnl_review_ready and "paper_pnl_lcb_persistent_negative_across_fresh_samples" in paper_pnl_blockers
+        else (
+            "paper_pnl_lcb_negative"
+            if paper_pnl_review_ready and "paper_pnl_lcb_negative" in paper_pnl_blockers
+            else "paper_pnl_lcb_review_missing"
+        )
     )
     paper_execution_blockers = (
         list(paper_execution_evidence.get("blockers", []))
@@ -5207,6 +5325,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     paper_canary_execution_payload = _read_json(paper_canary_execution_path)
     paper_markout_reprobe_payload = _read_json(paper_markout_reprobe_path)
     paper_canary_execution_history = _read_paper_canary_execution_history(artifacts_dir)
+    paper_markout_reprobe_history = _read_paper_markout_reprobe_history(artifacts_dir)
     cycle = _read_json(cycle_path)
     shadow_replay_summary = _as_dict(shadow_replay, "summary")
 
@@ -5430,11 +5549,21 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     paper_pnl_lcb_review_package = _build_paper_pnl_lcb_review_package(
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
     )
+    paper_pnl_lcb_history_review_package = _build_paper_pnl_lcb_history_review_package(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_canary_execution_history=paper_canary_execution_history,
+        paper_markout_reprobe_history=paper_markout_reprobe_history,
+    )
+    effective_paper_pnl_lcb_review_package = (
+        paper_pnl_lcb_history_review_package
+        if paper_pnl_lcb_history_review_package.get("review_ready") is True
+        else paper_pnl_lcb_review_package
+    )
     fresh_paper_sample_expansion_diagnostics = _build_fresh_paper_sample_expansion_diagnostics(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_artifact=paper_canary_execution_payload,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
-        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
         paper_canary_execution_history=paper_canary_execution_history,
     )
     fresh_payload_candidate_expansion_plan = _build_fresh_payload_candidate_expansion_plan(
@@ -5449,18 +5578,18 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         strict_fv_promotion_candidate_verification=single_venue_strict_fv_promotion_candidate_verification,
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
-        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
     )
     tiny_live_prep_manifest_package = _build_tiny_live_prep_manifest_package(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
-        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
     )
     capital_prefunding_readiness_package = _build_capital_prefunding_readiness_package(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
-        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
         tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
     )
     funding_approval_boundary_package = _build_funding_approval_boundary_package(
@@ -5474,7 +5603,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     )
     money_extraction_blocker_plan = _build_money_extraction_blocker_plan(
         trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
-        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
         fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
         fresh_payload_candidate_expansion_plan=fresh_payload_candidate_expansion_plan,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
@@ -5563,6 +5692,8 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "fresh_paper_sample_expansion_diagnostics": fresh_paper_sample_expansion_diagnostics,
         "fresh_payload_candidate_expansion_plan": fresh_payload_candidate_expansion_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
+        "paper_pnl_lcb_history_review_package": paper_pnl_lcb_history_review_package,
+        "effective_paper_pnl_lcb_review_package": effective_paper_pnl_lcb_review_package,
         "tiny_live_prep_manifest_package": tiny_live_prep_manifest_package,
         "capital_prefunding_readiness_package": capital_prefunding_readiness_package,
         "funding_approval_boundary_package": funding_approval_boundary_package,

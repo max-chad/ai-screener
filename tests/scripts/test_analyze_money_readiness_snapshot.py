@@ -5889,6 +5889,142 @@ def test_paper_execution_evidence_derives_capacity_from_later_cycle_rows() -> No
     assert diagnostics["ready_for_live_submit"] is False
 
 
+def _write_paper_and_reprobe_artifacts(
+    tmp_path: Path,
+    *,
+    paper_name: str,
+    reprobe_name: str,
+    start_idx: int,
+    pnls: list[float],
+) -> None:
+    paper_rows = []
+    markout_rows = []
+    for offset, pnl in enumerate(pnls):
+        idx = start_idx + offset
+        asset_id = f"asset-history-{idx}"
+        paper_rows.append(
+            {
+                "candidate_key": f"paper-history-{idx}",
+                "segment": f"semantic@{idx}",
+                "market_id": f"history-market-{idx}",
+                "condition_id": f"history-condition-{idx}",
+                "decision_timestamp_utc": "2026-05-17T16:56:23Z",
+                "paper_order_intent": "simulate_paper_order",
+                "token_id": asset_id,
+                "side": "buy",
+                "limit_price": 0.5,
+                "simulated_fill_price": 0.5,
+                "notional_usd": 1.0,
+                "stop_condition_triggered": False,
+                "post_run_review_status": "paper_fill_simulated",
+            }
+        )
+        markout_rows.append(
+            {
+                "market_id": f"history-market-{idx}",
+                "token_id": asset_id,
+                "trade_side": "buy",
+                "reference_price": 0.5 + pnl / 2.0,
+                "capacity_notional_p10": 10.0,
+                "max_safe_order_size": 10.0,
+                "capacity_divergence_bps": 0.0,
+            }
+        )
+    (tmp_path / paper_name).write_text(
+        json.dumps(
+            {
+                "explicit_user_paper_authorization_recorded": True,
+                "canary_package_ready": True,
+                "source_positive_expectation_candidate_count": 5,
+                "live_submit_attempts": 0,
+                "executions_submitted": 0,
+                "rows": paper_rows,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / reprobe_name).write_text(
+        json.dumps(
+            {
+                "schema_version": "paper_markout_reprobe_v1",
+                "source_artifact": paper_name,
+                "cycle_id": 1779039500 + start_idx,
+                "monetization_candidate_distribution_rows": markout_rows,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_paper_history_lcb_rollup_surfaces_persistent_negative_fresh_samples(tmp_path) -> None:
+    module = _load_module()
+    (tmp_path / "cycle-1779038787.json").write_text(
+        json.dumps({"cycle_id": 1779038787, "monetization_candidate_distribution_rows": []}),
+        encoding="utf-8",
+    )
+    _write_paper_and_reprobe_artifacts(
+        tmp_path,
+        paper_name="paper-only-canary-execution-20260517T165623Z.json",
+        reprobe_name="paper-markout-reprobe-1779039709.json",
+        start_idx=0,
+        pnls=[-0.02, -0.03, -0.01, -0.04, -0.02],
+    )
+    _write_paper_and_reprobe_artifacts(
+        tmp_path,
+        paper_name="paper-only-canary-execution-20260517T175533Z.json",
+        reprobe_name="paper-markout-reprobe-1779040557.json",
+        start_idx=5,
+        pnls=[-0.05, -0.06, -0.03, -0.04, -0.02],
+    )
+
+    summary = module.build_summary(tmp_path)
+    history = summary["paper_pnl_lcb_history_review_package"]
+    diagnostics = summary["fresh_paper_sample_expansion_diagnostics"]
+    burndown = module._build_trading_readiness_blocker_burndown(
+        strict_fv_gate={
+            "ready": True,
+            "accepted_segment_count": 5,
+            "shadow_acceptance_frontier_count": 5,
+            "strict_fv_ready_count": 5,
+            "fair_value_available_count": 5,
+            "after_cost_edge_available_count": 5,
+            "positive_after_cost_edge_count": 5,
+        },
+        manual_paper_review_authorization_boundary={"manual_review_boundary_ready_count": 5, "paper_authorized_count": 0},
+        positive_after_cost_edge_verification_report={"positive_after_cost_edge_verified_count": 5},
+        strict_fv_promotion_candidate_verification={
+            "promotion_candidate_count": 5,
+            "accepted_scorecard_materialized_count": 5,
+        },
+        paper_only_canary_authorization_package={"paper_canary_plan_ready_count": 5},
+        paper_canary_execution_evidence_package=summary["paper_canary_execution_evidence_package"],
+        paper_pnl_lcb_review_package=history,
+    )
+    blocker_plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown=burndown,
+        paper_pnl_lcb_review_package=history,
+        fresh_paper_sample_expansion_diagnostics=diagnostics,
+        fresh_payload_candidate_expansion_plan={},
+        broad_same_venue_reprobe={},
+        cross_venue_outcome_arbitrage={},
+        cross_venue_ev={},
+        tiny_live_prep_manifest_package={},
+        capital_prefunding_readiness_package={},
+    )
+
+    assert history["review_ready"] is True
+    assert history["paper_pnl_sample_count"] == 10
+    assert history["eligible_paper_artifact_count"] == 2
+    assert history["pnl_lcb_passed"] is False
+    assert history["mean_paper_pnl"] < 0
+    assert "paper_pnl_lcb_persistent_negative_across_fresh_samples" in history["blockers"]
+    assert history["required_next_action"] == "repair_candidate_quality_before_more_paper_sampling"
+    assert blocker_plan["primary_blocker_id"] == "paper_pnl_lcb_persistent_negative_across_fresh_samples"
+    assert blocker_plan["required_next_action"] == "repair_candidate_quality_before_more_paper_sampling"
+    assert blocker_plan["ready_to_load_funds"] is False
+    assert blocker_plan["live_execution_authorized"] is False
+
+
 def test_paper_markout_reprobe_builds_conservative_public_clob_rows() -> None:
     module = _load_markout_module()
     paper_rows = [
