@@ -2841,7 +2841,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert burndown["trading_ready"] is False
     assert burndown["readiness_signal_is_authorization"] is False
     assert burndown["strict_fv_gate_ready"] is False
-    assert burndown["blocker_count"] == 6
+    assert burndown["blocker_count"] == 7
     assert burndown["next_blocker_id"] == "paper_execution_not_authorized"
     assert burndown["required_next_action"] == "create_separate_paper_only_canary_authorization_package_with_caps_runbook_and_audit"
     assert burndown["positive_current_evidence"] == {
@@ -2859,6 +2859,7 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
         "strict_gate_fv_edge_counts_zero",
         "paper_execution_not_authorized",
         "paper_canary_evidence_missing",
+        "paper_pnl_lcb_review_missing",
         "live_runtime_not_authorized",
     ]
     assert burndown["blockers"][0] == {
@@ -4074,6 +4075,176 @@ def test_paper_only_canary_runner_materializes_safe_payload_from_observe_artifac
     assert artifact["rows"][0]["live_vs_shadow_mode"] == "paper_only_pre_live"
 
 
+def test_paper_only_canary_runner_expands_segment_authorization_to_full_executable_payload_batch(tmp_path) -> None:
+    paper_module = _load_paper_module()
+
+    class FakeSnapshotModule:
+        @staticmethod
+        def build_summary(_artifacts_dir):
+            return {
+                "single_venue_paper_only_canary_authorization_package": {
+                    "paper_canary_authorization_package_ready": True,
+                    "caps": {"max_candidate_count": 3, "max_notional_per_order_usd": 1.0},
+                    "positive_expectation_candidate_count": 3,
+                    "rows": [
+                        {"segment": "alpha@1", "family": "alpha", "candidate_key": "segment-alpha", "market_id": "segment-market", "horizon": 1, "rows": 100},
+                    ],
+                }
+            }
+
+    setattr(paper_module, "_load_snapshot_module", lambda: FakeSnapshotModule)
+    (tmp_path / "cycle-11.json").write_text(
+        json.dumps(
+            {
+                "monetization_candidate_distribution_rows": [
+                    {
+                        "family": "alpha",
+                        "candidate_key": f"v1|alpha|token-{idx}|buy",
+                        "market_id": f"m{idx}",
+                        "condition_id": f"c{idx}",
+                        "token_id": f"token-{idx}",
+                        "trade_side": "buy",
+                        "entry_price": 0.40 + idx / 100,
+                        "executable_notional": 2.0,
+                    }
+                    for idx in range(3)
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    artifact = paper_module.build_artifact(artifacts_dir=tmp_path, explicit_authorization=True)
+
+    assert artifact["submitted_order_count"] == 3
+    assert artifact["selected_candidate_count"] == 3
+    assert artifact["skipped_candidate_count"] == 0
+    assert artifact["omitted_missing_payload_authorization_count"] == 0
+    assert artifact["blockers"] == []
+    assert [row["token_id"] for row in artifact["rows"]] == ["token-0", "token-1", "token-2"]
+    assert [row["candidate_key"] for row in artifact["rows"]] == [
+        "v1|alpha|token-0|buy",
+        "v1|alpha|token-1|buy",
+        "v1|alpha|token-2|buy",
+    ]
+    assert [row["market_id"] for row in artifact["rows"]] == ["m0", "m1", "m2"]
+    assert all(row["segment"] == "alpha@1" for row in artifact["rows"])
+    assert all(row["paper_order_payload_materialized"] is True for row in artifact["rows"])
+    assert all(row["paper_execution_authorized"] is False for row in artifact["rows"])
+    assert all(row["live_execution_authorized"] is False for row in artifact["rows"])
+
+
+def test_paper_only_canary_runner_preserves_missing_authorization_rows_when_expansion_saturates_batch(tmp_path) -> None:
+    paper_module = _load_paper_module()
+
+    class FakeSnapshotModule:
+        @staticmethod
+        def build_summary(_artifacts_dir):
+            return {
+                "single_venue_paper_only_canary_authorization_package": {
+                    "paper_canary_authorization_package_ready": True,
+                    "caps": {"max_candidate_count": 3, "max_notional_per_order_usd": 1.0},
+                    "positive_expectation_candidate_count": 3,
+                    "rows": [
+                        {"segment": "alpha@1", "family": "alpha", "horizon": 1, "rows": 100},
+                        {"segment": "beta@1", "family": "beta", "horizon": 1, "rows": 100},
+                    ],
+                }
+            }
+
+    setattr(paper_module, "_load_snapshot_module", lambda: FakeSnapshotModule)
+    (tmp_path / "cycle-11.json").write_text(
+        json.dumps(
+            {
+                "monetization_candidate_distribution_rows": [
+                    {
+                        "family": "alpha",
+                        "candidate_key": f"v1|alpha|token-{idx}|buy",
+                        "market_id": f"m{idx}",
+                        "condition_id": f"c{idx}",
+                        "token_id": f"token-{idx}",
+                        "trade_side": "buy",
+                        "entry_price": 0.40 + idx / 100,
+                        "executable_notional": 2.0,
+                    }
+                    for idx in range(3)
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    artifact = paper_module.build_artifact(artifacts_dir=tmp_path, explicit_authorization=True)
+
+    assert artifact["submitted_order_count"] == 3
+    assert artifact["skipped_candidate_count"] == 0
+    assert artifact["selected_candidate_count"] == 3
+    assert artifact["omitted_missing_payload_authorization_count"] == 1
+    assert artifact["blockers"] == []
+    assert [row["segment"] for row in artifact["omitted_missing_payload_authorization_rows"]] == ["beta@1"]
+    assert sorted(artifact["omitted_missing_payload_authorization_rows"][0]["missing_order_fields"]) == [
+        "limit_price",
+        "side",
+        "token_id",
+    ]
+    assert artifact["omitted_missing_payload_authorization_rows"][0]["live_execution_authorized"] is False
+
+
+def test_paper_only_canary_runner_caps_missing_payload_rows_after_partial_expansion(tmp_path) -> None:
+    paper_module = _load_paper_module()
+
+    class FakeSnapshotModule:
+        @staticmethod
+        def build_summary(_artifacts_dir):
+            return {
+                "single_venue_paper_only_canary_authorization_package": {
+                    "paper_canary_authorization_package_ready": True,
+                    "caps": {"max_candidate_count": 5, "max_notional_per_order_usd": 1.0},
+                    "positive_expectation_candidate_count": 5,
+                    "rows": [
+                        {"segment": "alpha@1", "family": "alpha", "horizon": 1, "rows": 100},
+                        {"segment": "beta@1", "family": "beta", "horizon": 1, "rows": 100},
+                        {"segment": "gamma@1", "family": "gamma", "horizon": 1, "rows": 100},
+                        {"segment": "delta@1", "family": "delta", "horizon": 1, "rows": 100},
+                        {"segment": "epsilon@1", "family": "epsilon", "horizon": 1, "rows": 100},
+                    ],
+                }
+            }
+
+    setattr(paper_module, "_load_snapshot_module", lambda: FakeSnapshotModule)
+    (tmp_path / "cycle-11.json").write_text(
+        json.dumps(
+            {
+                "monetization_candidate_distribution_rows": [
+                    {
+                        "family": "alpha",
+                        "candidate_key": f"v1|alpha|token-{idx}|buy",
+                        "market_id": f"m{idx}",
+                        "condition_id": f"c{idx}",
+                        "token_id": f"token-{idx}",
+                        "trade_side": "buy",
+                        "entry_price": 0.40 + idx / 100,
+                        "executable_notional": 2.0,
+                    }
+                    for idx in range(3)
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    artifact = paper_module.build_artifact(artifacts_dir=tmp_path, explicit_authorization=True)
+
+    assert len(artifact["rows"]) + len(artifact["skipped_rows"]) == 5
+    assert artifact["submitted_order_count"] == 0
+    assert artifact["selected_candidate_count"] == 3
+    assert artifact["skipped_candidate_count"] == 2
+    assert artifact["omitted_missing_payload_authorization_count"] == 2
+    assert [row["segment"] for row in artifact["skipped_rows"]] == ["beta@1", "gamma@1"]
+    assert [row["segment"] for row in artifact["omitted_missing_payload_authorization_rows"]] == ["delta@1", "epsilon@1"]
+    assert "paper_order_payload_missing_or_incomplete" in artifact["blockers"]
+
+
 def test_paper_only_canary_runner_fails_closed_when_some_selected_payloads_are_skipped(tmp_path) -> None:
     paper_module = _load_paper_module()
 
@@ -4370,6 +4541,7 @@ def test_paper_pnl_lcb_review_can_pass_only_with_complete_conservative_evidence(
 
     assert package["review_ready"] is True
     assert package["pnl_lcb_passed"] is True
+    assert package["paper_pnl_sample_count"] == package["row_count"] == 5
     assert package["mean_paper_pnl"] > 0
     assert package["median_paper_pnl"] >= 0
     assert package["lower_confidence_bound"] >= 0
@@ -4947,6 +5119,44 @@ def test_build_summary_exposes_live_submit_approval_boundary_package(tmp_path) -
     assert package["submit_action_authorized"] is False
     assert package["live_execution_authorized"] is False
     assert package["runtime_policy_eligible"] is False
+
+def test_trading_readiness_burndown_blocks_on_paper_pnl_lcb_after_canary_evidence_ready() -> None:
+    module = _load_module()
+    evidence = _paper_lcb_ready_evidence(module, [0.04, 0.05, 0.06, 0.05, 0.07])
+    blocked_pnl = dict(module._build_paper_pnl_lcb_review_package(paper_canary_execution_evidence_package=evidence))
+    blocked_pnl["pnl_lcb_passed"] = False
+    blocked_pnl["blockers"] = ["paper_markout_window_missing"]
+    blocked_pnl["required_next_action"] = "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass"
+
+    package = module._build_trading_readiness_blocker_burndown(
+        strict_fv_gate={
+            "ready": True,
+            "accepted_segment_count": 5,
+            "shadow_acceptance_frontier_count": 5,
+            "strict_fv_ready_count": 5,
+            "fair_value_available_count": 5,
+            "after_cost_edge_available_count": 5,
+            "positive_after_cost_edge_count": 5,
+        },
+        manual_paper_review_authorization_boundary={"manual_review_boundary_ready_count": 5, "paper_authorized_count": 0},
+        positive_after_cost_edge_verification_report={"positive_after_cost_edge_verified_count": 5},
+        strict_fv_promotion_candidate_verification={
+            "promotion_candidate_count": 5,
+            "accepted_scorecard_materialized_count": 5,
+        },
+        paper_only_canary_authorization_package={"paper_canary_plan_ready_count": 5},
+        paper_canary_execution_evidence_package=evidence,
+        paper_pnl_lcb_review_package=blocked_pnl,
+    )
+
+    assert package["next_blocker_id"] == "paper_pnl_lcb_review_missing"
+    assert package["required_next_action"] == "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass"
+    pnl_blocker = next(blocker for blocker in package["blockers"] if blocker["id"] == "paper_pnl_lcb_review_missing")
+    assert pnl_blocker["status"] == "blocked"
+    assert pnl_blocker["evidence"]["pnl_lcb_passed"] is False
+    assert pnl_blocker["evidence"]["blockers"] == ["paper_markout_window_missing"]
+    assert package["live_execution_authorized"] is False
+
 
 def test_capital_prefunding_rollup_uses_paper_pnl_lcb_without_authorizing_funding() -> None:
     module = _load_module()

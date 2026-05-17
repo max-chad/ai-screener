@@ -144,12 +144,19 @@ def _paper_payload_candidates(artifacts_dir: Path) -> dict[str, list[dict[str, A
     return by_family
 
 
-def _materialize_paper_payload(row: Mapping[str, Any], *, payload_candidates: Mapping[str, list[dict[str, Any]]], index: int, max_notional: float) -> dict[str, Any]:
+def _materialize_paper_payload(
+    row: Mapping[str, Any],
+    *,
+    payload_candidates: Mapping[str, list[dict[str, Any]]],
+    index: int,
+    max_notional: float,
+    candidate_override: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     materialized = dict(row)
     family = str(row.get("family") or "").strip()
     candidates = payload_candidates.get(family, []) if family else []
-    candidate = candidates[index % len(candidates)] if candidates else {}
-    for key in (
+    candidate = dict(candidate_override) if candidate_override is not None else (candidates[index % len(candidates)] if candidates else {})
+    payload_keys = (
         "candidate_key",
         "market_id",
         "condition_id",
@@ -177,8 +184,11 @@ def _materialize_paper_payload(row: Mapping[str, Any], *, payload_candidates: Ma
         "post_trade_markout_price",
         "live_vs_shadow_mode",
         "payload_provenance",
-    ):
-        if key in candidate and materialized.get(key) in (None, ""):
+    )
+    for key in payload_keys:
+        if key not in candidate:
+            continue
+        if candidate_override is not None or materialized.get(key) in (None, ""):
             materialized[key] = candidate[key]
     materialized["notional_usd"] = min(max_notional, float(materialized.get("max_safe_order_size") or max_notional))
     materialized["order_payload_schema_version"] = "paper_order_payload_v1"
@@ -276,12 +286,69 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
     env = _safe_env_contract()
     env_blockers = _env_blockers(env)
     payload_candidates = _paper_payload_candidates(artifacts_dir)
-    materialized_rows = [
-        _materialize_paper_payload(row, payload_candidates=payload_candidates, index=index, max_notional=max_notional)
-        for index, row in enumerate(selected_rows)
-        if isinstance(row, Mapping)
+    source_mapping_rows = [row for row in selected_rows if isinstance(row, Mapping)]
+    payload_backed_rows = [
+        row for row in source_mapping_rows if payload_candidates.get(str(row.get("family") or "").strip(), [])
     ]
+    missing_payload_source_rows = [
+        row for row in source_mapping_rows if not payload_candidates.get(str(row.get("family") or "").strip(), [])
+    ]
+    materialized_rows: list[dict[str, Any]] = []
+    omitted_missing_payload_rows: list[dict[str, Any]] = []
+    used_candidate_keys: set[str] = set()
+
+    for row in payload_backed_rows:
+        if len(materialized_rows) >= max_candidates:
+            break
+        family = str(row.get("family") or "").strip()
+        candidates = payload_candidates.get(family, []) if family else []
+        if not candidates:
+            continue
+        for candidate in candidates:
+            if len(materialized_rows) >= max_candidates:
+                break
+            candidate_key = str(candidate.get("candidate_key") or "")
+            dedupe_key = candidate_key or "|".join(
+                str(candidate.get(key) or "") for key in ("market_id", "token_id", "side", "limit_price")
+            )
+            if dedupe_key and dedupe_key in used_candidate_keys:
+                continue
+            if dedupe_key:
+                used_candidate_keys.add(dedupe_key)
+            materialized_rows.append(
+                _materialize_paper_payload(
+                    row,
+                    payload_candidates=payload_candidates,
+                    index=len(materialized_rows),
+                    max_notional=max_notional,
+                    candidate_override=candidate,
+                )
+            )
+
+    remaining_missing_capacity = max(0, max_candidates - len(materialized_rows))
+    emitted_missing_payload_rows = missing_payload_source_rows[:remaining_missing_capacity]
+    omitted_missing_source_rows = missing_payload_source_rows[remaining_missing_capacity:]
+    for row in emitted_missing_payload_rows:
+        materialized_rows.append(
+            _materialize_paper_payload(
+                row,
+                payload_candidates=payload_candidates,
+                index=len(materialized_rows),
+                max_notional=max_notional,
+            )
+        )
+    omitted_missing_payload_rows = [
+        _materialize_paper_payload(
+            row,
+            payload_candidates=payload_candidates,
+            index=max_candidates + index,
+            max_notional=max_notional,
+        )
+        for index, row in enumerate(omitted_missing_source_rows)
+    ]
+
     all_rows = [_paper_row(row, timestamp=timestamp, max_notional=max_notional) for row in materialized_rows]
+    omitted_rows = [_paper_row(row, timestamp=timestamp, max_notional=max_notional) for row in omitted_missing_payload_rows]
     rows = [row for row in all_rows if not row.get("missing_order_fields")]
     skipped_rows = [row for row in all_rows if row.get("missing_order_fields")]
     row_blockers = sorted({field for row in all_rows for field in row.get("missing_order_fields", [])})
@@ -303,6 +370,7 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
         "source_positive_expectation_candidate_count": int(canary.get("positive_expectation_candidate_count", 0) or 0),
         "selected_candidate_count": len(rows),
         "skipped_candidate_count": len(skipped_rows),
+        "omitted_missing_payload_authorization_count": len(omitted_rows),
         "skipped_missing_payload_fields": sorted({field for row in skipped_rows for field in row.get("missing_order_fields", [])}),
         "max_candidate_count": max_candidates,
         "max_notional_per_order_usd": max_notional,
@@ -314,6 +382,7 @@ def build_artifact(*, artifacts_dir: Path, explicit_authorization: bool) -> dict
         + ([] if explicit_authorization else ["explicit_user_paper_authorization_record_missing"]),
         "rows": rows,
         "skipped_rows": skipped_rows,
+        "omitted_missing_payload_authorization_rows": omitted_rows,
     }
 
 

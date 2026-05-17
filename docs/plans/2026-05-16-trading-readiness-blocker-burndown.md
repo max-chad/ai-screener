@@ -16,8 +16,8 @@
 - PR: `#31` / `https://github.com/max-chad/ai-screener/pull/31`
 - HEAD at plan creation: `33e8c55`
 - Current plan compliance: `100%` (implementation-plan adherence, not capital/live-trading readiness)
-- Monetization readiness / evidence chain: `92%`
-- Overall status: `paper_canary_payload_blocked`
+- Monetization readiness / evidence chain: `95%`
+- Overall status: `paper_canary_evidence_ready`
 - Strict FV gate: `ready=true`
 - Strict gate blocker counts: `{}`
 - Positive current evidence:
@@ -26,8 +26,9 @@
   - `shortlist_candidate_count=5`
   - `manual_review_boundary_ready_count=5`
   - `paper_canary_plan_ready_count=5`
-  - `paper_canary_execution_row_count=5` full authorized batch coverage (`1` executable payload row + `4` skipped rows with missing payload fields)
+  - `paper_canary_execution_row_count=5` full executable batch coverage (`5` executable payload rows, `0` skipped rows, `submitted_order_count=5`, `3` non-payload-backed authorization rows preserved in an omitted audit list)
   - `authorized_plan_ready_count=5`
+  - `paper_pnl_lcb_review_missing` is now the next blocker: current paper canary evidence has executable paper intents, but no markout/PnL/LCB sample rows yet.
 - Still zero / closed:
   - `runtime_policy_eligible=false`
   - `paper_execution_authorized=false`
@@ -71,15 +72,23 @@
 
 **Acceptance gate:** paper-only authorized by explicit command/review; live remains false.
 
-### Blocker 5: No paper canary evidence yet
+### Blocker 5: Paper canary evidence
 
-**Evidence:** no realized paper fill/slippage/PnL/decision-journal package exists for the shortlisted rows.
+**Evidence:** bounded paper-only canary artifact now records five executable paper order intents with `submitted_order_count=5`, `live_submit_attempts=0`, and `executions_submitted=0`.
 
-**Fix path:** Execute bounded paper canary only after Blocker 4. Record simulated fills, fees/slippage assumptions, realized EV delta, and stop/continue recommendation.
+**Fix path:** completed for executable order-intent materialization; preserve no-live/no-runtime semantics while consuming broader same-family payload candidates when the authorization row represents a segment rather than one specific token.
 
-**Acceptance gate:** paper canary artifact shows positive/acceptable realized metrics and no safety violations.
+**Acceptance gate:** paper canary artifact has row coverage equal to the authorized plan, nonzero paper submitted-order count, no skipped payload rows, no live attempts, and no safety violations.
 
-### Blocker 6: Live/runtime authorization is intentionally closed
+### Blocker 6: Paper PnL/LCB/drawdown/capacity/divergence review is missing
+
+**Evidence:** current executable paper canary has no realized/simulated markout/PnL rows yet: `paper_pnl_sample_count=0`, `markout_ready_count=0`, `pnl_lcb_passed=false`, blockers include `paper_markout_window_missing` and `paper_pnl_sample_count_below_minimum`.
+
+**Fix path:** collect/derive bounded paper fill, markout, drawdown, capacity, and divergence evidence from the paper canary rows before any tiny-live prep can be considered.
+
+**Acceptance gate:** `paper_pnl_lcb_review_package.pnl_lcb_passed=true` with adequate sample count, positive mean/median/LCB, acceptable drawdown proxy, capacity evidence, and fail-closed live/runtime flags.
+
+### Blocker 7: Live/runtime authorization is intentionally closed
 
 **Evidence:** `runtime_policy_eligible=false`, `runtime_policy_changed=false`, `live_execution_authorized=false`.
 
@@ -154,7 +163,7 @@
 
 ### Slice 5: Paper canary evidence and live preflight
 
-**Status:** in progress. Explicit paper authorization was recorded from the user command, and a bounded paper-only canary runner now writes `paper-only-canary-execution-*.json` artifacts under the observe artifacts directory. The first run was safely blocked before order-intent simulation because the current shortlist rows do not yet contain executable paper order fields (`token_id`, `side`, `limit_price`).
+**Status:** in progress. Explicit paper authorization was recorded from the user command. The bounded paper-only canary runner now writes `paper-only-canary-execution-*.json` artifacts under the observe artifacts directory and materializes full executable paper order-intent payloads for the authorized batch without enabling paper/live/runtime authorization.
 
 **Objective:** Run/record paper canary, then prepare tiny-live readiness package only if paper evidence passes.
 
@@ -164,10 +173,12 @@
 - `scripts/run_paper_only_canary.py` records a paper-only canary attempt only under the safe env contract: `AI_SCREENER_LIVE_ENABLED=false`, `AI_SCREENER_KILL_SWITCH=true`, `AI_SCREENER_EXECUTOR_DRY_RUN=true`.
 - `paper_canary_execution_evidence_package` consumes the latest `paper-only-canary-execution-*.json`, sanitizes malformed paper/live/runtime flags to false, and forces `live_submit_attempts=0` and `executions_submitted=0` in the summary.
 - Historical two-row paper execution artifacts are now insufficient for the current five-row authorized paper-canary plan: `row_count=2`, `authorized_plan_ready_count=5`, `submitted_order_count=0`, blocker `paper_canary_execution_row_count_below_authorized_plan`.
-- A fresh five-row paper-only canary attempt now clears the batch-size gap (`row_count=5`, `authorized_plan_ready_count=5`) but remains safely payload-blocked: `submitted_order_count=0`, blocker `paper_order_payload_missing_or_incomplete`.
+- The runner preserves `skipped_rows` for any payload-missing candidates so authorization coverage remains auditable even when order-intent materialization fails.
+- The runner now expands a segment-level authorization row across same-family executable payload candidates, yielding the full bounded executable batch: `row_count=5`, `authorized_plan_ready_count=5`, `submitted_order_count=5`, `skipped_candidate_count=0`, `omitted_missing_payload_authorization_count=3`, `live_submit_attempts=0`, `executions_submitted=0`.
+- `trading_readiness_blocker_burndown` now inserts `paper_pnl_lcb_review_missing` between paper canary evidence and live runtime authorization, so the next blocker is markout/PnL/LCB/drawdown/capacity/divergence evidence rather than live prep.
 - `plan_compliance` now carries explicit metric semantics and a `monetization_readiness_percent` alias so reports do not confuse plan adherence with live/capital readiness.
 
-**Current boundary:** explicit paper authorization and batch size are no longer the current blockers. The next safe action is `materialize_executable_paper_order_payloads_before_canary_rerun`; funding and live remain blocked.
+**Current boundary:** executable paper canary evidence is present, but PnL/LCB/markout review is still missing. The next safe action is `collect_markout_and_drawdown_capacity_evidence_before_lcb_pass`; funding and live remain blocked.
 
 ### Slice 6: Capital pre-funding guardrail package
 

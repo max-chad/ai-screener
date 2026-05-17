@@ -3044,6 +3044,7 @@ def _build_paper_pnl_lcb_review_package(
         "pnl_lcb_passed": pnl_lcb_passed,
         "minimum_sample_count": min_sample_count,
         "row_count": len(pnls),
+        "paper_pnl_sample_count": len(pnls),
         "markout_ready_count": markout_ready_count,
         "capacity_ready_count": capacity_ready_count,
         "capacity_p10_supports_intended_size": capacity_p10_supports_intended_size,
@@ -3671,13 +3672,21 @@ def _build_trading_readiness_blocker_burndown(
     strict_fv_promotion_candidate_verification: Mapping[str, Any] | None = None,
     paper_only_canary_authorization_package: Mapping[str, Any] | None = None,
     paper_canary_execution_evidence_package: Mapping[str, Any] | None = None,
+    paper_pnl_lcb_review_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     strict_gate_ready = strict_fv_gate.get("ready") is True
     promotion_candidate_verification = strict_fv_promotion_candidate_verification or {}
     paper_canary_package = paper_only_canary_authorization_package or {}
     paper_execution_evidence = paper_canary_execution_evidence_package or {}
+    paper_pnl_review = paper_pnl_lcb_review_package or {}
     paper_attempted = paper_execution_evidence.get("paper_canary_execution_attempted") is True
     paper_evidence_ready = paper_execution_evidence.get("bounded_paper_canary_evidence_ready") is True
+    paper_pnl_lcb_passed = paper_pnl_review.get("pnl_lcb_passed") is True
+    paper_pnl_blockers = (
+        list(paper_pnl_review.get("blockers", []))
+        if isinstance(paper_pnl_review.get("blockers", []), list)
+        else []
+    )
     paper_execution_blockers = (
         list(paper_execution_evidence.get("blockers", []))
         if isinstance(paper_execution_evidence.get("blockers", []), list)
@@ -3774,6 +3783,25 @@ def _build_trading_readiness_blocker_burndown(
                 )
             ),
             "acceptance_gate": "paper_canary_evidence_passes_stop_continue_review",
+        },
+        {
+            "id": "paper_pnl_lcb_review_missing",
+            "status": "cleared" if paper_pnl_lcb_passed else "blocked",
+            "evidence": {
+                "pnl_lcb_passed": paper_pnl_lcb_passed,
+                "review_ready": paper_pnl_review.get("review_ready") is True,
+                "row_count": _as_int(paper_pnl_review, "row_count"),
+                "paper_pnl_sample_count": _as_int(paper_pnl_review, "paper_pnl_sample_count"),
+                "markout_ready_count": _as_int(paper_pnl_review, "markout_ready_count"),
+                "capacity_ready_count": _as_int(paper_pnl_review, "capacity_ready_count"),
+                "blockers": paper_pnl_blockers,
+            },
+            "fix_path": str(
+                paper_pnl_review.get(
+                    "required_next_action", "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass"
+                )
+            ),
+            "acceptance_gate": "paper_pnl_lcb_drawdown_capacity_divergence_review_passed",
         },
         {
             "id": "live_runtime_not_authorized",
@@ -4555,6 +4583,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_artifact=paper_canary_execution_payload,
     )
+    paper_pnl_lcb_review_package = _build_paper_pnl_lcb_review_package(
+        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -4562,9 +4593,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         strict_fv_promotion_candidate_verification=single_venue_strict_fv_promotion_candidate_verification,
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
-    )
-    paper_pnl_lcb_review_package = _build_paper_pnl_lcb_review_package(
-        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
     )
     tiny_live_prep_manifest_package = _build_tiny_live_prep_manifest_package(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
