@@ -4174,6 +4174,45 @@ def test_existential_monetization_status_pauses_and_proves_constraint_graph_fron
 
 
 
+def test_existential_monetization_status_routes_generic_resolution_provenance_to_repair_package() -> None:
+    module = _load_module()
+    status = module._build_existential_monetization_status(
+        money_extraction_blocker_plan={"required_next_action": "repair_constraint_graph_source_row_metadata_or_expand_family_offline"},
+        effective_paper_pnl_lcb_review_package={"pnl_lcb_passed": False},
+        kill_or_alternate_family_discovery_decision_package={"current_direction_kill_recommended": False},
+        bounded_prediction_market_alpha_map_generation_package={"status": "blocked_constraint_graph_rows_need_repair"},
+        constraint_graph_resolution_source_provenance_repair_package={
+            "required_next_action": "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source",
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        },
+        polymarket_constraint_graph={
+            "blocked_count": 3,
+            "blocker_counts": {"generic_rules_provenance": 3},
+            "blocked_rows": [
+                {
+                    "event_id": "ev-generic",
+                    "relation_group": "official-source-only",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["generic_rules_provenance"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                }
+            ],
+        },
+        prediction_market_alpha_map={"candidate_count": 0, "positive_edge_candidate_count": 0, "paper_review_candidate_count": 0},
+        same_venue_reprobe_repair_queue={},
+    )
+
+    assert status["verdict"] == "PAUSE_AND_PROVE"
+    assert status["required_next_action"] == "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source"
+    assert status["required_proof_disproof_artifact"] == "constraint_graph_resolution_source_provenance_repair_package"
+    assert status["proof_frontier"]["frontier_rows"][0]["primary_blocker"] == "generic_rules_provenance"
+    assert status["paper_execution_authorized"] is False
+    assert status["live_execution_authorized"] is False
+
+
+
 def test_constraint_graph_resolution_source_repair_package_sanitizes_and_requires_named_source() -> None:
     module = _load_module()
     package = module._build_constraint_graph_resolution_source_provenance_repair_package(
@@ -4276,6 +4315,7 @@ def test_constraint_graph_resolution_source_repair_package_groups_duplicate_bloc
             ],
         },
         polymarket_constraint_graph_source_rows={
+            "schema": "polymarket_constraint_graph_source_rows_v2",
             "source_row_count": 2,
             "rows": [
                 {
@@ -4300,6 +4340,8 @@ def test_constraint_graph_resolution_source_repair_package_groups_duplicate_bloc
     )
 
     assert package["repair_row_count"] == 1
+    assert package["status"] == "blocked_v2_resolution_source_provenance_exhausted_requires_falsification"
+    assert package["required_next_action"] == "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source"
     assert package["generic_rules_provenance_blocked_count"] == 1
     assert package["resolution_source_provenance_blocked_count"] == 2
     assert package["repair_status_counts"] == {

@@ -4321,6 +4321,14 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
         )
 
     bounded_limit = max(0, int(limit))
+    source_schema = _strict_text(polymarket_constraint_graph_source_rows.get("schema"))
+    provenance_exhausted_by_v2_source_artifact = (
+        source_schema == "polymarket_constraint_graph_source_rows_v2"
+        and bool(repair_rows)
+        and materialized_named_source_group_count == 0
+        and falsification_required_group_count == len(repair_rows)
+        and bool(source_rows)
+    )
     if provenance_blocked_count <= 0:
         status = "not_applicable_no_resolution_source_provenance_blocker"
         required_next_action = "continue_constraint_graph_exactness_or_alpha_generation"
@@ -4333,6 +4341,9 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
     elif materialized_named_source_group_count > 0:
         status = "partial_named_resolution_source_materialization_requires_falsification"
         required_next_action = "materialize_remaining_named_resolution_sources_or_falsify_unrepairable_constraint_graph_rows"
+    elif provenance_exhausted_by_v2_source_artifact:
+        status = "blocked_v2_resolution_source_provenance_exhausted_requires_falsification"
+        required_next_action = "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source"
     else:
         status = "blocked_pending_named_resolution_source_provenance_repair"
         required_next_action = "materialize_named_resolution_source_for_constraint_graph_or_falsify_rows"
@@ -4351,7 +4362,7 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
         "trading_ready": False,
         "status": status,
         "required_next_action": required_next_action,
-        "source_schema": polymarket_constraint_graph_source_rows.get("schema"),
+        "source_schema": source_schema,
         "missing_rules_provenance_blocked_count": missing_count,
         "generic_rules_provenance_blocked_count": generic_count,
         "resolution_source_provenance_blocked_count": provenance_blocked_count,
@@ -6970,12 +6981,12 @@ def _build_existential_monetization_status(
             else "pause_until_constraint_graph_proven_or_falsified"
         )
         required_next_action = _constraint_graph_frontier_next_action(primary_graph_blocker)
-        if primary_graph_blocker == "missing_rules_provenance" and resolution_source_repair:
+        if primary_graph_blocker in {"missing_rules_provenance", "generic_rules_provenance"} and resolution_source_repair:
             required_next_action = str(
                 resolution_source_repair.get("required_next_action")
                 or required_next_action
             )
-        if primary_graph_blocker == "missing_rules_provenance":
+        if primary_graph_blocker in {"missing_rules_provenance", "generic_rules_provenance"}:
             required_artifact = "constraint_graph_resolution_source_provenance_repair_package"
         elif primary_graph_blocker == "constraint_not_exact":
             required_artifact = "constraint_graph_exactness_repair_or_falsification_package"

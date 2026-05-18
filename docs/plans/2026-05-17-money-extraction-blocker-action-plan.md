@@ -122,16 +122,18 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 **Current observed result:**
 
 - `schema_version=constraint_graph_resolution_source_provenance_repair_package_v2`
-- `missing_rules_provenance_blocked_count=24`, `generic_rules_provenance_blocked_count=0`, `resolution_source_provenance_blocked_count=24` in the current graph artifact; grouped source repair frontier is `repair_row_count=24` / `source_row_count=56`.
-- `materialization_status_counts={"missing_named_resolution_source": 56}`
-- `materialized_named_source_group_count=0`
-- `falsification_required_group_count=24`
-- `repair_status_counts={"falsify_or_drop_missing_named_resolution_source_rows": 56}`
+- `status=blocked_v2_resolution_source_provenance_exhausted_requires_falsification`
+- `required_next_action=falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source`
+- `source_schema=polymarket_constraint_graph_source_rows_v2`; artifact-level materialization counts are `{"explicit_market_named_resolution_source": 44, "missing_explicit_resolution_source": 30}`.
+- For the currently blocked provenance groups: `materialized_named_source_group_count=0`, `falsification_required_group_count=11`.
+- `repair_status_counts={"falsify_or_drop_missing_named_resolution_source_rows": 30}`
 - paper/live/funding/runtime remain false.
 
 **Follow-up implemented:** The package now recomputes source materialization from accepted fields (`resolution_source`, `resolutionSource`, `rules_source`) instead of trusting advisory `rules_source_status`. It classifies each blocked group as either ready for graph rebuild after named source materialization or needing falsification/drop because the source is missing/generic. `rules_text`, question/title text, and `public_source_provenance` remain explicitly non-admissible.
 
 **Producer/graph repair implemented:** `polymarket_constraint_graph_source_rows` is now schema v2 for fresh cycles. It preserves explicit upstream named sources from market/event fields (`resolution_source`, `resolutionSource`, `rules_source`, and nested `event`/`events[]` variants) with `accepted_source_field` and `rules_source_materialization`, while still refusing to mint a source from rules prose. Snapshot packages also surface `source_artifact_materialization_counts` when present. Constraint-graph generation now blocks generic explicit resolution sources as `generic_rules_provenance` before emitting candidate rows; a generic source can enter the repair/falsification queue, but cannot become a candidate with only an internal `resolution_risk_status=blocked` label.
+
+**V2 exhaustion implemented:** Once a fresh v2 source-row artifact has been used and every currently blocked provenance group still has only missing/generic accepted sources, the existential required action moves from another materialization loop to `falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source`. This does not kill the whole project; it kills/drops the exhausted constraint-graph rows unless a separate external-source lane supplies admissible named evidence.
 
 **Acceptance:** This package is still not edge evidence. It is the repair/falsification queue. Passing requires named non-generic resolution-source evidence plus revalidation of exactness, after-cost edge, freshness, and fill proof. Failure to materialize named source evidence is a valid kill/falsification outcome for those rows.
 
