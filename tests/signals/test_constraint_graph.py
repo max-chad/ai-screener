@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from src.signals.constraint_graph import build_polymarket_constraint_graph_artifact
+from src.signals.constraint_graph import (
+    build_polymarket_constraint_graph_artifact,
+    materialize_polymarket_constraint_graph_source_rows,
+)
 
 
 def _row(
@@ -194,3 +197,93 @@ def test_constraint_graph_requires_threshold_predicate_polarity() -> None:
     assert artifact["candidate_count"] == 0
     assert artifact["blocked_count"] == 1
     assert artifact["blocker_counts"] == {"side_polarity_unknown": 1}
+
+
+
+def test_constraint_graph_materializes_source_rows_from_polymarket_bundles() -> None:
+    artifact = materialize_polymarket_constraint_graph_source_rows(
+        cycle_id=301,
+        bundles=[
+            {
+                "market": {
+                    "id": "market-a",
+                    "event_id": "event-election",
+                    "event_slug": "election-basket",
+                    "outcomes": ["A", "B"],
+                    "clob_token_ids": ["token-a", "token-b"],
+                    "rules_text": "Resolves from the official election authority.",
+                    "resolution_source": "Official Election Authority",
+                    "basket_complete": True,
+                    "expected_outcome_count": 2,
+                },
+                "token_data": {
+                    "token-a": {"book": {"bids": [{"price": "0.31", "size": "20"}], "asks": [{"price": "0.33", "size": "15"}]}},
+                    "token-b": {"book": {"bids": [{"price": "0.60", "size": "10"}], "asks": [{"price": "0.62", "size": "12"}]}},
+                },
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+            }
+        ],
+    )
+
+    assert artifact["schema"] == "polymarket_constraint_graph_source_rows_v1"
+    assert artifact["advisory_only"] is True
+    assert artifact["not_for_runtime_policy"] is True
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False
+    assert artifact["source_row_count"] == 2
+    assert artifact["skipped_bundle_count"] == 0
+    assert artifact["skipped_token_count"] == 0
+    first = artifact["rows"][0]
+    assert first["venue"] == "polymarket"
+    assert first["event_id"] == "event-election"
+    assert first["relation_group"] == "election-basket"
+    assert first["market_id"] == "market-a"
+    assert first["outcome_id"] == "token-a"
+    assert first["outcome_label"] == "A"
+    assert first["best_bid"] == 0.31
+    assert first["best_ask"] == 0.33
+    assert first["depth_notional"] == 4.95
+    assert first["public_source_provenance"] == "polymarket_gamma_event"
+    assert first["rules_source"] == "Official Election Authority"
+    assert first["basket_complete"] is True
+    assert first["expected_outcome_count"] == 2
+    assert first["advisory_only"] is True
+    assert first["not_for_runtime_policy"] is True
+    assert first["paper_execution_authorized"] is False
+    assert first["live_execution_authorized"] is False
+
+
+def test_constraint_graph_materializer_requires_executable_book_prices() -> None:
+    artifact = materialize_polymarket_constraint_graph_source_rows(
+        cycle_id=302,
+        bundles=[
+            {
+                "market": {
+                    "id": "market-a",
+                    "event_id": "event-a",
+                    "outcomes": ["A"],
+                    "clob_token_ids": ["token-a"],
+                    "outcome_prices": ["0.42"],
+                    "rules_text": "rules",
+                    "resolution_source": "official",
+                },
+                "token_data": {"token-a": {"book": {"bids": [], "asks": [{"price": "0.43", "size": "1"}]}}},
+            },
+            {
+                "market": {
+                    "id": "market-b",
+                    "event_id": "event-b",
+                    "outcomes": ["B"],
+                    "clob_token_ids": ["token-b"],
+                    "rules_text": "rules",
+                    "resolution_source": "official",
+                },
+                "token_data": {"token-b": {"book": {"bids": [{"price": "0.7", "size": "1"}], "asks": [{"price": "0.6", "size": "1"}]}}},
+            },
+        ],
+    )
+
+    assert artifact["source_row_count"] == 0
+    assert artifact["skipped_token_count"] == 2
+    assert artifact["skip_reason_counts"] == {"non_executable_book": 2}

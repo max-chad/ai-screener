@@ -70,6 +70,7 @@ from src.run_cycle import (
     load_config_from_env,
     run_single_cycle,
 )
+from src.signals.constraint_graph import build_polymarket_constraint_graph_artifact
 from src.signals.scanner import ScanReport
 
 
@@ -9310,6 +9311,116 @@ def test_prediction_market_alpha_map_cycle_summary_writes_fail_closed_artifact(t
     assert artifact["candidates"][0]["candidate_key"] == "hyperliquid_probability_comparison:asset-1"
     assert artifact["candidates"][0]["paper_execution_authorized"] is False
     assert artifact["candidates"][0]["live_execution_authorized"] is False
+
+
+def test_polymarket_constraint_graph_summary_writes_source_and_graph_artifacts(tmp_path) -> None:
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir()
+    config = CycleRunnerConfig(storage_dir=tmp_path / "storage", artifacts_dir=artifacts_dir)
+
+    summary = run_cycle_module._build_polymarket_constraint_graph_summary(
+        config,
+        cycle_id=44,
+        polymarket_bundles=[
+            {
+                "market": {
+                    "id": "market-a",
+                    "event_id": "event-a",
+                    "event_slug": "event-a-basket",
+                    "outcomes": ["A", "B", "C"],
+                    "clob_token_ids": ["token-a", "token-b", "token-c"],
+                    "resolution_source": "official",
+                    "basket_complete": True,
+                    "expected_outcome_count": 3,
+                },
+                "token_data": {
+                    "token-a": {"book": {"bids": [{"price": "0.28", "size": "10"}], "asks": [{"price": "0.30", "size": "11"}]}},
+                    "token-b": {"book": {"bids": [{"price": "0.31", "size": "10"}], "asks": [{"price": "0.33", "size": "12"}]}},
+                    "token-c": {"book": {"bids": [{"price": "0.29", "size": "10"}], "asks": [{"price": "0.31", "size": "13"}]}},
+                },
+            }
+        ],
+    )
+
+    assert summary["polymarket_constraint_graph_source_rows_artifact_path"] == "polymarket-constraint-graph-source-rows-cycle-44.json"
+    assert summary["polymarket_constraint_graph_artifact_path"] == "polymarket-constraint-graph-cycle-44.json"
+    assert summary["polymarket_constraint_graph_source_row_count"] == 3
+    assert summary["polymarket_constraint_graph_candidate_count"] == 1
+    assert summary["polymarket_constraint_graph_paper_execution_authorized"] is False
+    source = json.loads((artifacts_dir / "polymarket-constraint-graph-source-rows-cycle-44.json").read_text(encoding="utf-8"))
+    graph = json.loads((artifacts_dir / "polymarket-constraint-graph-cycle-44.json").read_text(encoding="utf-8"))
+    assert source["paper_execution_authorized"] is False
+    assert source["rows"][0]["paper_execution_authorized"] is False
+    assert graph["candidate_count"] == 1
+    assert graph["paper_execution_authorized"] is False
+
+
+def test_prediction_market_alpha_map_cycle_summary_ingests_constraint_graph_artifact(tmp_path) -> None:
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir()
+    artifact_payload = build_polymarket_constraint_graph_artifact(
+        cycle_id=43,
+        rows=[
+            {
+                "venue": "polymarket",
+                "event_id": "event-a",
+                "relation_group": "group-a",
+                "market_id": "market-a",
+                "outcome_id": "token-a",
+                "best_bid": 0.28,
+                "best_ask": 0.30,
+                "depth_notional": 3.3,
+                "public_source_provenance": "polymarket_gamma_event",
+                "rules_source": "official",
+                "basket_complete": True,
+                "expected_outcome_count": 3,
+            },
+            {
+                "venue": "polymarket",
+                "event_id": "event-a",
+                "relation_group": "group-a",
+                "market_id": "market-b",
+                "outcome_id": "token-b",
+                "best_bid": 0.31,
+                "best_ask": 0.33,
+                "depth_notional": 3.96,
+                "public_source_provenance": "polymarket_gamma_event",
+                "rules_source": "official",
+                "basket_complete": True,
+                "expected_outcome_count": 3,
+            },
+            {
+                "venue": "polymarket",
+                "event_id": "event-a",
+                "relation_group": "group-a",
+                "market_id": "market-c",
+                "outcome_id": "token-c",
+                "best_bid": 0.29,
+                "best_ask": 0.31,
+                "depth_notional": 4.03,
+                "public_source_provenance": "polymarket_gamma_event",
+                "rules_source": "official",
+                "basket_complete": True,
+                "expected_outcome_count": 3,
+            },
+        ],
+    )
+    _write_json_artifact_atomic(artifacts_dir / "polymarket-constraint-graph-cycle-43.json", artifact_payload)
+    config = CycleRunnerConfig(storage_dir=tmp_path / "storage", artifacts_dir=artifacts_dir)
+
+    summary = _build_prediction_market_alpha_map_summary(config, cycle_id=43)
+
+    assert summary["prediction_market_alpha_map_artifact_path"] == "prediction-market-alpha-map-cycle-43.json"
+    assert summary["prediction_market_alpha_map_source_artifact_count"] == 1
+    assert summary["prediction_market_alpha_map_candidate_count"] == 1
+    artifact = json.loads((artifacts_dir / "prediction-market-alpha-map-cycle-43.json").read_text(encoding="utf-8"))
+    row = artifact["candidates"][0]
+    assert row["candidate_key"] == "constraint_violation|polymarket|event-a|group-a|multi_outcome_underround"
+    assert row["market_id"] == "market-a"
+    assert row["outcome_id"] == "constraint:multi_outcome_underround"
+    assert row["paper_execution_authorized"] is False
+    assert row["live_execution_authorized"] is False
+    assert artifact["falsified_no_edge_state"]["no_edge_count"] == 0
 
 
 def test_prediction_market_alpha_map_cycle_summary_skips_when_no_sources(tmp_path) -> None:

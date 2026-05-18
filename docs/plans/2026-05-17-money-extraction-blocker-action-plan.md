@@ -779,6 +779,33 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The system now says exactly why the alpha-map artifact is missing: current source artifacts do not contain usable alpha source rows. The next falsifiable implementation lane is not trading, not sampling, and not broad scraping; it is materializing bounded Polymarket constraint-graph source rows offline, then letting the existing alpha-map artifact builder evaluate them fail-closed.
 
+### Task 28: Materialize Polymarket constraint-graph source rows offline
+
+**Status:** implemented in PR #34 as the first concrete alpha-map source materialization slice.
+
+**Premortem frame:** If this failed, it would be because “constraint graph” became another source-presence label: Gamma outcome prices, last trade fields, or hostile authorization flags could be treated as executable evidence, or the run cycle could write an alpha-map artifact without a real bounded source-row contract. The dangerous version is fabricating candidate rows from non-executable books and letting them reach paper-review-shaped outputs.
+
+**Decision:** Add a bounded, advisory-only materializer that converts already-collected Polymarket observe bundles into `polymarket_constraint_graph_source_rows` using only executable bid/ask book evidence. Then run the existing constraint-graph evaluator and wire any resulting advisory candidates/no-edge rows into the prediction-market alpha-map builder fail-closed.
+
+**Implemented evidence:**
+
+- Added `materialize_polymarket_constraint_graph_source_rows` with:
+  - `schema=polymarket_constraint_graph_source_rows_v1`;
+  - `source_row_count`, skipped bundle/token counts, and skip reason counts;
+  - strict package and row flags: `advisory_only=true`, `not_for_runtime_policy=true`, `paper_execution_authorized=false`, `live_execution_authorized=false`.
+- Source rows require:
+  - `market_id`, `event_id`, token/outcome identity;
+  - executable order-book best bid/ask from collected book payloads;
+  - positive top-ask executable depth;
+  - public/provenance/rules fields from Polymarket/Gamma event metadata.
+- The materializer does **not** use Gamma `outcome_prices` or stale/last-trade fields as executable evidence.
+- Run-cycle now writes:
+  - `polymarket-constraint-graph-source-rows-cycle-<id>.json`;
+  - `polymarket-constraint-graph-cycle-<id>.json` when usable source rows exist.
+- `_build_prediction_market_alpha_map_summary` now ingests the constraint-graph artifact as an alpha-map source and still forces row-level paper/live authorization false even when hostile source rows say true.
+
+**Acceptance:** The next lane is now materialized as bounded offline evidence. If the current observe universe contains no usable constraint rows, that becomes an explicit no-source/blocked result; if it contains clean rows, they flow into constraint-graph/no-edge/candidate diagnostics and then into alpha-map scoring without opening paper/live/runtime/funding.
+
 ---
 
 ## Premortem

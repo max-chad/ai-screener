@@ -5,6 +5,129 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from src.clients.polymarket_constraints import summarize_probability_book_quote
+
+
+def materialize_polymarket_constraint_graph_source_rows(
+    *,
+    cycle_id: int,
+    bundles: Sequence[Mapping[str, Any]],
+    max_rows: int = 500,
+) -> dict[str, Any]:
+    """Build advisory constraint-graph source rows from already-collected PM bundles.
+
+    This deliberately uses only executable order-book quotes from the observe bundle.
+    Gamma outcome prices/last trade fields are metadata only and must not become
+    source-row evidence for edge calculations.
+    """
+
+    rows: list[dict[str, Any]] = []
+    skipped_bundle_count = 0
+    skipped_token_count = 0
+    skip_reason_counts: Counter[str] = Counter()
+    limit = max(0, int(max_rows))
+
+    for bundle in bundles:
+        if len(rows) >= limit:
+            break
+        if not isinstance(bundle, Mapping):
+            skipped_bundle_count += 1
+            skip_reason_counts["malformed_bundle"] += 1
+            continue
+        market = bundle.get("market")
+        token_data = bundle.get("token_data")
+        if not isinstance(market, Mapping) or not isinstance(token_data, Mapping):
+            skipped_bundle_count += 1
+            skip_reason_counts["missing_market_or_token_data"] += 1
+            continue
+
+        market_id = _text(market.get("id", market.get("market_id")))
+        event_id = _text(market.get("event_id", market.get("eventId")))
+        if not market_id or not event_id:
+            skipped_bundle_count += 1
+            skip_reason_counts["missing_event_or_market_identity"] += 1
+            continue
+        relation_group = _text(
+            market.get(
+                "relation_group",
+                market.get("constraint_relation_group", market.get("event_slug", market.get("eventSlug", event_id))),
+            )
+        )
+        outcomes = _text_sequence(market.get("outcomes", market.get("outcome_names")))
+        tokens = _text_sequence(market.get("clob_token_ids", market.get("clobTokenIds")))
+        if not tokens:
+            skipped_bundle_count += 1
+            skip_reason_counts["missing_token_identity"] += 1
+            continue
+        rules_source = _text(
+            market.get(
+                "resolution_source",
+                market.get("resolutionSource", market.get("rules_source", market.get("rules_text", market.get("rules")))),
+            )
+        )
+
+        for index, token_id in enumerate(tokens):
+            if len(rows) >= limit:
+                break
+            token_payload = token_data.get(token_id)
+            if not isinstance(token_payload, Mapping):
+                skipped_token_count += 1
+                skip_reason_counts["missing_token_quote"] += 1
+                continue
+            book = token_payload.get("book")
+            quote = summarize_probability_book_quote(book)
+            if not quote.executable_quote or quote.best_bid is None or quote.best_ask is None:
+                skipped_token_count += 1
+                skip_reason_counts["non_executable_book"] += 1
+                continue
+            depth_notional = _best_ask_notional(book, best_ask=quote.best_ask)
+            if depth_notional is None:
+                skipped_token_count += 1
+                skip_reason_counts["missing_executable_depth"] += 1
+                continue
+            expected_count = _positive_int(market.get("expected_outcome_count", market.get("event_market_count")))
+            rows.append(
+                {
+                    "venue": "polymarket",
+                    "event_id": event_id,
+                    "relation_group": relation_group or event_id,
+                    "market_id": market_id,
+                    "outcome_id": token_id,
+                    "outcome_label": outcomes[index] if index < len(outcomes) else token_id,
+                    "best_bid": round(float(quote.best_bid), 10),
+                    "best_ask": round(float(quote.best_ask), 10),
+                    "depth_notional": round(depth_notional, 6),
+                    "public_source_provenance": "polymarket_gamma_event",
+                    "rules_source": rules_source,
+                    "basket_complete": market.get("basket_complete") is True,
+                    "expected_outcome_count": expected_count,
+                    "threshold": _number(market.get("threshold")),
+                    "threshold_predicate": _text(market.get("threshold_predicate")),
+                    "quote_freshness_ready": True,
+                    "fill_replay_ready": False,
+                    "resolution_risk_status": "",
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            )
+
+    return {
+        "schema": "polymarket_constraint_graph_source_rows_v1",
+        "artifact_type": "polymarket_constraint_graph_source_rows",
+        "cycle_id": int(cycle_id),
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "source_row_count": len(rows),
+        "skipped_bundle_count": skipped_bundle_count,
+        "skipped_token_count": skipped_token_count,
+        "skip_reason_counts": _sorted_counts(skip_reason_counts),
+        "rows": rows,
+    }
+
 
 def build_polymarket_constraint_graph_artifact(
     *,
@@ -116,7 +239,13 @@ def _evaluate_basket(
         "venue": "polymarket",
         "event_id": event_id,
         "relation_group": relation_group,
+        "market_id": _text(rows[0].get("market_id")),
+        "outcome_id": "constraint:multi_outcome_underround",
         "market_ids": [_text(row.get("market_id")) for row in rows],
+        "best_bid": _unit(rows[0].get("best_bid")),
+        "best_ask": _unit(rows[0].get("best_ask")),
+        "depth_notional": _aggregate_depth(rows),
+        "source_leg_count": len(rows),
         "expected_edge_after_costs_bps": round(edge_bps, 6),
         "price_source": "best_bid_ask_depth",
         "public_source_provenance": "polymarket_gamma_event",
@@ -147,9 +276,10 @@ def _evaluate_threshold_monotonicity(
     best: dict[str, Any] | None = None
     best_edge = 0.0
     for low, high in zip(threshold_rows, threshold_rows[1:]):
+        low_bid = _unit(low.get("best_bid"))
         low_ask = _unit(low.get("best_ask"))
         high_bid = _unit(high.get("best_bid"))
-        if low_ask is None or high_bid is None:
+        if low_bid is None or low_ask is None or high_bid is None:
             return _blocked(event_id, relation_group, "threshold_monotonicity_violation", ("missing_executable_price",))
         edge_bps = max(0.0, (high_bid - low_ask) * 10_000.0)
         if edge_bps > best_edge:
@@ -162,6 +292,12 @@ def _evaluate_threshold_monotonicity(
                 "venue": "polymarket",
                 "event_id": event_id,
                 "relation_group": relation_group,
+                "market_id": _text(low.get("market_id")),
+                "outcome_id": "constraint:threshold_monotonicity_violation",
+                "best_bid": low_bid,
+                "best_ask": low_ask,
+                "depth_notional": _aggregate_depth((low, high)),
+                "source_leg_count": 2,
                 "long_market_id": _text(low.get("market_id")),
                 "short_market_id": _text(high.get("market_id")),
                 "low_threshold": _number(low.get("threshold")),
@@ -248,6 +384,47 @@ def _row_blockers(rows: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
             seen.add(blocker)
             unique.append(blocker)
     return tuple(unique)
+
+
+def _aggregate_depth(rows: Sequence[Mapping[str, Any]]) -> float:
+    return round(sum(_positive(row.get("depth_notional")) or 0.0 for row in rows), 6)
+
+
+def _text_sequence(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return ()
+    values: list[str] = []
+    for item in raw:
+        value = _text(item)
+        if value:
+            values.append(value)
+    return tuple(values)
+
+
+def _best_ask_notional(book: Any, *, best_ask: float) -> float | None:
+    if not isinstance(book, Mapping):
+        return None
+    asks = book.get("asks")
+    if not isinstance(asks, Sequence) or isinstance(asks, (str, bytes, bytearray)):
+        return None
+    best_size: float | None = None
+    for level in asks:
+        if isinstance(level, Mapping):
+            price = _unit(level.get("price", level.get("px")))
+            size = _positive(level.get("size", level.get("sz", level.get("quantity"))))
+        elif isinstance(level, Sequence) and not isinstance(level, (str, bytes, bytearray)):
+            price = _unit(level[0] if len(level) >= 1 else None)
+            size = _positive(level[1] if len(level) >= 2 else None)
+        else:
+            continue
+        if price is None or size is None:
+            continue
+        if math.isclose(price, best_ask, rel_tol=0.0, abs_tol=1e-12):
+            best_size = size
+            break
+    if best_size is None:
+        return None
+    return best_ask * best_size
 
 
 def _positive_int(raw: Any) -> int | None:
