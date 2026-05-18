@@ -90,6 +90,10 @@ def test_alpha_map_accepts_complete_advisory_candidate_but_does_not_authorize_ex
     assert artifact["live_execution_authorized"] is False
     assert artifact["paper_review_shortlist"]["ready"] is True
     assert artifact["paper_review_shortlist"]["candidates"][0]["candidate_key"] == "constraint|event-3|basket"
+    assert artifact["edge_proof_state"]["status"] == "paper_review_ready_edge_candidates"
+    assert artifact["edge_proof_state"]["positive_edge_blocker_counts"] == {}
+    assert artifact["edge_proof_state"]["required_proof_terms"] == []
+    assert artifact["edge_proof_state"]["required_next_action"] == "review_alpha_map_candidates_against_alternate_family_gate"
 
 
 def test_alpha_map_separates_positive_edge_evidence_from_paper_review_readiness() -> None:
@@ -125,6 +129,9 @@ def test_alpha_map_separates_positive_edge_evidence_from_paper_review_readiness(
         "positive_edge_candidate_count": 1,
         "paper_review_candidate_count": 0,
         "blocked_candidate_count": 1,
+        "positive_edge_blocker_counts": {"fill_replay_missing": 1, "missing_risk_terms": 1},
+        "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
+        "required_next_action": "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline",
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
     }
@@ -191,9 +198,32 @@ def test_alpha_map_blocks_zero_or_negative_edge_from_paper_review_shortlist() ->
     assert artifact["paper_review_candidate_count"] == 0
     assert artifact["paper_review_shortlist"]["candidates"] == []
     assert artifact["edge_proof_state"]["status"] == "no_positive_edge_candidates_materialized"
+    assert artifact["edge_proof_state"]["positive_edge_blocker_counts"] == {}
+    assert artifact["edge_proof_state"]["required_proof_terms"] == ["positive_after_cost_edge"]
+    assert artifact["edge_proof_state"]["required_next_action"] == "expand_or_falsify_next_prediction_market_alpha_family_offline"
     assert artifact["blocker_counts"]["non_positive_edge"] == 2
     assert all(row["positive_edge_candidate"] is False for row in artifact["candidates"])
     assert all(row["paper_review_candidate"] is False for row in artifact["candidates"])
+
+
+def test_alpha_map_reports_remaining_proof_terms_for_mixed_ready_and_blocked_positive_edges() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=109,
+        candidates=[
+            _complete_candidate("ready-edge", edge_bps=500.0, depth_notional=500.0),
+            _complete_candidate("blocked-edge", edge_bps=400.0, depth_notional=500.0) | {"fill_replay_ready": False},
+        ],
+    )
+
+    assert artifact["positive_edge_candidate_count"] == 2
+    assert artifact["paper_review_candidate_count"] == 1
+    assert artifact["edge_proof_state"]["status"] == "positive_edge_candidates_need_risk_fill_proof"
+    assert artifact["edge_proof_state"]["positive_edge_blocker_counts"] == {"fill_replay_missing": 1}
+    assert artifact["edge_proof_state"]["required_proof_terms"] == ["fill_replay"]
+    assert artifact["edge_proof_state"]["required_next_action"] == "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline"
+    assert artifact["paper_review_shortlist"]["candidate_count"] == 1
+    assert artifact["paper_execution_authorized"] is False
+    assert artifact["live_execution_authorized"] is False
 
 
 def test_alpha_map_blocks_unrecognized_manipulation_risk_status() -> None:

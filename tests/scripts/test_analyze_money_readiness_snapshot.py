@@ -4725,7 +4725,13 @@ def test_alpha_map_generation_package_routes_materialized_positive_edges_to_risk
             "positive_edge_candidate_count": 2,
             "paper_review_candidate_count": 0,
             "blocked_candidate_count": 2,
-            "edge_proof_state": {"status": "positive_edge_candidates_need_risk_fill_proof"},
+            "edge_proof_state": {
+                "status": "positive_edge_candidates_need_risk_fill_proof",
+                "positive_edge_blocker_counts": {"fill_replay_missing": 2, "missing_risk_terms": 2},
+                "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+            },
         },
         cross_venue_ev={},
         polymarket_constraint_graph={
@@ -4742,6 +4748,9 @@ def test_alpha_map_generation_package_routes_materialized_positive_edges_to_risk
     assert package["required_next_action"] == "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline"
     assert package["alpha_map_artifact_present"] is True
     assert package["alpha_map_positive_edge_candidate_count"] == 2
+    assert package["alpha_map_edge_proof_status"] == "positive_edge_candidates_need_risk_fill_proof"
+    assert package["alpha_map_edge_proof_blocker_counts"] == {"fill_replay_missing": 2, "missing_risk_terms": 2}
+    assert package["alpha_map_edge_proof_required_terms"] == ["resolution_risk", "manipulation_risk", "fill_replay"]
     assert package["paper_candidate_pool_additions_ready_count"] == 0
     assert package["candidate_shortfall_after_generation"] == 5
     assert "alpha_map_candidate_pool_shortfall" in package["blockers"]

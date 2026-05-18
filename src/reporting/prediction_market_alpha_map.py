@@ -80,6 +80,7 @@ def build_prediction_market_alpha_map_artifact(
             "live_execution_authorized": False,
         },
         "edge_proof_state": _edge_proof_state(
+            positive_edge_rows=positive_edge_rows,
             positive_edge_count=len(positive_edge_rows),
             ready_count=len(ready_rows),
             blocked_count=len(rows) - len(ready_rows),
@@ -196,21 +197,67 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def _edge_proof_state(*, positive_edge_count: int, ready_count: int, blocked_count: int) -> dict[str, Any]:
-    if ready_count > 0:
+def _edge_proof_state(
+    *,
+    positive_edge_rows: Sequence[Mapping[str, Any]],
+    positive_edge_count: int,
+    ready_count: int,
+    blocked_count: int,
+) -> dict[str, Any]:
+    positive_edge_blockers: Counter[str] = Counter()
+    for row in positive_edge_rows:
+        blockers = row.get("blockers", ())
+        if isinstance(blockers, Sequence) and not isinstance(blockers, (str, bytes, bytearray)):
+            positive_edge_blockers.update(str(blocker) for blocker in blockers)
+    blocker_counts = _sorted_counts(positive_edge_blockers)
+    if blocker_counts:
+        status = "positive_edge_candidates_need_risk_fill_proof"
+        required_terms = _required_proof_terms(blocker_counts)
+        required_next_action = "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline"
+    elif ready_count > 0:
         status = "paper_review_ready_edge_candidates"
+        required_terms: list[str] = []
+        required_next_action = "review_alpha_map_candidates_against_alternate_family_gate"
     elif positive_edge_count > 0:
         status = "positive_edge_candidates_need_risk_fill_proof"
+        required_terms = _required_proof_terms(blocker_counts)
+        required_next_action = "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline"
     else:
         status = "no_positive_edge_candidates_materialized"
+        required_terms = ["positive_after_cost_edge"]
+        required_next_action = "expand_or_falsify_next_prediction_market_alpha_family_offline"
     return {
         "status": status,
         "positive_edge_candidate_count": int(positive_edge_count),
         "paper_review_candidate_count": int(ready_count),
         "blocked_candidate_count": int(blocked_count),
+        "positive_edge_blocker_counts": blocker_counts,
+        "required_proof_terms": required_terms,
+        "required_next_action": required_next_action,
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
     }
+
+
+def _required_proof_terms(blocker_counts: Mapping[str, int]) -> list[str]:
+    terms: list[str] = []
+    if "missing_executable_price" in blocker_counts or "thin_book_or_exit_liquidity_risk" in blocker_counts:
+        terms.append("executable_price_depth")
+    if "fee_or_slippage_unavailable" in blocker_counts:
+        terms.append("fee_slippage")
+    if "quote_freshness_not_ready" in blocker_counts:
+        terms.append("quote_freshness")
+    if "ambiguous_resolution_rules" in blocker_counts or "missing_risk_terms" in blocker_counts:
+        terms.append("resolution_risk")
+    if "manipulation_risk" in blocker_counts or "missing_risk_terms" in blocker_counts:
+        terms.append("manipulation_risk")
+    if "mnpi_or_sensitive_source_risk" in blocker_counts:
+        terms.append("mnpi_sensitive_source_risk")
+    if "fill_replay_missing" in blocker_counts:
+        terms.append("fill_replay")
+    if not terms:
+        terms.append("positive_after_cost_edge")
+    return terms
 
 
 def _alpha_score(

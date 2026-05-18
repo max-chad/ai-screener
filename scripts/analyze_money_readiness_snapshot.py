@@ -3973,6 +3973,14 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         minimum_count = 5
     ready_count = _as_int(prediction_market_alpha_map, "paper_review_candidate_count") if alpha_artifact_present else 0
     positive_edge_count = _as_int(prediction_market_alpha_map, "positive_edge_candidate_count") if alpha_artifact_present else 0
+    alpha_edge_proof_state = _as_dict(prediction_market_alpha_map, "edge_proof_state") if alpha_artifact_present else {}
+    alpha_edge_proof_status = _strict_text(alpha_edge_proof_state.get("status"))
+    alpha_edge_proof_blocker_counts = _as_dict(alpha_edge_proof_state, "positive_edge_blocker_counts")
+    alpha_edge_proof_required_terms = [
+        str(term)
+        for term in alpha_edge_proof_state.get("required_proof_terms", [])
+        if isinstance(term, str) and term.strip()
+    ]
     shortfall = max(0, minimum_count - ready_count)
     blockers: list[str] = []
     if not alternate_requires_generation and not alpha_artifact_present:
@@ -4039,6 +4047,9 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         "constraint_graph_blocked_count": graph_blocked_count,
         "paper_candidate_pool_additions_ready_count": ready_count,
         "alpha_map_positive_edge_candidate_count": positive_edge_count,
+        "alpha_map_edge_proof_status": alpha_edge_proof_status,
+        "alpha_map_edge_proof_blocker_counts": alpha_edge_proof_blocker_counts,
+        "alpha_map_edge_proof_required_terms": alpha_edge_proof_required_terms,
         "candidate_shortfall_after_generation": shortfall,
         "blockers": list(dict.fromkeys(blockers)),
         "next_candidate_family_lane": "polymarket_constraint_graph",

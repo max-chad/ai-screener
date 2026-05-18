@@ -855,6 +855,31 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** We can now distinguish three existential states: no edge materialized, positive edge materialized but not paper-proven, and paper-review-shaped candidates ready. The next blocker is proof quality — resolution risk, freshness, fill replay, and sample size — not more generic artifact plumbing.
 
+### Task 31: Materialize alpha-map edge proof terms
+
+**Status:** implemented in PR #34 as the follow-on proof-frontier slice.
+
+**Premortem frame:** If this failed, `positive_edge_candidate_count` would tell us an edge-shaped row exists, but not why it is still untrusted. Operators would have to inspect raw blockers manually, and future agents could confuse “positive edge exists” with “paper-ready.”
+
+**Decision:** Expand `edge_proof_state` into a machine-readable proof package that names exactly which evidence terms are still missing for positive-edge rows.
+
+**Implemented evidence:**
+
+- `edge_proof_state` now includes:
+  - `positive_edge_blocker_counts` limited to positive-edge rows;
+  - `required_proof_terms` such as `resolution_risk`, `manipulation_risk`, `fill_replay`, `quote_freshness`, `fee_slippage`, `executable_price_depth`, or `positive_after_cost_edge`;
+  - `required_next_action` aligned to either proof, review, or expand/falsify.
+- The money-readiness package now surfaces:
+  - `alpha_map_edge_proof_status`;
+  - `alpha_map_edge_proof_blocker_counts`;
+  - `alpha_map_edge_proof_required_terms`.
+- Regression coverage proves:
+  - paper-review-ready rows have no remaining proof terms;
+  - positive-edge-but-blocked rows name missing risk/fill proof terms;
+  - zero/negative edge rows route to `positive_after_cost_edge`/expand-or-falsify and cannot enter shortlist.
+
+**Acceptance:** The next edge-proof action is now explicit and auditable instead of hidden inside generic blocker counts. The artifact remains advisory-only and forces paper/live authorization false.
+
 ---
 
 ## Premortem
