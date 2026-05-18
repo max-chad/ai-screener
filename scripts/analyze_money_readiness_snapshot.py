@@ -4356,6 +4356,10 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
             polymarket_constraint_graph_source_rows,
             "rules_source_status_counts",
         ),
+        "source_artifact_materialization_counts": _int_count_dict(
+            polymarket_constraint_graph_source_rows,
+            "source_materialization_counts",
+        ),
         "repair_row_count": len(repair_rows),
         "repair_status_counts": dict(sorted(repair_status_counts.items())),
         "materialization_status_counts": dict(sorted(materialization_status_counts.items())),

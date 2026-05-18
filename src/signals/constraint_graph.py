@@ -26,6 +26,7 @@ def materialize_polymarket_constraint_graph_source_rows(
     skipped_token_count = 0
     skip_reason_counts: Counter[str] = Counter()
     rules_source_status_counts: Counter[str] = Counter()
+    source_materialization_counts: Counter[str] = Counter()
     limit = max(0, int(max_rows))
 
     for bundle in bundles:
@@ -60,7 +61,7 @@ def materialize_polymarket_constraint_graph_source_rows(
             skipped_bundle_count += 1
             skip_reason_counts["missing_token_identity"] += 1
             continue
-        rules_source, rules_source_status = _market_rules_source_evidence(market)
+        rules_source, rules_source_status, accepted_source_field, source_materialization = _market_rules_source_evidence(market)
         rules_text = _text(market.get("rules_text", market.get("rules")))
 
         for index, token_id in enumerate(tokens):
@@ -84,6 +85,7 @@ def materialize_polymarket_constraint_graph_source_rows(
                 continue
             expected_count = _positive_int(market.get("expected_outcome_count", market.get("event_market_count")))
             rules_source_status_counts[rules_source_status] += 1
+            source_materialization_counts[source_materialization] += 1
             rows.append(
                 {
                     "venue": "polymarket",
@@ -98,6 +100,8 @@ def materialize_polymarket_constraint_graph_source_rows(
                     "public_source_provenance": "polymarket_gamma_event",
                     "rules_source": rules_source,
                     "rules_source_status": rules_source_status,
+                    "rules_source_materialization": source_materialization,
+                    "accepted_source_field": accepted_source_field,
                     "rules_text_available": bool(rules_text),
                     "rules_text_excerpt": _excerpt(rules_text),
                     "basket_complete": market.get("basket_complete") is True,
@@ -115,7 +119,7 @@ def materialize_polymarket_constraint_graph_source_rows(
             )
 
     return {
-        "schema": "polymarket_constraint_graph_source_rows_v1",
+        "schema": "polymarket_constraint_graph_source_rows_v2",
         "artifact_type": "polymarket_constraint_graph_source_rows",
         "cycle_id": int(cycle_id),
         "advisory_only": True,
@@ -127,6 +131,7 @@ def materialize_polymarket_constraint_graph_source_rows(
         "skipped_token_count": skipped_token_count,
         "skip_reason_counts": _sorted_counts(skip_reason_counts),
         "rules_source_status_counts": _sorted_counts(rules_source_status_counts),
+        "source_materialization_counts": _sorted_counts(source_materialization_counts),
         "rows": rows,
     }
 
@@ -579,18 +584,50 @@ def _generic_resolution_source(source: str) -> bool:
     return normalized in generic_values
 
 
-def _market_rules_source_evidence(market: Mapping[str, Any]) -> tuple[str, str]:
-    source = _text(
-        market.get(
-            "resolution_source",
-            market.get("resolutionSource", market.get("rules_source")),
+def _market_rules_source_evidence(market: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    for field_path, raw_source in _explicit_resolution_source_candidates(market):
+        source = _text(raw_source)
+        if not source:
+            continue
+        if _generic_resolution_source(source):
+            return source, "generic_resolution_source", field_path, "generic_explicit_resolution_source"
+        materialization = (
+            "explicit_upstream_named_resolution_source"
+            if field_path.startswith("events[") or field_path.startswith("event.")
+            else "explicit_market_named_resolution_source"
         )
-    )
-    if not source:
-        return "", "missing_named_resolution_source"
-    if _generic_resolution_source(source):
-        return source, "generic_resolution_source"
-    return source, "named_resolution_source"
+        return source, "named_resolution_source", field_path, materialization
+    return "", "missing_named_resolution_source", "", "missing_explicit_resolution_source"
+
+
+def _explicit_resolution_source_candidates(market: Mapping[str, Any]) -> tuple[tuple[str, Any], ...]:
+    candidates: list[tuple[str, Any]] = [
+        ("resolution_source", market.get("resolution_source")),
+        ("resolutionSource", market.get("resolutionSource")),
+        ("rules_source", market.get("rules_source")),
+    ]
+    event_payload = market.get("event")
+    if isinstance(event_payload, Mapping):
+        candidates.extend(
+            [
+                ("event.resolution_source", event_payload.get("resolution_source")),
+                ("event.resolutionSource", event_payload.get("resolutionSource")),
+                ("event.rules_source", event_payload.get("rules_source")),
+            ]
+        )
+    events_payload = market.get("events")
+    if isinstance(events_payload, Sequence) and not isinstance(events_payload, (str, bytes, bytearray)):
+        for index, event in enumerate(events_payload):
+            if not isinstance(event, Mapping):
+                continue
+            candidates.extend(
+                [
+                    (f"events[{index}].resolution_source", event.get("resolution_source")),
+                    (f"events[{index}].resolutionSource", event.get("resolutionSource")),
+                    (f"events[{index}].rules_source", event.get("rules_source")),
+                ]
+            )
+    return tuple(candidates)
 
 
 def _excerpt(text: str, limit: int = 240) -> str:

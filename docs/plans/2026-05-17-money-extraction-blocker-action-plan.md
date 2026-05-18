@@ -131,6 +131,8 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Follow-up implemented:** The package now recomputes source materialization from accepted fields (`resolution_source`, `resolutionSource`, `rules_source`) instead of trusting advisory `rules_source_status`. It classifies each blocked group as either ready for graph rebuild after named source materialization or needing falsification/drop because the source is missing/generic. `rules_text`, question/title text, and `public_source_provenance` remain explicitly non-admissible.
 
+**Producer repair implemented:** `polymarket_constraint_graph_source_rows` is now schema v2 for fresh cycles. It preserves explicit upstream named sources from market/event fields (`resolution_source`, `resolutionSource`, `rules_source`, and nested `event`/`events[]` variants) with `accepted_source_field` and `rules_source_materialization`, while still refusing to mint a source from rules prose. Snapshot packages also surface `source_artifact_materialization_counts` when present.
+
 **Acceptance:** This package is still not edge evidence. It is the repair/falsification queue. Passing requires named non-generic resolution-source evidence plus revalidation of exactness, after-cost edge, freshness, and fill proof. Failure to materialize named source evidence is a valid kill/falsification outcome for those rows.
 
 ---

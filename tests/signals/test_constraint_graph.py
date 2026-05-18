@@ -431,7 +431,7 @@ def test_constraint_graph_materializes_source_rows_from_polymarket_bundles() -> 
         ],
     )
 
-    assert artifact["schema"] == "polymarket_constraint_graph_source_rows_v1"
+    assert artifact["schema"] == "polymarket_constraint_graph_source_rows_v2"
     assert artifact["advisory_only"] is True
     assert artifact["not_for_runtime_policy"] is True
     assert artifact["paper_execution_authorized"] is False
@@ -457,6 +457,49 @@ def test_constraint_graph_materializes_source_rows_from_polymarket_bundles() -> 
     assert first["not_for_runtime_policy"] is True
     assert first["paper_execution_authorized"] is False
     assert first["live_execution_authorized"] is False
+
+
+def test_constraint_graph_materializes_named_resolution_source_from_explicit_upstream_event_fields() -> None:
+    artifact = materialize_polymarket_constraint_graph_source_rows(
+        cycle_id=305,
+        bundles=[
+            {
+                "market": {
+                    "id": "market-chainlink",
+                    "event_id": "event-chainlink",
+                    "event_slug": "crypto-updown",
+                    "outcomes": ["Up", "Down"],
+                    "clob_token_ids": ["token-up", "token-down"],
+                    "rules_text": "Rules mention Chainlink, but prose alone must not be proof.",
+                    "events": [
+                        {
+                            "resolutionSource": "https://data.chain.link/streams/btc-usd",
+                            "rules": "Nested rules text should remain diagnostic only.",
+                        }
+                    ],
+                },
+                "token_data": {
+                    "token-up": {"book": {"bids": [{"price": "0.40", "size": "10"}], "asks": [{"price": "0.41", "size": "10"}]}},
+                    "token-down": {"book": {"bids": [{"price": "0.55", "size": "10"}], "asks": [{"price": "0.56", "size": "10"}]}},
+                },
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+            }
+        ],
+    )
+
+    assert artifact["schema"] == "polymarket_constraint_graph_source_rows_v2"
+    assert artifact["rules_source_status_counts"] == {"named_resolution_source": 2}
+    assert artifact["source_materialization_counts"] == {"explicit_upstream_named_resolution_source": 2}
+    first = artifact["rows"][0]
+    assert first["rules_source"] == "https://data.chain.link/streams/btc-usd"
+    assert first["rules_source_status"] == "named_resolution_source"
+    assert first["rules_source_materialization"] == "explicit_upstream_named_resolution_source"
+    assert first["accepted_source_field"] == "events[0].resolutionSource"
+    assert first["rules_text_available"] is True
+    assert first["paper_execution_authorized"] is False
+    assert first["live_execution_authorized"] is False
+
 
 
 def test_constraint_graph_materializer_requires_executable_book_prices() -> None:

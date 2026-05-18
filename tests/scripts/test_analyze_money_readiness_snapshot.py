@@ -4327,6 +4327,7 @@ def test_constraint_graph_resolution_source_repair_package_materializes_named_so
         },
         polymarket_constraint_graph_source_rows={
             "source_row_count": 3,
+            "source_materialization_counts": {"explicit_upstream_named_resolution_source": 1},
             "rows": [
                 {
                     "event_id": "ev-good",
@@ -4375,6 +4376,7 @@ def test_constraint_graph_resolution_source_repair_package_materializes_named_so
         "missing_named_resolution_source": 1,
         "named_resolution_source": 1,
     }
+    assert package["source_artifact_materialization_counts"] == {"explicit_upstream_named_resolution_source": 1}
     assert package["repair_status_counts"] == {
         "falsify_or_drop_generic_resolution_source_rows": 1,
         "falsify_or_drop_missing_named_resolution_source_rows": 1,
