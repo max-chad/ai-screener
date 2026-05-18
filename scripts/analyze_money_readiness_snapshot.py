@@ -1788,6 +1788,9 @@ def _build_same_venue_reprobe_repair_queue(
         "after_cost_edge_available_count": _as_int(broad_same_venue_reprobe, "after_cost_edge_available_count"),
         "positive_after_cost_edge_count": _as_int(broad_same_venue_reprobe, "positive_after_cost_edge_count"),
         "repair_bucket_counts": {bucket: counts[bucket] for bucket in priority if counts.get(bucket, 0) > 0},
+        "repair_row_count": len(repair_rows),
+        "repair_rows_emitted_count": len(repair_rows[: max(0, int(limit))]),
+        "repair_rows_sampled": len(repair_rows) > max(0, int(limit)),
         "surviving_spread_repair_bucket_counts": {
             bucket: survivor_counts[bucket] for bucket in priority if survivor_counts.get(bucket, 0) > 0
         },
@@ -1860,6 +1863,7 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
     *,
     same_venue_reprobe_repair_queue: Mapping[str, Any],
     bounded_prediction_market_alpha_map_generation_package: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any] | None = None,
     limit: int = 5,
 ) -> dict[str, Any]:
     selected_by_alpha_frontier = (
@@ -1946,6 +1950,52 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         and fresh_quote_candidate_count >= candidate_count
     )
     spread_survivor_shortfall = max(0, min(candidate_count, fresh_quote_candidate_count or candidate_count) - candidate_pool_after_spread_filter_count)
+    strict_fv_linkage_rows = [
+        row
+        for row in rows
+        if row.get("candidate_pool_survives_spread_filter") is True
+        and "missing_strict_fv_linkage" in row.get("repair_buckets", [])
+    ]
+    strict_fv_linkage_families = sorted(
+        {
+            str(row.get("family") or "").strip()
+            for row in strict_fv_linkage_rows
+            if str(row.get("family") or "").strip()
+        }
+    )
+    strict_fv_available_families: set[str] = set()
+    if isinstance(forecast_scorecard_repair, Mapping):
+        strict_review = forecast_scorecard_repair.get("strict_fv_calibration_review", {})
+        if isinstance(strict_review, Mapping):
+            raw_review_rows = strict_review.get("shadow_acceptance_frontier_rows", [])
+            if isinstance(raw_review_rows, list):
+                for raw in raw_review_rows:
+                    if not isinstance(raw, Mapping):
+                        continue
+                    family = _strict_text(raw.get("family"))
+                    if family:
+                        strict_fv_available_families.add(family)
+        for raw in forecast_scorecard_repair.get("accepted_segment_rows", []) or []:
+            if isinstance(raw, Mapping):
+                family = _strict_text(raw.get("family"))
+                if family:
+                    strict_fv_available_families.add(family)
+    strict_fv_missing_families = [
+        family for family in strict_fv_linkage_families if family not in strict_fv_available_families
+    ]
+    strict_fv_linkage_expected_count = survivor_bucket_counts.get("missing_strict_fv_linkage", 0)
+    strict_fv_repair_rows_sampled = same_venue_reprobe_repair_queue.get("repair_rows_sampled") is True
+    strict_fv_linkage_full_row_coverage = (
+        not strict_fv_repair_rows_sampled
+        and (strict_fv_linkage_expected_count <= 0 or len(strict_fv_linkage_rows) >= strict_fv_linkage_expected_count)
+    )
+    strict_fv_linkage_exhausted = bool(
+        isinstance(forecast_scorecard_repair, Mapping)
+        and strict_fv_linkage_rows
+        and strict_fv_linkage_full_row_coverage
+        and strict_fv_missing_families
+        and len(strict_fv_missing_families) == len(strict_fv_linkage_families)
+    )
 
     if not selected_by_alpha_frontier:
         status = "blocked_same_venue_reprobe_repair_not_selected_by_alpha_frontier"
@@ -1963,6 +2013,10 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         status = "blocked_no_same_venue_spread_survivors_before_strict_fv_notional_repair"
         required_next_action = "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair"
         spread_viability_decision = "rerun_fresh_spread_reprobe_before_family_kill"
+    elif strict_fv_linkage_exhausted:
+        status = "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families"
+        required_next_action = "kill_same_venue_strict_fv_unlinked_family_or_expand_next_alpha_family_offline"
+        spread_viability_decision = "repair_surviving_spread_candidates"
     elif repair_track_counts:
         status = "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair"
         if repair_track_counts.get("requested_notional_materialization", 0) > 0:
@@ -1999,6 +2053,18 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         "deferred_repair_track_counts": deferred_repair_track_counts,
         "repair_track_count": len(repair_track_counts),
         "spread_viability_decision": spread_viability_decision,
+        "strict_fv_linkage_decision": (
+            "kill_unlinked_family_or_expand_next_alpha_family"
+            if strict_fv_linkage_exhausted
+            else "linkage_repair_pending_or_not_evaluated"
+        ),
+        "strict_fv_linkage_candidate_count": len(strict_fv_linkage_rows),
+        "strict_fv_linkage_expected_candidate_count": strict_fv_linkage_expected_count,
+        "strict_fv_linkage_repair_rows_sampled": strict_fv_repair_rows_sampled,
+        "strict_fv_linkage_full_row_coverage": strict_fv_linkage_full_row_coverage,
+        "strict_fv_linkage_missing_family_count": len(strict_fv_missing_families),
+        "strict_fv_linkage_missing_families": strict_fv_missing_families,
+        "strict_fv_linkage_available_families": sorted(strict_fv_available_families),
         "spread_reprobe_already_fresh": spread_reprobe_already_fresh,
         "spread_survivor_shortfall": spread_survivor_shortfall,
         "candidate_pool_after_spread_filter_count": candidate_pool_after_spread_filter_count,
@@ -4405,6 +4471,10 @@ def _bounded_next_candidate_family_lanes(
         same_venue_repair.get("status") == "failed_fresh_same_venue_reprobe_zero_spread_survivors"
         and same_venue_repair.get("spread_viability_decision") == "kill_same_venue_family_or_expand_next_alpha_family"
     )
+    same_venue_strict_fv_falsified = (
+        same_venue_repair.get("status") == "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families"
+        and same_venue_repair.get("strict_fv_linkage_decision") == "kill_unlinked_family_or_expand_next_alpha_family"
+    )
     same_venue_candidate_count = _as_int(broad_same_venue_reprobe, "candidate_count")
     if same_venue_candidate_count > 0:
         fair_value_available_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
@@ -4436,7 +4506,7 @@ def _bounded_next_candidate_family_lanes(
                 "live_execution_authorized": False,
                 "runtime_policy_eligible": False,
             }
-            if same_venue_spread_falsified:
+            if same_venue_spread_falsified or same_venue_strict_fv_falsified:
                 lane.update(
                     {
                         "status": "falsified_or_exhausted",
@@ -4445,8 +4515,13 @@ def _bounded_next_candidate_family_lanes(
                             same_venue_repair,
                             "candidate_pool_after_spread_filter_count",
                         ),
-                        "spread_viability_decision": "kill_same_venue_family_or_expand_next_alpha_family",
-                        "required_next_action": "do_not_reopen_without_new_fresh_spread_survivor_evidence",
+                        "spread_viability_decision": same_venue_repair.get("spread_viability_decision"),
+                        "strict_fv_linkage_decision": same_venue_repair.get("strict_fv_linkage_decision"),
+                        "required_next_action": (
+                            "do_not_reopen_without_new_strict_fv_linkage_evidence"
+                            if same_venue_strict_fv_falsified and not same_venue_spread_falsified
+                            else "do_not_reopen_without_new_fresh_spread_survivor_evidence"
+                        ),
                     }
                 )
                 exhausted_lanes.append(lane)
@@ -5004,8 +5079,14 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         same_venue_repair.get("status") == "failed_fresh_same_venue_reprobe_zero_spread_survivors"
         and same_venue_repair.get("spread_viability_decision") == "kill_same_venue_family_or_expand_next_alpha_family"
     )
+    same_venue_strict_fv_falsified = (
+        same_venue_repair.get("status") == "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families"
+        and same_venue_repair.get("strict_fv_linkage_decision") == "kill_unlinked_family_or_expand_next_alpha_family"
+    )
     if same_venue_spread_falsified:
         blockers.append("same_venue_spread_family_falsified")
+    if same_venue_strict_fv_falsified:
+        blockers.append("same_venue_strict_fv_linkage_family_falsified")
     if source_artifact_count > 0 and usable_source_rows <= 0 and not graph_no_edge_count and not graph_blocked_count:
         blockers.append("no_usable_alpha_source_rows")
     if _as_int(broad_same_venue_reprobe, "candidate_count") <= 0:
@@ -5028,7 +5109,8 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     elif graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0 and graph_provenance_exhausted:
         status = (
             "blocked_current_candidate_lanes_falsified"
-            if same_venue_spread_falsified and next_candidate_family_lane == "prediction_market_alpha_family_expansion"
+            if (same_venue_spread_falsified or same_venue_strict_fv_falsified)
+            and next_candidate_family_lane == "prediction_market_alpha_family_expansion"
             else "blocked_constraint_graph_provenance_exhausted_current_lane_falsified"
         )
         required_next_action = (
@@ -8517,6 +8599,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     same_venue_reprobe_repair_queue = _build_same_venue_reprobe_repair_queue(
         broad_same_venue_reprobe,
         source_payload=broad_same_venue_reprobe_payload,
+        limit=1000,
     )
     oos_window_stability = _build_oos_window_stability_summary(cycle)
     forecast_policy_pnl_counterfactual = _build_forecast_policy_pnl_counterfactual_summary(cycle)
@@ -8679,6 +8762,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             bounded_prediction_market_alpha_map_generation_package=(
                 bounded_prediction_market_alpha_map_generation_package
             ),
+            forecast_scorecard_repair=forecast_scorecard_repair,
         )
     )
     bounded_prediction_market_alpha_map_generation_package = (
