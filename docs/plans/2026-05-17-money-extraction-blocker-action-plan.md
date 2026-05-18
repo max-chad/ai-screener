@@ -700,6 +700,35 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** Residual-gap repair can now either prove enough strict, executable, after-cost-positive candidate additions for a future paper-only review boundary or explicitly fail the current direction. A failed proof/disproof no longer loops into another abstract repair queue.
 
+### Task 25: Route failed proof/disproof into kill/alternate-family decision
+
+**Status:** implemented in PR #34 as the next post-proof/disproof decision slice.
+
+**Premortem frame:** If this failed, it would be because the new proof/disproof package correctly failed but the plan still said “do more residual repair,” allowing the project to survive by generating more repair artifacts rather than new edge evidence. The dangerous variant is that a failed current direction remains operationally alive because no machine-readable package says to stop it.
+
+**Decision:** When residual-gap proof/disproof fails the five-candidate floor, explicitly kill the current residual-repair direction and allow only a bounded alternate-family discovery experiment. Reusing quarantined families/segments remains blocked; the next experiment must produce new non-quarantined candidate-family evidence and pass strict FV / positive after-cost / executable payload gates before any paper-only review boundary.
+
+**Implemented evidence:**
+
+- Added `kill_or_alternate_family_discovery_decision_package` with:
+  - `schema_version=kill_or_alternate_family_discovery_decision_package_v1`;
+  - `decision=run_bounded_alternate_family_discovery_experiment` when proof/disproof fails;
+  - `current_direction_kill_recommended=true`;
+  - `residual_repair_continuation_allowed=false`;
+  - `minimum_new_family_candidate_count=5`;
+  - `blocked_reuse_family_keys` and `blocked_reuse_segment_keys` from the quarantine plan.
+- The package records kill criteria such as:
+  - `residual_gap_proof_disproof_failed_candidate_pool_shortfall`;
+  - `zero_repaired_candidate_pool_additions_ready`;
+  - `same_venue_fair_value_unavailable`;
+  - `same_venue_positive_after_cost_edge_missing`;
+  - `cross_venue_exact_after_cost_edge_missing`.
+- The package defines alternate-family success requirements: new non-quarantined identity, strict FV revalidation, positive after-cost edge, executable payload, quote freshness, fee provenance, capacity, and a later paper-only review boundary.
+- `money_extraction_blocker_plan.required_next_action` now routes to `run_bounded_alternate_family_discovery_experiment` when this decision package is active.
+- All paper/live/runtime/funding flags stay false.
+
+**Acceptance:** The plan no longer lets a failed residual repair proof/disproof quietly continue as another repair treadmill. It either waits for a valid proof, routes a pass to paper-only review, or kills the current direction and demands bounded alternate-family discovery evidence.
+
 ---
 
 ## Premortem

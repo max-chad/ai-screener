@@ -4431,6 +4431,86 @@ def test_residual_gap_proof_disproof_rejects_hostile_shortfall_floor_and_invalid
     assert "side_invalid" in addition["blockers"]
 
 
+def test_kill_or_alternate_family_decision_blocks_more_residual_repair_after_failed_proof_disproof() -> None:
+    module = _load_module()
+    package = module._build_kill_or_alternate_family_discovery_decision_package(
+        non_quarantined_residual_gap_repair_proof_disproof_package={
+            "experiment_status": "failed_proof_disproof_candidate_pool_shortfall",
+            "paper_candidate_pool_additions_ready_count": 0,
+            "candidate_shortfall_after_proof_disproof": 5,
+            "repair_lane_count": 2,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        },
+        paper_candidate_quality_repair_plan={
+            "negative_family_quarantine_keys": ["orderbook_imbalance_reversion"],
+            "negative_segment_quarantine_keys": ["semantic_resolution_risk_monitor@1"],
+        },
+        broad_same_venue_reprobe={
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+        },
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"positive_after_cost_count": 0},
+    )
+
+    assert package["schema_version"] == "kill_or_alternate_family_discovery_decision_package_v1"
+    assert package["decision"] == "run_bounded_alternate_family_discovery_experiment"
+    assert package["required_next_action"] == "run_bounded_alternate_family_discovery_experiment"
+    assert package["residual_repair_continuation_allowed"] is False
+    assert package["current_direction_kill_recommended"] is True
+    assert package["minimum_new_family_candidate_count"] == 5
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall"] == 5
+    assert package["blocked_reuse_family_keys"] == ["orderbook_imbalance_reversion"]
+    assert package["blocked_reuse_segment_keys"] == ["semantic_resolution_risk_monitor@1"]
+    assert "residual_gap_proof_disproof_failed_candidate_pool_shortfall" in package["kill_criteria_triggered"]
+    assert "strict_fv_revalidation" in package["alternate_family_success_requirements"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["ready_to_load_funds"] is False
+
+
+def test_money_extraction_plan_routes_kill_or_alternate_family_decision_over_failed_proof_disproof() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        non_quarantined_residual_gap_repair_proof_disproof_package={
+            "experiment_status": "failed_proof_disproof_candidate_pool_shortfall",
+            "required_next_action": "kill_current_direction_or_run_alternate_family_discovery",
+            "paper_candidate_pool_additions_ready_count": 0,
+            "candidate_shortfall_after_proof_disproof": 5,
+        },
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "required_next_action": "run_bounded_alternate_family_discovery_experiment",
+            "current_direction_kill_recommended": True,
+            "residual_repair_continuation_allowed": False,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "run_bounded_alternate_family_discovery_experiment"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "run_bounded_alternate_family_discovery_experiment"
+    assert paper_track["evidence"]["kill_or_alternate_family_decision"] == "run_bounded_alternate_family_discovery_experiment"
+    assert paper_track["evidence"]["residual_repair_continuation_allowed"] is False
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
 def test_paper_canary_execution_evidence_package_fails_closed_without_executable_order_fields() -> None:
     module = _load_module()
 

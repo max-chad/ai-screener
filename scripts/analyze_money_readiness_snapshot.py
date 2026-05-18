@@ -3679,6 +3679,109 @@ def _build_non_quarantined_residual_gap_repair_proof_disproof_package(
 
 
 
+def _build_kill_or_alternate_family_discovery_decision_package(
+    *,
+    non_quarantined_residual_gap_repair_proof_disproof_package: Mapping[str, Any],
+    paper_candidate_quality_repair_plan: Mapping[str, Any],
+    broad_same_venue_reprobe: Mapping[str, Any],
+    cross_venue_outcome_arbitrage: Mapping[str, Any],
+    cross_venue_ev: Mapping[str, Any],
+) -> dict[str, Any]:
+    proof_status = str(non_quarantined_residual_gap_repair_proof_disproof_package.get("experiment_status") or "")
+    ready_count = _as_int(
+        non_quarantined_residual_gap_repair_proof_disproof_package,
+        "paper_candidate_pool_additions_ready_count",
+    )
+    shortfall = _as_int(
+        non_quarantined_residual_gap_repair_proof_disproof_package,
+        "candidate_shortfall_after_proof_disproof",
+    )
+    if shortfall <= 0:
+        shortfall = max(0, 5 - ready_count)
+
+    negative_families = sorted(_string_list(paper_candidate_quality_repair_plan.get("negative_family_quarantine_keys", [])))
+    negative_segments = sorted(_string_list(paper_candidate_quality_repair_plan.get("negative_segment_quarantine_keys", [])))
+    same_venue_candidates = _as_int(broad_same_venue_reprobe, "candidate_count")
+    same_venue_fresh = _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count")
+    same_venue_fv = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
+    same_venue_positive = _as_int(broad_same_venue_reprobe, "positive_after_cost_edge_count")
+    exact_pair_count = _as_int(cross_venue_outcome_arbitrage, "exact_pair_count")
+    cross_venue_positive = _as_int(cross_venue_ev, "positive_after_cost_count")
+
+    kill_criteria: list[str] = []
+    if proof_status == "failed_proof_disproof_candidate_pool_shortfall":
+        kill_criteria.append("residual_gap_proof_disproof_failed_candidate_pool_shortfall")
+    if ready_count <= 0:
+        kill_criteria.append("zero_repaired_candidate_pool_additions_ready")
+    if same_venue_fv <= 0:
+        kill_criteria.append("same_venue_fair_value_unavailable")
+    if same_venue_positive <= 0:
+        kill_criteria.append("same_venue_positive_after_cost_edge_missing")
+    if exact_pair_count <= 0 and cross_venue_positive <= 0:
+        kill_criteria.append("cross_venue_exact_after_cost_edge_missing")
+
+    proof_failed = proof_status.startswith("failed_") or bool(kill_criteria)
+    if proof_status == "passed_pending_paper_only_review_boundary" and ready_count >= 5:
+        decision = "defer_to_paper_only_review_boundary"
+        required_next_action = "route_repaired_non_quarantined_candidates_to_paper_only_review"
+        current_direction_kill = False
+        residual_allowed = False
+    elif proof_failed:
+        decision = "run_bounded_alternate_family_discovery_experiment"
+        required_next_action = "run_bounded_alternate_family_discovery_experiment"
+        current_direction_kill = True
+        residual_allowed = False
+    else:
+        decision = "await_residual_gap_proof_disproof_result"
+        required_next_action = "run_non_quarantined_residual_gap_repair_experiments_offline"
+        current_direction_kill = False
+        residual_allowed = True
+
+    return {
+        "version": 1,
+        "schema_version": "kill_or_alternate_family_discovery_decision_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "decision": decision,
+        "required_next_action": required_next_action,
+        "current_direction_kill_recommended": current_direction_kill,
+        "residual_repair_continuation_allowed": residual_allowed,
+        "minimum_new_family_candidate_count": 5,
+        "paper_candidate_pool_additions_ready_count": ready_count,
+        "candidate_shortfall": max(0, shortfall),
+        "proof_disproof_status": proof_status,
+        "repair_lane_count": _as_int(non_quarantined_residual_gap_repair_proof_disproof_package, "repair_lane_count"),
+        "blocked_reuse_family_keys": negative_families,
+        "blocked_reuse_segment_keys": negative_segments,
+        "kill_criteria_triggered": list(dict.fromkeys(kill_criteria)),
+        "alternate_family_success_requirements": [
+            "new_non_quarantined_family_or_segment_identity",
+            "strict_fv_revalidation",
+            "positive_after_cost_edge_verification",
+            "executable_payload_ready",
+            "quote_freshness_ready",
+            "fee_provenance_ready",
+            "capacity_ready",
+            "paper_only_review_boundary_required",
+        ],
+        "current_evidence": {
+            "same_venue_candidate_count": same_venue_candidates,
+            "same_venue_fresh_quote_candidate_count": same_venue_fresh,
+            "same_venue_fair_value_available_count": same_venue_fv,
+            "same_venue_positive_after_cost_edge_count": same_venue_positive,
+            "cross_venue_exact_pair_count": exact_pair_count,
+            "cross_venue_positive_after_cost_count": cross_venue_positive,
+        },
+    }
+
+
 def _paper_canary_row(row: Any) -> dict[str, Any]:
     if not isinstance(row, Mapping):
         return {
@@ -5607,6 +5710,7 @@ def _build_money_extraction_blocker_plan(
     non_quarantined_family_offline_recalibration_experiment_results_package: Mapping[str, Any] | None = None,
     non_quarantined_recalibration_residual_gap_repair_package: Mapping[str, Any] | None = None,
     non_quarantined_residual_gap_repair_proof_disproof_package: Mapping[str, Any] | None = None,
+    kill_or_alternate_family_discovery_decision_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -5672,6 +5776,13 @@ def _build_money_extraction_blocker_plan(
         non_quarantined_proof_disproof.get("experiment_status")
         or _as_int(non_quarantined_proof_disproof, "repair_lane_count") > 0
     )
+    kill_or_alternate_decision = (
+        kill_or_alternate_family_discovery_decision_package
+        if isinstance(kill_or_alternate_family_discovery_decision_package, Mapping)
+        else {}
+    )
+    kill_or_alternate_action = str(kill_or_alternate_decision.get("required_next_action") or "")
+    kill_or_alternate_active = bool(kill_or_alternate_decision.get("decision"))
     candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
     candidate_quality_status = str(candidate_quality_repair.get("status") or "")
     candidate_quality_repair_required = candidate_quality_repair.get("candidate_quality_repair_required") is True
@@ -5738,6 +5849,14 @@ def _build_money_extraction_blocker_plan(
         and non_quarantined_proof_disproof_action
     ):
         paper_pnl_next_action = non_quarantined_proof_disproof_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and kill_or_alternate_active
+        and kill_or_alternate_action
+    ):
+        paper_pnl_next_action = kill_or_alternate_action
     paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
 
     same_venue_fv_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
@@ -5862,6 +5981,15 @@ def _build_money_extraction_blocker_plan(
                     non_quarantined_proof_disproof,
                     "candidate_shortfall_after_proof_disproof",
                 ),
+                "kill_or_alternate_family_decision": kill_or_alternate_decision.get("decision"),
+                "current_direction_kill_recommended": kill_or_alternate_decision.get(
+                    "current_direction_kill_recommended"
+                )
+                is True,
+                "residual_repair_continuation_allowed": kill_or_alternate_decision.get(
+                    "residual_repair_continuation_allowed"
+                )
+                is True,
             },
             "blockers": paper_pnl_blockers,
             "next_action": paper_pnl_next_action,
@@ -6829,6 +6957,17 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             ),
         )
     )
+    kill_or_alternate_family_discovery_decision_package = (
+        _build_kill_or_alternate_family_discovery_decision_package(
+            non_quarantined_residual_gap_repair_proof_disproof_package=(
+                non_quarantined_residual_gap_repair_proof_disproof_package
+            ),
+            paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
+            broad_same_venue_reprobe=broad_same_venue_reprobe,
+            cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
+            cross_venue_ev=cross_venue_ev,
+        )
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -6875,6 +7014,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         non_quarantined_residual_gap_repair_proof_disproof_package=(
             non_quarantined_residual_gap_repair_proof_disproof_package
+        ),
+        kill_or_alternate_family_discovery_decision_package=(
+            kill_or_alternate_family_discovery_decision_package
         ),
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
@@ -6972,6 +7114,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         "non_quarantined_residual_gap_repair_proof_disproof_package": (
             non_quarantined_residual_gap_repair_proof_disproof_package
+        ),
+        "kill_or_alternate_family_discovery_decision_package": (
+            kill_or_alternate_family_discovery_decision_package
         ),
         "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
