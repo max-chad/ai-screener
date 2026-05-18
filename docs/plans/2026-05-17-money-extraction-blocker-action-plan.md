@@ -806,6 +806,33 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The next lane is now materialized as bounded offline evidence. If the current observe universe contains no usable constraint rows, that becomes an explicit no-source/blocked result; if it contains clean rows, they flow into constraint-graph/no-edge/candidate diagnostics and then into alpha-map scoring without opening paper/live/runtime/funding.
 
+### Task 29: Surface materialized constraint-graph outcomes in money-readiness snapshot
+
+**Status:** implemented in PR #34 as the post-materialization routing slice.
+
+**Premortem frame:** If this failed, run-cycle could correctly write constraint-graph artifacts while `analyze_money_readiness_snapshot.py` stayed stuck on the old `materialize_constraint_graph_source_rows_from_polymarket_events_offline` action. The dangerous version is that a real constraint-graph candidate or no-edge falsification exists, but the operator-facing snapshot cannot distinguish “not materialized yet” from “materialized and no edge” or “materialized candidates need alpha-map build.”
+
+**Decision:** Teach the money-readiness analyzer to read `polymarket-constraint-graph-cycle-*.json` and fold its candidate/no-edge/blocked counts into `bounded_prediction_market_alpha_map_generation_package`.
+
+**Implemented evidence:**
+
+- `latest_artifacts.polymarket_constraint_graph` now points at the latest graph artifact.
+- New top-level `polymarket_constraint_graph` summary exposes:
+  - `artifact_present`;
+  - `source_row_count`;
+  - `candidate_count`;
+  - `no_edge_count`;
+  - `blocked_count`;
+  - `blocker_counts`;
+  - forced paper/live authorization false.
+- Alpha-map generation routing now distinguishes:
+  - graph candidates exist → `build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline`;
+  - graph produced no-edge rows but no candidates → `expand_or_falsify_next_prediction_market_alpha_family_offline`;
+  - no usable source rows yet → keep `materialize_constraint_graph_source_rows_from_polymarket_events_offline`.
+- Added regressions for materialized candidates, no-edge falsification, and `build_summary(...)` latest-artifact wiring.
+
+**Acceptance:** After Task 28 artifacts exist, the snapshot advances to the correct next falsifiable state instead of repeating the already-burned materialization task. Candidate/no-edge outcomes remain advisory-only and cannot authorize paper/live/runtime/funding.
+
 ---
 
 ## Premortem

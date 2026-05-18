@@ -3942,6 +3942,7 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     bounded_alternate_family_discovery_experiment_package: Mapping[str, Any],
     prediction_market_alpha_map: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
+    polymarket_constraint_graph: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
 ) -> dict[str, Any]:
     alpha_artifact_present = prediction_market_alpha_map.get("artifact_present") is True
@@ -3949,11 +3950,24 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         bounded_alternate_family_discovery_experiment_package.get("required_next_action")
         == "generate_bounded_prediction_market_alpha_map_candidate_families_offline"
     )
+    graph = polymarket_constraint_graph if isinstance(polymarket_constraint_graph, Mapping) else {}
     cross_rows = cross_venue_ev.get("rows")
     cross_source_present = isinstance(cross_rows, list)
-    source_artifact_count = 1 if cross_source_present else 0
-    source_row_count = len(cross_rows) if isinstance(cross_rows, list) else 0
-    usable_source_rows = _cross_venue_ev_usable_alpha_source_rows(cross_venue_ev)
+    cross_source_row_count = len(cross_rows) if isinstance(cross_rows, list) else 0
+    graph_candidate_count = _as_int(graph, "candidate_count")
+    graph_no_edge_count = _as_int(graph, "no_edge_count")
+    graph_blocked_count = _as_int(graph, "blocked_count")
+    graph_source_row_count = _as_int(graph, "source_row_count")
+    graph_source_present = (
+        graph.get("artifact_present") is True
+        or graph_candidate_count > 0
+        or graph_no_edge_count > 0
+        or graph_blocked_count > 0
+        or graph_source_row_count > 0
+    )
+    source_artifact_count = (1 if cross_source_present else 0) + (1 if graph_source_present else 0)
+    source_row_count = graph_source_row_count if graph_source_present else cross_source_row_count
+    usable_source_rows = graph_candidate_count if graph_source_present else _cross_venue_ev_usable_alpha_source_rows(cross_venue_ev)
     minimum_count = _as_int(bounded_alternate_family_discovery_experiment_package, "minimum_new_family_candidate_count")
     if minimum_count <= 0:
         minimum_count = 5
@@ -3966,7 +3980,9 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         blockers.append("prediction_market_alpha_map_artifact_missing")
     if source_artifact_count <= 0:
         blockers.append("alpha_source_artifacts_missing")
-    if source_artifact_count > 0 and usable_source_rows <= 0:
+    if graph_source_present and graph_no_edge_count > 0 and graph_candidate_count <= 0:
+        blockers.append("constraint_graph_no_edge_candidates")
+    if source_artifact_count > 0 and usable_source_rows <= 0 and not graph_no_edge_count:
         blockers.append("no_usable_alpha_source_rows")
     if _as_int(broad_same_venue_reprobe, "candidate_count") <= 0:
         blockers.append("same_venue_reprobe_candidate_context_missing")
@@ -3976,6 +3992,12 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     if alpha_artifact_present and ready_count >= minimum_count:
         status = "alpha_map_artifact_ready_for_bounded_discovery"
         required_next_action = "review_alpha_map_candidates_against_alternate_family_gate"
+    elif graph_source_present and graph_candidate_count > 0:
+        status = "blocked_alpha_map_artifact_not_materialized"
+        required_next_action = "build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline"
+    elif graph_source_present and graph_no_edge_count > 0 and graph_candidate_count <= 0:
+        status = "blocked_constraint_graph_no_edge_candidates"
+        required_next_action = "expand_or_falsify_next_prediction_market_alpha_family_offline"
     elif source_artifact_count <= 0:
         status = "blocked_no_alpha_source_artifacts"
         required_next_action = "collect_bounded_alpha_source_artifacts_offline"
@@ -4005,6 +4027,9 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         "source_artifact_count": source_artifact_count,
         "source_row_count": source_row_count,
         "usable_source_candidate_row_count": usable_source_rows,
+        "constraint_graph_candidate_count": graph_candidate_count,
+        "constraint_graph_no_edge_count": graph_no_edge_count,
+        "constraint_graph_blocked_count": graph_blocked_count,
         "paper_candidate_pool_additions_ready_count": ready_count,
         "candidate_shortfall_after_generation": shortfall,
         "blockers": list(dict.fromkeys(blockers)),
@@ -6947,6 +6972,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     probability_path = _latest(artifacts_dir, "hyperliquid-probability-cycle-*.json")
     polymarket_outcome_parity_path = _latest(artifacts_dir, "polymarket-outcome-parity-cycle-*.json")
     hyperliquid_parity_path = _latest(artifacts_dir, "hyperliquid-parity-cycle-*.json")
+    polymarket_constraint_graph_path = _latest(artifacts_dir, "polymarket-constraint-graph-cycle-*.json")
     prediction_market_alpha_map_path = _latest(artifacts_dir, "prediction-market-alpha-map-cycle-*.json")
     broad_same_venue_reprobe_path = _latest(artifacts_dir, "broad-same-venue-reprobe-cycle-*.json")
     forecast_scorecard_repair_path = _latest(artifacts_dir, "forecast-scorecard-repair-cycle-*.json")
@@ -6960,6 +6986,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     probability = _read_json(probability_path)
     polymarket_outcome_parity = _read_json(polymarket_outcome_parity_path)
     hyperliquid_parity = _read_json(hyperliquid_parity_path)
+    polymarket_constraint_graph_payload = _read_json(polymarket_constraint_graph_path)
     prediction_market_alpha_map_payload = _read_json(prediction_market_alpha_map_path)
     broad_same_venue_reprobe_payload = _read_json(broad_same_venue_reprobe_path)
     forecast_scorecard_repair_payload = _read_json(forecast_scorecard_repair_path)
@@ -7122,6 +7149,20 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         decision_review=decision_review,
     )
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
+    polymarket_constraint_graph = {
+        "artifact_present": bool(polymarket_constraint_graph_payload),
+        "source_row_count": _as_int(
+            polymarket_constraint_graph_payload,
+            "source_row_count",
+        )
+        or _as_int(cycle, "polymarket_constraint_graph_source_row_count"),
+        "candidate_count": _as_int(polymarket_constraint_graph_payload, "candidate_count"),
+        "no_edge_count": _as_int(polymarket_constraint_graph_payload, "no_edge_count"),
+        "blocked_count": _as_int(polymarket_constraint_graph_payload, "blocked_count"),
+        "blocker_counts": _as_dict(polymarket_constraint_graph_payload, "blocker_counts"),
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
     prediction_market_alpha_map = _build_prediction_market_alpha_map_summary(prediction_market_alpha_map_payload)
     broad_same_venue_reprobe = _build_broad_same_venue_reprobe_summary(broad_same_venue_reprobe_payload)
     same_venue_reprobe_repair_queue = _build_same_venue_reprobe_repair_queue(
@@ -7276,6 +7317,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             ),
             prediction_market_alpha_map=prediction_market_alpha_map,
             cross_venue_ev=ev,
+            polymarket_constraint_graph=polymarket_constraint_graph,
             broad_same_venue_reprobe=broad_same_venue_reprobe,
         )
     )
@@ -7377,6 +7419,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "hyperliquid_probability": probability_path.name if probability_path else None,
             "polymarket_outcome_parity": polymarket_outcome_parity_path.name if polymarket_outcome_parity_path else None,
             "hyperliquid_parity": hyperliquid_parity_path.name if hyperliquid_parity_path else None,
+            "polymarket_constraint_graph": polymarket_constraint_graph_path.name if polymarket_constraint_graph_path else None,
             "prediction_market_alpha_map": prediction_market_alpha_map_path.name if prediction_market_alpha_map_path else None,
             "broad_same_venue_reprobe": broad_same_venue_reprobe_path.name if broad_same_venue_reprobe_path else None,
             "forecast_scorecard_repair": forecast_scorecard_repair_path.name if forecast_scorecard_repair_path else None,
@@ -7398,6 +7441,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "fresh_cycle_analysis": fresh_cycle_analysis,
         "same_venue_candidate_audit": same_venue_candidate_audit,
         "broad_same_venue_discovery": broad_same_venue_discovery,
+        "polymarket_constraint_graph": polymarket_constraint_graph,
         "broad_same_venue_reprobe": broad_same_venue_reprobe,
         "same_venue_reprobe_repair_queue": same_venue_reprobe_repair_queue,
         "forecast_policy_pnl_counterfactual": forecast_policy_pnl_counterfactual,

@@ -4659,6 +4659,116 @@ def test_alpha_map_generation_package_routes_missing_artifact_to_constraint_grap
     assert malformed_prices["status"] == "blocked_no_usable_alpha_source_rows"
     assert malformed_prices["usable_source_candidate_row_count"] == 0
     assert "no_usable_alpha_source_rows" in malformed_prices["blockers"]
+    empty_present_source = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={"schema": "cross_venue_ev_v1", "rows": []},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert empty_present_source["status"] == "blocked_no_usable_alpha_source_rows"
+    assert empty_present_source["required_next_action"] == "materialize_constraint_graph_source_rows_from_polymarket_events_offline"
+    assert empty_present_source["source_artifact_count"] == 1
+    assert empty_present_source["source_row_count"] == 0
+
+
+def test_alpha_map_generation_package_routes_materialized_constraint_graph_candidates_to_alpha_map_build() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 9,
+            "candidate_count": 2,
+            "no_edge_count": 3,
+            "blocked_count": 1,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "blocked_alpha_map_artifact_not_materialized"
+    assert package["required_next_action"] == "build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline"
+    assert package["source_artifact_count"] == 1
+    assert package["source_row_count"] == 9
+    assert package["constraint_graph_candidate_count"] == 2
+    assert package["constraint_graph_no_edge_count"] == 3
+    assert package["usable_source_candidate_row_count"] == 2
+    assert package["candidate_shortfall_after_generation"] == 5
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert "prediction_market_alpha_map_artifact_missing" in package["blockers"]
+
+
+def test_alpha_map_generation_package_treats_constraint_graph_no_edge_as_falsification_not_missing_source() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 12,
+            "candidate_count": 0,
+            "no_edge_count": 4,
+            "blocked_count": 0,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "blocked_constraint_graph_no_edge_candidates"
+    assert package["required_next_action"] == "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    assert package["source_artifact_count"] == 1
+    assert package["source_row_count"] == 12
+    assert package["usable_source_candidate_row_count"] == 0
+    assert package["constraint_graph_no_edge_count"] == 4
+    assert "constraint_graph_no_edge_candidates" in package["blockers"]
+
+
+def test_build_summary_routes_materialized_constraint_graph_to_alpha_map_artifact_build(tmp_path) -> None:
+    module = _load_module()
+    (tmp_path / "polymarket-constraint-graph-cycle-77.json").write_text(
+        json.dumps(
+            {
+                "artifact_type": "polymarket_constraint_graph",
+                "cycle_id": 77,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "source_row_count": 9,
+                "candidate_count": 2,
+                "no_edge_count": 3,
+                "blocked_count": 1,
+                "blocker_counts": {"constraint_not_exact": 1},
+            }
+        )
+    )
+    (tmp_path / "cross-venue-ev-cycle-77.json").write_text(json.dumps({"schema": "cross_venue_ev_v1", "rows": []}))
+    (tmp_path / "broad-same-venue-reprobe-cycle-77.json").write_text(json.dumps({"candidate_count": 10}))
+
+    summary = module.build_summary(tmp_path)
+
+    assert summary["latest_artifacts"]["polymarket_constraint_graph"] == "polymarket-constraint-graph-cycle-77.json"
+    package = summary["bounded_prediction_market_alpha_map_generation_package"]
+    assert package["status"] == "blocked_alpha_map_artifact_not_materialized"
+    assert package["required_next_action"] == "build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline"
+    assert package["constraint_graph_candidate_count"] == 2
+    assert package["source_row_count"] == 9
 
 
 def test_money_extraction_plan_routes_alpha_map_generation_package_over_alternate_discovery_package() -> None:
