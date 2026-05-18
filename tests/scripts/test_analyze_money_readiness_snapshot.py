@@ -4710,6 +4710,45 @@ def test_alpha_map_generation_package_routes_materialized_constraint_graph_candi
     assert "prediction_market_alpha_map_artifact_missing" in package["blockers"]
 
 
+def test_alpha_map_generation_package_routes_materialized_positive_edges_to_risk_fill_proof() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={
+            "artifact_present": True,
+            "candidate_count": 2,
+            "positive_edge_candidate_count": 2,
+            "paper_review_candidate_count": 0,
+            "blocked_candidate_count": 2,
+            "edge_proof_state": {"status": "positive_edge_candidates_need_risk_fill_proof"},
+        },
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 9,
+            "candidate_count": 2,
+            "no_edge_count": 3,
+            "blocked_count": 1,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "blocked_alpha_map_edge_candidates_need_risk_fill_proof"
+    assert package["required_next_action"] == "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline"
+    assert package["alpha_map_artifact_present"] is True
+    assert package["alpha_map_positive_edge_candidate_count"] == 2
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall_after_generation"] == 5
+    assert "alpha_map_candidate_pool_shortfall" in package["blockers"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
 def test_alpha_map_generation_package_treats_constraint_graph_no_edge_as_falsification_not_missing_source() -> None:
     module = _load_module()
 

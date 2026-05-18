@@ -833,6 +833,28 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** After Task 28 artifacts exist, the snapshot advances to the correct next falsifiable state instead of repeating the already-burned materialization task. Candidate/no-edge outcomes remain advisory-only and cannot authorize paper/live/runtime/funding.
 
+### Task 30: Separate edge evidence from paper-review readiness in alpha-map
+
+**Status:** implemented in PR #34 as the first edge-proof/disproof slice.
+
+**Premortem frame:** If this failed, we would keep building artifacts while still being unable to answer the core question: “did we find an executable positive edge, or merely another blocked candidate?” The dangerous version is that a positive constraint-graph candidate either disappears into generic blocked counts or is mislabeled as paper-ready without resolution-risk/fill-replay proof.
+
+**Decision:** Make `prediction_market_alpha_map` explicitly report positive economic edge candidates separately from paper-review-ready candidates. Positive edge is now a proof frontier, not authorization.
+
+**Implemented evidence:**
+
+- `prediction_market_alpha_map` now exposes:
+  - `positive_edge_candidate_count`;
+  - per-row `positive_edge_candidate`;
+  - `edge_proof_state.status` with `positive_edge_candidates_need_risk_fill_proof`, `paper_review_ready_edge_candidates`, or `no_positive_edge_candidates_materialized`.
+- Run-cycle summary exposes `prediction_market_alpha_map_positive_edge_candidate_count`.
+- Money-readiness snapshot routes alpha-map artifacts with positive edge but insufficient paper-ready rows to:
+  - status `blocked_alpha_map_edge_candidates_need_risk_fill_proof`;
+  - next action `prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline`.
+- The route preserves paper/live/runtime/funding false even if source rows contain hostile true flags.
+
+**Acceptance:** We can now distinguish three existential states: no edge materialized, positive edge materialized but not paper-proven, and paper-review-shaped candidates ready. The next blocker is proof quality — resolution risk, freshness, fill replay, and sample size — not more generic artifact plumbing.
+
 ---
 
 ## Premortem

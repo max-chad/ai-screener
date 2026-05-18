@@ -4747,6 +4747,7 @@ def _prediction_market_alpha_map_disabled_summary() -> dict[str, Any]:
         "prediction_market_alpha_map_live_execution_authorized": False,
         "prediction_market_alpha_map_source_artifact_count": 0,
         "prediction_market_alpha_map_candidate_count": 0,
+        "prediction_market_alpha_map_positive_edge_candidate_count": 0,
         "prediction_market_alpha_map_paper_review_candidate_count": 0,
         "prediction_market_alpha_map_blocked_candidate_count": 0,
         "prediction_market_alpha_map_blocker_counts": {},
@@ -4973,6 +4974,9 @@ def _build_prediction_market_alpha_map_summary(config: CycleRunnerConfig, *, cyc
         "prediction_market_alpha_map_live_execution_authorized": False,
         "prediction_market_alpha_map_source_artifact_count": source_artifact_count,
         "prediction_market_alpha_map_candidate_count": int(artifact_payload.get("candidate_count", 0)),
+        "prediction_market_alpha_map_positive_edge_candidate_count": int(
+            artifact_payload.get("positive_edge_candidate_count", 0)
+        ),
         "prediction_market_alpha_map_paper_review_candidate_count": int(
             artifact_payload.get("paper_review_candidate_count", 0)
         ),

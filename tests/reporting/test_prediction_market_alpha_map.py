@@ -92,6 +92,51 @@ def test_alpha_map_accepts_complete_advisory_candidate_but_does_not_authorize_ex
     assert artifact["paper_review_shortlist"]["candidates"][0]["candidate_key"] == "constraint|event-3|basket"
 
 
+def test_alpha_map_separates_positive_edge_evidence_from_paper_review_readiness() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=107,
+        candidates=[
+            {
+                "candidate_key": "constraint|event-edge|basket",
+                "family": "constraint_violation",
+                "venue": "polymarket",
+                "market_id": "m-edge",
+                "outcome_id": "constraint:multi_outcome_underround",
+                "best_bid": 0.28,
+                "best_ask": 0.30,
+                "depth_notional": 500.0,
+                "public_source_provenance": "polymarket_gamma_event",
+                "expected_edge_after_costs_bps": 450.0,
+                "quote_freshness_ready": True,
+                "fill_replay_ready": False,
+                "resolution_risk_status": "",
+                "manipulation_risk_status": "",
+                "mnpi_or_sensitive_source_risk": False,
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+            }
+        ],
+    )
+
+    assert artifact["positive_edge_candidate_count"] == 1
+    assert artifact["paper_review_candidate_count"] == 0
+    assert artifact["edge_proof_state"] == {
+        "status": "positive_edge_candidates_need_risk_fill_proof",
+        "positive_edge_candidate_count": 1,
+        "paper_review_candidate_count": 0,
+        "blocked_candidate_count": 1,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+    row = artifact["candidates"][0]
+    assert row["positive_edge_candidate"] is True
+    assert row["paper_review_candidate"] is False
+    assert "fill_replay_missing" in row["blockers"]
+    assert "missing_risk_terms" in row["blockers"]
+    assert row["paper_execution_authorized"] is False
+    assert row["live_execution_authorized"] is False
+
+
 def _complete_candidate(candidate_key: str, *, edge_bps: float, depth_notional: float, family: str = "model_edge_after_costs") -> dict[str, object]:
     return {
         "candidate_key": candidate_key,
@@ -131,6 +176,24 @@ def test_alpha_map_ranks_top_three_paper_only_shortlist_by_alpha_score() -> None
     assert all(row["paper_execution_authorized"] is False for row in shortlist["candidates"])
     assert all(row["live_execution_authorized"] is False for row in shortlist["candidates"])
     assert artifact["top_alpha_score"] == shortlist["candidates"][0]["alpha_score"]
+
+
+def test_alpha_map_blocks_zero_or_negative_edge_from_paper_review_shortlist() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=108,
+        candidates=[
+            _complete_candidate("zero-edge", edge_bps=0.0, depth_notional=500.0),
+            _complete_candidate("negative-edge", edge_bps=-10.0, depth_notional=500.0),
+        ],
+    )
+
+    assert artifact["positive_edge_candidate_count"] == 0
+    assert artifact["paper_review_candidate_count"] == 0
+    assert artifact["paper_review_shortlist"]["candidates"] == []
+    assert artifact["edge_proof_state"]["status"] == "no_positive_edge_candidates_materialized"
+    assert artifact["blocker_counts"]["non_positive_edge"] == 2
+    assert all(row["positive_edge_candidate"] is False for row in artifact["candidates"])
+    assert all(row["paper_review_candidate"] is False for row in artifact["candidates"])
 
 
 def test_alpha_map_blocks_unrecognized_manipulation_risk_status() -> None:

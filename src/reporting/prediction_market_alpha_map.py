@@ -21,6 +21,7 @@ _BLOCKERS = (
     "mnpi_or_sensitive_source_risk",
     "thin_book_or_exit_liquidity_risk",
     "edge_unavailable",
+    "non_positive_edge",
 )
 _RISK_STATUSES = {"clear", "low"}
 _ELEVATED_RISK_STATUSES = {"elevated", "high", "unknown", "blocked"}
@@ -39,6 +40,7 @@ def build_prediction_market_alpha_map_artifact(
         key=lambda row: (_finite_number(row.get("alpha_score")) or 0.0, str(row.get("candidate_key", ""))),
         reverse=True,
     )
+    positive_edge_rows = [row for row in rows if row.get("positive_edge_candidate") is True]
     limit = min(max(0, int(shortlist_limit)), 3)
     shortlist_candidates = [_shortlist_row(row) for row in ready_rows[:limit]]
     blocker_counts: Counter[str] = Counter()
@@ -63,6 +65,7 @@ def build_prediction_market_alpha_map_artifact(
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
         "candidate_count": len(rows),
+        "positive_edge_candidate_count": len(positive_edge_rows),
         "paper_review_candidate_count": len(ready_rows),
         "blocked_candidate_count": len(rows) - len(ready_rows),
         "family_counts": _sorted_counts(family_counts),
@@ -76,6 +79,11 @@ def build_prediction_market_alpha_map_artifact(
             "paper_execution_authorized": False,
             "live_execution_authorized": False,
         },
+        "edge_proof_state": _edge_proof_state(
+            positive_edge_count=len(positive_edge_rows),
+            ready_count=len(ready_rows),
+            blocked_count=len(rows) - len(ready_rows),
+        ),
         "falsified_no_edge_state": {
             "no_edge_count": sum(no_edge_reason_counts.values()),
             "no_edge_reason_counts": _sorted_counts(no_edge_reason_counts),
@@ -96,6 +104,9 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
     depth_notional = _finite_positive(row.get("depth_notional", row.get("capacity_notional")))
     expected_edge_after_costs = _finite_number(row.get("expected_edge_after_costs"))
     expected_edge_after_costs_bps = _finite_number(row.get("expected_edge_after_costs_bps"))
+    positive_edge_candidate = (expected_edge_after_costs is not None and expected_edge_after_costs > 0.0) or (
+        expected_edge_after_costs_bps is not None and expected_edge_after_costs_bps > 0.0
+    )
     quote_freshness_ready = row.get("quote_freshness_ready") is True
     fill_replay_ready = row.get("fill_replay_ready") is True
     resolution_risk_status = _strict_text(row.get("resolution_risk_status"))
@@ -139,6 +150,8 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
         blockers.append("thin_book_or_exit_liquidity_risk")
     if expected_edge_after_costs is None and expected_edge_after_costs_bps is None:
         blockers.append("edge_unavailable")
+    elif not positive_edge_candidate:
+        blockers.append("non_positive_edge")
 
     blockers.extend(_explicit_blockers(row.get("blockers")))
     unique_blockers = tuple(blocker for blocker in _BLOCKERS if blocker in set(blockers))
@@ -169,6 +182,7 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
             "blockers": list(unique_blockers),
             "primary_blocker": unique_blockers[0] if unique_blockers else None,
             "candidate_ready": candidate_ready,
+            "positive_edge_candidate": positive_edge_candidate,
             "paper_review_candidate": candidate_ready,
             "alpha_score": alpha_score,
             "alpha_score_explanation": _score_explanation(family=family, edge_bps=expected_edge_after_costs_bps, depth_notional=depth_notional),
@@ -180,6 +194,23 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
         }
     )
     return normalized
+
+
+def _edge_proof_state(*, positive_edge_count: int, ready_count: int, blocked_count: int) -> dict[str, Any]:
+    if ready_count > 0:
+        status = "paper_review_ready_edge_candidates"
+    elif positive_edge_count > 0:
+        status = "positive_edge_candidates_need_risk_fill_proof"
+    else:
+        status = "no_positive_edge_candidates_materialized"
+    return {
+        "status": status,
+        "positive_edge_candidate_count": int(positive_edge_count),
+        "paper_review_candidate_count": int(ready_count),
+        "blocked_candidate_count": int(blocked_count),
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
 
 
 def _alpha_score(

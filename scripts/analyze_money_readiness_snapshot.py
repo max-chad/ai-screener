@@ -3972,6 +3972,7 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     if minimum_count <= 0:
         minimum_count = 5
     ready_count = _as_int(prediction_market_alpha_map, "paper_review_candidate_count") if alpha_artifact_present else 0
+    positive_edge_count = _as_int(prediction_market_alpha_map, "positive_edge_candidate_count") if alpha_artifact_present else 0
     shortfall = max(0, minimum_count - ready_count)
     blockers: list[str] = []
     if not alternate_requires_generation and not alpha_artifact_present:
@@ -3992,6 +3993,12 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     if alpha_artifact_present and ready_count >= minimum_count:
         status = "alpha_map_artifact_ready_for_bounded_discovery"
         required_next_action = "review_alpha_map_candidates_against_alternate_family_gate"
+    elif alpha_artifact_present and positive_edge_count > 0 and ready_count < minimum_count:
+        status = "blocked_alpha_map_edge_candidates_need_risk_fill_proof"
+        required_next_action = "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline"
+    elif alpha_artifact_present and ready_count < minimum_count:
+        status = "blocked_alpha_map_candidate_pool_shortfall"
+        required_next_action = "expand_or_falsify_next_prediction_market_alpha_family_offline"
     elif graph_source_present and graph_candidate_count > 0:
         status = "blocked_alpha_map_artifact_not_materialized"
         required_next_action = "build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline"
@@ -4031,6 +4038,7 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         "constraint_graph_no_edge_count": graph_no_edge_count,
         "constraint_graph_blocked_count": graph_blocked_count,
         "paper_candidate_pool_additions_ready_count": ready_count,
+        "alpha_map_positive_edge_candidate_count": positive_edge_count,
         "candidate_shortfall_after_generation": shortfall,
         "blockers": list(dict.fromkeys(blockers)),
         "next_candidate_family_lane": "polymarket_constraint_graph",
@@ -6684,6 +6692,7 @@ def _build_prediction_market_alpha_map_summary(payload: Mapping[str, Any]) -> di
         "live_execution_authorized": False,
         "artifact_present": bool(payload),
         "candidate_count": _as_int(payload, "candidate_count"),
+        "positive_edge_candidate_count": _as_int(payload, "positive_edge_candidate_count"),
         "paper_review_candidate_count": _as_int(payload, "paper_review_candidate_count"),
         "blocked_candidate_count": _as_int(payload, "blocked_candidate_count"),
         "top_alpha_score": _as_float(payload, "top_alpha_score"),
@@ -6695,6 +6704,11 @@ def _build_prediction_market_alpha_map_summary(payload: Mapping[str, Any]) -> di
             "candidates": [_alpha_map_shortlist_row(row) for row in shortlist.get("candidates", [])[:3]]
             if isinstance(shortlist.get("candidates", []), list)
             else [],
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        "edge_proof_state": {
+            **_as_dict(payload, "edge_proof_state"),
             "paper_execution_authorized": False,
             "live_execution_authorized": False,
         },

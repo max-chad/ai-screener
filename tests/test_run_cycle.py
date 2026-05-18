@@ -9413,6 +9413,7 @@ def test_prediction_market_alpha_map_cycle_summary_ingests_constraint_graph_arti
     assert summary["prediction_market_alpha_map_artifact_path"] == "prediction-market-alpha-map-cycle-43.json"
     assert summary["prediction_market_alpha_map_source_artifact_count"] == 1
     assert summary["prediction_market_alpha_map_candidate_count"] == 1
+    assert summary["prediction_market_alpha_map_positive_edge_candidate_count"] == 1
     artifact = json.loads((artifacts_dir / "prediction-market-alpha-map-cycle-43.json").read_text(encoding="utf-8"))
     row = artifact["candidates"][0]
     assert row["candidate_key"] == "constraint_violation|polymarket|event-a|group-a|multi_outcome_underround"
@@ -9420,6 +9421,7 @@ def test_prediction_market_alpha_map_cycle_summary_ingests_constraint_graph_arti
     assert row["outcome_id"] == "constraint:multi_outcome_underround"
     assert row["paper_execution_authorized"] is False
     assert row["live_execution_authorized"] is False
+    assert artifact["edge_proof_state"]["status"] == "positive_edge_candidates_need_risk_fill_proof"
     assert artifact["falsified_no_edge_state"]["no_edge_count"] == 0
 
 
