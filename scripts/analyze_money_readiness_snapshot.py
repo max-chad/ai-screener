@@ -1771,6 +1771,119 @@ def _build_same_venue_reprobe_repair_queue(
     }
 
 
+def _same_venue_reprobe_strict_repair_actions(buckets: list[str]) -> list[str]:
+    actions: list[str] = []
+    if "missing_requested_notional" in buckets:
+        actions.append("materialize_requested_notional")
+    if "missing_strict_fv_linkage" in buckets:
+        actions.append("link_accepted_strict_fv_scorecard_segment")
+    if "missing_or_sloppy_cost_inputs" in buckets:
+        actions.append("repair_fee_slippage_cost_inputs")
+    if "wide_spread" in buckets:
+        actions.append("filter_or_reprobe_tighter_spread")
+    if "low_capacity" in buckets:
+        actions.append("repair_capacity_or_reduce_notional")
+    if "non_positive_after_cost_edge" in buckets:
+        actions.append("drop_or_recompute_non_positive_after_cost_candidate")
+    if not actions:
+        actions.append("inspect_same_venue_reprobe_row")
+    return actions
+
+
+def _same_venue_reprobe_strict_repair_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    buckets = _string_list(row.get("repair_buckets", []))
+    spread_bps = _snapshot_finite_float(row.get("spread_bps"))
+    survives_spread = "wide_spread" not in buckets
+    return {
+        "candidate_key": _strict_text(row.get("candidate_key")),
+        "family": _strict_text(row.get("family")),
+        "market_id": _strict_text(row.get("market_id")),
+        "token_id": _strict_text(row.get("token_id")),
+        "trade_side": _strict_text(row.get("trade_side")),
+        "repair_buckets": buckets,
+        "row_repair_actions": _same_venue_reprobe_strict_repair_actions(buckets),
+        "requested_notional": _snapshot_finite_float(row.get("requested_notional")),
+        "spread_bps": spread_bps,
+        "candidate_pool_survives_spread_filter": survives_spread,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "runtime_policy_eligible": False,
+    }
+
+
+def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+    *,
+    same_venue_reprobe_repair_queue: Mapping[str, Any],
+    bounded_prediction_market_alpha_map_generation_package: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    selected_by_alpha_frontier = (
+        bounded_prediction_market_alpha_map_generation_package.get("next_candidate_family_lane")
+        == "same_venue_reprobe_strict_fv_repair"
+    )
+    raw_rows = same_venue_reprobe_repair_queue.get("repair_rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw in raw_rows:
+            if isinstance(raw, Mapping):
+                rows.append(_same_venue_reprobe_strict_repair_row(raw))
+    repair_bucket_counts = _int_count_dict(same_venue_reprobe_repair_queue, "repair_bucket_counts")
+    repair_track_counts: dict[str, int] = {}
+    if repair_bucket_counts.get("missing_requested_notional", 0) > 0:
+        repair_track_counts["requested_notional_materialization"] = repair_bucket_counts["missing_requested_notional"]
+    if repair_bucket_counts.get("missing_strict_fv_linkage", 0) > 0:
+        repair_track_counts["strict_fv_linkage_materialization"] = repair_bucket_counts["missing_strict_fv_linkage"]
+    if repair_bucket_counts.get("missing_or_sloppy_cost_inputs", 0) > 0:
+        repair_track_counts["fee_slippage_cost_input_repair"] = repair_bucket_counts["missing_or_sloppy_cost_inputs"]
+    if repair_bucket_counts.get("wide_spread", 0) > 0:
+        repair_track_counts["spread_filter_or_fresh_reprobe"] = repair_bucket_counts["wide_spread"]
+    if repair_bucket_counts.get("low_capacity", 0) > 0:
+        repair_track_counts["capacity_or_notional_repair"] = repair_bucket_counts["low_capacity"]
+    if repair_bucket_counts.get("non_positive_after_cost_edge", 0) > 0:
+        repair_track_counts["non_positive_after_cost_drop_or_recompute"] = repair_bucket_counts[
+            "non_positive_after_cost_edge"
+        ]
+    candidate_pool_after_spread_filter_count = sum(1 for row in rows if row.get("candidate_pool_survives_spread_filter") is True)
+    if not selected_by_alpha_frontier:
+        status = "blocked_same_venue_reprobe_repair_not_selected_by_alpha_frontier"
+        required_next_action = "route_alpha_frontier_to_same_venue_reprobe_before_repair_package"
+    elif not rows:
+        status = "blocked_no_same_venue_reprobe_repair_rows"
+        required_next_action = "collect_or_rebuild_same_venue_reprobe_repair_queue"
+    elif repair_track_counts:
+        status = "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair"
+        required_next_action = "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+    else:
+        status = "ready_for_same_venue_after_cost_edge_revalidation"
+        required_next_action = "recompute_same_venue_after_cost_edge_after_repair"
+    return {
+        "version": 1,
+        "schema_version": "same_venue_reprobe_strict_fv_notional_spread_repair_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": required_next_action,
+        "source_schema_version": same_venue_reprobe_repair_queue.get("schema_version"),
+        "selected_by_alpha_frontier": selected_by_alpha_frontier,
+        "candidate_count": _as_int(same_venue_reprobe_repair_queue, "candidate_count"),
+        "fresh_quote_candidate_count": _as_int(same_venue_reprobe_repair_queue, "fresh_quote_candidate_count"),
+        "fair_value_available_count": _as_int(same_venue_reprobe_repair_queue, "fair_value_available_count"),
+        "positive_after_cost_edge_count": _as_int(same_venue_reprobe_repair_queue, "positive_after_cost_edge_count"),
+        "repair_bucket_counts": repair_bucket_counts,
+        "repair_track_counts": repair_track_counts,
+        "repair_track_count": len(repair_track_counts),
+        "candidate_pool_after_spread_filter_count": candidate_pool_after_spread_filter_count,
+        "rows": rows[: max(0, int(limit))],
+    }
+
+
 def _repair_family_from_segment(row: Mapping[str, Any]) -> str:
     family = str(row.get("family") or "").strip()
     if family:
@@ -6573,6 +6686,7 @@ def _build_money_extraction_blocker_plan(
     kill_or_alternate_family_discovery_decision_package: Mapping[str, Any] | None = None,
     bounded_alternate_family_discovery_experiment_package: Mapping[str, Any] | None = None,
     bounded_prediction_market_alpha_map_generation_package: Mapping[str, Any] | None = None,
+    same_venue_reprobe_strict_fv_notional_spread_repair_package: Mapping[str, Any] | None = None,
     constraint_graph_resolution_source_provenance_repair_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
@@ -6661,6 +6775,13 @@ def _build_money_extraction_blocker_plan(
     alpha_map_generation_action = str(alpha_map_generation.get("required_next_action") or "")
     alpha_map_generation_active = bool(alpha_map_generation.get("status"))
     alpha_map_generation_status = str(alpha_map_generation.get("status") or "")
+    same_venue_strict_repair = (
+        same_venue_reprobe_strict_fv_notional_spread_repair_package
+        if isinstance(same_venue_reprobe_strict_fv_notional_spread_repair_package, Mapping)
+        else {}
+    )
+    same_venue_strict_repair_action = str(same_venue_strict_repair.get("required_next_action") or "")
+    same_venue_strict_repair_active = bool(same_venue_strict_repair.get("status"))
     resolution_source_repair = (
         constraint_graph_resolution_source_provenance_repair_package
         if isinstance(constraint_graph_resolution_source_provenance_repair_package, Mapping)
@@ -6763,6 +6884,14 @@ def _build_money_extraction_blocker_plan(
         and alpha_map_generation_action
     ):
         paper_pnl_next_action = alpha_map_generation_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and same_venue_strict_repair_active
+        and same_venue_strict_repair_action
+    ):
+        paper_pnl_next_action = same_venue_strict_repair_action
     if (
         not paper_pnl_passed
         and candidate_quality_repair_required
@@ -7063,6 +7192,7 @@ def _build_existential_monetization_status(
     effective_paper_pnl_lcb_review_package: Mapping[str, Any],
     kill_or_alternate_family_discovery_decision_package: Mapping[str, Any],
     bounded_prediction_market_alpha_map_generation_package: Mapping[str, Any],
+    same_venue_reprobe_strict_fv_notional_spread_repair_package: Mapping[str, Any] | None = None,
     constraint_graph_resolution_source_provenance_repair_package: Mapping[str, Any] | None = None,
     polymarket_constraint_graph: Mapping[str, Any],
     prediction_market_alpha_map: Mapping[str, Any],
@@ -7075,6 +7205,12 @@ def _build_existential_monetization_status(
         kill_or_alternate_family_discovery_decision_package.get("current_direction_kill_recommended") is True
     )
     alpha_generation_status = str(bounded_prediction_market_alpha_map_generation_package.get("status") or "")
+    same_venue_strict_repair = (
+        same_venue_reprobe_strict_fv_notional_spread_repair_package
+        if isinstance(same_venue_reprobe_strict_fv_notional_spread_repair_package, Mapping)
+        else {}
+    )
+    same_venue_strict_repair_active = bool(same_venue_strict_repair.get("status"))
     resolution_source_repair = (
         constraint_graph_resolution_source_provenance_repair_package
         if isinstance(constraint_graph_resolution_source_provenance_repair_package, Mapping)
@@ -7105,10 +7241,15 @@ def _build_existential_monetization_status(
         monetizable_alpha_status = "unproven"
         current_direction_decision = "constraint_graph_provenance_lane_falsified_redirect_to_next_alpha_family"
         required_next_action = str(
-            bounded_prediction_market_alpha_map_generation_package.get("required_next_action")
+            (same_venue_strict_repair.get("required_next_action") if same_venue_strict_repair_active else "")
+            or bounded_prediction_market_alpha_map_generation_package.get("required_next_action")
             or "expand_or_falsify_next_prediction_market_alpha_family_offline"
         )
-        required_artifact = "bounded_prediction_market_alpha_map_generation_package"
+        required_artifact = (
+            "same_venue_reprobe_strict_fv_notional_spread_repair_package"
+            if same_venue_strict_repair_active
+            else "bounded_prediction_market_alpha_map_generation_package"
+        )
     elif alpha_generation_status == "blocked_constraint_graph_rows_need_repair" or _as_int(polymarket_constraint_graph, "blocked_count") > 0:
         verdict = "PAUSE_AND_PROVE"
         monetizable_alpha_status = "unproven"
@@ -8167,6 +8308,14 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             broad_same_venue_reprobe=broad_same_venue_reprobe,
         )
     )
+    same_venue_reprobe_strict_fv_notional_spread_repair_package = (
+        _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+            same_venue_reprobe_repair_queue=same_venue_reprobe_repair_queue,
+            bounded_prediction_market_alpha_map_generation_package=(
+                bounded_prediction_market_alpha_map_generation_package
+            ),
+        )
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -8223,6 +8372,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         bounded_prediction_market_alpha_map_generation_package=(
             bounded_prediction_market_alpha_map_generation_package
         ),
+        same_venue_reprobe_strict_fv_notional_spread_repair_package=(
+            same_venue_reprobe_strict_fv_notional_spread_repair_package
+        ),
         constraint_graph_resolution_source_provenance_repair_package=(
             constraint_graph_resolution_source_provenance_repair_package
         ),
@@ -8240,6 +8392,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         bounded_prediction_market_alpha_map_generation_package=(
             bounded_prediction_market_alpha_map_generation_package
+        ),
+        same_venue_reprobe_strict_fv_notional_spread_repair_package=(
+            same_venue_reprobe_strict_fv_notional_spread_repair_package
         ),
         constraint_graph_resolution_source_provenance_repair_package=(
             constraint_graph_resolution_source_provenance_repair_package
@@ -8357,6 +8512,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         "bounded_prediction_market_alpha_map_generation_package": (
             bounded_prediction_market_alpha_map_generation_package
+        ),
+        "same_venue_reprobe_strict_fv_notional_spread_repair_package": (
+            same_venue_reprobe_strict_fv_notional_spread_repair_package
         ),
         "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
